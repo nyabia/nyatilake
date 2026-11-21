@@ -1,0 +1,776 @@
+use super::{
+    auth,
+    db::{self, MediaRow, UserRow},
+    posts,
+    schema::{accounts, media, notes, outbox, sessions},
+};
+use crate::models::Attachment;
+use chrono::{Duration as ChronoDuration, Utc};
+use diesel::prelude::*;
+use diesel_async::{AsyncConnection, RunQueryDsl};
+use dioxus::{
+    fullstack::FileStream,
+    prelude::ServerFnError,
+    server::axum::{
+        body::Body,
+        extract::Path,
+        http::{header, HeaderMap, StatusCode},
+        response::{IntoResponse, Response},
+    },
+};
+use futures_util::StreamExt;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use opendal::{services, Operator};
+use std::{
+    io::Cursor,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+static STORAGE: OnceLock<Operator> = OnceLock::new();
+static UPLOADS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+pub async fn initialize() -> anyhow::Result<()> {
+    if STORAGE.get().is_some() {
+        return Ok(());
+    }
+    STORAGE
+        .set(attachment_store(super::config())?)
+        .map_err(|_| anyhow::anyhow!("storage initialized twice"))
+}
+
+fn attachment_store(cfg: &super::config::Config) -> anyhow::Result<Operator> {
+    opendal::install_default();
+    let mut builder = services::S3::default()
+        .bucket(
+            cfg.s3_bucket
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("S3_BUCKET is required"))?,
+        )
+        .region(&cfg.s3_region)
+        .root(&cfg.s3_prefix);
+    if let Some(endpoint) = &cfg.s3_endpoint {
+        builder = builder.endpoint(endpoint);
+    }
+    if let Some(key) = &cfg.s3_access_key {
+        builder = builder.access_key_id(key);
+    }
+    if let Some(secret) = &cfg.s3_secret_key {
+        builder = builder.secret_access_key(secret);
+    }
+    Ok(Operator::new(builder)?)
+}
+
+pub(super) fn storage() -> &'static Operator {
+    STORAGE.get().expect("storage initialized")
+}
+
+pub async fn append_imported(
+    conn: &mut diesel_async::AsyncPgConnection,
+    ids: Vec<&str>,
+    attachments: &mut std::collections::HashMap<String, Vec<Attachment>>,
+) -> Result<(), ServerFnError> {
+    use diesel::sql_types::{Array, Text};
+    if ids.is_empty() {
+        return Ok(());
+    }
+    #[derive(QueryableByName)]
+    struct Unrestored {
+        #[diesel(sql_type=diesel::sql_types::Bool)]
+        sensitive: bool,
+        #[diesel(sql_type=Text)]
+        note_id: String,
+        #[diesel(sql_type=Text)]
+        id: String,
+        #[diesel(sql_type=diesel::sql_types::Nullable<Text>)]
+        proxy_id: Option<String>,
+        #[diesel(sql_type=Text)]
+        alt: String,
+        #[diesel(sql_type=Text)]
+        mime: String,
+    }
+    let rows = diesel::sql_query(
+        "SELECT a.note_id,coalesce(installed.id,proxied.id,a.media_id) AS id,proxied.id AS proxy_id,coalesce(f.sensitive,false) AS sensitive,
+                CASE WHEN f.owner_id=n.author_id THEN coalesce(f.alt,'') ELSE '' END AS alt,
+                coalesce(f.media_type,'') AS mime
+         FROM misskey_note_attachments a LEFT JOIN misskey_media_files f ON f.old_id=a.file_id
+         JOIN notes n ON n.id=a.note_id LEFT JOIN media installed ON installed.id=a.media_id
+         LEFT JOIN remote_attachments proxied ON proxied.note_id=a.note_id AND proxied.position=a.position AND proxied.source_url IS NOT NULL
+         WHERE a.note_id=ANY($1) ORDER BY a.note_id,a.position",
+    )
+    .bind::<Array<Text>, _>(ids)
+    .load::<Unrestored>(conn)
+    .await
+    .map_err(db::internal)?;
+    for row in rows {
+        let items = attachments.entry(row.note_id).or_default();
+        if let Some(index) = items.iter().position(|item| item.id == row.id) {
+            let restored = items.remove(index);
+            if let Some(proxy_id) = row.proxy_id {
+                items.retain(|item| item.id != proxy_id);
+            }
+            items.push(restored);
+            continue;
+        }
+        items.push(Attachment {
+            id: row.id,
+            url: String::new(),
+            mime_type: row.mime,
+            alt: row.alt,
+            width: None,
+            height: None,
+            size_bytes: None,
+            unavailable: true,
+            sensitive: row.sensitive,
+        });
+    }
+    Ok(())
+}
+
+pub(super) async fn read_upload(
+    mut file: FileStream,
+) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit), ServerFnError> {
+    let limit = super::config().upload_limit_bytes as usize;
+    if file.size().is_some_and(|size| size > limit as u64) {
+        return Err(auth::error(413, "파일별 업로드 크기 제한을 초과했습니다."));
+    }
+    let permit = UPLOADS
+        .get_or_init(|| Arc::new(Semaphore::new(2)))
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| auth::error(429, "첨부를 처리하고 있습니다. 잠시 후 다시 시도해 주세요."))?;
+    let bytes = tokio::time::timeout(Duration::from_secs(90), async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = file.next().await {
+            let chunk = chunk.map_err(db::internal)?;
+            if bytes.len().saturating_add(chunk.len()) > limit {
+                return Err(auth::error(413, "파일별 업로드 크기 제한을 초과했습니다."));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok::<_, ServerFnError>(bytes)
+    })
+    .await
+    .map_err(|_| auth::error(408, "업로드 시간이 초과되었습니다."))??;
+    Ok((bytes, permit))
+}
+
+pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
+    let user = auth::mutation_user().await?;
+    let (bytes, permit) = read_upload(file).await?;
+    let limit = super::config().upload_limit_bytes as usize;
+    let dimension = super::config().media_max_dimension;
+    let (processed, _permit) =
+        tokio::task::spawn_blocking(move || (process_upload(bytes, dimension, limit), permit))
+            .await
+            .map_err(db::internal)?;
+    let Upload {
+        bytes,
+        mime,
+        dimensions,
+    } = processed?;
+    let id = Uuid::new_v4().to_string();
+    let key = format!("attachments/{id}.webp");
+    let size = bytes.len() as i64;
+    let row = MediaRow {
+        id: id.clone(),
+        owner_id: user.id.clone(),
+        storage_key: key.clone(),
+        mime_type: mime.into(),
+        size_bytes: size,
+        width: dimensions.map(|(w, _)| w as i32),
+        height: dimensions.map(|(_, h)| h as i32),
+        sensitive: false,
+        alt: String::new(),
+        note_id: None,
+    };
+    // Reserve the metadata before writing bytes so an interrupted upload remains discoverable for cleanup.
+    {
+        let mut conn = db::connection().await?;
+        (*conn)
+            .transaction::<(), db::TransactionError, _>(async |conn| {
+                let current: UserRow = accounts::table
+                    .find(&user.id)
+                    .for_update()
+                    .select(UserRow::as_select())
+                    .first(conn)
+                    .await
+                    .map_err(db::internal)?;
+                if let Some(limit) = super::settings::effective_quota(conn, &current).await? {
+                    let used = super::settings::used_bytes(conn, &user.id).await?;
+                    if size > limit.saturating_sub(used) {
+                        return Err(auth::error(
+                            413,
+                            "관리자가 지정한 첨부 용량 한도에 도달했습니다.",
+                        )
+                        .into());
+                    }
+                }
+                diesel::insert_into(media::table)
+                    .values((
+                        media::id.eq(&row.id),
+                        media::owner_id.eq(&row.owner_id),
+                        media::storage_key.eq(&row.storage_key),
+                        media::mime_type.eq(&row.mime_type),
+                        media::size_bytes.eq(size),
+                        media::width.eq(row.width),
+                        media::height.eq(row.height),
+                        media::alt.eq(&row.alt),
+                    ))
+                    .execute(conn)
+                    .await
+                    .map_err(db::internal)?;
+                Ok(())
+            })
+            .await
+            .map_err(|error| error.0)?;
+    }
+    match tokio::time::timeout(Duration::from_secs(60), storage().write(&key, bytes)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            let _ = schedule_removal(&id).await;
+            return Err(db::internal(error));
+        }
+        Err(_) => {
+            // The reserved row remains discoverable even if cancellation races a remote write.
+            return Err(auth::error(
+                503,
+                "첨부 저장이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.",
+            ));
+        }
+    }
+    Ok(row.attachment())
+}
+
+fn image_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    limits
+}
+
+fn image_decoder(
+    bytes: &[u8],
+    format: ImageFormat,
+) -> Result<impl ImageDecoder + '_, ServerFnError> {
+    let fail = |_| auth::error(400, "이미지 파일을 읽을 수 없습니다.");
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(image_limits());
+    let decoder = reader.into_decoder().map_err(fail)?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 32_000_000 {
+        return Err(auth::error(400, "이미지는 3,200만 픽셀 이내여야 합니다."));
+    }
+    Ok(decoder)
+}
+
+pub(super) fn process_image(
+    bytes: &[u8],
+    max_dimension: u32,
+    limit: usize,
+) -> Result<(Vec<u8>, u32, u32), ServerFnError> {
+    let fail = |_| auth::error(400, "읽을 수 있는 PNG·JPEG·WebP 이미지를 선택해 주세요.");
+    let format = image::guess_format(bytes).map_err(fail)?;
+    if !matches!(
+        format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+    ) {
+        return Err(auth::error(
+            400,
+            "PNG·JPEG·WebP 이미지만 첨부할 수 있습니다.",
+        ));
+    }
+    let animated = match format {
+        ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
+            .map_err(fail)?
+            .is_apng()
+            .map_err(fail)?,
+        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
+            .map_err(fail)?
+            .has_animation(),
+        _ => false,
+    };
+    if animated {
+        return Err(auth::error(
+            400,
+            "애니메이션 이미지는 아직 지원하지 않습니다.",
+        ));
+    }
+    let mut decoder = image_decoder(bytes, format)?;
+    let orientation = decoder.orientation().map_err(fail)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(fail)?;
+    image.apply_orientation(orientation);
+    if image.width() > max_dimension || image.height() > max_dimension {
+        image = image.resize(
+            max_dimension,
+            max_dimension,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    let mut output = Cursor::new(Vec::new());
+    image
+        .write_to(&mut output, ImageFormat::WebP)
+        .map_err(fail)?;
+    if output.get_ref().len() > limit {
+        return Err(auth::error(
+            413,
+            "처리된 이미지가 파일별 크기 제한을 초과했습니다.",
+        ));
+    }
+    Ok((output.into_inner(), image.width(), image.height()))
+}
+
+pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Response {
+    match response(id, headers).await {
+        Ok(response) => response,
+        Err(_) => (StatusCode::NOT_FOUND, "첨부를 찾을 수 없습니다.").into_response(),
+    }
+}
+
+async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnError> {
+    let viewer = auth::current_user_from_headers(&headers).await?;
+    let row: MediaRow = {
+        let mut conn = db::connection().await?;
+        media::table
+            .find(id)
+            .select(MediaRow::as_select())
+            .first(&mut conn)
+            .await
+            .map_err(db::internal)?
+    };
+    let allowed = match &row.note_id {
+        Some(note) => posts::can_view_note(viewer.as_ref().map(|u| u.id.as_str()), note).await?,
+        None => {
+            viewer.as_ref().is_some_and(|u| u.id == row.owner_id)
+                || super::profile_images::visible(&row.id, viewer.as_ref().map(|u| u.id.as_str()))
+                    .await?
+        }
+    };
+    if !allowed {
+        return Err(auth::error(404, "첨부를 찾을 수 없습니다."));
+    }
+    stream(&row, &headers).await
+}
+
+pub(crate) async fn stream(row: &MediaRow, headers: &HeaderMap) -> Result<Response, ServerFnError> {
+    stream_body(
+        MediaBody::Object(&row.storage_key),
+        &row.mime_type,
+        row.size_bytes as u64,
+        headers,
+    )
+    .await
+}
+
+pub(super) enum MediaBody<'a> {
+    Object(&'a str),
+    Bytes(dioxus::server::axum::body::Bytes),
+}
+
+pub(super) async fn stream_body(
+    body: MediaBody<'_>,
+    mime: &str,
+    size: u64,
+    headers: &HeaderMap,
+) -> Result<Response, ServerFnError> {
+    let range = headers
+        .get(header::RANGE)
+        .filter(|_| !headers.contains_key(header::IF_RANGE));
+    let (start, end, status) = if let Some(value) = range {
+        let parsed = value
+            .to_str()
+            .ok()
+            .and_then(|s| http_range_header::parse_range_header(s).ok())
+            .and_then(|ranges| ranges.validate(size).ok());
+        match parsed.as_deref() {
+            Some([r]) => (*r.start(), *r.end() + 1, StatusCode::PARTIAL_CONTENT),
+            Some(_) => (0, size, StatusCode::OK),
+            None => {
+                return Ok((
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [
+                        (header::CONTENT_RANGE, format!("bytes */{size}")),
+                        (header::CACHE_CONTROL, "private, no-store".into()),
+                    ],
+                )
+                    .into_response())
+            }
+        }
+    } else {
+        (0, size, StatusCode::OK)
+    };
+    let body = match body {
+        MediaBody::Object(key) => Body::from_stream(
+            storage()
+                .reader(key)
+                .await
+                .map_err(db::internal)?
+                .into_bytes_stream(start..end)
+                .await
+                .map_err(db::internal)?,
+        ),
+        MediaBody::Bytes(bytes) => Body::from(bytes.slice(start as usize..end as usize)),
+    };
+    let mut response = (status, body).into_response();
+    let h = response.headers_mut();
+    h.insert(header::CONTENT_TYPE, mime.parse().map_err(db::internal)?);
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'none'; sandbox".parse().unwrap(),
+    );
+    h.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+    h.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+    h.insert(
+        header::CONTENT_LENGTH,
+        (end - start).to_string().parse().map_err(db::internal)?,
+    );
+    if mime == "application/octet-stream" {
+        h.insert(header::CONTENT_DISPOSITION, "attachment".parse().unwrap());
+    }
+    if status == StatusCode::PARTIAL_CONTENT {
+        h.insert(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{}/{size}", end - 1)
+                .parse()
+                .map_err(db::internal)?,
+        );
+    }
+    Ok(response)
+}
+
+async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
+    let mut conn = db::connection().await?;
+    (*conn)
+        .transaction::<(), db::TransactionError, _>(async |conn| {
+            let owner = media::table
+                .find(id)
+                .select(media::owner_id)
+                .first::<String>(conn)
+                .await
+                .optional()
+                .map_err(db::internal)?;
+            let Some(owner) = owner else {
+                return Ok(());
+            };
+            accounts::table
+                .find(owner)
+                .for_update()
+                .select(accounts::id)
+                .first::<String>(conn)
+                .await
+                .map_err(db::internal)?;
+            posts::ensure_outbox_budget(conn).await?;
+            let row = diesel::delete(
+                media::table
+                    .filter(media::id.eq(id))
+                    .filter(media::note_id.is_null())
+                    .filter(super::profile_images::unclaimed()),
+            )
+            .returning(MediaRow::as_returning())
+            .get_result(conn)
+            .await
+            .optional()
+            .map_err(db::internal)?;
+            if let Some(row) = row {
+                posts::emit_event(
+                    conn,
+                    "media.delete",
+                    &row.id,
+                    1,
+                    serde_json::json!({"storage_key": row.storage_key}),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| error.0)
+}
+
+pub async fn delete_object(key: &str) -> anyhow::Result<()> {
+    let id = key
+        .strip_prefix("attachments/")
+        .and_then(|v| v.strip_suffix(".webp"))
+        .ok_or_else(|| anyhow::anyhow!("invalid attachment key"))?;
+    Uuid::parse_str(id)?;
+    storage().delete(key).await?;
+    Ok(())
+}
+
+pub async fn cleanup() -> Result<(), ServerFnError> {
+    super::emojis::cleanup_objects().await?;
+    super::media_restore::cleanup()
+        .await
+        .map_err(db::internal)?;
+    super::federation::attachments::cleanup()
+        .await
+        .map_err(db::internal)?;
+    let stale: Vec<String> = {
+        let mut conn = db::connection().await?;
+        media::table
+            .filter(media::note_id.is_null())
+            .filter(super::profile_images::unclaimed())
+            .filter(media::created_at.lt(Utc::now() - ChronoDuration::hours(24)))
+            .order(media::created_at.asc())
+            .limit(50)
+            .select(media::id)
+            .load(&mut conn)
+            .await
+            .map_err(db::internal)?
+    };
+    for id in stale {
+        schedule_removal(&id).await?;
+    }
+    let mut conn = db::connection().await?;
+    // A deleted note makes its attachments unavailable immediately; reclaim bytes through durable jobs.
+    let removed: Vec<MediaRow> = media::table
+        .filter(
+            media::note_id.eq_any(
+                notes::table
+                    .filter(notes::deleted_at.is_not_null())
+                    .select(notes::id.nullable()),
+            ),
+        )
+        .limit(50)
+        .select(MediaRow::as_select())
+        .load(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    for row in removed {
+        (*conn)
+            .transaction::<(), db::TransactionError, _>(async |conn| {
+                posts::ensure_outbox_budget(conn).await?;
+                if diesel::delete(media::table.find(&row.id))
+                    .execute(conn)
+                    .await
+                    .map_err(db::internal)?
+                    > 0
+                {
+                    posts::emit_event(
+                        conn,
+                        "media.delete",
+                        &row.id,
+                        1,
+                        serde_json::json!({"storage_key":row.storage_key}),
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|error| error.0)?;
+    }
+    let delivered: Vec<String> = outbox::table
+        .filter(outbox::delivered_at.lt(Some(Utc::now() - ChronoDuration::days(7))))
+        .order(outbox::delivered_at.asc())
+        .limit(500)
+        .select(outbox::id)
+        .load(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    diesel::delete(outbox::table.filter(outbox::id.eq_any(delivered)))
+        .execute(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    let expired: Vec<String> = sessions::table
+        .filter(sessions::expires_at.lt(Utc::now()))
+        .order(sessions::expires_at.asc())
+        .limit(500)
+        .select(sessions::token_hash)
+        .load(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    diesel::delete(sessions::table.filter(sessions::token_hash.eq_any(expired)))
+        .execute(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    Ok(())
+}
+
+pub(super) struct Upload {
+    pub(super) bytes: Vec<u8>,
+    pub(super) mime: &'static str,
+    dimensions: Option<(u32, u32)>,
+}
+
+pub(super) fn process_upload(
+    bytes: Vec<u8>,
+    max_dimension: u32,
+    limit: usize,
+) -> Result<Upload, ServerFnError> {
+    let header = &bytes[..bytes.len().min(128)];
+    if let Some(mime) = super::original_media::audiovisual_type(header) {
+        return Ok(Upload {
+            bytes,
+            mime,
+            dimensions: None,
+        });
+    }
+    let format = image::guess_format(header)
+        .map_err(|_| auth::error(400, "지원하는 이미지·동영상·오디오 파일을 선택해 주세요."))?;
+    if let Some((mime, w, h)) = animated_image(&bytes, format)? {
+        return Ok(Upload {
+            bytes,
+            mime,
+            dimensions: Some((w, h)),
+        });
+    }
+    let (bytes, w, h) = process_image(&bytes, max_dimension, limit)?;
+    Ok(Upload {
+        bytes,
+        mime: "image/webp",
+        dimensions: Some((w, h)),
+    })
+}
+
+fn animated_image(
+    bytes: &[u8],
+    format: ImageFormat,
+) -> Result<Option<(&'static str, u32, u32)>, ServerFnError> {
+    use image::AnimationDecoder;
+    let invalid = |_| auth::error(400, "파일 형식을 읽을 수 없습니다.");
+    let cursor = Cursor::new(bytes);
+    let animation = match format {
+        ImageFormat::Gif => {
+            let mut gif = image::codecs::gif::GifDecoder::new(cursor).map_err(invalid)?;
+            gif.set_limits(image_limits()).map_err(invalid)?;
+            Some((gif.dimensions(), gif.into_frames()))
+        }
+        ImageFormat::Png => {
+            let png = image::codecs::png::PngDecoder::with_limits(cursor, image_limits())
+                .map_err(invalid)?;
+            if png.is_apng().map_err(invalid)? {
+                Some((png.dimensions(), png.apng().map_err(invalid)?.into_frames()))
+            } else {
+                None
+            }
+        }
+        ImageFormat::WebP => {
+            let mut webp = image::codecs::webp::WebPDecoder::new(cursor).map_err(invalid)?;
+            webp.set_limits(image_limits()).map_err(invalid)?;
+            if webp.has_animation() {
+                Some((webp.dimensions(), webp.into_frames()))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    if let Some(((w, h), frames)) = animation {
+        let pixels = u64::from(w) * u64::from(h);
+        if pixels == 0 || pixels > 32_000_000 || w > 16_384 || h > 16_384 {
+            return Err(auth::error(400, "이미지는 3,200만 픽셀 이내여야 합니다."));
+        }
+        let mut count = 0;
+        for frame in frames {
+            count += 1;
+            if count > 600 || count * pixels > 64_000_000 {
+                return Err(auth::error(
+                    400,
+                    "애니메이션은 600프레임·누적 6,400만 픽셀 이내여야 합니다.",
+                ));
+            }
+            frame.map_err(invalid)?;
+        }
+        if count == 0 {
+            return Err(auth::error(400, "애니메이션 프레임을 읽을 수 없습니다."));
+        }
+        let mime = if format == ImageFormat::Png {
+            "image/apng"
+        } else {
+            format.to_mime_type()
+        };
+        return Ok(Some((mime, w, h)));
+    }
+    Ok(None)
+}
+
+pub(super) fn emoji_mime(bytes: &[u8]) -> Result<&'static str, ServerFnError> {
+    let invalid = |_| auth::error(400, "GIF·PNG·APNG·JPEG·WebP 이미지를 선택해 주세요.");
+    let format = image::guess_format(bytes).map_err(invalid)?;
+    if !matches!(
+        format,
+        ImageFormat::Gif | ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+    ) {
+        return Err(auth::error(
+            400,
+            "GIF·PNG·APNG·JPEG·WebP 이미지를 선택해 주세요.",
+        ));
+    }
+    if let Some((mime, _, _)) = animated_image(bytes, format)? {
+        return Ok(mime);
+    }
+    let decoder = image_decoder(bytes, format)?;
+    DynamicImage::from_decoder(decoder).map_err(invalid)?;
+    Ok(format.to_mime_type())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires the local Compose Silo service and nyatilake bucket (just db-up)"]
+    async fn s3_attachment_round_trip() {
+        use clap::Parser;
+
+        let cfg = super::super::config::Config::parse_from([
+            "test",
+            "--s3-bucket",
+            "nyatilake",
+            "--s3-endpoint",
+            "http://127.0.0.1:9000",
+            "--s3-region",
+            "us-east-1",
+            "--s3-access-key",
+            "nyatilake",
+            "--s3-secret-key",
+            "nyatilake-dev-only",
+        ]);
+        let operator = attachment_store(&cfg).unwrap();
+        let key = format!("integration-tests/{}", Uuid::new_v4());
+        let bytes = b"NyatiLake S3 probe";
+        operator.write(&key, bytes.as_slice()).await.unwrap();
+        let content = operator.read(&key).await;
+        operator.delete(&key).await.unwrap();
+        assert_eq!(content.unwrap().to_vec(), bytes);
+        assert!(!operator.exists(&key).await.unwrap());
+    }
+
+    #[test]
+    fn emoji_validation_accepts_original_images_and_bounds_frame_count() {
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::new_rgba8(512, 32)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        assert_eq!(emoji_mime(png.get_ref()).unwrap(), "image/png");
+        let frame = image::Frame::new(image::RgbaImage::new(8, 2));
+        for count in [2, 601] {
+            let mut gif = Vec::new();
+            image::codecs::gif::GifEncoder::new(&mut gif)
+                .encode_frames(std::iter::repeat_n(frame.clone(), count))
+                .unwrap();
+            if count == 2 {
+                assert_eq!(emoji_mime(&gif).unwrap(), "image/gif");
+            } else {
+                assert!(emoji_mime(&gif).is_err());
+            }
+        }
+        assert!(emoji_mime(b"<svg/>").is_err());
+        assert!(emoji_mime(&png.get_ref()[..20]).is_err());
+    }
+
+    #[test]
+    fn attachment_is_resized_and_reencoded() {
+        let input = DynamicImage::new_rgba8(400, 200);
+        let mut png = Cursor::new(Vec::new());
+        input.write_to(&mut png, ImageFormat::Png).unwrap();
+        let (bytes, width, height) = process_image(png.get_ref(), 100, 1_000_000).unwrap();
+        assert_eq!((width, height), (100, 50));
+        assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::WebP);
+    }
+}

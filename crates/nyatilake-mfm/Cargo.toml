@@ -1,0 +1,12 @@
+[package]
+name = "nyatilake-mfm"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Bounded MFM parsing and safe rendering shared by NyatiLake server and WASM"
+
+[dependencies]
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
+unicode-segmentation = "1.12"
+url = "2.5"
+winnow = { version = "1.0", default-features = false, features = ["std", "parser"] }

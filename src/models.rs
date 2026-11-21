@@ -1,0 +1,493 @@
+mod mentions;
+mod note_id;
+pub use mentions::mention_handles;
+pub use note_id::{note_db_id, note_path_id};
+
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_SOFTWARE_URL: &str = "https://github.com/nyabia/nytailake";
+
+fn default_software_url() -> String {
+    DEFAULT_SOFTWARE_URL.to_owned()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteInfo {
+    pub name: String,
+    pub description: String,
+    #[serde(default = "default_software_url")]
+    pub software_url: String,
+    pub has_rules: bool,
+    pub has_terms: bool,
+    pub has_privacy: bool,
+    #[serde(default)]
+    pub registration_open: bool,
+    #[serde(default)]
+    pub initial_setup: bool,
+}
+
+impl Default for SiteInfo {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            description: String::new(),
+            software_url: default_software_url(),
+            has_rules: false,
+            has_terms: false,
+            has_privacy: false,
+            registration_open: false,
+            initial_setup: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteSettings {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub software_url: Option<String>,
+    pub rules: String,
+    pub terms: String,
+    pub privacy: String,
+    #[serde(default)]
+    pub registration_open: Option<bool>,
+    pub default_media_quota_bytes: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteSettingsGroup {
+    General,
+    Policies,
+    Storage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccountMediaQuota {
+    Inherit,
+    Unlimited,
+    Bytes(i64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyKind {
+    Rules,
+    Terms,
+    Privacy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub banner_url: Option<String>,
+    pub id: String,
+    pub username: String,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub is_bot: bool,
+    pub display_name: String,
+    pub bio: String,
+    pub is_admin: bool,
+    pub following: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileImage {
+    Avatar,
+    Banner,
+}
+
+impl Account {
+    pub fn handle(&self) -> String {
+        match &self.host {
+            Some(host) => format!("{}@{host}", self.username),
+            None => self.username.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    #[default]
+    Public,
+    Home,
+    Followers,
+    Specified,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayMode {
+    #[default]
+    Single,
+    Deck,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedKind {
+    #[default]
+    Home,
+    Local,
+    Social,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    pub url: String,
+    pub mime_type: String,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub size_bytes: Option<i64>,
+    #[serde(default)]
+    pub unavailable: bool,
+    #[serde(default)]
+    pub sensitive: bool,
+    pub alt: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    pub count: i64,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollChoice {
+    pub text: String,
+    pub votes: i32,
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotePoll {
+    #[serde(default)]
+    pub totals_hidden: bool,
+    pub choices: Vec<PollChoice>,
+    pub multiple: bool,
+    pub closed: bool,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenotePreview {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub poll: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub public_id: String,
+    pub author: String,
+    pub excerpt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excerpt_emojis: Vec<EmojiOccurrence>,
+    #[serde(default)]
+    pub remote_emojis: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiOccurrence {
+    pub start: usize,
+    pub name: String,
+    #[serde(default)]
+    pub image_alt: bool,
+}
+
+impl EmojiOccurrence {
+    pub fn token(&self) -> String {
+        if self.image_alt {
+            format!("[:{}:]", self.name)
+        } else {
+            format!(":{}:", self.name)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    #[serde(default)]
+    pub recipient_handles: Vec<String>,
+    #[serde(default)]
+    pub allow_quotes: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub poll: Option<NotePoll>,
+    #[serde(default)]
+    pub my_renote_id: Option<String>,
+    #[serde(default)]
+    pub pure_renote: bool,
+    #[serde(default)]
+    pub has_renote: bool,
+    #[serde(default)]
+    pub renote: Option<RenotePreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renote_target: Option<Box<Note>>,
+    pub public_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_site: Option<NoteSite>,
+    pub id: String,
+    pub author: Account,
+    #[serde(default)]
+    pub is_mfm: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_emojis: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub html_emojis: Vec<EmojiOccurrence>,
+    pub text: String,
+    pub cw: Option<String>,
+    pub visibility: Visibility,
+    pub created_at: String,
+    pub reply_to: Option<String>,
+    pub attachments: Vec<Attachment>,
+    pub reactions: Vec<Reaction>,
+    pub reply_count: i64,
+    #[serde(default)]
+    pub bookmarked: bool,
+    pub is_mine: bool,
+    #[serde(default)]
+    pub mentions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteSite {
+    pub name: String,
+    pub has_icon: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedPage {
+    pub items: Vec<Note>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchKind {
+    #[default]
+    Accounts,
+    Notes,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResults {
+    pub accounts: Vec<Account>,
+    pub notes: Vec<Note>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteThread {
+    pub note: Note,
+    pub parent: Option<Note>,
+    pub replies: FeedPage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollDraft {
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub multiple: bool,
+    pub expires_in_seconds: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateNote {
+    #[serde(default)]
+    pub recipient_handles: Vec<String>,
+    #[serde(default)]
+    pub quote_id: Option<String>,
+    #[serde(default)]
+    pub allow_quotes: bool,
+    #[serde(default)]
+    pub poll: Option<PollDraft>,
+    pub text: String,
+    pub cw: Option<String>,
+    pub visibility: Visibility,
+    pub reply_to: Option<String>,
+    pub attachment_ids: Vec<String>,
+    #[serde(default)]
+    pub sensitive_attachment_ids: Vec<String>,
+    #[serde(default)]
+    pub attachment_alts: std::collections::BTreeMap<String, String>,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileView {
+    pub user: Account,
+    #[serde(default)]
+    pub relationship: Option<Relationship>,
+    pub notes: FeedPage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relationship {
+    #[serde(default)]
+    pub follow_pending: bool,
+    #[serde(default)]
+    pub target_locked: bool,
+    pub following: bool,
+    pub blocked: bool,
+    pub blocked_by: bool,
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowRequest {
+    pub id: String,
+    pub account: Account,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowRequestPage {
+    pub items: Vec<FollowRequest>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    pub id: String,
+    pub kind: String,
+    pub actor: Account,
+    pub note_id: Option<String>,
+    pub text: String,
+    pub created_at: String,
+    pub read: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationPage {
+    pub items: Vec<Notification>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserSettings {
+    #[serde(default)]
+    pub follow_locked: bool,
+    #[serde(default)]
+    pub federation_enabled: bool,
+    pub account: Account,
+    pub display_mode: DisplayMode,
+    pub media_used_bytes: i64,
+    pub media_quota_bytes: Option<i64>,
+    pub max_upload_bytes: u64,
+}
+
+#[cfg(feature = "server")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSettings {
+    pub display_name: String,
+    pub bio: String,
+    pub display_mode: DisplayMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiPage {
+    pub names: Vec<String>,
+    #[serde(default)]
+    pub categories: std::collections::BTreeMap<String, String>,
+    pub next_cursor: Option<String>,
+}
+
+pub fn is_emoji_name(name: &str) -> bool {
+    (1..=100).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub fn local_emoji_name(reaction: &str) -> Option<&str> {
+    reaction
+        .strip_prefix(':')?
+        .strip_suffix(':')
+        .filter(|name| is_emoji_name(name))
+}
+
+pub const REACTION_CHOICES: &[&str] = &["❤️", "👍", "🎉", "😂", "😮", "😢", "🐈"];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminMember {
+    pub username: String,
+    pub display_name: String,
+    pub is_admin: bool,
+    pub is_bot: bool,
+    pub is_suspended: bool,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminMemberPage {
+    pub members: Vec<AdminMember>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignupInvitation {
+    pub id: String,
+    pub max_uses: i32,
+    pub used_count: i32,
+    pub revoked: bool,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignupInvitationPage {
+    pub invitations: Vec<SignupInvitation>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedSignupInvitation {
+    pub id: String,
+    pub url: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Note, SiteInfo, SiteSettings, DEFAULT_SOFTWARE_URL};
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn reads_existing_site_payloads_without_a_software_url() {
+        let public = from_value::<SiteInfo>(json!({
+            "name": "Lake", "description": "", "has_rules": false,
+            "has_terms": false, "has_privacy": false
+        }))
+        .unwrap();
+        assert_eq!(public.software_url, DEFAULT_SOFTWARE_URL);
+        assert_eq!(SiteInfo::default().software_url, DEFAULT_SOFTWARE_URL);
+
+        let admin = from_value::<SiteSettings>(json!({
+            "name": "Lake", "description": "", "rules": "", "terms": "",
+            "privacy": "", "default_media_quota_bytes": null
+        }))
+        .unwrap();
+        assert_eq!(admin.software_url, None);
+    }
+
+    #[test]
+    fn reads_existing_notes_without_a_source_url() {
+        let payload = json!({
+            "id": "1", "public_id": "1",
+            "author": {"id": "1", "username": "a", "display_name": "a", "bio": "", "is_admin": false, "following": false},
+            "text": "hello", "visibility": "public", "created_at": "2026-11-20T11:41:00Z",
+            "attachments": [], "reactions": [], "reply_count": 0, "is_mine": false
+        });
+        let note = from_value::<Note>(payload).unwrap();
+        assert_eq!(note.source_url, None);
+        assert!(to_value(note).unwrap().get("source_url").is_none());
+    }
+}

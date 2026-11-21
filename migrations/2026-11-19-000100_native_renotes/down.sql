@@ -1,0 +1,1 @@
+DROP INDEX notes_native_renote_once, notes_active_renotes;

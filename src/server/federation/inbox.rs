@@ -1,0 +1,149 @@
+use super::{
+    actor::{self, Person},
+    context,
+    fetch::FetchBudget,
+    network, receive as domain,
+    reference::{Missing, Resolution},
+    signature,
+};
+use anyhow::{ensure, Context};
+use dioxus::server::axum::{
+    body::to_bytes,
+    extract::Request,
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+};
+use std::sync::OnceLock;
+use tokio::sync::Semaphore;
+use url::Url;
+
+static ADMISSION: OnceLock<Semaphore> = OnceLock::new();
+#[derive(Debug)]
+pub(crate) struct Retryable;
+impl std::fmt::Display for Retryable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("temporary federation failure")
+    }
+}
+impl std::error::Error for Retryable {}
+
+pub(crate) fn is_retryable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if cause.is::<Retryable>() || cause.is::<super::fetch::Temporary>() {
+            return true;
+        }
+        match cause.downcast_ref::<diesel::result::Error>() {
+            Some(diesel::result::Error::NotFound) => false,
+            Some(diesel::result::Error::DatabaseError(kind, _)) => !matches!(
+                kind,
+                diesel::result::DatabaseErrorKind::UniqueViolation
+                    | diesel::result::DatabaseErrorKind::ForeignKeyViolation
+                    | diesel::result::DatabaseErrorKind::RestrictViolation
+                    | diesel::result::DatabaseErrorKind::NotNullViolation
+                    | diesel::result::DatabaseErrorKind::CheckViolation
+                    | diesel::result::DatabaseErrorKind::ExclusionViolation
+            ),
+            Some(_) => true,
+            None => false,
+        }
+    })
+}
+
+pub async fn receive(request: Request) -> Response {
+    if !super::super::config().federation_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(_permit) = ADMISSION.get_or_init(|| Semaphore::new(16)).try_acquire() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(25), receive_inner(request)).await {
+        Ok(Ok(())) => StatusCode::ACCEPTED.into_response(),
+        Ok(Err(error)) if is_retryable(&error) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Ok(Err(_)) => StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+async fn receive_inner(request: Request) -> anyhow::Result<()> {
+    let (parts, body) = request.into_parts();
+    let mime = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let mime = mime.split(';').next().unwrap_or("").trim();
+    ensure!(
+        mime.eq_ignore_ascii_case("application/activity+json")
+            || mime.eq_ignore_ascii_case("application/ld+json"),
+        "invalid inbox media type"
+    );
+    let public = Url::parse(&super::origin())?;
+    let authority = match public.port() {
+        Some(p) => format!("{}:{p}", public.host_str().context("public host")?),
+        None => public.host_str().context("public host")?.to_owned(),
+    };
+    ensure!(
+        parts
+            .headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|h| h.eq_ignore_ascii_case(&authority)),
+        "incorrect host"
+    );
+    let bytes = to_bytes(body, context::MAX_DOCUMENT_BYTES)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    // Verify signed digest coverage before fetching any attacker-chosen URL.
+    let sig = signature::prepare(&parts.headers, &parts.method, &parts.uri, &bytes)?;
+    let activity = context::parse(&bytes)?;
+    let actor_uri: Url = activity
+        .get("actor")
+        .and_then(serde_json::Value::as_str)
+        .context("missing actor")?
+        .parse()?;
+    ensure!(
+        actor_uri.origin() != public.origin(),
+        "remote actor cannot be local"
+    );
+    let client = network::client(&super::super::config().federation_test_origins)?;
+    let mut budget = FetchBudget::default();
+    let signer = super::instance::InstanceActor::get().await?;
+    let raw = budget.canonical(&client, &actor_uri, 0, signer).await?;
+    let person: Person = serde_json::from_value(raw.clone())?;
+    actor::verify_person(&person, &actor_uri)?;
+    signature::verify(
+        &sig,
+        &person.public_key.id,
+        &person.public_key.public_key_pem,
+    )?;
+    let first = domain::receive(&raw, &actor_uri, &activity, Resolution::Discover).await;
+    let Err(error) = first else { return Ok(()) };
+    let Some(missing) = error.downcast_ref::<Missing>() else {
+        return Err(error);
+    };
+    let result = missing
+        .fetch(&client, &mut budget, signer, &actor_uri)
+        .await;
+    match result {
+        Ok(fetched) => {
+            domain::receive(&raw, &actor_uri, &activity, Resolution::Available(&fetched)).await
+        }
+        Err(error) if !missing.optional || is_retryable(&error) => Err(error),
+        Err(_) => domain::receive(&raw, &actor_uri, &activity, Resolution::Unavailable).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_transient_failures_request_redelivery() {
+        assert!(!is_retryable(&anyhow::anyhow!("unknown pending follow")));
+        assert!(!is_retryable(&anyhow::Error::new(
+            diesel::result::Error::NotFound
+        )));
+        assert!(is_retryable(&anyhow::Error::new(Retryable)));
+        assert!(is_retryable(&anyhow::Error::new(
+            diesel::result::Error::RollbackTransaction
+        )));
+    }
+}

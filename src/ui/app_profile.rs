@@ -1,0 +1,91 @@
+use super::{
+    feed::NoteCard,
+    profile_header::ProfileHeader,
+    shared::{EmptyState, ErrorNotice, Loading},
+    AppState,
+};
+use crate::{api, models::FeedPage};
+use dioxus::prelude::*;
+use lucide_dioxus::ArrowDown;
+
+#[component]
+pub(super) fn AppProfile(username: String) -> Element {
+    rsx! {
+        section { class: "public-content detail-page",
+            AppProfileDetail { key: "{username}", username }
+        }
+    }
+}
+
+#[component]
+fn AppProfileDetail(username: String) -> Element {
+    let state = use_context::<AppState>();
+    let version = use_memo(move || {
+        (state.revision)()
+            .wrapping_add((state.incoming)())
+            .wrapping_add((state.follow_requests_incoming)())
+    });
+    let fetch_username = username.clone();
+    let profile = use_resource(move || {
+        let version = version();
+        let username = fetch_username.clone();
+        async move { (version, api::profile(username, None).await) }
+    });
+    let Some((verified, profile)) = profile() else {
+        return rsx! { Loading {} };
+    };
+    let profile = match profile {
+        Ok(profile) => profile,
+        Err(_) if verified != version() => return rsx! { Loading {} },
+        Err(err) => {
+            return rsx! {
+                document::Title { "프로필을 볼 수 없어요 · NyatiLake" }
+                ErrorNotice { message: format!("프로필을 불러오지 못했어요. {err}") }
+            };
+        }
+    };
+    let blocked = profile.relationship.as_ref().is_some_and(|rel| rel.blocked);
+    rsx! {
+        document::Title { "{profile.user.display_name} (@{profile.user.handle()}) · NyatiLake" }
+        ProfileHeader { user: profile.user, relationship: profile.relationship }
+        h2 { class: "detail-section-heading", "작성한 글" }
+        if verified != version() {
+            Loading {}
+        } else if blocked {
+            EmptyState { title: "차단한 계정이에요", description: "이 계정의 글은 숨겨집니다." }
+        } else {
+            AppProfileNotes { key: "{verified}", username, initial: profile.notes }
+        }
+    }
+}
+
+#[component]
+fn AppProfileNotes(username: String, initial: FeedPage) -> Element {
+    let mut page = use_signal(|| initial);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let visible = page();
+    rsx! {
+        div { class: "public-notes",
+            if visible.items.is_empty() { p { class: "thread-empty", "표시할 글이 없어요." } }
+            for note in visible.items { NoteCard { key: "{note.id}", note } }
+            if let Some(message) = error() { ErrorNotice { message } }
+            if let Some(cursor) = visible.next_cursor {
+                button { class: "load-more", disabled: busy(), onclick: move |_| {
+                    if busy() { return; }
+                    let username = username.clone();
+                    let cursor = cursor.clone();
+                    busy.set(true);
+                    error.set(None);
+                    spawn(async move {
+                        match api::profile(username, Some(cursor)).await {
+                            Ok(profile) => page.set(profile.notes),
+                            Err(err) => error.set(Some(err.to_string())),
+                        }
+                        busy.set(false);
+                    });
+                }, if busy() { "불러오는 중" } else { "이전 글" } ArrowDown {} }
+            }
+        }
+    }
+}

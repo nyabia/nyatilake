@@ -1,0 +1,550 @@
+use super::{
+    admin::AdminSection, i18n::Message, search::RemoteProfileLookup, shared::*, AppState, Route,
+};
+use crate::{api, models::*};
+use dioxus::{
+    core::spawn_forever,
+    prelude::{Link, *},
+    router::routable::{FromRouteSegments, ToRouteSegments},
+};
+use lucide_dioxus::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    Profile,
+    Display,
+    Privacy,
+    Storage,
+    Account,
+}
+
+impl SettingsSection {
+    const ALL: [Self; 5] = [
+        Self::Profile,
+        Self::Display,
+        Self::Privacy,
+        Self::Storage,
+        Self::Account,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Profile => "프로필",
+            Self::Display => "화면",
+            Self::Privacy => "공개 범위",
+            Self::Storage => "첨부 용량",
+            Self::Account => "계정",
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Profile => "profile",
+            Self::Display => "display",
+            Self::Privacy => "privacy",
+            Self::Storage => "storage",
+            Self::Account => "account",
+        }
+    }
+}
+
+impl ToRouteSegments for SettingsSection {
+    fn display_route_segments(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Profile => Ok(()),
+            section => write!(f, "/{}", section.slug()),
+        }
+    }
+}
+
+impl FromRouteSegments for SettingsSection {
+    type Err = &'static str;
+
+    fn from_route_segments(segments: &[&str]) -> Result<Self, Self::Err> {
+        match segments {
+            [] | ["profile"] => Ok(Self::Profile),
+            [slug] => Self::ALL
+                .into_iter()
+                .find(|section| section.slug() == *slug)
+                .ok_or("unknown settings section"),
+            _ => Err("unknown settings section"),
+        }
+    }
+}
+
+#[component]
+pub(super) fn SettingsScreen(section: SettingsSection) -> Element {
+    let state = use_context::<AppState>();
+    let title = section.title();
+    rsx! {
+        document::Title { "{title} · 설정 · NyatiLake" }
+        if let Some(account) = (state.account)() {
+            div { class: "settings-screen",
+                h1 { "설정" }
+                div { class: "settings-grid",
+                    nav { class: "settings-nav", aria_label: "설정 메뉴",
+                        for item in SettingsSection::ALL {
+                            Link { key: "{item.slug()}", to: Route::Settings { section: item }, aria_current: (item == section).then_some("page"),
+                                "{item.title()}"
+                            }
+                        }
+                        if account.is_admin {
+                            Link { to: Route::AdminSection { section: AdminSection::Emojis },
+                                {Message::EmojiAdminLink.text()}
+                            }
+                        }
+                    }
+                    section { class: "settings-panel", aria_labelledby: "settings-section-title",
+                        h2 { id: "settings-section-title", "{title}" }
+                        match section {
+                            SettingsSection::Profile => rsx! { ProfileSettings { account } },
+                            SettingsSection::Display => rsx! { DisplaySettings {} },
+                            SettingsSection::Privacy | SettingsSection::Storage => rsx! { LoadedSettings { key: "{section.slug()}", section } },
+                            SettingsSection::Account => rsx! {
+                                ChangePasswordForm { key: "{account.id}", username: account.username.clone() }
+                                SessionSettings { account }
+                            },
+                        }
+                    }
+                }
+            }
+        } else {
+            SignInPrompt {}
+        }
+    }
+}
+
+#[component]
+fn SaveSettings(busy: bool, saved: bool) -> Element {
+    rsx! {
+        div { class: "settings-save",
+            span { class: "save-success", role: "status",
+                if saved { Check {} "저장했어요" }
+            }
+            button { class: "button button-primary", disabled: busy, r#type: "submit",
+                if busy { "저장 중" } else { "변경사항 저장" }
+            }
+        }
+    }
+}
+
+#[component]
+fn ProfileSettings(account: Account) -> Element {
+    let state = use_context::<AppState>();
+    let mut name = use_signal(|| account.display_name);
+    let mut bio = use_signal(|| account.bio);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut saved = use_signal(|| false);
+    rsx! {
+        form { class: "settings-card", onsubmit: move |event| {
+            event.prevent_default();
+            if busy() { return; }
+            busy.set(true);
+            error.set(None);
+            saved.set(false);
+            let display_name = name();
+            let description = bio();
+            spawn_forever(async move {
+                match api::update_profile_settings(display_name, description).await {
+                    Ok(updated) => {
+                        if let Some(mut current) = (state.account)().filter(|current| current.id == updated.id) {
+                            current.display_name.clone_from(&updated.display_name);
+                            current.bio.clone_from(&updated.bio);
+                            state.set_account(Some(current));
+                        }
+                        if let Ok(mut name) = name.try_write() { *name = updated.display_name; }
+                        if let Ok(mut bio) = bio.try_write() { *bio = updated.bio; }
+                        let mut changed = state.changed_notes;
+                        changed.write().clear();
+                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
+                    }
+                    Err(err) => {
+                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
+                    }
+                }
+                if let Ok(mut busy) = busy.try_write() { *busy = false; }
+            });
+        },
+            label { r#for: "display-name", "표시 이름" }
+            input { id: "display-name", value: "{name}", maxlength: "50", required: true, readonly: busy(),
+                oninput: move |event| { name.set(event.value()); saved.set(false); }
+            }
+            label { r#for: "bio", "소개" }
+            textarea { id: "bio", rows: "3", value: "{bio}", maxlength: "500", readonly: busy(),
+                oninput: move |event| { bio.set(event.value()); saved.set(false); }
+            }
+            if let Some(message) = error() { ErrorNotice { message } }
+            SaveSettings { busy: busy(), saved: saved() }
+        }
+        section { class: "settings-card",
+            h3 { "프로필 이미지" }
+            div { class: "profile-image-fields",
+                ProfileImageField { slot: ProfileImage::Avatar }
+                ProfileImageField { slot: ProfileImage::Banner }
+            }
+        }
+    }
+}
+
+#[component]
+fn DisplaySettings() -> Element {
+    let mut state = use_context::<AppState>();
+    let mut saving = state.mode_saving;
+    let mut draft = use_signal(|| None::<DisplayMode>);
+    let mut error = use_signal(|| None::<String>);
+    let mut saved = use_signal(|| false);
+    let mode = draft().unwrap_or_else(|| (state.mode)());
+    rsx! {
+        form { class: "settings-card", onsubmit: move |event| {
+            event.prevent_default();
+            if saving() { return; }
+            let Some(account) = (state.account)() else { return; };
+            saving.set(true);
+            saved.set(false);
+            error.set(None);
+            spawn_forever(async move {
+                let result = api::update_display_settings(mode).await;
+                saving.set(false);
+                if !state.account.peek().as_ref().is_some_and(|current| current.id == account.id) {
+                    return;
+                }
+                match result {
+                    Ok(mode) => {
+                        state.mode.set(mode);
+                        if let Ok(mut draft) = draft.try_write() { *draft = None; }
+                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
+                    }
+                    Err(err) => {
+                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
+                    }
+                }
+            });
+        },
+            fieldset { class: "layout-preference", disabled: saving(),
+                legend { PanelsTopLeft {} "기본 화면" }
+                div { class: "layout-options",
+                    label { class: if mode == DisplayMode::Single { "layout-option selected" } else { "layout-option" },
+                        input { r#type: "radio", name: "display-mode", checked: mode == DisplayMode::Single,
+                            onchange: move |_| { draft.set(Some(DisplayMode::Single)); saved.set(false); }
+                        }
+                        PanelTop {} strong { "1칼럼" } span { "한 열에서 전환" }
+                    }
+                    label { class: if mode == DisplayMode::Deck { "layout-option selected" } else { "layout-option" },
+                        input { r#type: "radio", name: "display-mode", checked: mode == DisplayMode::Deck,
+                            onchange: move |_| { draft.set(Some(DisplayMode::Deck)); saved.set(false); }
+                        }
+                        Columns3 {} strong { "덱" } span { "홈·로컬·알림 열" }
+                    }
+                }
+            }
+            if let Some(message) = error() { ErrorNotice { message } }
+            SaveSettings { busy: saving(), saved: saved() }
+        }
+    }
+}
+
+#[component]
+fn LoadedSettings(section: SettingsSection) -> Element {
+    let data = use_resource(api::settings);
+    match data() {
+        Some(Ok(settings)) => match section {
+            SettingsSection::Privacy => {
+                rsx! { FollowApprovalSetting { initial_locked: settings.follow_locked } }
+            }
+            SettingsSection::Storage => rsx! { StorageSettings { settings } },
+            _ => VNode::empty(),
+        },
+        Some(Err(error)) => rsx! { ErrorNotice { message: error.to_string() } },
+        None => rsx! { Loading {} },
+    }
+}
+
+#[component]
+fn StorageSettings(settings: UserSettings) -> Element {
+    rsx! {
+        div { class: "settings-card",
+            dl { class: "storage-details",
+                div { dt { "현재 사용량" } dd { "{bytes_label(settings.media_used_bytes)}" } }
+                div { dt { "누적 용량 한도" } dd { if let Some(quota) = settings.media_quota_bytes { "{bytes_label(quota)}" } else { "제한 없음" } } }
+                div { dt { "한 파일 크기" } dd { "{bytes_label(settings.max_upload_bytes as i64)}까지" } }
+            }
+            p { class: "section-description", "정지 이미지와 애니메이션, 동영상, 오디오를 한 글에 최대 4개까지 첨부할 수 있어요." }
+        }
+    }
+}
+
+#[component]
+fn ChangePasswordForm(username: String) -> Element {
+    let mut current_password = use_signal(String::new);
+    let mut new_password = use_signal(String::new);
+    let mut confirmation = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut saved = use_signal(|| false);
+    let mut mismatch = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let clear_feedback = use_callback(move |()| {
+        saved.set(false);
+        mismatch.set(false);
+        error.set(None);
+    });
+    rsx! {
+        form { class: "settings-card", method: "post", aria_labelledby: "change-password-title",
+            onsubmit: move |event| {
+                event.prevent_default();
+                if busy() { return; }
+                clear_feedback.call(());
+                let value = |name: &str| match event.get_first(name) {
+                    Some(dioxus::html::FormValue::Text(value)) => value,
+                    _ => String::new(),
+                };
+                let current = value("current-password");
+                let new = value("new-password");
+                let repeated = value("password-confirmation");
+                current_password.set(current.clone());
+                new_password.set(new.clone());
+                confirmation.set(repeated.clone());
+                if new != repeated {
+                    mismatch.set(true);
+                    return;
+                }
+                busy.set(true);
+                spawn(async move {
+                    match api::change_password(current, new).await {
+                        Ok(()) => {
+                            current_password.set(String::new());
+                            new_password.set(String::new());
+                            confirmation.set(String::new());
+                            saved.set(true);
+                        }
+                        Err(err) => error.set(Some(err.to_string())),
+                    }
+                    busy.set(false);
+                });
+            },
+            h3 { id: "change-password-title", {Message::ChangePassword.text()} }
+            input { r#type: "text", name: "username", autocomplete: "username", value: "{username}", hidden: true, readonly: true }
+            label { r#for: "current-password", {Message::ChangePasswordCurrent.text()} }
+            input { id: "current-password", name: "current-password", r#type: "password", autocomplete: "current-password",
+                required: true, readonly: busy(), value: "{current_password}",
+                oninput: move |event| { current_password.set(event.value()); clear_feedback.call(()); }
+            }
+            label { r#for: "new-password", {Message::ChangePasswordNew.text()} }
+            input { id: "new-password", name: "new-password", r#type: "password", autocomplete: "new-password",
+                aria_describedby: "change-password-hint", required: true, minlength: 12, readonly: busy(), value: "{new_password}",
+                oninput: move |event| { new_password.set(event.value()); clear_feedback.call(()); }
+            }
+            p { id: "change-password-hint", class: "section-description", {Message::SignupPasswordHint.text()} }
+            label { r#for: "password-confirmation", {Message::ChangePasswordConfirmation.text()} }
+            input { id: "password-confirmation", name: "password-confirmation", r#type: "password", autocomplete: "new-password",
+                aria_invalid: mismatch(), aria_describedby: mismatch().then_some("change-password-mismatch"),
+                required: true, readonly: busy(), value: "{confirmation}",
+                oninput: move |event| { confirmation.set(event.value()); clear_feedback.call(()); }
+            }
+            if mismatch() {
+                p { id: "change-password-mismatch", class: "error-notice", role: "alert", {Message::ChangePasswordMismatch.text()} }
+            }
+            if let Some(message) = error() { ErrorNotice { message } }
+            div { class: "settings-save",
+                span { class: "save-success", role: "status",
+                    if saved() { Check {} {Message::ChangePasswordSaved.text()} }
+                }
+                button { class: "button button-primary", disabled: busy(), r#type: "submit",
+                    {if busy() { Message::ChangePasswordBusy } else { Message::ChangePassword }.text()}
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SessionSettings(account: Account) -> Element {
+    let state = use_context::<AppState>();
+    let nav = navigator();
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let data = use_resource(api::settings);
+    rsx! {
+        div { class: "settings-card session-card",
+            div { h3 { "로그인한 계정" } p { "@{account.username}" } }
+            button { r#type: "button", class: "button button-quiet", disabled: busy(),
+                onclick: move |_| {
+                    busy.set(true);
+                    error.set(None);
+                    spawn_forever(async move {
+                        match api::logout().await {
+                            Ok(()) => {
+                                state.set_account(None);
+                                nav.push(Route::Login {});
+                            }
+                            Err(err) => {
+                                if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
+                                if let Ok(mut busy) = busy.try_write() { *busy = false; }
+                            }
+                        }
+                    });
+                },
+                LogOut {} if busy() { "로그아웃 중" } else { "로그아웃" }
+            }
+            if let Some(message) = error() { ErrorNotice { message } }
+        }
+        if data.read().as_ref().is_some_and(|result| result.as_ref().is_ok_and(|settings| settings.federation_enabled)) {
+            RemoteProfileLookup {}
+        }
+    }
+}
+
+#[component]
+fn ProfileImageField(slot: ProfileImage) -> Element {
+    let state = use_context::<AppState>();
+    let mut status = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut input_version = use_signal(|| 0_u64);
+    let mut error = use_signal(|| None::<String>);
+    let label = match slot {
+        ProfileImage::Avatar => "프로필 사진",
+        ProfileImage::Banner => "프로필 배너",
+    };
+    let image = (state.account)().and_then(|a| match slot {
+        ProfileImage::Avatar => a.avatar_url,
+        ProfileImage::Banner => a.banner_url,
+    });
+    let set = use_callback(move |file: Option<dioxus::html::FileData>| {
+        if busy() {
+            return;
+        }
+        let Some(account) = (state.account)() else {
+            return;
+        };
+        busy.set(true);
+        error.set(None);
+        status.set(false);
+        spawn_forever(async move {
+            let result = async {
+                let id = match file {
+                    Some(file) => Some(crate::media_api::upload_media(file.into()).await?.id),
+                    None => None,
+                };
+                if !state
+                    .account
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|current| current.id == account.id)
+                {
+                    return Ok(None);
+                }
+                api::set_profile_image(slot, id).await.map(Some)
+            }
+            .await;
+            match result {
+                Ok(Some(updated)) => {
+                    if let Some(mut account) =
+                        (state.account)().filter(|account| account.id == updated.id)
+                    {
+                        match slot {
+                            ProfileImage::Avatar => account.avatar_url = updated.avatar_url,
+                            ProfileImage::Banner => account.banner_url = updated.banner_url,
+                        }
+                        state.set_account(Some(account));
+                    }
+                    if let Ok(mut status) = status.try_write() {
+                        *status = true;
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if let Ok(mut error) = error.try_write() {
+                        *error = Some(format!("{label}을 변경할 수 없습니다. {e}"));
+                    }
+                }
+            }
+            if let Ok(mut version) = input_version.try_write() {
+                *version += 1;
+            }
+            if let Ok(mut busy) = busy.try_write() {
+                *busy = false;
+            }
+        });
+    });
+    let is_banner = slot == ProfileImage::Banner;
+    let action = if busy() {
+        "처리 중"
+    } else if image.is_some() {
+        "이미지 변경"
+    } else {
+        "이미지 선택"
+    };
+    rsx! {
+        div { class: "profile-image-field",
+            div { class: if is_banner { "profile-image-preview profile-banner-preview" } else { "profile-image-preview" },
+                if let Some(src) = image.as_ref() {
+                    img { src: src.as_str(), alt: "" }
+                } else if is_banner {
+                    Image {}
+                } else {
+                    UserRound {}
+                }
+            }
+            div { class: "profile-image-actions",
+                span { class: "profile-image-label", "{label}" }
+                div {
+                    label { class: "button button-small profile-image-picker",
+                        "{action}"
+                        input {
+                            key: "{input_version}",
+                            r#type: "file", aria_label: "{action} · {label}",
+                            accept: "image/png,image/apng,image/jpeg,image/webp,image/gif",
+                            disabled: busy(),
+                            onchange: move |e| {
+                                if let Some(file) = e.files().first().cloned() { set.call(Some(file)); }
+                            }
+                        }
+                    }
+                    if image.is_some() {
+                        button { r#type: "button", class: "button button-small button-quiet profile-image-remove",
+                            aria_label: "{label} 제거", disabled: busy(), onclick: move |_| set.call(None), "제거"
+                        }
+                    }
+                }
+            }
+            span { class: "save-success profile-image-status", role: "status",
+                if status() { Check {} "저장했어요" }
+            }
+            if let Some(message) = error() { ErrorNotice { message } }
+        }
+    }
+}
+
+#[component]
+fn FollowApprovalSetting(initial_locked: bool) -> Element {
+    let mut state = use_context::<AppState>();
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut value = use_signal(|| initial_locked);
+    let locked = value();
+    rsx! {
+        section { class: "settings-card",
+            div { class: "follow-approval-heading",
+                h3 { UserRound {} "팔로우 승인" }
+                button { class: "button button-small follow-approval-switch", r#type: "button", role: "switch", aria_label: "팔로우 승인", aria_checked: locked, aria_describedby: "follow-approval-description", disabled: busy(),
+                    onclick: move |_| {
+                        busy.set(true);
+                        error.set(None);
+                        spawn(async move {
+                            match api::set_follow_locked(!locked).await {
+                                Ok(locked) => {
+                                    value.set(locked);
+                                    state.follow_locked.set(locked);
+                                }
+                                Err(err) => error.set(Some(err.to_string())),
+                            }
+                            busy.set(false);
+                        });
+                    }, if locked { "승인 필요" } else { "자동 승인" }
+                }
+            }
+            p { id: "follow-approval-description", class: "section-description", "켜면 새 팔로우 신청을 직접 승인합니다. 받은 신청은 알림에서 확인하세요." }
+            if let Some(message) = error() { ErrorNotice { message } }
+        }
+    }
+}

@@ -1,0 +1,115 @@
+use super::*;
+use diesel_async::{AsyncConnection, SimpleAsyncConnection};
+
+async fn pad_global_window(conn: &mut AsyncPgConnection, prefix: &str) {
+    diesel::sql_query("INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id)
+        SELECT $1||i::text,'outside','outside','','public',$1||i::text FROM generate_series(1,$2::bigint) i")
+        .bind::<Text,_>(prefix).bind::<diesel::sql_types::BigInt,_>(GLOBAL_WINDOW)
+        .execute(conn).await.unwrap();
+}
+
+async fn page_ids(
+    conn: &mut AsyncPgConnection,
+    before: Option<&str>,
+    ceiling: Option<&str>,
+) -> Vec<String> {
+    let mut expected = home_notes("reader");
+    if let Some(before) = before {
+        expected = expected.filter(notes::id.lt(before.to_owned()));
+    }
+    if let Some(ceiling) = ceiling {
+        expected = expected.filter(notes::id.le(ceiling.to_owned()));
+    }
+    let expected = expected
+        .select(notes::id)
+        .order(notes::id.desc())
+        .limit(PAGE_SIZE + 1)
+        .load::<String>(conn)
+        .await
+        .unwrap();
+    let actual: Vec<_> = rows(conn, "reader", before, ceiling)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(actual, expected);
+    actual
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn sparse_pages_find_older_visible_notes_across_the_window() {
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    crate::server::db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+    conn.batch_execute("
+        INSERT INTO accounts (id,username,display_name,password_hash)
+        SELECT name,name,name,'!' FROM unnest(ARRAY['reader','followed','outside','muted']) name;
+        INSERT INTO follows (follower_id,followee_id,with_replies)
+        VALUES ('reader','followed',false),('reader','muted',true);
+        INSERT INTO mutes (muter_id,muted_id) VALUES ('reader','muted');
+        INSERT INTO notes (id,author_id,audience_id,text,visibility,request_id)
+        SELECT lpad(n::text,3,'0'), author, author, '',
+               CASE WHEN n IN (21,25,155,301) THEN 'specified' ELSE 'public' END, n::text
+        FROM generate_series(1,302) n
+        CROSS JOIN LATERAL (SELECT CASE WHEN n=302 THEN 'reader' WHEN n=300 OR n BETWEEN 28 AND 154 OR n BETWEEN 156 AND 174 THEN 'muted'
+                                        WHEN n<=27 THEN 'followed' ELSE 'outside' END) a(author);
+        INSERT INTO misskey_note_recipients (account_id,note_id) VALUES ('reader','025'),('reader','155'),('reader','301');
+        INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES('archive','archive','Archive','!','town.example');
+        INSERT INTO follows(follower_id,followee_id) VALUES('reader','archive');
+        INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,reference_only)
+        VALUES('303','archive','archive','','public','first',true),('150-cached','archive','archive','','public','older',true);
+        UPDATE notes SET deleted_at=now() WHERE id='023';
+        UPDATE notes SET reply_to='299' WHERE id='026';
+        UPDATE notes SET reply_to='302' WHERE id='024';
+    ").await.unwrap();
+
+    pad_global_window(&mut conn, "270-").await;
+    let first = page_ids(&mut conn, None, None).await;
+    assert_eq!(
+        &first[..7],
+        &["302", "301", "155", "027", "025", "024", "022"]
+    );
+    assert_eq!(first.len(), (PAGE_SIZE + 1) as usize);
+    let second = page_ids(
+        &mut conn,
+        Some(&first[PAGE_SIZE as usize - 1]),
+        Some(&first[0]),
+    )
+    .await;
+    assert_eq!(second[0], first[PAGE_SIZE as usize]);
+    let clipped = page_ids(&mut conn, Some("301"), Some("024")).await;
+    assert_eq!(clipped[0], "024");
+    assert!(page_ids(&mut conn, Some("001"), None).await.is_empty());
+
+    conn.batch_execute(
+        "DELETE FROM follows WHERE follower_id='reader' AND followee_id='followed';
+        INSERT INTO blocks(blocker_id,blocked_id) VALUES('outside','reader');",
+    )
+    .await
+    .unwrap();
+    assert_eq!(page_ids(&mut conn, None, None).await, &["302", "025"]);
+
+    conn.batch_execute(
+        "
+        INSERT INTO accounts(id,username,display_name,password_hash)
+        SELECT name,name,name,'!' FROM generate_series(1,150) i,
+             LATERAL (SELECT 'home_author_' || i AS name) a;
+        INSERT INTO follows(follower_id,followee_id)
+        SELECT 'reader','home_author_' || i FROM generate_series(1,150) i;
+        INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id)
+        SELECT id,author,author,'',scope,id FROM generate_series(1,150) i,
+             LATERAL (SELECT 'home_author_' || i AS author) a,
+             LATERAL (VALUES ('v' || lpad((151-i)::text,3,'0'),'public'),
+                             ('y' || lpad(i::text,3,'0'),'specified')) p(id,scope);
+    ",
+    )
+    .await
+    .unwrap();
+    pad_global_window(&mut conn, "z").await;
+    let hidden_first = page_ids(&mut conn, None, None).await;
+    assert_eq!(hidden_first.as_slice().first().unwrap(), "v150");
+    assert_eq!(hidden_first.last().unwrap(), "v130");
+}

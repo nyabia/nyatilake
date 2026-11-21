@@ -1,0 +1,279 @@
+use super::{
+    auth, db, posts,
+    schema::{accounts, blocks, federation_follows as requests_table, follows, mutes},
+};
+use crate::models::{FollowRequest, FollowRequestPage, Relationship};
+use diesel::{dsl::exists, prelude::*};
+use diesel_async::{AsyncConnection, RunQueryDsl};
+use dioxus::prelude::ServerFnError;
+
+pub async fn follow_approval_required(
+    conn: &mut diesel_async::AsyncPgConnection,
+    target: &str,
+) -> diesel::QueryResult<bool> {
+    use super::schema::account_follow_policies as policy;
+    diesel::select(exists(
+        policy::table.find(target).filter(policy::approval_required),
+    ))
+    .get_result(conn)
+    .await
+}
+
+pub async fn get_as(current: &str, target: &str) -> Result<Relationship, ServerFnError> {
+    relationship(&mut *db::connection().await?, current, target).await
+}
+
+pub async fn relationship(
+    conn: &mut diesel_async::AsyncPgConnection,
+    current: &str,
+    target: &str,
+) -> Result<Relationship, ServerFnError> {
+    let (following, blocked, blocked_by, muted, follow_pending) = diesel::select((
+        exists(follows::table.find((current, target))),
+        exists(blocks::table.find((current, target))),
+        exists(blocks::table.find((target, current))),
+        exists(mutes::table.find((current, target))),
+        exists(
+            requests_table::table
+                .find((current, target))
+                .filter(requests_table::state.eq("pending")),
+        ),
+    ))
+    .get_result(conn)
+    .await
+    .map_err(db::internal)?;
+    #[derive(QueryableByName)]
+    struct Lock {
+        #[diesel(sql_type=diesel::sql_types::Bool)]
+        locked: bool,
+    }
+    let target_locked = diesel::sql_query("SELECT EXISTS(SELECT FROM account_follow_policies WHERE account_id=$1 AND approval_required) OR EXISTS(SELECT FROM federation_actors WHERE account_id=$1 AND raw_json->'manuallyApprovesFollowers'='true'::jsonb) AS locked")
+        .bind::<diesel::sql_types::Text,_>(target).get_result::<Lock>(conn).await.map_err(db::internal)?.locked;
+    Ok(Relationship {
+        follow_pending,
+        target_locked,
+        following,
+        blocked,
+        blocked_by,
+        muted,
+    })
+}
+
+pub async fn set_as(
+    target: String,
+    blocked: Option<bool>,
+    muted: Option<bool>,
+    current: db::UserRow,
+) -> Result<Relationship, ServerFnError> {
+    auth::ensure_local_actor(&current)?;
+    if target == current.id || target.len() > 64 || (blocked.is_none() && muted.is_none()) {
+        return Err(auth::error(400, "관계 변경 요청이 올바르지 않습니다."));
+    }
+    let mut conn = db::connection().await?;
+    (*conn).transaction::<(), db::TransactionError, _>(async |conn| {
+        posts::lock_relationship(conn, &current.id, &target).await?;
+        posts::ensure_outbox_budget(conn).await?;
+        if let Some(blocked) = blocked {
+            if blocked {
+                if super::config().federation_enabled {
+                    super::federation::outgoing::enqueue_follow(conn, &current.id, &target, false).await?;
+                    super::federation::outgoing::follow_response(conn,&target,&current.id,false).await?;
+                }
+                diesel::insert_into(blocks::table)
+                    .values((blocks::blocker_id.eq(&current.id), blocks::blocked_id.eq(&target)))
+                    .on_conflict_do_nothing().execute(conn).await.map_err(db::internal)?;
+                diesel::delete(follows::table.filter(
+                    follows::follower_id.eq(&current.id).and(follows::followee_id.eq(&target))
+                        .or(follows::follower_id.eq(&target).and(follows::followee_id.eq(&current.id))),
+                )).execute(conn).await.map_err(db::internal)?;
+                diesel::sql_query("DELETE FROM federation_follows WHERE (follower_id=$1 AND followee_id=$2) OR (follower_id=$2 AND followee_id=$1)")
+                    .bind::<diesel::sql_types::Text,_>(&current.id)
+                    .bind::<diesel::sql_types::Text,_>(&target)
+                    .execute(conn).await.map_err(db::internal)?;
+            } else {
+                diesel::delete(blocks::table.find((&current.id, &target))).execute(conn).await.map_err(db::internal)?;
+            }
+            posts::emit_event(conn, "relationship.changed", &target, 1,
+                serde_json::json!({"account_id":target,"target_id":current.id})).await?;
+        }
+        if let Some(muted) = muted {
+            if muted {
+                diesel::insert_into(mutes::table)
+                    .values((mutes::muter_id.eq(&current.id), mutes::muted_id.eq(&target)))
+                    .on_conflict_do_nothing().execute(conn).await.map_err(db::internal)?;
+            } else {
+                diesel::delete(mutes::table.find((&current.id, &target))).execute(conn).await.map_err(db::internal)?;
+            }
+        }
+        // A block removes old subscriptions. Unblocking never recreates them.
+        posts::emit_event(conn, "relationship.changed", &current.id, 1,
+            serde_json::json!({"account_id":current.id,"target_id":target})).await?;
+        Ok(())
+    }).await.map_err(|e| e.0)?;
+    drop(conn);
+    get_as(&current.id, &target).await
+}
+
+pub async fn set_locked(locked: bool) -> Result<bool, ServerFnError> {
+    let user = auth::mutation_user().await?;
+    auth::ensure_local_actor(&user)?;
+    let mut conn = db::connection().await?;
+    (*conn).transaction::<_, db::TransactionError, _>(async |conn| {
+        accounts::table.find(&user.id).for_update().select(accounts::id).first::<String>(conn).await.map_err(db::internal)?;
+        posts::ensure_outbox_budget(conn).await?;
+        diesel::sql_query("INSERT INTO account_follow_policies(account_id,approval_required,public_followers) VALUES($1,$2,true) ON CONFLICT(account_id) DO UPDATE SET approval_required=EXCLUDED.approval_required")
+            .bind::<diesel::sql_types::Text,_>(&user.id).bind::<diesel::sql_types::Bool,_>(locked).execute(conn).await.map_err(db::internal)?;
+        posts::emit_event(conn,"settings.updated",&user.id,1,serde_json::json!({"account_id":user.id})).await?;
+        Ok(locked)
+    }).await.map_err(|e| e.0)
+}
+
+pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, ServerFnError> {
+    let user = auth::require_user().await?;
+    let mut conn = db::connection().await?;
+    let mut query = requests_table::table
+        .inner_join(accounts::table.on(accounts::id.eq(requests_table::follower_id)))
+        .filter(requests_table::followee_id.eq(&user.id))
+        .filter(requests_table::state.eq("pending"))
+        .filter(accounts::is_suspended.eq(false))
+        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
+            "NOT federation_has_rule(accounts.host,'blocked')",
+        ))
+        .into_boxed();
+    if let Some(cursor) = before {
+        let cursor = uuid::Uuid::parse_str(&cursor)
+            .map_err(|_| auth::error(400, "페이지 위치가 올바르지 않습니다."))?;
+        query = query.filter(requests_table::request_id.lt(cursor.to_string()));
+    }
+    let mut rows = query
+        .order(requests_table::request_id.desc())
+        .limit(31)
+        .select((
+            requests_table::request_id,
+            db::UserRow::as_select(),
+            exists(
+                follows::table
+                    .filter(follows::follower_id.eq(&user.id))
+                    .filter(follows::followee_id.eq(accounts::id)),
+            ),
+        ))
+        .load::<(String, db::UserRow, bool)>(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    let more = rows.len() > 30;
+    rows.truncate(30);
+    let next_cursor = if more {
+        rows.last().map(|(id, _, _)| id.clone())
+    } else {
+        None
+    };
+    let items = rows
+        .into_iter()
+        .map(|(id, user, following)| FollowRequest {
+            id,
+            account: user.account(following),
+        })
+        .collect();
+    Ok(FollowRequestPage { items, next_cursor })
+}
+
+pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnError> {
+    let user = auth::mutation_user().await?;
+    auth::ensure_local_actor(&user)?;
+    let request_id = uuid::Uuid::parse_str(&request_id)
+        .map_err(|_| auth::error(400, "팔로우 요청 ID가 올바르지 않습니다."))?
+        .to_string();
+    let mut conn = db::connection().await?;
+    (*conn)
+        .transaction::<_, db::TransactionError, _>(async |conn| {
+            let request = || {
+                requests_table::table
+                    .filter(requests_table::request_id.eq(&request_id))
+                    .filter(requests_table::followee_id.eq(&user.id))
+                    .filter(requests_table::state.eq("pending"))
+            };
+            let Some(follower) = request()
+                .select(requests_table::follower_id)
+                .first::<String>(conn)
+                .await
+                .optional()
+                .map_err(db::internal)?
+            else {
+                return Ok(());
+            };
+            posts::lock_relationship(conn, &user.id, &follower).await?;
+            let Some(with_replies) = request()
+                .for_update()
+                .select(requests_table::with_replies)
+                .first::<bool>(conn)
+                .await
+                .optional()
+                .map_err(db::internal)?
+            else {
+                return Ok(());
+            };
+            posts::ensure_outbox_budget(conn).await?;
+            let remote = accounts::table
+                .find(&follower)
+                .select((
+                    accounts::host,
+                    accounts::is_suspended,
+                    diesel::dsl::sql::<diesel::sql_types::Bool>(
+                        "federation_has_rule(accounts.host,'blocked')",
+                    ),
+                ))
+                .first::<(Option<String>, bool, bool)>(conn)
+                .await
+                .map_err(db::internal)?;
+            if approve
+                && (remote.1
+                    || remote.2
+                    || posts::relationship_blocked(conn, &user.id, &follower).await?)
+            {
+                return Err(auth::error(403, "이 요청을 승인할 수 없습니다.").into());
+            }
+            super::federation::outgoing::follow_response(conn, &follower, &user.id, approve)
+                .await?;
+            if approve {
+                diesel::insert_into(follows::table)
+                    .values((
+                        follows::follower_id.eq(&follower),
+                        follows::followee_id.eq(&user.id),
+                        follows::with_replies.eq(with_replies),
+                    ))
+                    .on_conflict_do_nothing()
+                    .execute(conn)
+                    .await
+                    .map_err(db::internal)?;
+                posts::notify(conn, &user.id, &follower, "follow", None, "").await?;
+            }
+            if approve && remote.0.is_some() {
+                diesel::update(request())
+                    .set(requests_table::state.eq("accepted"))
+                    .execute(conn)
+                    .await
+                    .map_err(db::internal)?;
+            } else {
+                diesel::delete(request())
+                    .execute(conn)
+                    .await
+                    .map_err(db::internal)?;
+            }
+            let kind = if approve {
+                "follow.changed"
+            } else {
+                "follow.request"
+            };
+            posts::emit_event(
+                conn,
+                kind,
+                &user.id,
+                1,
+                serde_json::json!({"actor_id":follower,"target_id":user.id}),
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.0)
+}

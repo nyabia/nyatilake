@@ -1,0 +1,1 @@
+DROP INDEX federation_actors_shared_inbox_idx, federation_actors_inbox_idx;

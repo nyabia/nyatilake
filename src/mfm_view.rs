@@ -1,0 +1,137 @@
+//! SSR and live composer preview use the same Rust AST. Dioxus escapes text and
+//! attributes; user input never enters `dangerous_inner_html`.
+use crate::models::{is_emoji_name, EmojiOccurrence};
+use dioxus::prelude::*;
+use nyatilake_mfm::{is_display_emoji, is_safe_url, parse, Node, STYLES};
+
+/// Mount once at the application root, not once for every note.
+#[component]
+pub fn MfmStyles() -> Element {
+    rsx! { document::Style { "{STYLES}" } }
+}
+
+#[component]
+pub fn Mfm(
+    text: String,
+    #[props(default)] body_emojis: Vec<String>,
+    remote_emoji_note_id: Option<String>,
+) -> Element {
+    let parsed = use_memo(use_reactive(&text, |value| parse(&value)));
+    rsx! {
+        div { class: "mfm", {render_nodes(&parsed.read().nodes, &body_emojis, remote_emoji_note_id.as_deref())} }
+    }
+}
+
+#[component]
+pub fn MfmPreview(text: String) -> Element {
+    let parsed = use_memo(use_reactive(&text, |value| parse(&value)));
+    let names = use_memo(move || {
+        nyatilake_mfm::custom_emoji_names(&parsed.read())
+            .into_iter()
+            .filter(|name| is_emoji_name(name))
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    let matches = use_resource(move || async move {
+        let request = names();
+        if request.is_empty() {
+            return Vec::new();
+        }
+        crate::api::emoji_matches(request).await.unwrap_or_default()
+    });
+    let images = matches().unwrap_or_default();
+    rsx! {
+        div { class: "mfm", {render_nodes(&parsed.read().nodes, &images, None)} }
+    }
+}
+
+#[component]
+pub fn ExcerptWithEmojis(
+    text: String,
+    emojis: Vec<EmojiOccurrence>,
+    remote_emoji_note_id: Option<String>,
+) -> Element {
+    let mut end = 0;
+    let mut parts = Vec::new();
+    for emoji in emojis {
+        let token = emoji.token();
+        let Some(suffix) = text.get(emoji.start..).and_then(|s| s.strip_prefix(&token)) else {
+            continue;
+        };
+        let Some(before) = text.get(end..emoji.start) else {
+            continue;
+        };
+        parts.push(rsx! { "{before}" InlineCustomEmoji { name: emoji.name, remote_emoji_note_id: remote_emoji_note_id.clone() } });
+        end = text.len() - suffix.len();
+    }
+    let tail = &text[end..];
+    rsx! { {parts.into_iter()} "{tail}" }
+}
+
+#[component]
+fn InlineCustomEmoji(name: String, remote_emoji_note_id: Option<String>) -> Element {
+    let mut failed = use_signal(|| false);
+    let shortcode = format!(":{name}:");
+    let src = match remote_emoji_note_id {
+        Some(id) => format!("/remote-note-emoji-icons/{id}/{name}"),
+        None => format!("/emoji-icons/{name}"),
+    };
+    rsx! {
+        if failed() || !is_emoji_name(&name) {
+            span { class: "mfm-custom-emoji", "{shortcode}" }
+        } else {
+            img { class: "inline-custom-emoji", src, alt: "{shortcode}",
+                title: "{shortcode}", onerror: move |_| failed.set(true)
+            }
+        }
+    }
+}
+
+fn render_nodes(nodes: &[Node], images: &[String], remote: Option<&str>) -> Element {
+    rsx! { for (index, node) in nodes.iter().enumerate() {
+        Fragment { key: "{index}", {render_node(node, images, remote)} }
+    } }
+}
+
+fn render_node(node: &Node, images: &[String], remote: Option<&str>) -> Element {
+    match node {
+        Node::UnicodeEmoji(text) if is_display_emoji(text) => {
+            rsx! { span { class: "inline-unicode-emoji", "{text}" } }
+        }
+        Node::Text(text) | Node::Plain(text) | Node::UnicodeEmoji(text) => rsx! { "{text}" },
+        Node::Newline => rsx! { br {} },
+        Node::Bold(children) => rsx! { strong { {render_nodes(children, images, remote)} } },
+        Node::Italic(children) => rsx! { em { {render_nodes(children, images, remote)} } },
+        Node::Strike(children) => rsx! { del { {render_nodes(children, images, remote)} } },
+        Node::Small(children) => rsx! { small { {render_nodes(children, images, remote)} } },
+        Node::InlineCode(text) => rsx! { code { "{text}" } },
+        Node::CodeBlock { code, language } => rsx! { pre { code {
+            "data-language": language.as_deref().unwrap_or(""), "{code}"
+        } } },
+        Node::Quote(children) => rsx! { blockquote { {render_nodes(children, images, remote)} } },
+        Node::Center(children) => {
+            rsx! { div { class: "mfm-center", {render_nodes(children, images, remote)} } }
+        }
+        Node::Mention(acct) => rsx! { span { class: "mfm-mention", "{acct}" } },
+        Node::Hashtag(tag) => rsx! { span { class: "mfm-hashtag", "#{tag}" } },
+        Node::CustomEmoji(name) if images.iter().any(|image| image == name) => {
+            rsx! { InlineCustomEmoji { key: "{name}", name: name.clone(), remote_emoji_note_id: remote.map(str::to_owned) } }
+        }
+        Node::CustomEmoji(name) => rsx! { span {
+            class: "mfm-custom-emoji", title: "커스텀 이모지: {name}", ":{name}:"
+        } },
+        Node::Url(url) if is_safe_url(url) => rsx! { a {
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", "{url}"
+        } },
+        Node::Url(url) => rsx! { "{url}" },
+        Node::Link { url, children, .. } if is_safe_url(url) => rsx! { a {
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_nodes(children, images, remote)}
+        } },
+        Node::Link { children, .. } => render_nodes(children, images, remote),
+        Node::Function { effect, children } => rsx! { span {
+            class: effect.class(), style: effect.style(),
+            tabindex: if effect.name() == "blur" { Some(0) } else { None },
+            {render_nodes(children, images, remote)}
+        } },
+    }
+}

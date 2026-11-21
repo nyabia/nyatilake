@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+import argparse
+import ipaddress
+import json
+import socket
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import build_opener, ProxyHandler, Request
+
+
+def loopback_origin(value):
+    try:
+        url = urlsplit(value)
+        local = url.hostname == "localhost" or ipaddress.ip_address(url.hostname).is_loopback
+        if (local and url.scheme in {"http", "https"} and not url.username and not url.password
+                and url.path in {"", "/"} and not url.query and not url.fragment):
+            return value.rstrip("/")
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("포함할 수 있는 주소는 루프백 HTTP(S) origin입니다.")
+
+
+def webdriver(port):
+    opener = build_opener(ProxyHandler({}))
+
+    def call(path, data=None, method=None):
+        payload = None if data is None else json.dumps(data).encode()
+        req = Request(f"http://127.0.0.1:{port}{path}", method=method, data=payload,
+                      headers={"Content-Type": "application/json"})
+        try:
+            with opener.open(req, timeout=35) as res:
+                return json.load(res)["value"]
+        except HTTPError as exc:
+            code = json.load(exc).get("value", {}).get("error", "webdriver error")
+            raise RuntimeError(f"{path.rsplit('/', 1)[-1]}: {code}") from None
+
+    return call
+
+
+READINESS = r"""
+const entries = performance.getEntriesByType('resource').filter(e => e.responseEnd > 0);
+const ok = e => e.responseStatus >= 200 && e.responseStatus < 400;
+const has = check => entries.some(e => ok(e) && new URL(e.name).origin === location.origin &&
+                                      check(new URL(e.name).pathname));
+const missing = [];
+if (location.href !== new URL(arguments[0]).href) missing.push('route');
+if (document.documentElement.lang !== 'ko') missing.push('한국어 문서 언어');
+if (!document.querySelector('a[data-dioxus-id]')) missing.push('라우터 이벤트 연결');
+if (!has(p => /\/nyatilake_bg(?:[-.]|$).*wasm$/.test(p))) missing.push('main WASM');
+if (location.pathname === '/') {
+    const image = document.querySelector('.landing-landscape');
+    if (!image?.complete || !image.naturalWidth) missing.push('서버 소개 이미지');
+}
+if ((location.pathname === '/app' || location.pathname.startsWith('/app/')) &&
+    !has(p => p.includes('_render_app') && p.endsWith('.wasm')))
+    missing.push('app WASM');
+if (location.pathname.startsWith('/app/profile/') && !document.querySelector('.sign-in-prompt'))
+    missing.push('비로그인 앱 프로필의 로그인 안내');
+if (location.pathname === '/app' && !document.querySelector('.guest-timeline :is(.preview-notes, .preview-empty)'))
+    missing.push('비로그인 공개 타임라인');
+if (document.querySelector('.public-layout') && !location.pathname.startsWith('/admin')) {
+    const paths = entries.map(e => new URL(e.name).pathname).concat(
+        [...document.querySelectorAll('link[rel="preload"][href],link[rel="prefetch"][href]')]
+            .map(l => new URL(l.href).pathname));
+    if (paths.some(p => /_render_(app|admin)[^/]*\.wasm$/.test(p)))
+        missing.push('공개 화면에서 앱·관리 WASM을 미리 불러왔습니다');
+}
+const modules = [...document.querySelectorAll('script[type="module"][src]')];
+if (!modules.length || modules.some(s => !has(p => p === new URL(s.src).pathname)))
+    missing.push('module JS');
+const sheets = [...document.querySelectorAll('link[rel~="stylesheet"]')];
+if (!sheets.length || sheets.some(l => !l.sheet || !has(p => p === new URL(l.href).pathname)))
+    missing.push('CSS');
+return missing;
+"""
+
+
+def check_route(call, session, url, timeout, expected_url=None):
+    call(session + "/url", {"url": url})
+    deadline = time.monotonic() + timeout
+    while True:
+        missing = call(session + "/execute/sync", {"script": READINESS, "args": [expected_url or url]})
+        if not missing or time.monotonic() >= deadline:
+            return missing
+        time.sleep(.2)
+
+
+def check_guest_app_launch(call, session, origin, timeout):
+    manifest_start = """
+        const done = arguments[0];
+        const link = document.querySelector('link[rel="manifest"]');
+        if (!link || new URL(link.href).origin !== location.origin) { done(null); return; }
+        fetch(link.href, {mode: 'same-origin'}).then(async response => {
+            if (!response.ok) return null;
+            const manifest = await response.json();
+            if (typeof manifest.start_url !== 'string' || !manifest.start_url) return null;
+            const start = new URL(manifest.start_url, response.url);
+            return start.origin === location.origin ? start.href : null;
+        }).then(done, () => done(null));
+    """
+    start = call(session + "/execute/async", {"script": manifest_start, "args": []})
+    if not start or not start.startswith(origin + "/"):
+        return ["같은 서버의 PWA 시작 주소"]
+    return check_route(call, session, start, timeout, expected_url=origin + "/")
+
+
+TRANSITION = """
+const [frameSelector, linkScope, destination, readySelector, limit, done] = arguments;
+const frame = document.querySelector(frameSelector);
+const link = document.querySelector(linkScope)?.querySelector('a[href="' + destination + '"]');
+if (!frame || !link) { done(['이동 링크 또는 공통 탐색 영역']); return; }
+const deadline = performance.now() + limit;
+link.click();
+function inspect() {
+    if (document.querySelector(frameSelector) !== frame || !frame.isConnected) {
+        done(['공통 탐색 영역이 교체됨']);
+    } else if (location.pathname === destination && document.querySelector(readySelector)) {
+        done([]);
+    } else if (performance.now() >= deadline) {
+        done(['다음 화면 초기화']);
+    } else {
+        requestAnimationFrame(inspect);
+    }
+}
+requestAnimationFrame(inspect);
+"""
+
+
+def check_transition(call, session, route, timeout):
+    target = {
+        "/login": (".public-header", ".public-header", "/", ".landing-hero"),
+        "/": (".public-header", ".landing-hero", "/login", ".login-card"),
+        "/app": ("#app-sidebar", "#app-sidebar", "/settings", 'main[aria-label="설정"] .sign-in-prompt'),
+    }.get(route)
+    if not target:
+        return []
+    missing = call(session + "/execute/async", {"script": TRANSITION, "args": [*target, timeout * 1000]})
+    return [f"{route} → {target[2]} {item}" for item in missing]
+
+
+def check_profile_boundaries(call, session, origin, timeout):
+    missing = check_route(call, session, origin + "/app", timeout)
+    if missing:
+        return "실패", missing
+    target = call(session + "/execute/sync", {"script": """
+        return document.querySelector('.guest-timeline .avatar-link')?.pathname;
+    """, "args": []})
+    if not target:
+        return "미검증 · 비로그인 타임라인에 작성자 없음", []
+    if not target.startswith("/users/"):
+        return "실패", ["공개 작성자 링크"]
+    missing = check_route(call, session, origin + target, timeout)
+    if not call(session + "/execute/sync", {"script":
+            "return !!document.querySelector('.public-layout .profile-details');", "args": []}):
+        missing.append("공개 프로필 본문")
+    app = origin + "/app/profile/" + target.removeprefix("/users/")
+    missing.extend(check_route(call, session, app, timeout))
+    if not call(session + "/execute/sync", {"script":
+            "return !!document.querySelector('#app-sidebar') && !!document.querySelector('.sign-in-prompt');",
+            "args": []}):
+        missing.append("비로그인 앱 프로필의 로그인 안내")
+    return "실패" if missing else "통과", missing
+
+
+def check_thread_navigation(call, session, origin, timeout):
+    missing = check_route(call, session, origin + "/app", timeout)
+    if missing:
+        return "실패", missing
+
+    def evaluate(script):
+        return call(session + "/execute/sync", {"script": script, "args": []})
+
+    reply = evaluate("""return document.querySelector(
+        '.preview-notes .note-card:has(.reply-context) .note-time')?.pathname""")
+    if not reply:
+        return "미검증 · 비로그인 타임라인에 답글 없음", []
+    missing = check_route(call, session, origin + reply, timeout)
+    if missing:
+        return "실패", missing
+    target = evaluate("""const card = document.querySelector('.thread-parent .note-card');
+        if (!card) return null;
+        return [card.querySelector('.note-time').pathname,
+                '.thread-note .note-card[data-note-id="' + CSS.escape(card.dataset.noteId) + '"]'];""")
+    if not target:
+        return "미검증 · 공개된 상위 글 없음", []
+    missing = call(session + "/execute/async", {"script": TRANSITION, "args": [
+        ".public-layout", ".thread-parent", target[0], target[1], timeout * 1000]})
+    return "실패" if missing else "통과", missing
+
+
+def run(args):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    call = webdriver(port)
+    driver = subprocess.Popen([args.geckodriver, "--host", "127.0.0.1", "--port", str(port)],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    session = None
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                if call("/status")["ready"]:
+                    break
+            except OSError:
+                pass
+            if driver.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("geckodriver를 시작하지 못했습니다.")
+            time.sleep(.1)
+        options = {"args": ["-headless"], "prefs": {
+            "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": 9,
+            "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 9,
+            "network.proxy.no_proxies_on": "localhost,127.0.0.1,::1", "network.trr.mode": 5,
+        }}
+        if args.firefox:
+            options["binary"] = args.firefox
+        session = "/session/" + call("/session", {"capabilities": {"alwaysMatch": {
+            "moz:firefoxOptions": options, "pageLoadStrategy": "eager",
+            "timeouts": {"pageLoad": args.timeout * 1000, "script": (args.timeout + 2) * 1000}}}})["sessionId"]
+        failed = False
+        for route in ("/login", "/", "/app"):
+            try:
+                missing = check_route(call, session, args.origin + route, args.timeout)
+                if not missing:
+                    missing = check_transition(call, session, route, args.timeout)
+            except (OSError, RuntimeError) as err:
+                missing = [str(err)]
+            print(f"{route}  " + ("실패 — " + ", ".join(missing) if missing else "통과"), flush=True)
+            failed |= bool(missing)
+        missing = check_guest_app_launch(call, session, args.origin, args.timeout)
+        print("비로그인 PWA 시작 → 서버 소개  " + ("실패 — " + ", ".join(missing) if missing else "통과"), flush=True)
+        failed |= bool(missing)
+        status, missing = check_profile_boundaries(call, session, args.origin, args.timeout)
+        print("공개 프로필 · 앱 프로필  " + " ".join([status, *missing]), flush=True)
+        failed |= bool(missing)
+        status, missing = check_thread_navigation(call, session, args.origin, args.timeout)
+        print("공개 답글 → 상위 글  " + " ".join([status, *missing]), flush=True)
+        failed |= bool(missing)
+        return int(failed)
+    finally:
+        try:
+            if session:
+                call(session, method="DELETE")
+        finally:
+            driver.terminate()
+            driver.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Firefox로 공개·앱 경로의 초기화와 배포 자산을 확인합니다.")
+    parser.add_argument("origin", type=loopback_origin, help="예: http://127.0.0.1:8080")
+    parser.add_argument("--geckodriver", default="geckodriver", help="geckodriver 실행 파일 경로")
+    parser.add_argument("--firefox", help="Firefox 실행 파일 경로")
+    parser.add_argument("--timeout", type=int, default=15, metavar="초", help="경로별 대기 시간 (기본 15초)")
+    args = parser.parse_args()
+    if args.timeout < 1:
+        parser.error("--timeout은 1초 이상이어야 합니다.")
+    try:
+        sys.exit(run(args))
+    except (OSError, RuntimeError) as err:
+        sys.exit(str(err))

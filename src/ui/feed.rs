@@ -1,0 +1,726 @@
+use super::{
+    areas::InlineComposer,
+    i18n::Message,
+    note_navigation::{card_body_clicked, use_note_link, NoteLink, NotePlacement},
+    shared::*,
+    AppState, Route,
+};
+mod note_menu;
+use crate::{api, models::*};
+use dioxus::core::current_scope_id;
+use dioxus::prelude::Link;
+use dioxus::prelude::*;
+use lucide_dioxus::*;
+pub(super) use note_menu::NoteMenu;
+use std::{cell::Cell, rc::Rc};
+
+#[component]
+pub fn NoteCard(note: Note, #[props(default = false)] expanded: bool) -> Element {
+    let state = use_context::<AppState>();
+    if state.deleted_notes.read().contains(&note.id) {
+        return rsx! { div { class: "deleted-note", "삭제된 글입니다." } };
+    }
+    if !note.pure_renote {
+        return rsx! { InteractiveNoteCard { key: "{note.id}", note, expanded } };
+    }
+    let Some(original) = available_renote_target(&note, state).cloned() else {
+        return rsx! { UnavailableRenote { actor: note.author } };
+    };
+    rsx! { InteractiveNoteCard { key: "{original.id}", note: original, expanded, renote_actor: note.author } }
+}
+
+#[component]
+fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> Element {
+    let mut state = use_context::<AppState>();
+    let note = state
+        .changed_notes
+        .read()
+        .get(&note.id)
+        .cloned()
+        .unwrap_or(note);
+    use_visible_note(state, note.id.clone());
+    let reveal = use_signal(|| expanded);
+    let mut reply_trigger = use_signal(|| None::<Rc<MountedData>>);
+    let mut quoting = use_signal(|| false);
+    let mut deleting = use_signal(|| false);
+    let mut deleted = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let signed_in = (state.account)().is_some();
+    let interactive = (state.interactive)();
+    let id = note.id.clone();
+    let app_card = try_use_context::<NotePlacement>().is_some();
+    let (_, open_note) = use_note_link(id.clone(), note.public_id.clone());
+    let renote_popup_id = format!("renote-scope-{}", current_scope_id().0);
+    let card_quote = note.is_mine || (note.author.host.is_none() && note.allow_quotes);
+    let actionable = matches!(note.visibility, Visibility::Public) && !note.pure_renote;
+    let shared = note.my_renote_id.is_some();
+    let share_note = note.clone();
+    let share = use_callback(move |visibility: Option<Visibility>| {
+        if busy() {
+            return;
+        }
+        let mut note = share_note.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            let result = match (visibility, note.my_renote_id.as_ref()) {
+                (Some(scope), _) => {
+                    api::renote(note.id.clone(), scope, uuid::Uuid::new_v4().to_string())
+                        .await
+                        .map(Some)
+                }
+                (None, Some(id)) => api::delete_note(id.clone()).await.map(|_| None),
+                (None, None) => Ok(None),
+            };
+            match result {
+                Ok(id) => {
+                    note.my_renote_id = id;
+                    state.note_changed(note);
+                    state.refresh();
+                }
+                Err(err) => error.set(Some(err.to_string())),
+            }
+            busy.set(false);
+        });
+    });
+    let bookmark_note = note.clone();
+    let bookmark = use_callback(move |()| {
+        if busy() {
+            return;
+        }
+        let note = bookmark_note.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match api::set_bookmark(note.id.clone(), !note.bookmarked).await {
+                Ok(saved) => state.set_bookmarked(note, saved),
+                Err(err) => error.set(Some(err.to_string())),
+            }
+            busy.set(false);
+        });
+    });
+    let react_id = id.clone();
+    let react = use_callback(move |emoji: Option<String>| {
+        if busy() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        let id = react_id.clone();
+        spawn(async move {
+            match api::set_reaction(id, emoji).await {
+                Ok(note) => state.note_changed(note),
+                Err(err) => error.set(Some(err.to_string())),
+            }
+            busy.set(false);
+        });
+    });
+    if deleted() || state.deleted_notes.read().contains(&id) {
+        return rsx! { div { class: "deleted-note", "삭제된 글입니다." } };
+    }
+    rsx! {
+        article { class: if app_card && !expanded { "note-card app-note-card" } else { "note-card" }, "data-note-id": "{note.id}",
+            onclick: move |event| { if app_card && !expanded && card_body_clicked(&event) { open_note.call(event); } },
+            if let Some(actor) = renote_actor { RenoteAttribution { actor } }
+            if let Some(parent) = &note.reply_to { NoteLink { id: parent.clone(), class: "reply-context", CornerDownRight {} "원글 보기" } }
+            NoteHeading { id: note.id.clone(), author: note.author.clone(), public_id: note.public_id.clone(), created_at: note.created_at.clone(), visibility: note.visibility, source_url: note.source_url.clone(), site: note.source_site.clone(), detailed: expanded }
+            if !note.recipient_handles.is_empty() {
+                small {class:"reply-context","수신자 " {note.recipient_handles.iter().map(|h|format!("@{h}")).collect::<Vec<_>>().join(", ")}}
+            }
+            if let Some(cw) = &note.cw {
+                ContentWarning { title: cw.clone(), revealed: reveal }
+            }
+            if note.cw.is_none() || reveal() {
+                if let Some(title) = &note.title { strong { "{title}" } }
+                if !note.text.is_empty() { NoteBody { text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(), html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()) } }
+                if let Some(poll) = &note.poll { NotePollView { key: "{note.id}", note_id: note.id.clone(), remote: note.author.host.is_some(), poll: poll.clone() } }
+                if note.text.is_empty() && note.title.is_none() && note.poll.is_none() && !note.has_renote && note.attachments.is_empty() {
+                    span { "본문이 없는 글" }
+                }
+                if note.has_renote { SharedNote { preview: note.renote.clone() } }
+                if !note.attachments.is_empty() {
+                    div { class: "note-attachments", "data-count": note.attachments.len(),
+                        for attachment in &note.attachments {
+                            super::shared::NoteAttachment { key: "{attachment.id}", attachment: attachment.clone(), }
+                        }
+                    }
+                }
+            }
+            if !note.reactions.is_empty() {
+                div { class: "reaction-list", aria_label: "리액션",
+                    for reaction in &note.reactions {
+                        {let emoji = reaction.emoji.clone(); let mine = reaction.mine;
+                        rsx! { button { key: "{emoji}", class: if mine { "reaction mine" } else { "reaction" }, disabled: !interactive || note.visibility == Visibility::Specified || !signed_in || busy() || (!mine && !(local_emoji_name(&emoji).is_some() && reaction.icon_url.is_some()) && !REACTION_CHOICES.contains(&emoji.as_str())), aria_pressed: mine,
+                            aria_label: "{emoji} {reaction.count}개", onclick: move |_| react.call(if mine { None } else { Some(emoji.clone()) }),
+                            ReactionLabel { emoji: reaction.emoji.clone(), icon_url: reaction.icon_url.clone() } small { "{reaction.count}" }
+                        } }}
+                    }
+                }
+            }
+            div { class: "note-actions",
+                if signed_in || note.visibility != Visibility::Specified {
+                    div { class: "note-reply-actions",
+                        if signed_in {
+                            {let parent = note.clone(); rsx! {
+                                button { class: "note-action", r#type: "button", title: "답글 쓰기", aria_label: "답글 쓰기",
+                                    disabled: !interactive, aria_haspopup: "dialog",
+                                    onmounted: move |event| reply_trigger.set(Some(event.data())),
+                                    onclick: move |_| state.open_composer(Some(parent.clone()), reply_trigger.peek().clone()), Reply {} }
+                            }}
+                        } else {
+                            Link { to: Route::Login {}, class: "note-action", title: "로그인하고 답글 쓰기", aria_label: "로그인하고 답글 쓰기", Reply {} }
+                        }
+                        if note.reply_count > 0 {
+                            NoteLink { id: note.id.clone(), public_id: note.public_id.clone(), class: "note-reply-count", title: "답글 {note.reply_count}개 보기", aria_label: "답글 {note.reply_count}개 보기", "{note.reply_count}" }
+                        }
+                    }
+                }
+                if signed_in && (actionable || shared) {
+                    div { class: "renote-actions", role: "group", aria_label: "리노트",
+                        NoteAction { class_name: if shared { "note-action active" } else { "note-action" },
+                            label: if shared { "리노트 취소" } else { "공개로 리노트" }, disabled: !interactive || busy(),
+                            onclick: move |_| share.call((!shared).then_some(Visibility::Public)), Repeat2 {} }
+                        if actionable && !shared {
+                            NoteAction { class_name: "note-action renote-scope-trigger", label: "리노트 공개 범위 선택",
+                                disabled: !interactive || busy(), popup: renote_popup_id.clone(), ChevronDown {} }
+                            ActionPopover { id: renote_popup_id.clone(), label: "리노트 공개 범위",
+                                button { class: "action-popover-option", r#type: "button", autofocus: true,
+                                    disabled: busy(), "popovertarget": &renote_popup_id, "popovertargetaction": "hide",
+                                    onclick: move |_| share.call(Some(Visibility::Home)), "홈에 리노트" }
+                            }
+                        }
+                    }
+                }
+                if signed_in && actionable {
+                    NoteAction { label: if card_quote { "인용하기" } else { "원문 링크로 공유" },
+                        disabled: !interactive, aria_expanded: quoting(), onclick: move |_| quoting.toggle(), Quote {} }
+                }
+                if signed_in && note.visibility != Visibility::Specified {
+                    ReactionPicker { interactive, busy: busy(), on_pick: move |value| react.call(Some(value)) }
+                }
+                div { class: "note-secondary-actions",
+                    if signed_in {
+                        NoteAction {
+                            class_name: "note-action note-bookmark",
+                            label: if note.bookmarked { Message::NoteActionUnbookmark.text() } else { Message::NoteActionBookmark.text() },
+                            aria_pressed: note.bookmarked, disabled: !interactive || busy(),
+                            onclick: move |_| bookmark.call(()), Bookmark {}
+                        }
+                    }
+                    NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive,
+                        on_delete: note.is_mine.then(|| EventHandler::new(move |_| deleting.set(true))) }
+                }
+            }
+            if quoting() {
+                InlineComposer { quote_id: note.id.clone(), quote_label: if card_quote { format!("{} 님의 글 인용", note.author.display_name) } else { format!("{} 님의 원문 링크 공유", note.author.display_name) }, on_posted: move |_| quoting.set(false) }
+                button { class: "text-button", onclick: move |_| quoting.set(false), "작성 취소" }
+            }
+            if deleting() {
+                div { class: "inline-confirm", span { "이 글을 삭제할까요?" }
+                    button { class: "text-button", disabled: busy(), onclick: move |_| deleting.set(false), "취소" }
+                    button { class: "text-button danger", disabled: busy(), onclick: move |_| {
+                        let id = id.clone(); busy.set(true);
+                        spawn(async move { match api::delete_note(id.clone()).await { Ok(()) => { deleted.set(true); state.changed_notes.write().remove(&id); if state.deleted_notes.peek().len() >= 200 { state.deleted_notes.write().clear(); } state.deleted_notes.write().insert(id); state.refresh(); }, Err(err) => error.set(Some(err.to_string())) } busy.set(false); });
+                    }, "삭제" }
+                }
+            }
+            if let Some(message) = error() { ErrorNotice { message } }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct NoteActionProps {
+    #[props(into)]
+    label: String,
+    #[props(into, default = "note-action".to_string())]
+    class_name: String,
+    popup: Option<String>,
+    onclick: Option<EventHandler<MouseEvent>>,
+    #[props(extends = GlobalAttributes)]
+    #[props(extends = button)]
+    attributes: Vec<Attribute>,
+    children: Element,
+}
+
+#[component]
+fn NoteAction(props: NoteActionProps) -> Element {
+    rsx! {
+        button { class: props.class_name, r#type: "button", title: &props.label, aria_label: &props.label,
+            "popovertarget": props.popup,
+            onclick: move |event| { if let Some(handler) = props.onclick { handler.call(event); } },
+            ..props.attributes,
+            {props.children}
+        }
+    }
+}
+
+#[component]
+fn ActionPopover(
+    id: String,
+    #[props(into)] label: String,
+    on_toggle: Option<EventHandler<ToggleEvent>>,
+    children: Element,
+) -> Element {
+    let heading_id = format!("{id}-heading");
+    rsx! {
+        div { class: "note-action-popover", id, "popover": "auto", role: "group", aria_labelledby: &heading_id,
+            ontoggle: move |event| { if let Some(handler) = on_toggle { handler.call(event); } },
+            div { class: "action-popover-heading", id: heading_id, "{label}" }
+            {children}
+        }
+    }
+}
+
+#[component]
+fn ReactionPicker(interactive: bool, busy: bool, on_pick: EventHandler<String>) -> Element {
+    let mut open = use_signal(|| false);
+    let id = format!("reaction-picker-{}", current_scope_id().0);
+    rsx! {
+        NoteAction { label: Message::ReactionAdd.text(), disabled: !interactive, popup: id.clone(), FaceSlightlySmilingPlus {} }
+        ActionPopover { id: id.clone(), label: Message::ReactionChoose.text(), on_toggle: move |event| {
+                open.set(popover_open(event));
+            },
+            div { class: "reaction-options",
+                for (index, emoji) in REACTION_CHOICES.iter().enumerate() {
+                    button { key: "{emoji}", r#type: "button", disabled: busy, autofocus: index == 0,
+                        title: "{emoji}", "popovertarget": &id, "popovertargetaction": "hide",
+                        onclick: move |_| on_pick.call((*emoji).to_string()), "{emoji}" }
+                }
+            }
+            if open() {
+                EmojiCatalog { popup: id, disabled: busy, on_pick }
+            }
+        }
+    }
+}
+
+// Only the current page and its two neighbours retain DOM nodes. The first
+// page is also retained as an anchor, so reopening it cannot move its cursor.
+// Cursor/height metadata lets a reader return to older positions without keeping
+// an ever-growing copy of the timeline in the browser.
+#[derive(Clone, PartialEq)]
+struct PageSlot {
+    before: Option<String>,
+    next: Option<String>,
+    notes: Option<Vec<Note>>,
+    height_px: f64,
+    loading: bool,
+    error: Option<String>,
+    visited: bool,
+    version: (u64, u64),
+}
+impl PageSlot {
+    fn new(before: Option<String>) -> Self {
+        Self {
+            before,
+            next: None,
+            notes: None,
+            height_px: 1500.0,
+            loading: false,
+            error: None,
+            visited: false,
+            version: (0, 0),
+        }
+    }
+}
+
+#[derive(Default)]
+struct FeedScrollMemory {
+    offset: Cell<f64>,
+    shown: Cell<bool>,
+    generation: Cell<u64>,
+    restoring: Cell<bool>,
+}
+
+impl FeedScrollMemory {
+    fn observe(&self, top: f64) -> bool {
+        let scrolling = self.shown.get() && !self.restoring.get();
+        if scrolling {
+            self.offset.set(top);
+        }
+        scrolling
+    }
+}
+
+fn use_feed_scroll(shown: bool) -> (EventHandler<MountedEvent>, Rc<FeedScrollMemory>) {
+    let memory = use_hook(|| Rc::new(FeedScrollMemory::default()));
+    if memory.shown.replace(shown) != shown {
+        memory
+            .generation
+            .set(memory.generation.get().wrapping_add(1));
+        memory.restoring.set(shown && memory.offset.get() > 0.0);
+    }
+    let mut element = use_signal(|| None::<Rc<MountedData>>);
+    let stored = memory.clone();
+    use_effect(use_reactive((&shown,), move |(shown,)| {
+        if let Some(element) = element() {
+            if shown && stored.restoring.get() {
+                let stored = stored.clone();
+                let generation = stored.generation.get();
+                let top = stored.offset.get();
+                spawn(async move {
+                    if stored.generation.get() == generation {
+                        let _ = element
+                            .scroll(
+                                dioxus::html::geometry::PixelsVector2D::new(0.0, top),
+                                ScrollBehavior::Instant,
+                            )
+                            .await;
+                        if stored.generation.get() == generation {
+                            stored.restoring.set(false);
+                        }
+                    }
+                });
+            }
+        }
+    }));
+    (
+        EventHandler::new(move |event: MountedEvent| element.set(Some(event.data()))),
+        memory,
+    )
+}
+
+#[component]
+pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
+    let (mount_scroll, scroll) = use_feed_scroll(shown);
+    let mut state = use_context::<AppState>();
+    let mut slots = use_signal(|| vec![PageSlot::new(None)]);
+    let mut center = use_signal(|| 0_usize);
+    let mut generation = use_signal(|| 0_u64);
+    let mut observed = use_signal(|| state.feed_version(kind));
+    let mut near_top = use_signal(|| true);
+    let mut ceiling = use_signal(|| None::<String>);
+    let mut head_dirty = use_signal(|| false);
+    use_effect(use_reactive((&active,), move |(active,)| {
+        if !active {
+            return;
+        }
+        let version = state.feed_version(kind);
+        if version != *observed.peek() {
+            observed.set(version);
+            head_dirty.set(true);
+        }
+        let at_top = near_top();
+        let current = center();
+        let current_generation = generation();
+        let snapshot = slots();
+        let lower = current.saturating_sub(1);
+        let upper = (current + 1).min(snapshot.len().saturating_sub(1));
+        let wanted: Vec<_> = snapshot
+            .iter()
+            .enumerate()
+            .filter(|(i, slot)| {
+                *i >= lower
+                    && *i <= upper
+                    && !slot.loading
+                    && slot.error.is_none()
+                    && (slot.notes.is_none()
+                        || slot.version.0 != version.0
+                        || (*i == 0 && at_top && *head_dirty.peek()))
+            })
+            .map(|(i, slot)| {
+                let latest = i == 0 && at_top && (slot.notes.is_none() || *head_dirty.peek());
+                (i, slot.before.clone(), latest)
+            })
+            .collect();
+        if snapshot
+            .iter()
+            .enumerate()
+            .any(|(i, slot)| i != 0 && (i < lower || i > upper) && slot.notes.is_some())
+        {
+            for (i, slot) in slots.write().iter_mut().enumerate() {
+                if i != 0 && (i < lower || i > upper) {
+                    slot.notes = None;
+                }
+            }
+        }
+        for (index, before, latest) in wanted {
+            slots.write()[index].loading = true;
+            let query_ceiling = if latest { None } else { ceiling.peek().clone() };
+            spawn(async move {
+                let mutation_version = *state.note_version.peek();
+                let result = api::feed(kind, before.clone(), query_ceiling).await;
+                if *generation.peek() != current_generation {
+                    return;
+                }
+                let mut pages = slots.write();
+                let Some(slot) = pages.get_mut(index) else {
+                    return;
+                };
+                if slot.before != before {
+                    return;
+                }
+                slot.loading = false;
+                // A reader may have left the live edge while this request was in flight.
+                if latest && !*near_top.peek() && slot.notes.is_some() {
+                    return;
+                }
+                match result {
+                    Ok(mut page) => {
+                        if *state.note_version.peek() == mutation_version
+                            && !state.changed_notes.peek().is_empty()
+                        {
+                            let mut overlays = state.changed_notes.write();
+                            for note in &page.items {
+                                let displayed = note.renote_target.as_deref().unwrap_or(note);
+                                if let Some(cached) = overlays.get_mut(&displayed.id) {
+                                    *cached = displayed.clone();
+                                }
+                            }
+                        }
+                        let reset_history = latest && slot.visited && slot.next != page.next_cursor;
+                        if latest {
+                            ceiling.set(page.items.first().map(|note| note.id.clone()));
+                            if version == state.feed_version(kind) {
+                                head_dirty.set(false);
+                            }
+                            slot.next = page.next_cursor;
+                            slot.visited = true;
+                        } else if slot.visited {
+                            if let Some(floor) = &slot.next {
+                                page.items.retain(|note| note.id >= *floor);
+                            }
+                        } else {
+                            slot.next = page.next_cursor;
+                            slot.visited = true;
+                        }
+                        slot.notes = Some(page.items);
+                        slot.version = version;
+                        if reset_history {
+                            pages.truncate(1);
+                            generation += 1;
+                        }
+                    }
+                    Err(err) => slot.error = Some(err.to_string()),
+                }
+            });
+        }
+    }));
+    let snapshot = slots();
+    let lower = center().saturating_sub(1);
+    let upper = (center() + 1).min(snapshot.len().saturating_sub(1));
+    let top_height: f64 = snapshot.iter().take(lower).map(|slot| slot.height_px).sum();
+    let bottom_height: f64 = snapshot
+        .iter()
+        .skip(upper + 1)
+        .map(|slot| slot.height_px)
+        .sum();
+    let (label, empty, description) = match kind {
+        FeedKind::Home => (
+            "홈",
+            "홈에 표시할 글이 없어요",
+            "팔로우한 계정의 글과 내가 쓴 글이 여기에 표시돼요.",
+        ),
+        FeedKind::Local => (
+            "로컬",
+            "아직 공개 글이 없어요",
+            "이 서버에 올라온 공개 글을 시간순으로 볼 수 있어요.",
+        ),
+        FeedKind::Social => (
+            "소셜",
+            "소셜에 표시할 글이 없어요",
+            "홈과 로컬 타임라인의 글을 함께 볼 수 있어요.",
+        ),
+    };
+    rsx! {
+        section { class: if active { "feed-column" } else { "feed-column hidden-column" }, aria_label: "{label} 타임라인",
+            header { class: "column-heading",
+                h2 { match kind {
+                    FeedKind::Home => rsx! { House {} },
+                    FeedKind::Local => rsx! { Globe {} },
+                    FeedKind::Social => rsx! { Users {} },
+                } "{label}" }
+            }
+            div { class: "feed-scroll", onmounted: mount_scroll,
+                onscroll: move |event| {
+                    let top = event.scroll_top();
+                    if !scroll.observe(top) { return; }
+                    let at_top = top < 8.0;
+                    if *near_top.peek() != at_top { near_top.set(at_top); }
+                    let mut total = 0.0;
+                    let pages = slots.peek();
+                    let mut current = 0;
+                    for (i, page) in pages.iter().enumerate() { if total <= top { current = i; } total += page.height_px; }
+                    let next = if event.scroll_height() as f64 - event.client_height() as f64 - top <= 500.0 { pages.last().and_then(|page| if page.notes.is_some() && !page.loading { page.next.clone() } else { None }) } else { None };
+                    let len = pages.len(); drop(pages);
+                    if center() != current { center.set(current); }
+                    if let Some(cursor) = next { slots.write().push(PageSlot::new(Some(cursor))); if current + 2 >= len { center.set(len.saturating_sub(1)); } }
+                },
+                div { style: "height: {top_height}px; overflow-anchor: none", aria_hidden: "true" }
+                for (index, slot) in snapshot.iter().enumerate().skip(lower).take(upper - lower + 1) {
+                    Fragment { key: "{index}",
+                        if let Some(notes) = &slot.notes {
+                            MeasuredPage { notes: notes.clone(), on_height: move |height: f64| { if slots.peek().get(index).is_some_and(|slot| slot.height_px != height) { slots.write()[index].height_px = height; } } }
+                            if notes.is_empty() && index == 0 { EmptyState { title: empty, description } }
+                        } else if slot.error.is_none() {
+                            div { style: if slot.visited { format!("height: {}px", slot.height_px) } else { "min-height: 11.25rem".into() }, Loading {} }
+                        }
+                        if let Some(message) = &slot.error {
+                            ErrorNotice { message: message.clone() }
+                            button { class: "button retry-button", onclick: move |_| { slots.write()[index].error = None; }, "다시 시도" }
+                        }
+                    }
+                }
+                div { style: "height: {bottom_height}px; overflow-anchor: none", aria_hidden: "true" }
+                if let Some(last) = snapshot.last() {
+                    if last.notes.is_some() {
+                        if let Some(cursor) = last.next.clone() { button { class: "load-more", onclick: move |_| { let len = slots.peek().len(); slots.write().push(PageSlot::new(Some(cursor.clone()))); center.set(len.saturating_sub(1)); }, "이전 글 더 보기", ArrowDown {} } }
+                        else if !last.notes.as_ref().is_some_and(Vec::is_empty) { p { class: "feed-end", "여기까지 모두 읽었어요." } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn MeasuredPage(notes: Vec<Note>, on_height: EventHandler<f64>) -> Element {
+    rsx! {
+        div { class: "feed-page", onresize: move |event| {
+            if let Ok(size) = event.get_border_box_size() {
+                if size.height > 0.0 {
+                    on_height.call(size.height);
+                }
+            }
+        },
+            for note in notes { NoteCard { key: "{note.id}", note } }
+        }
+    }
+}
+
+#[component]
+pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
+    let (mount_scroll, scroll) = use_feed_scroll(shown);
+    let state = use_context::<AppState>();
+    let mut requests_before = use_signal(|| None::<String>);
+    let mut requests = use_resource(use_reactive((&active,), move |(active,)| {
+        let before = requests_before();
+        (state.incoming)();
+        (state.follow_requests_incoming)();
+        async move {
+            if active {
+                api::follow_requests(before).await
+            } else {
+                std::future::pending().await
+            }
+        }
+    }));
+    let mut reviewing = use_signal(|| false);
+    let mut review_error = use_signal(|| None::<String>);
+    let decide = use_callback(move |(request_id, approve): (String, bool)| {
+        if *reviewing.peek() {
+            return;
+        }
+        reviewing.set(true);
+        review_error.set(None);
+        spawn(async move {
+            if let Err(err) = api::respond_follow_request(request_id, approve).await {
+                review_error.set(Some(err.to_string()));
+            }
+            requests.restart();
+            reviewing.set(false);
+        });
+    });
+    let request_page = requests();
+    let no_requests = matches!(&request_page, Some(Ok(page)) if page.items.is_empty());
+    let mut data = use_signal(|| None::<NotificationPage>);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut seen = use_signal(|| ((state.incoming)(), (state.notifications_incoming)()));
+    let mut current_before = use_signal(|| None::<String>);
+    let fetch = use_callback(move |before: Option<String>| {
+        if busy() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        let version = ((state.incoming)(), (state.notifications_incoming)());
+        spawn(async move {
+            match api::notifications(before.clone()).await {
+                Ok(page) => {
+                    data.set(Some(page));
+                    seen.set(version);
+                    current_before.set(before);
+                }
+                Err(err) => error.set(Some(err.to_string())),
+            }
+            busy.set(false);
+        });
+    });
+    use_effect(use_reactive((&active,), move |(active,)| {
+        if active && !busy() && error().is_none() {
+            let version = ((state.incoming)(), (state.notifications_incoming)());
+            if data.peek().is_none() || seen() != version {
+                fetch.call(current_before.peek().clone());
+            }
+        }
+    }));
+    rsx! {
+        section { class: if active { "feed-column notification-column" } else { "feed-column hidden-column" },
+            header { class: "column-heading", h2 { Bell {} "알림" } }
+            div { class: "feed-scroll", onmounted: mount_scroll,
+                onscroll: move |event| { scroll.observe(event.scroll_top()); },
+                if let Some(message) = review_error() { ErrorNotice { message } }
+                if requests_before().is_some() { button { class: "load-more", onclick: move |_| requests_before.set(None), ArrowUp {} "최근 팔로우 신청으로" } }
+                match request_page {
+                    Some(Ok(page)) => rsx! {
+                        if !page.items.is_empty() {
+                            section { aria_labelledby: "follow-requests-heading",
+                                h3 { class: "follow-requests-heading", id: "follow-requests-heading", "받은 팔로우 신청" }
+                                for request in page.items {
+                                    div { class: "notification", key: "{request.id}",
+                                        Avatar { account: request.account.clone() }
+                                        div { class: "notification-content",
+                                            p { Link { to: Route::AppProfile { username: request.account.handle() }, strong { "{request.account.display_name}" } } " 님이 팔로우를 신청했어요." }
+                                            small { class: "notification-request-handle", "@{request.account.handle()}" }
+                                            div { class: "notification-request-actions",
+                                                button { class: "button button-small", aria_label: format!("@{} 님의 팔로우 신청 승인", request.account.handle()), disabled: reviewing(), onclick: {
+                                                    let id = request.id.clone(); move |_| decide.call((id.clone(), true))
+                                                }, "승인" }
+                                                button { class: "button button-small", aria_label: format!("@{} 님의 팔로우 신청 거절", request.account.handle()), disabled: reviewing(), onclick: move |_| decide.call((request.id.clone(), false)), "거절" }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(cursor) = page.next_cursor { button { class: "load-more", onclick: move |_| requests_before.set(Some(cursor.clone())), "이전 팔로우 신청", ArrowDown {} } }
+                            }
+                        }
+                    },
+                    Some(Err(err)) => rsx! { ErrorNotice { message: format!("팔로우 신청을 불러오지 못했어요. {err}") } button { class: "button retry-button", onclick: move |_| requests.restart(), "신청 다시 불러오기" } },
+                    None => rsx! {},
+                }
+                if current_before().is_some() { button { class: "load-more", onclick: move |_| fetch.call(None), ArrowUp {} "최근 알림으로" } }
+                if let Some(message) = error() {
+                    ErrorNotice { message }
+                    button { class: "button retry-button", onclick: move |_| fetch.call(current_before.peek().clone()), "다시 시도" }
+                }
+                if let Some(page) = data() {
+                    if page.items.iter().any(|item| !item.read) { button { class: "mark-read", onclick: move |_| { spawn(async move { match api::read_notifications().await { Ok(()) => fetch.call(None), Err(err) => error.set(Some(err.to_string())) } }); }, CheckCheck {} "모두 읽음으로 표시" } }
+                    if page.items.is_empty() && no_requests { EmptyState { kind: "notifications", title: "알림이 없어요", description: "답글, 리액션, 새 팔로우가 여기에 표시돼요." } }
+                    for item in page.items { div { class: if item.read { "notification" } else { "notification unread" }, key: "{item.id}",
+                        Avatar { account: item.actor.clone() }
+                        div { class: "notification-content",
+                            p {
+                                if !item.read { span { class: "sr-only", "읽지 않은 알림. " } }
+                                Link { to: Route::AppProfile { username: item.actor.handle() }, strong { "{item.actor.display_name}" } }
+                                if item.kind == "follow" { " 님이 팔로우했어요." }
+                                else if item.kind == "reply" { " 님이 답글을 남겼어요." }
+                                else if item.kind == "mention" { " 님이 멘션했어요." }
+                                else { " 님이 리액션을 남겼어요." }
+                            }
+                            if let Some(id) = item.note_id {
+                                NoteLink { id, class: "notification-excerpt",
+                                    if item.text.trim().is_empty() { "글 보기" } else { "{item.text}" }
+                                }
+                            }
+                            time { datetime: "{item.created_at}", "{readable_time(&item.created_at)}" }
+                        }
+                    } }
+                    if let Some(cursor) = page.next_cursor { button { class: "load-more", disabled: busy(), onclick: move |_| fetch.call(Some(cursor.clone())), "이전 알림", ArrowDown {} } }
+                } else if busy() { Loading {} }
+            }
+        }
+    }
+}

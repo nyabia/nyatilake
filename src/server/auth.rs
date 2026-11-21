@@ -1,0 +1,605 @@
+use super::{
+    db::{self, UserRow},
+    schema::{accounts, sessions},
+};
+use crate::models::Account;
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, SaltString},
+    Argon2, PasswordHasher, PasswordVerifier,
+};
+use chrono::{Duration, Utc};
+use cookie::{Cookie, SameSite};
+use diesel::{prelude::*, OptionalExtension};
+use diesel_async::{AsyncConnection, RunQueryDsl};
+use dioxus::{
+    fullstack::{
+        http::{header, HeaderMap, HeaderValue},
+        FullstackContext,
+    },
+    prelude::ServerFnError,
+};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+mod password;
+pub use password::change_password;
+use password::{hash_password, validate_new_password};
+
+const COOKIE_NAME: &str = "nyatilake_session";
+static PASSWORD_JOBS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+pub fn error(code: u16, message: impl Into<String>) -> ServerFnError {
+    ServerFnError::ServerError {
+        code,
+        message: message.into(),
+        details: None,
+    }
+}
+
+pub fn request_headers() -> Result<HeaderMap, ServerFnError> {
+    FullstackContext::current()
+        .map(|ctx| ctx.parts_mut().headers.clone())
+        .ok_or_else(|| error(500, "요청 문맥을 확인할 수 없습니다."))
+}
+
+pub fn require_same_origin() -> Result<(), ServerFnError> {
+    let headers = request_headers()?;
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let expected = super::config().public_url.trim_end_matches('/');
+    if origin != Some(expected) {
+        return Err(error(
+            403,
+            "이 작업은 서비스의 원래 주소에서 요청해야 합니다.",
+        ));
+    }
+    Ok(())
+}
+
+fn token_from_headers(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(Cookie::split_parse)
+        .filter_map(Result::ok)
+        .find_map(|cookie| {
+            let value = cookie.value();
+            (cookie.name() == COOKIE_NAME
+                && value.len() == 64
+                && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| value.to_owned())
+        })
+}
+
+pub(super) fn token_hash(token: &str) -> String {
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+
+pub async fn current_user_from_headers(
+    headers: &HeaderMap,
+) -> Result<Option<UserRow>, ServerFnError> {
+    let Some(token) = token_from_headers(headers) else {
+        return Ok(None);
+    };
+    user_from_session_hash(&token_hash(&token)).await
+}
+
+async fn user_from_session_hash(session_hash: &str) -> Result<Option<UserRow>, ServerFnError> {
+    let mut conn = db::connection().await?;
+    sessions::table
+        .inner_join(accounts::table)
+        .filter(sessions::token_hash.eq(session_hash))
+        .filter(sessions::expires_at.gt(Utc::now()))
+        .filter(accounts::host.is_null())
+        .filter(accounts::is_suspended.eq(false))
+        .select(UserRow::as_select())
+        .first(&mut conn)
+        .await
+        .optional()
+        .map_err(db::internal)
+}
+
+pub async fn current_user() -> Result<Option<UserRow>, ServerFnError> {
+    let headers = request_headers()?;
+    if headers.contains_key(header::COOKIE) {
+        private_response();
+    }
+    current_user_from_headers(&headers).await
+}
+
+pub async fn require_user() -> Result<UserRow, ServerFnError> {
+    current_user()
+        .await?
+        .ok_or_else(|| error(401, "로그인이 필요합니다."))
+}
+
+pub async fn mutation_user() -> Result<UserRow, ServerFnError> {
+    require_same_origin()?;
+    require_user().await
+}
+
+pub fn ensure_local_actor(user: &UserRow) -> Result<(), ServerFnError> {
+    if user.host.is_some() || user.is_suspended {
+        return Err(error(403, "이 계정은 로컬 작업을 수행할 수 없습니다."));
+    }
+    Ok(())
+}
+
+pub async fn current_account() -> Result<Option<Account>, ServerFnError> {
+    Ok(current_user().await?.map(|user| user.account(false)))
+}
+
+fn private_response() {
+    if let Some(context) = FullstackContext::current() {
+        context.add_response_header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+}
+
+fn cookie(value: &str, max_age: i64) -> Result<(), ServerFnError> {
+    let cookie = Cookie::build((COOKIE_NAME, value))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .secure(super::config().public_url.starts_with("https://"))
+        .max_age(cookie::time::Duration::seconds(max_age))
+        .build();
+    let value = HeaderValue::from_str(&cookie.to_string()).map_err(db::internal)?;
+    let context = FullstackContext::current().ok_or_else(|| error(500, "응답 문맥이 없습니다."))?;
+    context.add_response_header(header::SET_COOKIE, value);
+    private_response();
+    Ok(())
+}
+
+fn password_matches(stored: &str, password: &str) -> bool {
+    if stored.starts_with("$2") {
+        return bcrypt::verify(password, stored).unwrap_or(false);
+    }
+    PasswordHash::new(stored).is_ok_and(|hash| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &hash)
+            .is_ok()
+    })
+}
+
+fn authenticator_step(secret: &str, code: &str, now: u64) -> Option<i64> {
+    let secret = totp_rs::Secret::try_from_base32(secret).ok()?;
+    let authenticator = totp_rs::Builder::new().with_secret(secret).build().ok()?;
+    i64::try_from(authenticator.check(code, now)?).ok()
+}
+
+fn invalid_login() -> ServerFnError {
+    error(401, "아이디·비밀번호 또는 인증 앱 코드를 확인해 주세요.")
+}
+
+async fn lock_active_account(
+    conn: &mut diesel_async::AsyncPgConnection,
+    user: &UserRow,
+) -> diesel::QueryResult<bool> {
+    accounts::table
+        .find(&user.id)
+        .filter(accounts::host.is_null())
+        .filter(accounts::is_suspended.eq(false))
+        .filter(accounts::password_hash.eq(&user.password_hash))
+        .select(accounts::id)
+        .for_update()
+        .first::<String>(conn)
+        .await
+        .optional()
+        .map(|id| id.is_some())
+}
+
+fn password_permit() -> Result<tokio::sync::OwnedSemaphorePermit, ServerFnError> {
+    PASSWORD_JOBS
+        .get_or_init(|| Arc::new(Semaphore::new(2)))
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| error(429, "요청이 많습니다. 잠시 후 다시 시도해 주세요."))
+}
+
+async fn issue_session(
+    conn: &mut diesel_async::AsyncPgConnection,
+    account_id: &str,
+    duration: Duration,
+) -> diesel::QueryResult<String> {
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    diesel::insert_into(sessions::table)
+        .values((
+            sessions::token_hash.eq(token_hash(&token)),
+            sessions::account_id.eq(account_id),
+            sessions::expires_at.eq(Utc::now() + duration),
+        ))
+        .execute(conn)
+        .await?;
+    Ok(token)
+}
+
+fn session_duration() -> Duration {
+    Duration::days(super::config().session_days)
+}
+
+pub async fn login(
+    username: String,
+    password: String,
+    code: Option<String>,
+) -> Result<Account, ServerFnError> {
+    require_same_origin()?;
+    let username = username.trim().to_ascii_lowercase();
+    if !valid_username(&username) || password.len() > 1024 || password.is_empty() {
+        return Err(error(401, "아이디 또는 비밀번호가 올바르지 않습니다."));
+    }
+    let permit = password_permit()?;
+    let mut conn = db::connection().await?;
+    let user = accounts::table
+        .filter(accounts::username.eq(&username))
+        .filter(accounts::host.is_null())
+        .filter(accounts::is_suspended.eq(false))
+        .select(UserRow::as_select())
+        .first(&mut conn)
+        .await
+        .optional()
+        .map_err(db::internal)?;
+    drop(conn);
+    let stored_hash = user.as_ref().map(|u| u.password_hash.clone());
+    let valid = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        match stored_hash {
+            Some(hash) => password_matches(&hash, &password),
+            None => {
+                let salt = SaltString::generate(&mut OsRng);
+                let _ = Argon2::default().hash_password(password.as_bytes(), &salt);
+                false
+            }
+        }
+    })
+    .await
+    .map_err(db::internal)?;
+    let user = user.filter(|_| valid).ok_or_else(invalid_login)?;
+    let mut conn = db::connection().await?;
+    let token = conn.transaction::<String, db::TransactionError, _>(async |conn| {
+        if !lock_active_account(conn, &user).await? {
+            return Err(invalid_login().into());
+        }
+
+        #[derive(QueryableByName)]
+        struct Authenticator {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            secret: String,
+        }
+        let factor = diesel::sql_query("SELECT secret FROM account_authenticators WHERE account_id=$1 FOR UPDATE")
+            .bind::<diesel::sql_types::Text,_>(&user.id)
+            .get_result::<Authenticator>(conn).await.optional()?;
+        if let Some(factor) = factor {
+            let step = code.as_deref().and_then(|value| authenticator_step(
+                &factor.secret, value, Utc::now().timestamp() as u64,
+            )).ok_or_else(invalid_login)?;
+            let accepted = diesel::sql_query("UPDATE account_authenticators SET last_step=$2 WHERE account_id=$1 AND (last_step IS NULL OR last_step < $2)")
+                .bind::<diesel::sql_types::Text,_>(&user.id)
+                .bind::<diesel::sql_types::BigInt,_>(step)
+                .execute(conn).await?;
+            if accepted == 0 { return Err(invalid_login().into()); }
+        }
+        Ok(issue_session(conn, &user.id, session_duration()).await?)
+    }).await.map_err(|err| err.0)?;
+    cookie(&token, session_duration().num_seconds())?;
+    Ok(user.account(false))
+}
+
+pub async fn logout() -> Result<(), ServerFnError> {
+    require_same_origin()?;
+    if let Some(token) = token_from_headers(&request_headers()?) {
+        let mut conn = db::connection().await?;
+        diesel::delete(sessions::table.filter(sessions::token_hash.eq(token_hash(&token))))
+            .execute(&mut conn)
+            .await
+            .map_err(db::internal)?;
+    }
+    cookie("", 0)
+}
+
+pub fn valid_username(username: &str) -> bool {
+    !username.is_empty()
+        && username.len() <= 32
+        && username
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+async fn new_credentials(
+    username: String,
+    password: String,
+) -> Result<(String, String), ServerFnError> {
+    let username = username.trim().to_ascii_lowercase();
+    if !valid_username(&username) {
+        return Err(error(
+            400,
+            "아이디는 영문 소문자·숫자·밑줄 1~32자여야 합니다.",
+        ));
+    }
+    validate_new_password(&password)?;
+    let permit = password_permit()?;
+    let hash = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        hash_password(&password)
+    })
+    .await
+    .map_err(db::internal)??;
+    Ok((username, hash))
+}
+
+async fn insert_account(
+    conn: &mut diesel_async::AsyncPgConnection,
+    username: &str,
+    hash: String,
+    is_admin: bool,
+) -> Result<UserRow, ServerFnError> {
+    let result = diesel::insert_into(accounts::table)
+        .values((
+            accounts::id.eq(Uuid::now_v7().to_string()),
+            accounts::username.eq(username),
+            accounts::display_name.eq(username),
+            accounts::password_hash.eq(hash),
+            accounts::is_admin.eq(is_admin),
+        ))
+        .returning(UserRow::as_returning())
+        .get_result::<UserRow>(conn)
+        .await;
+    match result {
+        Ok(user) => Ok(user),
+        Err(diesel::result::Error::DatabaseError(
+            diesel::result::DatabaseErrorKind::UniqueViolation,
+            _,
+        )) => Err(error(409, "이미 사용 중인 아이디입니다.")),
+        Err(e) => Err(db::internal(e)),
+    }
+}
+
+pub async fn create_account(
+    username: String,
+    password: String,
+    is_admin: bool,
+) -> Result<Account, ServerFnError> {
+    let (username, hash) = new_credentials(username, password).await?;
+    let mut conn = db::connection().await?;
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        claim_initial_setup(conn).await?;
+        Ok(insert_account(conn, &username, hash, is_admin)
+            .await?
+            .account(false))
+    })
+    .await
+    .map_err(|err| err.0)
+}
+
+async fn claim_initial_setup(conn: &mut diesel_async::AsyncPgConnection) -> QueryResult<bool> {
+    use super::schema::site_settings as site;
+    let updated = diesel::update(site::table.find(true).filter(site::initial_setup))
+        .set(site::initial_setup.eq(false))
+        .execute(conn)
+        .await?;
+    Ok(updated == 1)
+}
+
+const INVITATION_UNAVAILABLE: &str = "사용할 수 없는 초대 링크입니다.";
+
+pub async fn signup(
+    username: String,
+    password: String,
+    invitation: Option<String>,
+) -> Result<Account, ServerFnError> {
+    use super::{membership, schema::site_settings as site};
+    require_same_origin()?;
+    let invitation = invitation
+        .map(|token| {
+            membership::invitation_hash(&token).ok_or_else(|| error(403, INVITATION_UNAVAILABLE))
+        })
+        .transpose()?;
+    {
+        let mut conn = db::connection().await?;
+        if let Some(hash) = invitation.as_deref() {
+            if !membership::available(&mut conn, hash)
+                .await
+                .map_err(db::internal)?
+            {
+                return Err(error(403, INVITATION_UNAVAILABLE));
+            }
+        } else if !site::table
+            .find(true)
+            .select(site::registration_open.or(site::initial_setup))
+            .first::<bool>(&mut conn)
+            .await
+            .map_err(db::internal)?
+        {
+            return Err(registration_closed());
+        }
+    }
+    let (username, hash) = new_credentials(username, password).await?;
+    let mut conn = db::connection().await?;
+    let (user, token) = register(
+        &mut conn,
+        &username,
+        hash,
+        invitation.as_deref(),
+        session_duration(),
+    )
+    .await
+    .map_err(|err| err.0)?;
+    cookie(&token, session_duration().num_seconds())?;
+    Ok(user.account(false))
+}
+
+fn registration_closed() -> ServerFnError {
+    error(403, "이 서버는 현재 새 계정 가입을 받지 않습니다.")
+}
+
+async fn register(
+    conn: &mut diesel_async::AsyncPgConnection,
+    username: &str,
+    password_hash: String,
+    invitation_hash: Option<&str>,
+    duration: Duration,
+) -> Result<(UserRow, String), db::TransactionError> {
+    use super::{membership, schema::site_settings as site};
+    conn.transaction(async |conn| {
+        let is_admin = claim_initial_setup(conn).await?;
+        if let Some(hash) = invitation_hash {
+            if !membership::consume(conn, hash).await? {
+                return Err(error(403, INVITATION_UNAVAILABLE).into());
+            }
+        } else if !is_admin
+            && !site::table
+                .find(true)
+                .select(site::registration_open)
+                .for_share()
+                .first::<bool>(conn)
+                .await?
+        {
+            return Err(registration_closed().into());
+        }
+        let user = insert_account(conn, username, password_hash, is_admin).await?;
+        let token = issue_session(conn, &user.id, duration).await?;
+        Ok((user, token))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod initial_setup_tests;
+
+#[cfg(test)]
+mod invitation_tests {
+    use super::*;
+    use crate::server::{membership, schema::signup_invitations as invites};
+    use diesel_async::AsyncPgConnection;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn invitation_use_rolls_back_on_duplicate_and_last_use_is_atomic() {
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(url.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+        let mut concurrent = AsyncPgConnection::establish(&url).await.unwrap();
+        let suffix = &Uuid::new_v4().simple().to_string()[..16];
+        let existing = format!("inv_existing_{suffix}");
+        let first = format!("inv_first_{suffix}");
+        let second = format!("inv_second_{suffix}");
+        let id = Uuid::now_v7().to_string();
+        let hash = token_hash(&id);
+        let duration = Duration::days(1);
+        insert_account(&mut conn, &existing, "test-password-hash".into(), false)
+            .await
+            .unwrap();
+        diesel::insert_into(invites::table)
+            .values((
+                invites::id.eq(&id),
+                invites::token_hash.eq(&hash),
+                invites::max_uses.eq(1),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        let duplicate = register(
+            &mut conn,
+            &existing,
+            "test-password-hash".into(),
+            Some(&hash),
+            duration,
+        )
+        .await;
+        assert!(matches!(
+            duplicate,
+            Err(db::TransactionError(ServerFnError::ServerError {
+                code: 409,
+                ..
+            }))
+        ));
+        assert!(membership::available(&mut conn, &hash).await.unwrap());
+
+        let (a, b) = tokio::join!(
+            register(
+                &mut conn,
+                &first,
+                "test-password-hash".into(),
+                Some(&hash),
+                duration
+            ),
+            register(
+                &mut concurrent,
+                &second,
+                "test-password-hash".into(),
+                Some(&hash),
+                duration
+            ),
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        let (success, rejected, rejected_name) = if a.is_ok() {
+            (a, b, second)
+        } else {
+            (b, a, first)
+        };
+        let (member, session) = success.unwrap();
+        assert!(matches!(
+            rejected,
+            Err(db::TransactionError(ServerFnError::ServerError {
+                code: 403,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            register(
+                &mut conn,
+                &rejected_name,
+                "test-password-hash".into(),
+                Some(&hash),
+                duration
+            )
+            .await,
+            Err(db::TransactionError(ServerFnError::ServerError {
+                code: 403,
+                ..
+            })),
+        ));
+        assert!(!membership::available(&mut conn, &hash).await.unwrap());
+        let count: i32 = invites::table
+            .find(&id)
+            .select(invites::used_count)
+            .first(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        let account_id: String = sessions::table
+            .find(token_hash(&session))
+            .select(sessions::account_id)
+            .first(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(account_id, member.id);
+        let rejected_exists: bool = diesel::select(diesel::dsl::exists(
+            accounts::table
+                .filter(accounts::host.is_null())
+                .filter(accounts::username.eq(rejected_name)),
+        ))
+        .get_result(&mut conn)
+        .await
+        .unwrap();
+        assert!(!rejected_exists);
+
+        diesel::delete(
+            accounts::table
+                .filter(accounts::host.is_null())
+                .filter(accounts::username.eq_any([member.username, existing])),
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        diesel::delete(invites::table.find(&id))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+}

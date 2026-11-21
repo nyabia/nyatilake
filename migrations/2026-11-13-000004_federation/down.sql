@@ -1,0 +1,9 @@
+DROP TABLE federation_local_reactions;
+DROP TABLE federation_object_recipients;
+DROP TABLE federation_deliveries;
+DROP TABLE federation_follows;
+DROP TABLE federation_reactions;
+DROP TABLE federation_receipts;
+DROP TABLE federation_objects;
+DROP TABLE federation_actors;
+DROP TABLE federation_local_keys;

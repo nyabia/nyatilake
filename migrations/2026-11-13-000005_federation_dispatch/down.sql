@@ -1,0 +1,3 @@
+DROP INDEX federation_deliveries_terminal_idx;
+DROP INDEX federation_deliveries_ordered_pending_idx;
+ALTER TABLE federation_deliveries DROP COLUMN dispatch_until, DROP COLUMN dispatch_generation;

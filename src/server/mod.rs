@@ -1,0 +1,275 @@
+pub mod auth;
+pub mod bookmarks;
+pub mod config;
+pub mod db;
+mod direct;
+pub mod emojis;
+pub mod events;
+pub mod federation;
+pub mod media;
+mod media_restore;
+pub mod membership;
+mod note_history;
+mod original_media;
+mod polls;
+pub mod posts;
+pub(crate) mod profile_images;
+pub mod relationships;
+pub mod schema;
+pub mod search;
+pub mod settings;
+pub mod site;
+
+use clap::Parser;
+use config::{Command, Config, Role};
+use std::sync::OnceLock;
+
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+pub fn config() -> &'static Config {
+    CONFIG
+        .get()
+        .expect("server configuration initialized before serving")
+}
+
+pub fn launch() {
+    dotenvy::dotenv().ok();
+    let parsed = Config::parse();
+    if let Err(error) = parsed.validate() {
+        eprintln!("Invalid server configuration: {error}");
+        std::process::exit(1);
+    }
+    CONFIG
+        .set(parsed)
+        .ok()
+        .expect("configuration initialized once");
+    if config().command.is_some() || config().role == Role::Worker {
+        if config().command.is_none() {
+            dioxus::logger::initialize_default();
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        if let Err(error) = runtime.block_on(run_cli()) {
+            eprintln!("NyatiLake: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    dioxus::serve(|| async {
+        use dioxus::server::axum::{
+            middleware,
+            routing::{get, post},
+        };
+        initialize().await?;
+        events::initialize().await?;
+        if config().role == Role::All {
+            events::spawn_worker();
+            federation::delivery::spawn_worker();
+        }
+        let router = dioxus::server::router(crate::ui::App)
+            .route("/launch", get(launch_page))
+            .route("/media/{id}", get(media::serve))
+            .route("/avatar/{account}", get(profile_images::avatar))
+            .route("/identicon/{account}", get(profile_images::identicon))
+            .route("/site-icons/{host}", get(federation::site_profile::icon))
+            .route("/remote-media/{id}", get(federation::attachments::serve))
+            .route("/emoji-icons/{name}", get(emojis::icon))
+            .route("/emoji/{name}", get(emojis::legacy_icon))
+            .route("/remote-emoji-icons/{id}", get(emojis::remote_icon))
+            .route(
+                "/remote-note-emoji-icons/{id}/{name}",
+                get(emojis::body::icon),
+            );
+        let router = if config().federation_enabled {
+            router
+                .route("/emojis/{name}", get(emojis::object))
+                .route("/ap/media/{id}", get(federation::private_media::serve))
+                .route("/ap/instance", get(federation::instance::actor))
+                .route(
+                    "/ap/activities/announce/{id}",
+                    get(federation::public::announce_activity),
+                )
+                .route("/ap/actors/{id}", get(federation::actor))
+                .route("/.well-known/webfinger", get(federation::webfinger))
+                .route("/ap/notes/{id}", get(federation::public::note))
+                .route(
+                    "/ap/quote-authorizations/{id}",
+                    get(federation::quotes::authorization),
+                )
+                .route(
+                    "/ap/activities/create/{id}",
+                    get(federation::public::create_activity),
+                )
+                .route(
+                    "/ap/actors/{id}/followers",
+                    get(federation::public::followers),
+                )
+                .route("/ap/actors/{id}/outbox", get(federation::public::outbox))
+                .route("/inbox", post(federation::inbox::receive))
+                .route("/users/{id}/inbox", post(federation::inbox::receive))
+                .route("/users/{id}/publickey", get(federation::legacy::key))
+                .route("/users/{id}/followers", get(federation::legacy::followers))
+                .route("/users/{id}/outbox", get(federation::legacy::outbox))
+                .route("/notes/{id}/activity", get(federation::legacy::create))
+                .route("/ap/inbox", post(federation::inbox::receive))
+                .route("/ap/actors/{id}/inbox", post(federation::inbox::receive))
+        } else {
+            router
+        };
+        let router = router
+            .layer(middleware::from_fn(federation::legacy::negotiate))
+            .layer(middleware::from_fn(request_limits))
+            .layer(middleware::map_response(private_responses));
+        Ok(router)
+    });
+}
+
+async fn launch_page(
+    headers: dioxus::server::axum::http::HeaderMap,
+) -> impl dioxus::server::axum::response::IntoResponse {
+    use dioxus::server::axum::{
+        http::{header, StatusCode},
+        response::{IntoResponse, Redirect},
+    };
+
+    let response = match auth::current_user_from_headers(&headers).await {
+        Ok(Some(_)) => Redirect::temporary("/app").into_response(),
+        Ok(None) => Redirect::temporary("/").into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    (
+        [
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::VARY, "Cookie"),
+        ],
+        response,
+    )
+}
+
+async fn request_limits(
+    mut request: dioxus::server::axum::extract::Request,
+    next: dioxus::server::axum::middleware::Next,
+) -> dioxus::server::axum::response::Response {
+    let unversioned_asset = request.uri().path().starts_with("/wasm/");
+    let limit = if request.uri().path().starts_with("/ap/") {
+        federation::context::MAX_DOCUMENT_BYTES
+    } else if request.uri().path() == "/api/media/upload"
+        || request.uri().path().starts_with("/api/admin/emojis/")
+    {
+        config().upload_limit_bytes as usize
+    } else {
+        128 * 1024
+    };
+    dioxus::server::axum::extract::DefaultBodyLimit::max(limit).apply(&mut request);
+    // FileStream's upstream extractor logs Request at INFO, including header Debug values.
+    for value in request.headers_mut().values_mut() {
+        value.set_sensitive(true);
+    }
+    let mut response = next.run(request).await;
+    if unversioned_asset {
+        // Dioxus entry WASM/JS URLs stay the same across builds, so clients
+        // must revalidate them after a rebuild.
+        response.headers_mut().insert(
+            dioxus::server::axum::http::header::CACHE_CONTROL,
+            dioxus::server::axum::http::HeaderValue::from_static("no-cache"),
+        );
+    }
+    response
+}
+
+async fn private_responses(
+    mut response: dioxus::server::axum::response::Response,
+) -> dioxus::server::axum::response::Response {
+    use dioxus::server::axum::http::{header, HeaderValue};
+    let private = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.starts_with("text/html")
+                || v.starts_with("application/json")
+                || v.starts_with("application/activity+json")
+                || v.starts_with("application/ld+json")
+        });
+    if private {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+async fn initialize() -> anyhow::Result<()> {
+    db::migrate(
+        config().database_url.clone(),
+        config().initial_media_quota_bytes,
+    )
+    .await?;
+    db::init_pool(&config().database_url, config().db_pool_size).await?;
+    media::initialize().await?;
+    Ok(())
+}
+
+async fn run_cli() -> anyhow::Result<()> {
+    match &config().command {
+        Some(Command::RegisterEmoji { name, file }) => {
+            initialize().await?;
+            emojis::register(name, file).await?;
+            println!("Registered :{name}:");
+        }
+        Some(Command::RepublishProfile { username }) => {
+            initialize().await?;
+            profile_images::republish(username).await?;
+        }
+        Some(Command::RestoreMisskeyMedia { root, check_only }) => {
+            db::init_pool(&config().database_url, config().db_pool_size).await?;
+            if !check_only {
+                media::initialize().await?;
+            }
+            media_restore::restore(root, *check_only).await?;
+        }
+        Some(Command::Migrate) => {
+            db::migrate(
+                config().database_url.clone(),
+                config().initial_media_quota_bytes,
+            )
+            .await?;
+            println!("Database migrations applied.");
+        }
+        Some(Command::CreateAccount {
+            username,
+            admin,
+            bot,
+        }) => {
+            initialize().await?;
+            let password = std::env::var("NYATILAKE_ACCOUNT_PASSWORD").map_err(|_| {
+                anyhow::anyhow!("Set NYATILAKE_ACCOUNT_PASSWORD before creating an account")
+            })?;
+            let user = auth::create_account(username.clone(), password, *admin).await?;
+            if *bot {
+                use diesel::prelude::*;
+                use diesel_async::RunQueryDsl;
+                diesel::update(schema::accounts::table.find(&user.id))
+                    .set(schema::accounts::is_bot.eq(true))
+                    .execute(&mut db::connection().await?)
+                    .await?;
+            }
+            println!("Created account @{}", user.username);
+        }
+        None => {
+            initialize().await?;
+            events::initialize().await?;
+            events::spawn_worker();
+            federation::delivery::spawn_worker();
+            tokio::signal::ctrl_c().await?;
+        }
+    }
+    Ok(())
+}

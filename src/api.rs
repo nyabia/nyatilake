@@ -1,0 +1,294 @@
+use crate::models::*;
+use dioxus::prelude::*;
+
+#[get("/api/site")]
+pub async fn site_info() -> Result<SiteInfo, ServerFnError> {
+    crate::server::site::info().await
+}
+
+#[get("/api/site/policy?kind")]
+pub async fn policy(kind: PolicyKind) -> Result<Option<String>, ServerFnError> {
+    crate::server::site::policy(kind).await
+}
+
+#[get("/api/public-preview")]
+pub async fn public_preview() -> Result<FeedPage, ServerFnError> {
+    crate::server::posts::public_preview().await
+}
+
+#[get("/api/admin/site")]
+pub async fn site_settings() -> Result<SiteSettings, ServerFnError> {
+    crate::server::site::settings().await
+}
+
+#[post("/api/admin/site")]
+pub async fn update_site_settings(
+    input: SiteSettings,
+    group: Option<SiteSettingsGroup>,
+) -> Result<SiteSettings, ServerFnError> {
+    crate::server::site::update(input, group).await
+}
+
+#[get("/api/session")]
+pub async fn current_account() -> Result<Option<Account>, ServerFnError> {
+    crate::server::auth::current_account().await
+}
+
+#[post("/api/signup")]
+pub async fn signup(username: String, password: String) -> Result<Account, ServerFnError> {
+    crate::server::auth::signup(username, password, None).await
+}
+
+#[post("/api/signup/invitation")]
+pub async fn signup_with_invitation(
+    username: String,
+    password: String,
+    token: String,
+) -> Result<Account, ServerFnError> {
+    crate::server::auth::signup(username, password, Some(token)).await
+}
+
+#[post("/api/signup/invitation/check")]
+pub async fn check_signup_invitation(token: String) -> Result<bool, ServerFnError> {
+    crate::server::membership::check(token).await
+}
+
+#[get("/api/admin/members?after")]
+pub async fn admin_members(after: Option<String>) -> Result<AdminMemberPage, ServerFnError> {
+    crate::server::membership::members(after).await
+}
+
+#[get("/api/admin/invitations?before")]
+pub async fn admin_invitations(
+    before: Option<String>,
+) -> Result<SignupInvitationPage, ServerFnError> {
+    crate::server::membership::invitations(before).await
+}
+
+#[post("/api/admin/invitations")]
+pub async fn create_signup_invitation(
+    max_uses: i32,
+) -> Result<CreatedSignupInvitation, ServerFnError> {
+    crate::server::membership::create(max_uses).await
+}
+
+#[post("/api/admin/invitations/revoke")]
+pub async fn revoke_signup_invitation(id: String) -> Result<(), ServerFnError> {
+    crate::server::membership::revoke(id).await
+}
+
+#[post("/api/login")]
+pub async fn login(
+    username: String,
+    password: String,
+    code: Option<String>,
+) -> Result<Account, ServerFnError> {
+    crate::server::auth::login(username, password, code).await
+}
+
+#[post("/api/logout")]
+pub async fn logout() -> Result<(), ServerFnError> {
+    crate::server::auth::logout().await
+}
+
+#[post("/api/settings/password")]
+pub async fn change_password(
+    current_password: String,
+    new_password: String,
+) -> Result<(), ServerFnError> {
+    crate::server::auth::change_password(current_password, new_password).await
+}
+
+#[get("/api/feed?kind&before&ceiling")]
+pub async fn feed(
+    kind: FeedKind,
+    before: Option<String>,
+    ceiling: Option<String>,
+) -> Result<FeedPage, ServerFnError> {
+    crate::server::posts::feed(kind, before, ceiling).await
+}
+
+#[get("/api/bookmarks?before")]
+pub async fn bookmarks(before: Option<String>) -> Result<FeedPage, ServerFnError> {
+    crate::server::bookmarks::list(before).await
+}
+
+#[post("/api/bookmarks")]
+pub async fn set_bookmark(note_id: String, bookmarked: bool) -> Result<bool, ServerFnError> {
+    crate::server::bookmarks::set(note_id, bookmarked).await
+}
+
+#[post("/api/notes/lookup")]
+pub async fn lookup_notes(ids: Vec<String>) -> Result<Vec<Note>, ServerFnError> {
+    crate::server::posts::lookup_notes(ids).await
+}
+
+#[get("/api/notes/{id}")]
+pub async fn note_thread(id: String) -> Result<NoteThread, ServerFnError> {
+    crate::server::posts::thread(id).await
+}
+
+#[get("/api/notes/{id}/replies?before")]
+pub async fn note_replies(id: String, before: Option<String>) -> Result<FeedPage, ServerFnError> {
+    crate::server::posts::replies(id, before).await
+}
+
+#[post("/api/notes")]
+pub async fn create_note(input: CreateNote) -> Result<Note, ServerFnError> {
+    crate::server::posts::create(input).await
+}
+
+#[post("/api/settings/profile-media")]
+pub async fn set_profile_image(
+    slot: ProfileImage,
+    media_id: Option<String>,
+) -> Result<Account, ServerFnError> {
+    crate::server::profile_images::set(slot, media_id).await
+}
+
+#[post("/api/polls/vote")]
+pub async fn vote_poll(note_id: String, choice: i32) -> Result<Note, ServerFnError> {
+    crate::server::posts::vote(note_id, choice).await
+}
+
+#[post("/api/renotes")]
+pub async fn renote(
+    note_id: String,
+    visibility: Visibility,
+    request_id: String,
+) -> Result<String, ServerFnError> {
+    crate::server::posts::renote(note_id, visibility, request_id).await
+}
+
+#[post("/api/notes/delete")]
+pub async fn delete_note(id: String) -> Result<(), ServerFnError> {
+    crate::server::posts::delete(id).await
+}
+
+#[get("/api/emojis?after&q")]
+pub async fn local_emojis(
+    after: Option<String>,
+    q: Option<String>,
+) -> Result<EmojiPage, ServerFnError> {
+    crate::server::emojis::list(after, q).await
+}
+
+#[get("/api/emojis/matches?names")]
+pub async fn emoji_matches(names: String) -> Result<Vec<String>, ServerFnError> {
+    crate::server::emojis::find_matches(names).await
+}
+
+#[post("/api/reactions")]
+pub async fn set_reaction(note_id: String, emoji: Option<String>) -> Result<Note, ServerFnError> {
+    crate::server::posts::react(note_id, emoji).await
+}
+
+#[get("/api/users/{username}?before")]
+pub async fn profile(
+    username: String,
+    before: Option<String>,
+) -> Result<ProfileView, ServerFnError> {
+    crate::server::posts::profile(username, before).await
+}
+
+#[post("/api/follow")]
+pub async fn set_follow(user_id: String, following: bool) -> Result<Account, ServerFnError> {
+    crate::server::posts::follow(user_id, following).await
+}
+
+#[get("/api/follow-requests?before")]
+pub async fn follow_requests(before: Option<String>) -> Result<FollowRequestPage, ServerFnError> {
+    crate::server::relationships::requests(before).await
+}
+
+#[post("/api/follow-requests/respond")]
+pub async fn respond_follow_request(
+    request_id: String,
+    approve: bool,
+) -> Result<(), ServerFnError> {
+    crate::server::relationships::respond(request_id, approve).await
+}
+
+#[post("/api/settings/follow-approval")]
+pub async fn set_follow_locked(locked: bool) -> Result<bool, ServerFnError> {
+    crate::server::relationships::set_locked(locked).await
+}
+
+#[get("/api/relationships/{user_id}")]
+pub async fn relationship(user_id: String) -> Result<Relationship, ServerFnError> {
+    let current = crate::server::auth::require_user().await?;
+    crate::server::relationships::get_as(&current.id, &user_id).await
+}
+
+#[post("/api/relationships/resolve")]
+pub async fn resolve_remote_actor(url: String) -> Result<Account, ServerFnError> {
+    crate::server::federation::actor::resolve_remote_actor(url).await
+}
+
+#[post("/api/relationships")]
+pub async fn set_relationship(
+    user_id: String,
+    blocked: Option<bool>,
+    muted: Option<bool>,
+) -> Result<Relationship, ServerFnError> {
+    let current = crate::server::auth::mutation_user().await?;
+    crate::server::relationships::set_as(user_id, blocked, muted, current).await
+}
+
+#[get("/api/notifications?before")]
+pub async fn notifications(before: Option<String>) -> Result<NotificationPage, ServerFnError> {
+    crate::server::posts::notifications(before).await
+}
+
+#[post("/api/notifications/read")]
+pub async fn read_notifications() -> Result<(), ServerFnError> {
+    crate::server::posts::read_notifications().await
+}
+
+#[get("/api/settings")]
+pub async fn settings() -> Result<UserSettings, ServerFnError> {
+    crate::server::settings::get().await
+}
+
+#[cfg(feature = "server")]
+#[post("/api/settings")]
+pub async fn update_settings(input: UpdateSettings) -> Result<UserSettings, ServerFnError> {
+    crate::server::settings::update(input).await
+}
+
+#[post("/api/settings/profile")]
+pub async fn update_profile_settings(
+    display_name: String,
+    bio: String,
+) -> Result<Account, ServerFnError> {
+    crate::server::settings::update_profile(display_name, bio).await
+}
+
+#[post("/api/settings/display")]
+pub async fn update_display_settings(
+    display_mode: DisplayMode,
+) -> Result<DisplayMode, ServerFnError> {
+    crate::server::settings::update_display(display_mode).await
+}
+
+#[post("/api/settings/media-quota")]
+pub async fn set_media_quota(
+    username: String,
+    quota: AccountMediaQuota,
+) -> Result<(), ServerFnError> {
+    crate::server::settings::set_quota(username, quota).await
+}
+
+#[get("/api/mentions/suggestions?query")]
+pub async fn suggest_mention_accounts(query: String) -> Result<Vec<Account>, ServerFnError> {
+    crate::server::search::suggest_mentions(query).await
+}
+
+#[get("/api/search?q&kind&before")]
+pub async fn search(
+    q: String,
+    kind: SearchKind,
+    before: Option<String>,
+) -> Result<SearchResults, ServerFnError> {
+    crate::server::search::find(q, kind, before).await
+}

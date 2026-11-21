@@ -1,0 +1,121 @@
+name: nyatilake-river
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  app:
+    image: ${RIVER_IMAGE:-nyatilake:river}
+    environment:
+      PUBLIC_URL: ${RIVER_PUBLIC_URL:?Set the public origin}
+      DATABASE_URL: postgres://nyatilake:${RIVER_DB_PASSWORD:?Set a hex database password}@postgres:5432/nyatilake
+      NATS_URL: nats://nats:4222
+      S3_BUCKET: nyatilake
+      S3_REGION: us-east-1
+      S3_ENDPOINT: http://silo:9000
+      S3_ACCESS_KEY_ID: nyatilake-app
+      S3_SECRET_ACCESS_KEY: ${RIVER_S3_APP_PASSWORD:?Set a hex storage password}
+      FEDERATION_ENABLED: ${RIVER_FEDERATION_ENABLED:-false}
+      RUST_LOG: "${RIVER_LOG:-info,dioxus_fullstack::payloads::files=warn}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      init-bucket:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${RIVER_PORT:-8080}:8080"
+    networks: [edge, backend]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/api/site"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+    logging: *logging
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: nyatilake
+      POSTGRES_PASSWORD: ${RIVER_DB_ROOT_PASSWORD:?Set a database admin password}
+      NYATILAKE_DB_PASSWORD: ${RIVER_DB_PASSWORD:?Set a hex database password}
+    volumes:
+      - pg:/var/lib/postgresql
+      - ./init-db.sql:/docker-entrypoint-initdb.d/10-nyatilake.sql:ro
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "nyatilake", "-d", "nyatilake"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  nats:
+    image: nats:2-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - js:/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  silo:
+    image: &silo pgsty/silo:RELEASE.2026-11-09T00-00-00Z
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: storage-admin
+      MINIO_ROOT_PASSWORD: ${RIVER_S3_ROOT_PASSWORD:?Set a hex storage admin password}
+      MINIO_BROWSER: "off"
+    volumes:
+      - objects:/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  init-bucket:
+    image: *silo
+    depends_on:
+      silo:
+        condition: service_healthy
+    environment:
+      MC_HOST_store: http://storage-admin:${RIVER_S3_ROOT_PASSWORD:?Set a hex storage admin password}@silo:9000
+      APP_PASSWORD: ${RIVER_S3_APP_PASSWORD:?Set a hex storage password}
+    volumes:
+      - ./bucket-policy.json:/etc/nyatilake/bucket-policy.json:ro
+    networks: [backend]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mc mb --ignore-existing store/nyatilake
+        mc admin policy create store nyatilake-bucket /etc/nyatilake/bucket-policy.json
+        mc admin user add store nyatilake-app "$$APP_PASSWORD"
+        mc admin policy attach store nyatilake-bucket --user nyatilake-app
+    restart: "no"
+    logging: *logging
+
+networks:
+  edge: {}
+  backend:
+    internal: true
+
+volumes:
+  pg: {}
+  js: {}
+  objects: {}

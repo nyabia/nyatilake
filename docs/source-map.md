@@ -1,0 +1,41 @@
+# 소스 읽기 지도
+
+처음에는 작성창에서 글 하나를 보내고 다른 브라우저의 홈에서 읽는 흐름을 따라가면 된다. 아래 함수 이름은 편집기에서 정의로 이동하거나 `rg -n 'fn create_as' src`처럼 검색할 수 있다.
+
+## 먼저 열 파일
+
+1. [main.rs](../src/main.rs)의 `main`에서 서버 빌드와 브라우저 빌드가 갈린다. 서버의 HTTP 경로 등록과 `web`·`worker` 역할별 기동은 [server/mod.rs](../src/server/mod.rs)의 `launch`에서 따라간다.
+2. [ui/mod.rs](../src/ui/mod.rs)의 `Route`에서 화면 주소를 찾고, `App`과 `AppState`에서 화면 사이에 공유하는 상태를 확인한다. [models.rs](../src/models.rs)의 `CreateNote`와 `Note`는 작성 요청과 조회 결과를 나타낸다.
+3. [api.rs](../src/api.rs)에서 화면이 호출하는 Dioxus server function을 찾는다. 여기서 위임한 서버 함수까지 이동해야 세션 검사와 실제 Diesel 쿼리가 보인다. 테이블·열 선언은 [schema.rs](../src/server/schema.rs), 제약과 인덱스를 만든 SQL은 [migrations](../migrations)에 있다.
+
+## 글을 한 번 게시하면 어떤 일이 생기나
+
+[작성창](../src/ui/composer.rs)의 `api::create_note(input)`에서 시작한다. [글 저장](../src/server/posts.rs)의 `create`는 [인증 모듈](../src/server/auth.rs)의 `mutation_user`로 작성자를 구한다. `create_as`에서는 로컬 작성자와 입력을 검사한 뒤 계정 행을 잠근다. 같은 작성자의 `request_id` 재시도 처리, 답글 대상의 열람 권한, 첨부 소유자, 지정 수신자 저장을 이 함수에서 함께 읽는다.
+
+트랜잭션 끝의 두 호출은 서로 다른 독자에게 글을 전달한다.
+
+- **원격 서버**로 보낼 활동과 수신지는 [outgoing.rs](../src/server/federation/outgoing.rs)의 `enqueue_note_created`에서 결정한다. 같은 DB 연결에 기록한 `federation_deliveries`를 [delivery.rs](../src/server/federation/delivery.rs)의 워커가 읽어 서명·전송한다. 수신지 선택을 바꿀 때는 [배달 회귀 테스트](../src/server/federation/delivery_tests.rs)와 [공개 글의 팔로워 배달 결정](decisions/20261121-public-follower-delivery.md)을 같이 읽는다.
+- **접속 중인 로컬 독자**에게는 `emit_event`가 `outbox`에 변경을 남긴다. [events.rs](../src/server/events.rs)의 `dispatch`가 JetStream에 발행하고 `consume`이 실시간 변경으로 전달한다. 글 저장에 성공한 시점과 원격 서버 도착 또는 화면 갱신 시점은 각각 따로 관찰한다.
+
+## 원격 글을 받으면 누가 볼 수 있나
+
+[inbox.rs](../src/server/federation/inbox.rs)의 `receive_inner`에서 HTTP 입력과 서명을 검사하고 서명자의 actor를 확인한다. 이어 [receive.rs](../src/server/federation/receive.rs)의 `receive`가 활동 종류를 나누고 `create_note`가 글의 소유자·주소 지정·중복 처리를 확인한다. 참조를 추가로 가져와야 할 경우 제어가 inbox로 돌아간다. 검증 순서나 권한을 바꾸기 전에는 [연합 안전 계약](architecture.md#federation-safety)을 확인한다.
+
+브라우저 쪽에서는 [App](../src/ui/mod.rs)이 [stream_updates](../src/live.rs)로 SSE를 열고 홈·로컬 등 바뀐 영역을 표시한다. [FeedColumn](../src/ui/feed.rs)에서 `api::feed` 호출을 따라가면 [posts.rs](../src/server/posts.rs)의 `feed_as`에 도착한다. 홈 후보를 모으고 과거 페이지를 채우는 코드는 [home.rs](../src/server/posts/home.rs)에 있다. 누락된 글을 조사할 때는 후보 조회, 현재 사용자의 가시성·뮤트 조건, 실시간 구독 순으로 범위를 좁힌다. 연결 복구와 페이지 경계는 각각 [실시간 복구 테스트](../src/server/events/recovery_tests.rs)와 [홈 조회 테스트](../src/server/posts/home/tests.rs)에서 확인한다.
+
+## 손보려는 기능에서 시작하기
+
+| 궁금한 점 | 따라갈 코드 |
+|---|---|
+| 앱에서 열던 글과 프로필은 어디로 연결되는가? | [라우트와 WASM 경계](../src/ui/areas.rs), [칼럼과 브라우저 방문 기록](../src/ui/note_navigation.rs), [앱 프로필](../src/ui/app_profile.rs), [공개 화면](../src/ui/pages.rs)을 따라간다. [노트 ID 변환](../src/models/note_id.rs)은 화면 경로와 DB 키 사이의 경계다. |
+| 작성창에서 멘션으로 누구에게 글을 보내는가? | [작성창과 공개 범위](../src/ui/composer.rs), [커서의 자동완성](../src/ui/composer/autocomplete.rs), [멘션 추출](../src/models/mentions.rs), [다이렉트 수신자 검증](../src/server/direct.rs)을 따라간다. |
+| 초대 링크 발급과 소비는 어디서 확인하는가? | [회원·초대 관리](../src/server/membership.rs)와 [가입 트랜잭션](../src/server/auth.rs)을 함께 읽는다. |
+| 비밀번호를 바꿀 때 다른 세션은 어디서 폐기하는가? | [계정 설정](../src/ui/settings.rs)의 `ChangePasswordForm`에서 [비밀번호 변경](../src/server/auth/password.rs)의 `replace_password`까지 따라간다. |
+| 가입 링크를 숨긴 뒤에도 가입을 막는 곳은 어디인가? | [방문자 화면](../src/ui/pages.rs)과 [관리 화면](../src/ui/admin.rs)은 같은 설정을 읽는다. [site.rs](../src/server/site.rs)가 설정을 저장하고 [auth.rs](../src/server/auth.rs)의 `register`가 트랜잭션 안에서 최초 관리자 지정과 일반·초대 가입 조건을 확인한다. |
+| 리노트에서 원글과 공유자는 어디서 구분하나? | [글 조회](../src/server/posts.rs)의 `hydrate`가 활동에 읽을 수 있는 원글을 연결하고, `read_thread`가 그 원글의 대화를 읽는다. [앱 카드](../src/ui/feed.rs)와 [공개 카드](../src/ui/public_note.rs)는 원글의 조작과 [리노트한 사람의 프로필](../src/ui/shared/note_heading.rs)을 따로 연결한다. |
+| 글 카드의 버튼이나 이모지 크기는 어디서 바꾸나? | [공통 글 컴포넌트](../src/ui/shared.rs)에서 마크업을 찾고 [스타일시트](../assets/app.css)에서 대응하는 클래스를 찾는다. 본문 문법을 바꿀 때는 [공유 MFM crate](../crates/nyatilake-mfm/src/lib.rs)와 [화면 렌더러](../src/mfm_view.rs)를 함께 본다. |
+| 첨부가 보이지 않을 때 어느 쪽을 봐야 하나? | [media.rs](../src/server/media.rs)가 로컬 업로드·읽기 권한·S3 접근을 처리한다. 원격 글에 딸린 파일은 [attachments.rs](../src/server/federation/attachments.rs)를 거친다. 원격 장애와 재시도를 구분하는 절차는 [운영 가이드](queue-monitoring.md)에 있다. |
+
+## 기존 Misskey 데이터로 확인할 때
+
+[이관 진입 SQL](../scripts/import-misskey.sql)에서 실행 순서를 찾고, 예전 ID와 글이 어떻게 변환되는지는 [identifiers.sql](../scripts/import-misskey/identifiers.sql)과 [notes.sql](../scripts/import-misskey/notes.sql)을 읽는다. 운영 덤프를 다룰 때의 격리와 검증 순서는 [이관 절차](cutover.md), 실제 원격 제품과 송수신을 확인하는 방법은 [연합 검증](federation-testing.md)에 있다.

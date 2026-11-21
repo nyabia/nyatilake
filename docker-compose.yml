@@ -1,0 +1,88 @@
+name: nyatilake-dev
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: nyatilake
+      POSTGRES_PASSWORD: nyatilake
+      POSTGRES_DB: nyatilake
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    command:
+      - postgres
+      - -c
+      - max_connections=30
+      - -c
+      - shared_buffers=64MB
+    cpus: 1.0
+    mem_limit: 512m
+    shm_size: 128m
+    restart: "no"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nyatilake -d nyatilake"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  nats:
+    image: nats:2-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - nats-data:/data
+    cpus: 0.5
+    mem_limit: 256m
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  silo:
+    image: pgsty/silo:RELEASE.2026-11-09T00-00-00Z
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: nyatilake
+      MINIO_ROOT_PASSWORD: nyatilake-dev-only
+      MC_HOST_dev: http://nyatilake:nyatilake-dev-only@127.0.0.1:9000
+      MINIO_BROWSER: "off"
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - silo-data:/data
+    cpus: 1.0
+    mem_limit: 512m
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+volumes:
+  postgres-data:
+  nats-data:
+  silo-data:

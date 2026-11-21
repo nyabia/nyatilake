@@ -1,0 +1,329 @@
+use super::{
+    actor, fetch::FetchBudget, identity, instance::InstanceActor, origin, receive::audience,
+};
+use anyhow::{ensure, Context};
+use diesel::{
+    prelude::*,
+    sql_types::{Array, Text},
+};
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use reqwest_middleware::ClientWithMiddleware;
+use serde_json::Value;
+use url::Url;
+
+#[derive(Debug)]
+pub(super) struct Missing {
+    uri: Url,
+    pub optional: bool,
+}
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("uncached public note reference")
+    }
+}
+impl std::error::Error for Missing {}
+
+pub(super) struct Fetched {
+    pub object: Value,
+    pub owner: Url,
+    pub person: Option<Value>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Resolution<'a> {
+    Discover,
+    Available(&'a Fetched),
+    Unavailable,
+}
+
+impl Missing {
+    pub fn remote(uri: &str, optional: bool) -> Option<Self> {
+        let uri = Url::parse(uri).ok()?;
+        (uri.as_str().len() <= 2048
+            && uri.origin() != Url::parse(&origin()).ok()?.origin()
+            && matches!(uri.scheme(), "http" | "https")
+            && uri.username().is_empty()
+            && uri.password().is_none()
+            && uri.fragment().is_none())
+        .then_some(Self { uri, optional })
+    }
+
+    pub async fn fetch(
+        &self,
+        client: &ClientWithMiddleware,
+        budget: &mut FetchBudget,
+        signer: &InstanceActor,
+        sender: &Url,
+    ) -> anyhow::Result<Fetched> {
+        let object = budget.canonical(client, &self.uri, 1, signer).await?;
+        let owner = public_owner(&object, &self.uri)?;
+        let person = if &owner == sender {
+            None
+        } else {
+            let raw = budget.canonical(client, &owner, 2, signer).await?;
+            actor::verify_person(&serde_json::from_value(raw.clone())?, &owner)?;
+            Some(raw)
+        };
+        Ok(Fetched {
+            object,
+            owner,
+            person,
+        })
+    }
+}
+
+fn public_owner(object: &Value, uri: &Url) -> anyhow::Result<Url> {
+    ensure!(
+        matches!(object["type"].as_str(), Some("Note" | "Question"))
+            && object["id"].as_str() == Some(uri.as_str())
+            && audience(object, None)? == "public",
+        "reference is not a canonical public post"
+    );
+    let owner = Url::parse(
+        object["attributedTo"]
+            .as_str()
+            .context("missing reference owner")?,
+    )?;
+    ensure!(
+        owner.origin() == uri.origin(),
+        "reference owner origin differs"
+    );
+    Ok(owner)
+}
+
+pub(super) async fn store(
+    conn: &mut AsyncPgConnection,
+    sender: &actor::FederatedActor,
+    fetched: &Fetched,
+) -> anyhow::Result<()> {
+    let uri = fetched.object["id"]
+        .as_str()
+        .context("missing reference id")?;
+    if identity::resolve_note(conn, uri).await?.is_some() {
+        return Ok(());
+    }
+    ensure!(
+        super::policy::allowed(conn, &fetched.owner, false).await?,
+        "reference origin blocked"
+    );
+    let owner = match &fetched.person {
+        Some(raw) => actor::store_person_in(conn, raw.clone(), &fetched.owner).await?,
+        None => sender.clone(),
+    };
+    use crate::server::schema::accounts;
+    let active = accounts::table
+        .find(&owner.account_id)
+        .filter(accounts::is_suspended.eq(false))
+        .select(accounts::id)
+        .for_share()
+        .first::<String>(conn)
+        .await
+        .optional()?;
+    ensure!(active.is_some(), "reference owner suspended");
+    super::receive::create_note(
+        conn,
+        &owner,
+        &fetched.object,
+        &fetched.object,
+        super::receive::NoteSource::Reference,
+    )
+    .await
+}
+
+pub(super) async fn lock_objects(
+    conn: &mut AsyncPgConnection,
+    activity: &Value,
+    resolution: Resolution<'_>,
+) -> anyhow::Result<()> {
+    let object = &activity["object"];
+    let mut uris = vec![
+        object.as_str().or_else(|| object["id"].as_str()),
+        object["inReplyTo"].as_str(),
+    ];
+    if let Resolution::Available(fetched) = resolution {
+        uris.extend([
+            fetched.object["id"].as_str(),
+            fetched.object["inReplyTo"].as_str(),
+        ]);
+    }
+    let local = format!("{}/", origin());
+    let uris = uris
+        .into_iter()
+        .flatten()
+        .filter(|s| s.len() <= 2048 && !s.starts_with(&local))
+        .collect::<Vec<_>>();
+    diesel::sql_query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(uri,48112058)) FROM (
+        SELECT DISTINCT uri FROM unnest($1::text[]) AS refs(uri)
+        WHERE NOT EXISTS (SELECT FROM federation_objects o WHERE o.object_uri=refs.uri)
+        ORDER BY uri) missing",
+    )
+    .bind::<Array<Text>, _>(uris)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn mark_delivered(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    visibility: &str,
+) -> QueryResult<usize> {
+    use crate::server::schema::notes;
+    diesel::update(notes::table.find(id))
+        .set((
+            notes::reference_only.eq(false),
+            notes::visibility.eq(visibility),
+            notes::version.eq(notes::version + 1),
+        ))
+        .execute(conn)
+        .await
+}
+
+pub(super) async fn attach_waiting(
+    conn: &mut AsyncPgConnection,
+    delivered: &Value,
+    resolution: Resolution<'_>,
+) -> anyhow::Result<()> {
+    let mut parents = vec![];
+    if delivered["type"] == "Create" {
+        parents.extend(delivered["object"]["id"].as_str());
+    }
+    if let Resolution::Available(reference) = resolution {
+        parents.extend(reference.object["id"].as_str());
+    }
+    if !parents.is_empty() {
+        diesel::sql_query("INSERT INTO outbox(id,event_type,object_id,object_version,payload)
+            SELECT uuidv7()::text,'note.updated',attached.id,attached.version,jsonb_build_object('note_id',attached.id)
+            FROM federation_objects o CROSS JOIN LATERAL attach_public_federation_replies(o.object_uri,o.note_id) attached
+            WHERE o.object_uri=ANY($1)")
+            .bind::<Array<Text>,_>(parents).execute(conn).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn waiting(
+    conn: &mut AsyncPgConnection,
+    child: &str,
+    parent_uri: &str,
+) -> anyhow::Result<()> {
+    diesel::sql_query("INSERT INTO federation_pending_replies(note_id,parent_uri) VALUES($1,$2) ON CONFLICT(note_id) DO UPDATE SET parent_uri=excluded.parent_uri")
+        .bind::<Text,_>(child).bind::<Text,_>(parent_uri).execute(conn).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::public_owner;
+    use serde_json::json;
+    use url::Url;
+
+    #[test]
+    fn references_require_a_public_object_from_its_authors_origin() {
+        let id = Url::parse("https://town.example/notes/one").unwrap();
+        let actor = Url::parse("https://town.example/users/writer").unwrap();
+        let public = "https://www.w3.org/ns/activitystreams#Public";
+        let mut note = json!({"id":id, "type":"Note", "attributedTo":actor, "to":[public]});
+        assert_eq!(public_owner(&note, &id).unwrap(), actor);
+        note["type"] = json!("Question");
+        assert_eq!(public_owner(&note, &id).unwrap(), actor);
+        note["to"] = json!(["https://town.example/users/writer/followers"]);
+        assert!(public_owner(&note, &id).is_err());
+        note["cc"] = json!([public]);
+        assert!(public_owner(&note, &id).is_err());
+        note["to"] = json!([public]);
+        note["attributedTo"] = json!("https://village.example/users/writer");
+        assert!(public_owner(&note, &id).is_err());
+    }
+}
+
+#[cfg(test)]
+mod database_tests {
+    use super::{attach_waiting, mark_delivered, Fetched, Resolution};
+    use crate::server::{
+        db,
+        schema::{notes, outbox},
+    };
+    use diesel::prelude::*;
+    use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection};
+    use serde_json::json;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn late_public_parent_links_once_and_respects_restricted_threads() {
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        conn.batch_execute("
+            INSERT INTO accounts(id,username,display_name,password_hash,host)
+            SELECT name,name,name,'!','town.example' FROM unnest(ARRAY['writer','responder','blocked']) name;
+            INSERT INTO blocks(blocker_id,blocked_id) VALUES ('writer','blocked');
+            INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id) VALUES
+                ('one','writer','writer','','public','one'), ('two','writer','writer','','followers','two'),
+                ('reply','responder','responder','','public','reply'), ('private-reply','responder','responder','','public','private-reply'),
+                ('blocked-reply','blocked','blocked','','public','blocked-reply'), ('ancestor','responder','responder','','public','ancestor');
+            UPDATE notes SET reply_to='ancestor' WHERE id='one';
+            UPDATE notes SET reference_only=true WHERE id='reply';
+            INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,pure_renote,renote_of)
+            VALUES('share','responder','responder','','public','share',true,'reply');
+            INSERT INTO federation_objects(object_uri,note_id,actor_id,raw_json)
+            SELECT 'https://town.example/notes/'||id,id,author_id,'{}'::jsonb FROM notes WHERE id IN ('one','two','reply');
+            INSERT INTO federation_pending_replies(note_id,parent_uri) VALUES
+                ('reply','https://town.example/notes/one'),('ancestor','https://town.example/notes/one'),
+                ('blocked-reply','https://town.example/notes/one'),('private-reply','https://town.example/notes/two');
+        ").await.unwrap();
+        mark_delivered(&mut conn, "reply", "public").await.unwrap();
+        let parent = Fetched {
+            object: json!({"id":"https://town.example/notes/one"}),
+            owner: "https://town.example/users/writer".parse().unwrap(),
+            person: None,
+        };
+        let direct = json!({"type":"Create","object":{"id":"https://town.example/notes/reply"}});
+        attach_waiting(&mut conn, &direct, Resolution::Available(&parent))
+            .await
+            .unwrap();
+        let promoted = notes::table
+            .find("reply")
+            .select((notes::reference_only, notes::reply_to))
+            .first::<(bool, Option<String>)>(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(promoted, (false, Some("one".into())));
+        for parent in ["two", "one"] {
+            let activity = json!({"type":"Create","object":{"id":format!("https://town.example/notes/{parent}")}});
+            attach_waiting(&mut conn, &activity, Resolution::Unavailable)
+                .await
+                .unwrap();
+        }
+        let links = notes::table
+            .filter(notes::reply_to.is_not_null())
+            .filter(notes::author_id.eq_any(["writer", "responder", "blocked"]))
+            .select((notes::id, notes::reply_to))
+            .order(notes::id)
+            .load::<(String, Option<String>)>(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            links,
+            [
+                ("one".into(), Some("ancestor".into())),
+                ("reply".into(), Some("one".into()))
+            ]
+        );
+        let updates = outbox::table
+            .filter(outbox::event_type.eq("note.updated"))
+            .filter(outbox::object_id.eq_any([
+                "reply",
+                "ancestor",
+                "blocked-reply",
+                "private-reply",
+            ]))
+            .select((outbox::object_id, outbox::object_version))
+            .load::<(String, i64)>(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(updates, [("reply".into(), 3)]);
+    }
+}

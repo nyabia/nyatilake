@@ -1,0 +1,265 @@
+mod html;
+
+use super::super::{auth, config, db, federation, posts};
+use crate::models::{is_emoji_name, EmojiOccurrence};
+use diesel::{
+    prelude::*,
+    sql_types::{Array, Bool, Jsonb, Nullable, Text},
+};
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use dioxus::server::axum::{
+    extract::Path,
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use url::Url;
+
+#[derive(QueryableByName)]
+struct NoteTags {
+    #[diesel(sql_type = Text)]
+    id: String,
+    #[diesel(sql_type = Text)]
+    actor_uri: String,
+    #[diesel(sql_type = Text)]
+    text: String,
+    #[diesel(sql_type = Bool)]
+    is_mfm: bool,
+    #[diesel(sql_type = Nullable<Text>)]
+    html: Option<String>,
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    tags: Option<Value>,
+}
+
+async fn load(
+    conn: &mut AsyncPgConnection,
+    ids: &[&str],
+    include_text: bool,
+) -> QueryResult<Vec<NoteTags>> {
+    diesel::sql_query(
+        "SELECT n.id,CASE WHEN $2 OR NOT n.is_mfm THEN n.text ELSE '' END AS text,
+         n.is_mfm,CASE WHEN NOT n.is_mfm THEN o.raw_json->>'content' END AS html,
+         f.actor_uri,o.raw_json->'tag' AS tags FROM notes n
+         JOIN federation_objects o ON o.note_id=n.id AND o.actor_id=n.author_id
+         JOIN federation_actors f ON f.account_id=n.author_id
+         JOIN accounts a ON a.id=n.author_id
+         WHERE n.id=ANY($1) AND n.deleted_at IS NULL AND a.host IS NOT NULL
+         AND o.raw_json ? 'tag'",
+    )
+    .bind::<Array<Text>, _>(ids)
+    .bind::<Bool, _>(include_text)
+    .load(conn)
+    .await
+}
+
+impl NoteTags {
+    fn icons(&self, local: &Url) -> BTreeMap<String, Option<Url>> {
+        let Ok(actor) = Url::parse(&self.actor_uri) else {
+            return BTreeMap::new();
+        };
+        let Some(tags) = &self.tags else {
+            return BTreeMap::new();
+        };
+        let tags = tags
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
+        let mut icons = BTreeMap::new();
+        for tag in tags.iter().take(256) {
+            let Some((name, url)) = note_emoji(tag, &actor, local) else {
+                continue;
+            };
+            icons
+                .entry(name.to_owned())
+                .and_modify(|previous: &mut Option<Url>| {
+                    if previous.as_ref() != Some(&url) {
+                        *previous = None;
+                    }
+                })
+                .or_insert(Some(url));
+        }
+        icons
+    }
+}
+
+fn tag_url(value: &Value) -> Option<Url> {
+    let value = value.as_str()?;
+    if value.len() > 2048 || !nyatilake_mfm::is_safe_url(value) {
+        return None;
+    }
+    Url::parse(value).ok()
+}
+
+fn note_emoji<'a>(tag: &'a Value, actor: &Url, local: &Url) -> Option<(&'a str, Url)> {
+    if tag["type"] != "Emoji" || tag["icon"]["type"] != "Image" {
+        return None;
+    }
+    let label = tag["name"].as_str()?;
+    let name =
+        crate::models::local_emoji_name(label).or_else(|| is_emoji_name(label).then_some(label))?;
+    if let Some(id) = tag.get("id") {
+        if tag_url(id)?.origin() != actor.origin() {
+            return None;
+        }
+    }
+    let url = tag_url(&tag["icon"]["url"])?;
+    (url.origin() != local.origin()).then_some((name, url))
+}
+
+pub(in crate::server) struct Resolved {
+    pub names: HashSet<String>,
+    pub html_emojis: Vec<EmojiOccurrence>,
+}
+
+pub(in crate::server) async fn by_note(
+    conn: &mut AsyncPgConnection,
+    ids: &[&str],
+) -> QueryResult<HashMap<String, Resolved>> {
+    if ids.is_empty() || !config().federation_enabled {
+        return Ok(HashMap::new());
+    }
+    let Ok(local) = Url::parse(&config().public_url) else {
+        return Ok(HashMap::new());
+    };
+    Ok(load(conn, ids, false)
+        .await?
+        .into_iter()
+        .map(|row| {
+            let names: HashSet<_> = row
+                .icons(&local)
+                .into_iter()
+                .filter_map(|(name, url)| url.map(|_| name))
+                .collect();
+            let html_emojis = if names.is_empty() {
+                Vec::new()
+            } else {
+                row.html
+                    .as_deref()
+                    .map(|source| html::occurrences(source, &row.text, |name| names.contains(name)))
+                    .unwrap_or_default()
+            };
+            (row.id, Resolved { names, html_emojis })
+        })
+        .collect())
+}
+
+const NOTE_ICON_CACHE: &str = "private, no-store";
+
+pub async fn icon(Path((id, name)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    load_icon(&id, &name, &headers)
+        .await
+        .unwrap_or_else(|status| {
+            (status, [(header::CACHE_CONTROL, NOTE_ICON_CACHE)]).into_response()
+        })
+}
+
+async fn viewer(headers: &HeaderMap) -> Result<Option<String>, StatusCode> {
+    Ok(auth::current_user_from_headers(headers)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map(|user| user.id))
+}
+
+async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response, StatusCode> {
+    if !config().federation_enabled || uuid::Uuid::parse_str(id).is_err() || !is_emoji_name(name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let current_viewer = viewer(headers).await?;
+    let local = Url::parse(&config().public_url).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let url = {
+        let mut conn = db::connection()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if !posts::can_view_note_with(&mut conn, current_viewer.as_deref(), id)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let note = load(&mut conn, &[id], true)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .pop()
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let url = note
+            .icons(&local)
+            .remove(name)
+            .flatten()
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let present = if note.is_mfm {
+            nyatilake_mfm::custom_emoji_names(&nyatilake_mfm::parse(&note.text)).contains(name)
+        } else {
+            note.html.as_deref().is_some_and(|source| {
+                !html::occurrences(source, &note.text, |token| token == name).is_empty()
+            })
+        };
+        if !present {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if !federation::policy::allowed(&mut conn, &url, false)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        url
+    };
+    let response = super::fetch_remote_icon(url.as_str(), NOTE_ICON_CACHE).await?;
+    let current_viewer = viewer(headers).await?;
+    let mut conn = db::connection()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !posts::can_view_note_with(&mut conn, current_viewer.as_deref(), id)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        || !federation::policy::allowed(&mut conn, &url, false)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validates_icons_against_the_note_author_and_rejects_ambiguous_tags() {
+        let local = Url::parse("https://local.example").unwrap();
+        let actor = Url::parse("https://peer.example/users/cat").unwrap();
+        let emoji = |identity: &str, icon: &str| json!({"type":"Emoji","name":":cat:","id":identity,"icon":{"type":"Image","url":icon}});
+        let good = emoji(
+            "https://peer.example/emojis/cat",
+            "https://cdn.example/cat.gif",
+        );
+        let other = emoji(
+            "https://other.example/emojis/cat",
+            "https://cdn.example/cat.gif",
+        );
+        let local_asset = emoji(
+            "https://peer.example/emojis/cat",
+            "https://local.example/emoji-icons/cat",
+        );
+        assert_eq!(note_emoji(&good, &actor, &local).unwrap().0, "cat");
+        assert!(note_emoji(&other, &actor, &local).is_none());
+        assert!(note_emoji(&local_asset, &actor, &local).is_none());
+        let tags = NoteTags {
+            actor_uri: actor.to_string(),
+            id: String::new(),
+            text: String::new(),
+            is_mfm: true,
+            html: None,
+            tags: Some(json!([
+                good,
+                emoji(
+                    "https://peer.example/emojis/cat",
+                    "https://cdn.example/another.gif"
+                )
+            ])),
+        };
+        assert_eq!(tags.icons(&local).remove("cat"), Some(None));
+    }
+}

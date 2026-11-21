@@ -1,0 +1,222 @@
+//! Effect declarations are generated from a small allowlist, never from raw CSS.
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Effect {
+    name: String,
+    class: &'static str,
+    style: String,
+}
+
+impl Effect {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn class(&self) -> &'static str {
+        self.class
+    }
+    pub fn style(&self) -> &str {
+        &self.style
+    }
+    pub fn is_animated(&self) -> bool {
+        matches!(
+            self.name.as_str(),
+            "tada" | "jelly" | "twitch" | "shake" | "spin" | "jump" | "bounce" | "rainbow"
+        )
+    }
+}
+
+pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
+    if header.len() > 256 {
+        return None;
+    }
+    let (name, args) = header.split_once('.').unwrap_or((header, ""));
+    let mut args: Vec<(&str, Option<&str>)> = if args.is_empty() {
+        Vec::new()
+    } else {
+        args.split(',')
+            .map(|arg| {
+                let (name, value) = arg
+                    .split_once('=')
+                    .map_or((arg, None), |(k, v)| (k, Some(v)));
+                (name, value)
+            })
+            .collect()
+    };
+    if args.len() > 8 {
+        return None;
+    }
+    // Duplicates are ambiguous and must not silently change meaning.
+    if args
+        .iter()
+        .enumerate()
+        .any(|(i, arg)| args[..i].iter().any(|old| old.0 == arg.0))
+    {
+        return None;
+    }
+    let mut style = String::new();
+    let class = match name {
+        "tada" | "jelly" | "twitch" | "shake" | "spin" | "jump" | "bounce" | "rainbow" => {
+            let (class, default_speed) = match name {
+                "tada" => ("mfm-effect mfm-tada", "1s"),
+                "jelly" => ("mfm-effect mfm-jelly", "1s"),
+                "twitch" => ("mfm-effect mfm-twitch", "0.5s"),
+                "shake" => ("mfm-effect mfm-shake", "0.5s"),
+                "jump" => ("mfm-effect mfm-jump", "0.75s"),
+                "bounce" => ("mfm-effect mfm-bounce", "0.75s"),
+                "spin" => {
+                    let left = take_flag(&mut args, "left")?;
+                    let alternate = take_flag(&mut args, "alternate")?;
+                    let x = take_flag(&mut args, "x")?;
+                    let y = take_flag(&mut args, "y")?;
+                    let direction = if left {
+                        "reverse"
+                    } else if alternate {
+                        "alternate"
+                    } else {
+                        "normal"
+                    };
+                    style.push_str(&format!("animation-direction:{direction};"));
+                    let class = if x {
+                        "mfm-effect mfm-spin-x"
+                    } else if y {
+                        "mfm-effect mfm-spin-y"
+                    } else {
+                        "mfm-effect mfm-spin"
+                    };
+                    (class, "1.5s")
+                }
+                _ => ("mfm-effect mfm-rainbow", "1s"),
+            };
+            let speed = take_seconds(&mut args, "speed", default_speed)?;
+            let delay = take_seconds(&mut args, "delay", "0s")?;
+            style.push_str(&format!("--mfm-speed:{speed};--mfm-delay:{delay};"));
+            class
+        }
+        "x2" | "x3" | "x4" => {
+            // Absolute root units keep nested size directives from multiplying.
+            style = format!("font-size:{}rem;", &name[1..]);
+            "mfm-effect"
+        }
+        "flip" => {
+            let horizontal = take_flag(&mut args, "h")?;
+            let vertical = take_flag(&mut args, "v")?;
+            style = format!(
+                "transform:scale({},{});",
+                if horizontal || !vertical { -1 } else { 1 },
+                if vertical { -1 } else { 1 }
+            );
+            "mfm-effect"
+        }
+        "rotate" => {
+            let degrees = take_number(&mut args, "deg", 90.0, -360.0, 360.0)?;
+            style = format!("transform:rotate({degrees}deg);");
+            "mfm-effect"
+        }
+        "scale" => {
+            let x = take_number(&mut args, "x", 1.0, 0.25, 4.0)?;
+            let y = take_number(&mut args, "y", 1.0, 0.25, 4.0)?;
+            style = format!("transform:scale({x},{y});");
+            "mfm-effect"
+        }
+        "position" => {
+            let x = take_number(&mut args, "x", 0.0, -2.0, 2.0)?;
+            let y = take_number(&mut args, "y", 0.0, -2.0, 2.0)?;
+            style = format!("transform:translate({x}em,{y}em);");
+            "mfm-effect"
+        }
+        "fg" | "bg" => {
+            let color = take_value(&mut args, "color")??;
+            if !matches!(color.len(), 3 | 6) || !color.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let property = if name == "fg" {
+                "color"
+            } else {
+                "background-color"
+            };
+            style = format!("{property}:#{color};");
+            "mfm-effect"
+        }
+        "font" => {
+            if args.len() != 1 || args[0].1.is_some() {
+                return None;
+            }
+            let font = match args.remove(0).0 {
+                "serif" => "serif",
+                "monospace" => "monospace",
+                "cursive" => "cursive",
+                "fantasy" => "fantasy",
+                "sans-serif" => "sans-serif",
+                _ => return None,
+            };
+            style = format!("font-family:{font};");
+            "mfm-effect"
+        }
+        "blur" => "mfm-effect mfm-blur",
+        _ => return None,
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    Some(Effect {
+        name: name.into(),
+        class,
+        style,
+    })
+}
+
+fn take_value<'a>(
+    args: &mut Vec<(&'a str, Option<&'a str>)>,
+    name: &str,
+) -> Option<Option<&'a str>> {
+    let index = args.iter().position(|(key, _)| *key == name)?;
+    Some(args.remove(index).1)
+}
+
+fn take_flag<'a>(args: &mut Vec<(&'a str, Option<&'a str>)>, name: &str) -> Option<bool> {
+    match take_value(args, name) {
+        None => Some(false),
+        Some(None) => Some(true),
+        Some(Some(_)) => None,
+    }
+}
+
+fn take_seconds<'a>(
+    args: &mut Vec<(&'a str, Option<&'a str>)>,
+    name: &str,
+    default: &'static str,
+) -> Option<&'a str> {
+    let Some(value) = take_value(args, name) else {
+        return Some(default);
+    };
+    let value = value?;
+    let number = value.strip_suffix('s')?;
+    let magnitude = number.strip_prefix('-').unwrap_or(number);
+    if magnitude.ends_with('.')
+        || !magnitude
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+        || !number.parse::<f64>().ok()?.is_finite()
+    {
+        return None;
+    }
+    Some(value)
+}
+
+fn take_number<'a>(
+    args: &mut Vec<(&'a str, Option<&'a str>)>,
+    name: &str,
+    default: f32,
+    min: f32,
+    max: f32,
+) -> Option<f32> {
+    let Some(value) = take_value(args, name) else {
+        return Some(default);
+    };
+    let number: f32 = value?.parse().ok()?;
+    (number.is_finite() && (min..=max).contains(&number)).then_some(number)
+}
+
+/// Shared stylesheet for the Dioxus adapter. Nested transforms/animations are
+/// disabled, and the containing note clips effects instead of covering controls.
+pub const STYLES: &str = include_str!("styles.css");

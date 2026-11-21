@@ -1,0 +1,567 @@
+use super::{i18n::Message, AppState, Route};
+use crate::{api, models::*};
+use dioxus::prelude::Link;
+use dioxus::prelude::*;
+use lucide_dioxus::*;
+
+mod disclosure;
+mod emoji_picker;
+mod note_heading;
+pub use disclosure::Disclosure;
+pub(super) use emoji_picker::{
+    mount_composer_popover, popover_open, ComposerEmojiPicker, EmojiCatalog, EmojiCatalogCache,
+};
+pub(super) use note_heading::{
+    use_note_header_context, NoteHeading, RenoteAttribution, UnavailableRenote, VisibilityIcon,
+};
+
+#[component]
+pub fn ContentWarning(title: String, mut revealed: Signal<bool>) -> Element {
+    rsx! {
+        button {
+            class: "content-warning",
+            r#type: "button",
+            aria_expanded: revealed(),
+            onclick: move |_| revealed.toggle(),
+            span { class: "content-warning-title",
+                if title.trim().is_empty() { "내용 경고" } else { "{title}" }
+            }
+            span { class: "content-warning-action",
+                if revealed() { "내용 접기" ChevronUp {} }
+                else { "내용 보기" ChevronDown {} }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn NoteBody(
+    text: String,
+    is_mfm: bool,
+    body_emojis: Vec<String>,
+    html_emojis: Vec<EmojiOccurrence>,
+    remote_emoji_note_id: Option<String>,
+) -> Element {
+    if is_mfm {
+        rsx! { div { class: "note-body", crate::mfm_view::Mfm { text, body_emojis, remote_emoji_note_id } } }
+    } else if let Some((body, link)) = text
+        .rsplit_once("\n\n")
+        .filter(|(_, url)| nyatilake_mfm::is_safe_url(url))
+    {
+        rsx! { div { class: "note-body", style: "white-space: pre-wrap",
+            crate::mfm_view::ExcerptWithEmojis { text: body.to_owned(), emojis: html_emojis, remote_emoji_note_id }
+            "\n\n" a { href: link, rel: "nofollow noopener noreferrer", "{link}" }
+        } }
+    } else {
+        rsx! { div { class: "note-body", style: "white-space: pre-wrap",
+            crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id }
+        } }
+    }
+}
+
+pub fn use_visible_note(mut state: AppState, note_id: String) {
+    let mounted = note_id.clone();
+    let dropped = note_id;
+    use_effect(move || {
+        *state
+            .visible_notes
+            .write()
+            .entry(mounted.clone())
+            .or_default() += 1;
+    });
+    use_drop(move || {
+        let mut visible = state.visible_notes.write();
+        if let Some(count) = visible.get_mut(&dropped) {
+            *count -= 1;
+            if *count == 0 {
+                visible.remove(&dropped);
+            }
+        }
+    });
+}
+
+pub(super) fn available_renote_target(note: &Note, state: AppState) -> Option<&Note> {
+    note.renote_target
+        .as_deref()
+        .filter(|original| !state.deleted_notes.read().contains(&original.id))
+}
+
+#[component]
+pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
+    let state = use_context::<AppState>();
+    let mut error = use_signal(|| None::<String>);
+    let mut busy = use_signal(|| false);
+    let poll = state
+        .changed_notes
+        .read()
+        .get(&note_id)
+        .and_then(|n| n.poll.clone())
+        .unwrap_or(poll);
+    let signed_in = (state.account)().is_some();
+    let vote = use_callback(move |i: i32| {
+        if busy() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        let id = note_id.clone();
+        spawn(async move {
+            match api::vote_poll(id, i).await {
+                Ok(note) => state.note_changed(note),
+                Err(e) => error.set(Some(format!("투표하지 못했습니다. {e}"))),
+            }
+            busy.set(false);
+        });
+    });
+    let has_voted = poll.choices.iter().any(|choice| choice.mine);
+    let can_vote = signed_in
+        && !poll.closed
+        && (poll.multiple || !has_voted)
+        && poll.choices.iter().any(|choice| !choice.mine);
+    let votes: i64 = poll
+        .choices
+        .iter()
+        .map(|choice| i64::from(choice.votes))
+        .sum();
+    rsx! {
+        section { class: "note-poll", aria_label: "투표",
+            div { class: if can_vote { "poll-meta" } else { "poll-meta after-results" },
+                span { class: "poll-choice-line",
+                    span {
+                        strong { "투표" }
+                        if poll.multiple { " · 복수 선택" }
+                    }
+                    if !can_vote && !poll.totals_hidden {
+                        span { class: "poll-result-total", role: "status", "총 {votes}표" }
+                    }
+                }
+                span { class: "poll-status",
+                    if let Some(end) = &poll.expires_at {
+                        if poll.closed { "마감 " } else { "마감 예정 " }
+                        time { datetime: end.as_str(), "{readable_time(end)}" }
+                    } else if poll.closed { "마감" } else { "마감 없음" }
+                }
+            }
+            if can_vote {
+                div { class: "poll-choices", role: "group", aria_label: "투표 선택지", aria_busy: busy(),
+                    for (i, choice) in poll.choices.iter().enumerate() {
+                        button { key: "{i}", r#type: "button", class: "button button-secondary poll-choice",
+                            disabled: busy() || choice.mine, onclick: move |_| vote.call(i as i32),
+                            span { "{choice.text}" }
+                            if choice.mine { PollMine {} }
+                        }
+                    }
+                }
+            }
+            if poll.totals_hidden {
+                if !can_vote {
+                    ul { class: "poll-results", role: "list", aria_label: "투표 선택지",
+                        for (i, choice) in poll.choices.iter().enumerate() {
+                            li { class: "poll-choice-line", key: "{i}",
+                                span { "{choice.text}" }
+                                if choice.mine { PollMine {} }
+                            }
+                        }
+                    }
+                }
+                p { class: "poll-status", "원격 서버가 아직 집계를 공개하지 않았습니다." }
+            } else if can_vote {
+                Disclosure { class: "poll-disclosure", label: "결과 보기 · {votes}표", expanded_label: "결과 접기 · {votes}표",
+                    {poll_results(&poll.choices, votes)}
+                }
+            } else {
+                {poll_results(&poll.choices, votes)}
+            }
+            if remote && !poll.closed && has_voted {
+                p { class: "poll-status", "집계는 원격 서버가 결과를 보내면 갱신됩니다." }
+            }
+            if let Some(message) = error() { ErrorNotice { message } }
+        }
+    }
+}
+
+#[component]
+fn PollMine() -> Element {
+    rsx! { span { class: "poll-mine", title: "내 선택", span { aria_hidden: "true", Check {} } "내 선택" } }
+}
+
+fn poll_results(choices: &[PollChoice], total: i64) -> Element {
+    rsx! {
+        ul { class: "poll-results", role: "list", aria_label: "투표 결과",
+            for (i, choice) in choices.iter().enumerate() {
+                {
+                    let percent = 100.0 * f64::from(choice.votes) / total.max(1) as f64;
+                    let label = match percent {
+                        0.0 => "0%".into(),
+                        p if p < 0.1 => "0.1% 미만".into(),
+                        p if p > 99.9 && p < 100.0 => "99.9% 초과".into(),
+                        p if p == p.round() => format!("{p:.0}%"),
+                        p => format!("{p:.1}%"),
+                    };
+                    rsx! {
+                        li { class: "poll-result", key: "{i}",
+                            div { class: "poll-result-line",
+                                span { class: "poll-choice-line",
+                                    span { "{choice.text}" }
+                                    if choice.mine { PollMine {} }
+                                }
+                                span { class: "poll-result-count", span { "{choice.votes}표 " } strong { "{label}" } }
+                            }
+                            div { class: "poll-result-track", aria_hidden: true,
+                                span { class: "poll-result-fill", style: "inline-size: {percent}%" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn SharedNote(preview: Option<RenotePreview>) -> Element {
+    let state = try_use_context::<AppState>();
+    match preview.filter(|p| {
+        !state
+            .as_ref()
+            .is_some_and(|app| app.deleted_notes.read().contains(&p.id))
+    }) {
+        Some(note) => rsx! {
+            super::note_navigation::NoteLink { id: if note.id.is_empty() { note.public_id.clone() } else { note.id.clone() }, public_id: note.public_id, class: "shared-note",
+                strong { "{note.author}" }
+                if let Some(title) = &note.title { p { "{title}" } }
+                if !note.excerpt.is_empty() {
+                    p { crate::mfm_view::ExcerptWithEmojis { text: note.excerpt, emojis: note.excerpt_emojis,
+                        remote_emoji_note_id: note.remote_emojis.then(|| note.id.clone()) } }
+                }
+                if note.poll { span { "투표 · " } }
+                span { "원문 보기" }
+            }
+        },
+        None => rsx! { span { "원문을 볼 수 없습니다." } },
+    }
+}
+
+#[component]
+pub fn ReactionLabel(emoji: String, #[props(default)] icon_url: Option<String>) -> Element {
+    if let Some(src) = icon_url {
+        rsx! { img { src, alt: "{emoji}", title: "{emoji}", class: "reaction-emoji", loading: "lazy" } }
+    } else {
+        rsx! { span { class: nyatilake_mfm::is_display_emoji(&emoji).then_some("reaction-unicode-emoji"), "{emoji}" } }
+    }
+}
+
+#[component]
+pub fn Brand(#[props(default)] name: String) -> Element {
+    let label = if name.trim().is_empty() {
+        "처음으로".to_string()
+    } else {
+        format!("{name} 처음으로")
+    };
+    rsx! {
+        Link { to: Route::Landing {}, class: "brand", aria_label: label.clone(), title: label,
+            span { class: "brand-mark", WavesHorizontal {} }
+            if !name.trim().is_empty() { span { "{name}" } }
+        }
+    }
+}
+
+#[component]
+pub fn Avatar(account: Account, #[props(default = false)] large: bool) -> Element {
+    let initial = account
+        .display_name
+        .chars()
+        .next()
+        .or_else(|| account.username.chars().next())
+        .unwrap_or('N');
+    let tone = account
+        .username
+        .bytes()
+        .fold(0_usize, |n, b| n + b as usize)
+        % 5;
+    rsx! { span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", aria_hidden: "true", if let Some(src)=account.avatar_url {img {class:"profile-avatar-image",src,alt:"",loading:"lazy"}} else {"{initial}"} } }
+}
+
+pub fn use_site_info() -> Signal<Option<Result<SiteInfo, ServerFnError>>> {
+    use_context()
+}
+
+#[component]
+pub fn PublicHeader(site: SiteInfo) -> Element {
+    let state = use_context::<AppState>();
+    let route = use_route::<Route>();
+    rsx! {
+        header { class: "public-header",
+            Brand { name: if site.name.trim().is_empty() { "NyatiLake".to_owned() } else { site.name } }
+            if !matches!(route, Route::Landing {}) {
+                nav { aria_label: Message::PublicNavigation.text(),
+                    if (state.account)().is_some() {
+                        Link { to: Route::Timeline {}, class: "button button-primary button-small", {Message::OpenApp.text()} ArrowUpRight {} }
+                    } else if !matches!(route, Route::Login {}) {
+                        Link { to: Route::Login {}, class: "button button-primary button-small", {Message::Login.text()} ArrowRight {} }
+                    } else {
+                        Link { to: Route::Landing {}, class: "public-home-link", {Message::ServerHomeLink.text()} }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn PublicFooter(site: SiteInfo) -> Element {
+    if !site.has_rules && !site.has_terms && !site.has_privacy {
+        return rsx! {};
+    }
+    rsx! {
+        footer { class: "public-footer",
+            nav { aria_label: "서버 안내",
+                if site.has_rules { Link { to: Route::Rules {}, "서버 규칙" } }
+                if site.has_terms { Link { to: Route::Terms {}, "이용약관" } }
+                if site.has_privacy { Link { to: Route::Privacy {}, "개인정보처리방침" } }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn AppShell(#[props(default)] active: String, children: Element) -> Element {
+    let mut state = use_context::<AppState>();
+    let account = (state.account)();
+    let current_route = use_route::<Route>();
+    let own_profile = matches!((&current_route, account.as_ref()),
+        (Route::AppProfile { username }, Some(account)) if username == &account.username);
+    let expanded = (state.sidebar_expanded)();
+    let mut expand_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut collapse_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let toggle_sidebar = move |expanded| {
+        let button = if expanded {
+            collapse_button.peek().clone()
+        } else {
+            expand_button.peek().clone()
+        };
+        let mut sidebar_expanded = state.sidebar_expanded;
+        sidebar_expanded.set(Some(expanded));
+        if let Some(button) = button {
+            spawn(async move {
+                #[cfg(feature = "web")]
+                gloo_timers::future::TimeoutFuture::new(0).await;
+                let _ = button.set_focus(true).await;
+            });
+        }
+    };
+    let mut more_open = use_signal(|| false);
+    let mut more_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    use_effect(use_reactive((&active,), move |_| more_open.set(false)));
+    let mut dismiss_more = move || {
+        more_open.set(false);
+        if let Some(button) = more_button.peek().clone() {
+            spawn(async move {
+                let _ = button.set_focus(true).await;
+            });
+        }
+    };
+    let mut mode_busy = state.mode_saving;
+    let mut mode_error = use_signal(|| None::<String>);
+    let mut compose_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let change_mode = use_callback(move |mode: DisplayMode| {
+        if mode_busy() || (state.mode)() == mode {
+            return;
+        }
+        let Some(account) = (state.account)() else {
+            return;
+        };
+        let previous = (state.mode)();
+        mode_busy.set(true);
+        mode_error.set(None);
+        state.mode.set(mode);
+        dioxus::core::spawn_forever(async move {
+            let result = api::update_display_settings(mode).await;
+            mode_busy.set(false);
+            if !state
+                .account
+                .peek()
+                .as_ref()
+                .is_some_and(|current| current.id == account.id)
+            {
+                return;
+            }
+            match result {
+                Ok(mode) => state.mode.set(mode),
+                Err(err) => {
+                    state.mode.set(previous);
+                    if let Ok(mut error) = mode_error.try_write() {
+                        *error = Some(format!("화면 설정을 저장하지 못했어요. {err}"));
+                    }
+                }
+            }
+        });
+    });
+    rsx! {
+        div { class: match expanded { Some(true) => "app-layout sidebar-expanded", Some(false) => "app-layout sidebar-collapsed", None => "app-layout" },
+            onkeydown: move |event| {
+                if more_open() && event.key() == Key::Escape {
+                    event.prevent_default();
+                    dismiss_more();
+                }
+            },
+            aside { inert: (state.composer_open)().then_some(""), id: "app-sidebar", class: "sidebar", "data-more-open": more_open(),
+                div { class: "sidebar-header",
+                    Brand {}
+                    button { class: "nav-item sidebar-toggle sidebar-toggle-expand", r#type: "button", aria_label: "사이드바 펼치기", title: "사이드바 펼치기", aria_expanded: false, aria_controls: "app-sidebar", onmounted: move |event| expand_button.set(Some(event.data())), onclick: move |_| toggle_sidebar(true), ChevronRight {} }
+                    button { class: "nav-item sidebar-toggle sidebar-toggle-collapse", r#type: "button", aria_label: "사이드바 접기", title: "사이드바 접기", aria_expanded: true, aria_controls: "app-sidebar", onmounted: move |event| collapse_button.set(Some(event.data())), onclick: move |_| toggle_sidebar(false), ChevronLeft {} }
+                }
+                if more_open() {
+                    div { class: "mobile-more-backdrop", aria_hidden: "true", onclick: move |_| dismiss_more() }
+                }
+                nav { class: "sidebar-nav", aria_label: "앱 메뉴",
+                    Link { to: Route::Timeline {}, aria_label: "타임라인", title: "타임라인", class: if active == "home" { "nav-item active" } else { "nav-item" }, aria_current: (active == "home").then_some("page"), onclick: move |_| more_open.set(false), House {} span { "타임라인" } }
+                    if account.is_some() {
+                        Link { to: Route::SearchPage {}, aria_label: "검색", title: "검색", class: if active == "search" { "nav-item active" } else { "nav-item" }, aria_current: (active == "search").then_some("page"), onclick: move |_| more_open.set(false), lucide_dioxus::Search {} span { "검색" } }
+                    }
+                    if let Some(account) = account.as_ref() {
+                        Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(), class: if active == "bookmarks" { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: (active == "bookmarks").then_some("page"), onclick: move |_| more_open.set(false), Bookmark {} span { {Message::Bookmarks.text()} } }
+                        Link { to: Route::AppProfile { username: account.username.clone() }, aria_label: "내 프로필", title: "내 프로필", class: if own_profile { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: own_profile.then_some("page"), onclick: move |_| more_open.set(false), UserRound {} span { "내 프로필" } }
+                    }
+                    button { class: if active == "settings" { "nav-item mobile-more active" } else { "nav-item mobile-more" }, r#type: "button", aria_expanded: more_open(), aria_controls: "app-more",
+                        onmounted: move |event| more_button.set(Some(event.data())),
+                        onclick: move |_| more_open.toggle(), Ellipsis {} span { "더보기" }
+                    }
+                    div { id: "app-more", class: "sidebar-secondary",
+                        if let Some(account) = account.as_ref() {
+                            Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(), class: if active == "bookmarks" { "nav-item mobile-secondary active" } else { "nav-item mobile-secondary" }, aria_current: (active == "bookmarks").then_some("page"), onclick: move |_| more_open.set(false), Bookmark {} span { {Message::Bookmarks.text()} } }
+                            Link { to: Route::AppProfile { username: account.username.clone() }, aria_label: "내 프로필", title: "내 프로필", class: if own_profile { "nav-item mobile-secondary active" } else { "nav-item mobile-secondary" }, aria_current: own_profile.then_some("page"), onclick: move |_| more_open.set(false), UserRound {} span { "내 프로필" } }
+                        }
+                        if account.as_ref().is_some_and(|account| account.is_admin) {
+                            Link { to: Route::Admin {}, aria_label: "서버 관리", title: "서버 관리", class: "nav-item", onclick: move |_| more_open.set(false), ShieldCheck {} span { "서버 관리" } }
+                        }
+                        Link { to: Route::Settings { section: super::SettingsSection::Profile }, aria_label: "설정", title: "설정", class: if active == "settings" { "nav-item active" } else { "nav-item" }, aria_current: (active == "settings").then_some("page"), onclick: move |_| more_open.set(false), Settings2 {} span { "설정" } }
+                        div { class: "sidebar-bottom",
+                            if account.is_some() {
+                                div { class: "mode-switch sidebar-mode-switch", role: "group", aria_label: "화면 모드",
+                                    button { class: if (state.mode)() == DisplayMode::Single { "selected" } else { "" }, title: "1칼럼", aria_label: "1칼럼 보기", aria_pressed: (state.mode)() == DisplayMode::Single, disabled: mode_busy(), onclick: move |_| change_mode.call(DisplayMode::Single), PanelTop {} span { "1칼럼" } }
+                                    button { class: if (state.mode)() == DisplayMode::Deck { "selected" } else { "" }, title: "덱", aria_label: "덱 보기", aria_pressed: (state.mode)() == DisplayMode::Deck, disabled: mode_busy(), onclick: move |_| change_mode.call(DisplayMode::Deck), Columns3 {} span { "덱" } }
+                                }
+                            }
+                            if active == "home" { p { class: "connection-status", span { class: if (state.live)() == "실시간 연결됨" { "status-dot connected" } else { "status-dot" } } "{state.live}" } }
+                            if let Some(account) = account.as_ref() {
+                                Link { to: Route::Settings { section: super::SettingsSection::Profile }, class: "account-switch", aria_label: "{account.display_name} 계정 설정", title: "{account.display_name} 계정 설정",
+                                    Avatar { account: account.clone() }
+                                    span { class: "account-label", strong { "{account.display_name}" } small { "@{account.username}" } }
+                                    ChevronRight {}
+                                }
+                            }
+                        }
+                    }
+                    if account.is_some() {
+                        button { class: "button button-primary compose-launch", title: "새 글 쓰기", aria_label: "새 글 쓰기", aria_haspopup: "dialog", r#type: "button",
+                            onmounted: move |event| compose_button.set(Some(event.data())),
+                            onfocus: move |_| more_open.set(false),
+                            onclick: move |_| { more_open.set(false); state.open_composer(None, compose_button.peek().clone()); },
+                            PencilLine {} span { class: "desktop-compose-label", "새 글 쓰기" } span { class: "mobile-compose-label", "쓰기" }
+                        }
+                    }
+                }
+            }
+            main { class: if active == "home" { "app-main timeline-main" } else { "app-main" }, aria_label: match active.as_str() { "settings" => "설정".to_owned(), "profile" => "프로필".to_owned(), "search" => "검색".to_owned(), "bookmarks" => Message::Bookmarks.text(), _ => "타임라인".to_owned() },
+                onfocusin: move |_| more_open.set(false),
+                if let Some(message) = mode_error() { ErrorNotice { message } }
+                {children}
+            }
+        }
+    }
+}
+
+#[component]
+pub fn Loading(#[props(default = "불러오는 중".to_string())] label: String) -> Element {
+    rsx! { div { class: "loading-state", role: "status", LoaderCircle { class: "loading-icon" } span { "{label}" } } }
+}
+
+#[component]
+pub fn ErrorNotice(message: String) -> Element {
+    rsx! { div { class: "error-notice", role: "alert", CircleAlert {} p { "{message}" } } }
+}
+
+#[component]
+pub fn EmptyState(
+    title: String,
+    description: String,
+    #[props(default = "feed".into())] kind: String,
+) -> Element {
+    rsx! {
+        div { class: "empty-state",
+            span { class: "empty-icon", if kind == "notifications" { Bell {} } else if kind == "bookmarks" { Bookmark {} } else { MessagesSquare {} } }
+            h3 { "{title}" }
+            p { "{description}" }
+        }
+    }
+}
+
+#[component]
+pub fn SignInPrompt() -> Element {
+    rsx! { div { class: "sign-in-prompt",
+        LockKeyhole {}
+        h2 { "로그인이 필요합니다" }
+        Link { to: Route::Login {}, class: "button button-primary", {Message::Login.text()} ArrowRight {} }
+    } }
+}
+
+pub fn readable_time(value: &str) -> String {
+    // The API supplies an ISO timestamp. Keep the full value on the <time> element.
+    let date: String = value.replace('T', " ").chars().take(16).collect();
+    if value.ends_with('Z') || value.ends_with("+00:00") {
+        format!("{date} UTC")
+    } else {
+        date
+    }
+}
+
+pub fn visibility_label(value: Visibility) -> &'static str {
+    match value {
+        Visibility::Public => "공개",
+        Visibility::Home => "홈",
+        Visibility::Followers => "팔로워",
+        Visibility::Specified => "다이렉트",
+    }
+}
+
+pub fn bytes_label(bytes: i64) -> String {
+    if bytes < 1_048_576 {
+        format!("{:.0} KiB", bytes as f64 / 1024.0)
+    } else if bytes < 1_073_741_824 {
+        format!("{:.1} MiB", bytes as f64 / 1_048_576.0)
+    } else {
+        format!("{:.2} GiB", bytes as f64 / 1_073_741_824.0)
+    }
+}
+
+#[component]
+pub fn NoteAttachment(attachment: crate::models::Attachment) -> Element {
+    let mut reveal = use_signal(|| false);
+    let visible = !attachment.sensitive || reveal();
+    rsx! {
+        div { class: "note-attachment",
+            if attachment.sensitive {
+                button { r#type:"button", class:"text-button", aria_expanded:reveal(), onclick:move |_| reveal.toggle(),
+                    if reveal() { "민감한 첨부 숨기기" } else { "민감한 첨부 보기" }
+                }
+            }
+            if visible {
+                if attachment.unavailable {
+                    span { if attachment.alt.is_empty() { "첨부를 볼 수 없습니다." } else { "{attachment.alt} · 첨부를 볼 수 없습니다." } }
+                } else if attachment.mime_type.starts_with("image/") {
+                    a { href:"{attachment.url}", target:"_blank", rel:"noopener noreferrer", class:"attachment-link",
+                        img { src:"{attachment.url}", alt:"{attachment.alt}", width:attachment.width, height:attachment.height, loading:"lazy", decoding:"async" }
+                    }
+                } else {
+                    if attachment.mime_type.starts_with("video/") {
+                        video { src:"{attachment.url}", controls:true, preload:"none", playsinline:true, aria_label:"첨부 동영상" }
+                    } else if attachment.mime_type.starts_with("audio/") {
+                        audio { src:"{attachment.url}", controls:true, preload:"none", aria_label:"첨부 오디오" }
+                    }
+                    a { href:"{attachment.url}", download:"", class:"text-button", if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" } }
+                }
+            }
+        }
+    }
+}
