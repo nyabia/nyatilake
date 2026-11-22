@@ -2,7 +2,8 @@
 //!
 //! 룰: readable-code-breath-inbetween
 //!   함수 본문에서 주석 전용 줄은 없던 줄로 치고, 빈 줄 없이 연속 30줄이 있으면
-//!   경고한다. 경고는 차단하지 않는다(exit 0). 지시문·면제 없음.
+//!   경고한다. 3줄 넘는 rsx 트리는 Markup의 숨구멍으로 빈 줄처럼 리셋한다.
+//!   경고는 차단하지 않는다(exit 0). 지시문·면제 없음.
 
 use std::fs;
 use std::path::Path;
@@ -17,6 +18,7 @@ const MESSAGE: &str = "no breathy code, like, codes without any paragraph strugg
 /// 함수 본문(중괄호)의 라인 범위. 1-기반, 여는·닫는 중괄호 라인은 본문 바깥으로 본다.
 struct Bodies {
     ranges: Vec<(usize, usize)>,
+    rsx: Vec<(usize, usize)>,
 }
 
 impl<'v> Visit<'v> for Bodies {
@@ -24,6 +26,23 @@ impl<'v> Visit<'v> for Bodies {
         let span = node.block.brace_token.span.join();
         self.ranges.push((span.start().line, span.end().line));
         visit::visit_item_fn(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'v syn::Macro) {
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "rsx")
+        {
+            let span = match &node.delimiter {
+                syn::MacroDelimiter::Paren(t) => t.span.join(),
+                syn::MacroDelimiter::Brace(t) => t.span.join(),
+                syn::MacroDelimiter::Bracket(t) => t.span.join(),
+            };
+            self.rsx.push((span.start().line, span.end().line));
+        }
+        visit::visit_macro(self, node);
     }
 }
 
@@ -52,7 +71,8 @@ fn collect_files(path: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 /// 본문 라인(0-기반 인덱스)에서 주석 줄을 건너뛰며, 빈 줄 리셋 없는 연속 RUN_LIMIT 도달 지점을 수집한다.
-fn breath_runs(lines: &[&str], body_start: usize, body_end: usize) -> Vec<usize> {
+/// 3줄 이상 넘는 rsx 트리는 그 자체로 Markup의 숨구멍(중첩 구조)으로, 빈 줄과 같이 리셋으로 취급한다.
+fn breath_runs(lines: &[&str], body_start: usize, body_end: usize, rsx: &[(usize, usize)]) -> Vec<usize> {
     let mut found = Vec::new();
     let mut run = 0usize;
     let mut emitted = false;
@@ -60,6 +80,15 @@ fn breath_runs(lines: &[&str], body_start: usize, body_end: usize) -> Vec<usize>
 
     for index in body_start + 1..body_end {
         let Some(line) = lines.get(index) else { break };
+        let number = index + 1;
+        if rsx
+            .iter()
+            .any(|(start, end)| end - start >= 2 && number > *start && number <= *end)
+        {
+            run = 0;
+            emitted = false;
+            continue;
+        }
         let trimmed = line.trim_start();
 
         if in_block_comment {
@@ -108,12 +137,13 @@ fn lint_file(path: &Path) -> Vec<usize> {
     let lines: Vec<&str> = source.lines().collect();
     let mut bodies = Bodies {
         ranges: Vec::new(),
+        rsx: Vec::new(),
     };
     bodies.visit_file(&file);
 
     let mut found = Vec::new();
     for &(start, end) in &bodies.ranges {
-        found.extend(breath_runs(&lines, start - 1, end - 1));
+        found.extend(breath_runs(&lines, start - 1, end - 1, &bodies.rsx));
     }
     found.sort_unstable();
     found.dedup();
