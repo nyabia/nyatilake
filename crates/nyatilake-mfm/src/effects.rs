@@ -42,6 +42,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             })
             .collect()
     };
+
     if args.len() > 8 {
         return None;
     }
@@ -53,6 +54,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
     {
         return None;
     }
+
     let mut style = String::new();
     let class = match name {
         "tada" | "jelly" | "twitch" | "shake" | "spin" | "jump" | "bounce" | "rainbow" => {
@@ -76,6 +78,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
                         "normal"
                     };
                     style.push_str(&format!("animation-direction:{direction};"));
+
                     let class = if x {
                         "mfm-effect mfm-spin-x"
                     } else if y {
@@ -92,11 +95,13 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             style.push_str(&format!("--mfm-speed:{speed};--mfm-delay:{delay};"));
             class
         }
+
         "x2" | "x3" | "x4" => {
             // Absolute root units keep nested size directives from multiplying.
             style = format!("font-size:{}rem;", &name[1..]);
             "mfm-effect"
         }
+
         "flip" => {
             let horizontal = take_flag(&mut args, "h")?;
             let vertical = take_flag(&mut args, "v")?;
@@ -107,23 +112,27 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             );
             "mfm-effect"
         }
+
         "rotate" => {
             let degrees = take_number(&mut args, "deg", 90.0, -360.0, 360.0)?;
             style = format!("transform:rotate({degrees}deg);");
             "mfm-effect"
         }
+
         "scale" => {
             let x = take_number(&mut args, "x", 1.0, 0.25, 4.0)?;
             let y = take_number(&mut args, "y", 1.0, 0.25, 4.0)?;
             style = format!("transform:scale({x},{y});");
             "mfm-effect"
         }
+
         "position" => {
             let x = take_number(&mut args, "x", 0.0, -2.0, 2.0)?;
             let y = take_number(&mut args, "y", 0.0, -2.0, 2.0)?;
             style = format!("transform:translate({x}em,{y}em);");
             "mfm-effect"
         }
+
         "fg" | "bg" => {
             let color = take_value(&mut args, "color")??;
             if !matches!(color.len(), 3 | 6) || !color.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -137,6 +146,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             style = format!("{property}:#{color};");
             "mfm-effect"
         }
+
         "font" => {
             if args.len() != 1 || args[0].1.is_some() {
                 return None;
@@ -152,9 +162,11 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             style = format!("font-family:{font};");
             "mfm-effect"
         }
+
         "blur" => "mfm-effect mfm-blur",
         _ => return None,
     };
+
     if !args.is_empty() {
         return None;
     }

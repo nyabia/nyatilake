@@ -124,6 +124,7 @@ pub(super) async fn decorate(
         super::note_content::set(object, &text, document.as_ref());
         return Ok(());
     }
+
     let uri = identity::object_uri(conn, target_id).await?;
     object["@context"] = json!(["https://www.w3.org/ns/activitystreams", {
         "misskey":"https://misskey-hub.net/ns#", "_misskey_content":"misskey:_misskey_content",

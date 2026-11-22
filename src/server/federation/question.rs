@@ -40,6 +40,7 @@ fn parse(obj: &Value) -> anyhow::Result<Question> {
     let mut choices = Vec::with_capacity(list.len());
     let mut votes = Vec::with_capacity(list.len());
     let hidden = list.iter().any(|v| v["replies"]["totalItems"].is_null());
+
     for item in list {
         let name = item["name"].as_str().context("missing poll choice name")?;
         ensure!(
@@ -59,6 +60,7 @@ fn parse(obj: &Value) -> anyhow::Result<Question> {
         choices.push(name.to_owned());
         votes.push(count);
     }
+
     let end_time = obj
         .get("endTime")
         .filter(|v| !v.is_null())
@@ -108,6 +110,7 @@ pub(super) async fn update(
     {
         return Ok(());
     }
+
     if vis == "specified" {
         let recipients=diesel::sql_query("SELECT a.id FROM federation_objects f JOIN misskey_note_recipients r ON r.note_id=f.note_id JOIN accounts a ON a.id=r.account_id WHERE f.actor_id=$1 AND f.object_uri=$2 AND a.host IS NULL")
             .bind::<Text,_>(&actor.account_id).bind::<Text,_>(uri).load::<identity::Id>(conn).await?;
@@ -133,12 +136,14 @@ pub(super) async fn update(
             }
         }
     }
+
     let p = parse(obj)?;
     let stamp = obj
         .get("updated")
         .or_else(|| activity.get("published"))
         .map(time)
         .transpose()?;
+
     let changed=diesel::sql_query(
         "UPDATE note_polls p SET
             totals_hidden=$9,
@@ -163,6 +168,7 @@ pub(super) async fn update(
         .bind::<Nullable<Timestamptz>,_>(stamp)
         .bind::<Bool,_>(p.hidden)
         .get_result::<identity::Id>(conn).await.optional()?;
+
     if let Some(row) = changed {
         posts::ensure_outbox_budget(conn)
             .await
@@ -191,6 +197,7 @@ pub(super) async fn receive_vote(
         return Ok(false);
     };
     let owner = identity::actor(conn, &owner.id).await?.uri;
+
     for envelope in [activity, obj] {
         ensure!(
             receive::addressed(envelope, "to")? == [owner.as_str()]

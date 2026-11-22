@@ -77,6 +77,7 @@ async fn queue() -> anyhow::Result<(jetstream::Context, PullConsumer)> {
         .await
         .map_err(err)?;
     let js = jetstream::new(nc);
+
     let stream = js
         .get_or_create_stream(jetstream::stream::Config {
             name: STREAM.into(),
@@ -105,6 +106,7 @@ async fn queue() -> anyhow::Result<(jetstream::Context, PullConsumer)> {
             && (1..=1024).contains(&cfg.max_message_size),
         "federation stream policy mismatch"
     );
+
     let consumer: PullConsumer = stream
         .get_or_create_consumer(
             "deliveries",
@@ -217,6 +219,7 @@ async fn consume(
         .map_err(err)?;
     let mut tasks = tokio::task::JoinSet::new();
     let mut ended = false;
+
     loop {
         if ended && tasks.is_empty() {
             anyhow::bail!("federation consumer ended");
@@ -357,6 +360,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
     if !delegated.allowed {
         return Ok(false);
     }
+
     if matches!(kind, "Delete" | "Undo") {
         return Ok(true);
     }
@@ -376,6 +380,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             return Ok(false);
         }
     }
+
     if job.public_shared {
         if kind != "Create" || job.activity["object"]["type"] != "Note" {
             return Ok(false);
@@ -396,6 +401,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
                 .allowed,
         );
     }
+
     if kind == "Update" && job.activity["object"]["type"] == "Person" {
         let query=format!("SELECT ({base}) AND EXISTS(
             SELECT FROM follows f JOIN federation_actors peer ON peer.account_id=f.follower_id
@@ -409,6 +415,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             .await?
             .allowed);
     }
+
     if kind == "Announce" {
         let uri = job.activity["id"].as_str().context("missing Announce id")?;
         let id = super::identity::path_id(uri, &super::origin(), "/ap/activities/announce/")
@@ -431,6 +438,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             .await?
             .allowed);
     }
+
     if kind == "Create"
         && job.activity["object"]["id"].as_str().is_some_and(|uri| {
             super::identity::path_id(uri, &super::origin(), "/ap/ballots/").is_some()
@@ -442,6 +450,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             "/ap/ballots/",
         )
         .context("invalid ballot")?;
+
         let target=diesel::sql_query("SELECT n.id FROM note_poll_votes b JOIN notes n ON n.id=b.note_id JOIN federation_actors owner ON owner.account_id=n.author_id JOIN accounts a ON a.id=owner.account_id WHERE b.source_id=$1 AND b.account_id=$2 AND owner.inbox_uri=$3 AND owner.actor_uri=$4 AND federation_contact_allowed(a.host,true)")
             .bind::<Text,_>(ballot).bind::<Text,_>(&job.actor_id).bind::<Text,_>(&job.inbox_uri).bind::<Text,_>(job.activity["object"]["to"][0].as_str().unwrap_or_default()).get_result::<super::identity::Id>(&mut conn).await.optional()?;
         let Some(target) = target else {
@@ -461,6 +470,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             .await
             .map_err(err)?);
     }
+
     if kind == "Update" && job.activity["object"]["type"] == "Question" {
         let Some(note) = super::identity::resolve_note(
             &mut conn,
@@ -470,6 +480,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
         else {
             return Ok(false);
         };
+
         let query=format!("SELECT ({base})
             AND EXISTS(SELECT FROM notes n JOIN note_polls p ON p.note_id=n.id
                        WHERE n.id=$3 AND n.author_id=$1 AND n.deleted_at IS NULL)
@@ -493,6 +504,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             .await?
             .allowed);
     }
+
     if kind == "Create" {
         let object = job
             .activity
@@ -512,6 +524,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             .await?;
         return Ok(result.allowed);
     }
+
     if kind == "Follow" {
         let id = job
             .activity
@@ -527,6 +540,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             .await?;
         return Ok(result.allowed);
     }
+
     if kind == "Like" || kind == "EmojiReact" {
         let id = job
             .activity
@@ -542,6 +556,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             .await?;
         return Ok(result.allowed);
     }
+
     if kind == "Reject" {
         let object = job
             .activity
@@ -566,6 +581,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             .bind::<Text,_>(follower).bind::<Text,_>(&job.inbox_uri).bind::<Text,_>(&job.actor_id).bind::<Text,_>(id).get_result::<Answer>(&mut conn).await?;
         return Ok(check.allowed);
     }
+
     if kind == "Accept" {
         let follow = job
             .activity

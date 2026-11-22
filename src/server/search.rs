@@ -28,12 +28,14 @@ pub async fn find(
     if before.as_ref().is_some_and(|id| id.len() > 64) {
         return Err(auth::error(400, "검색 위치가 올바르지 않습니다."));
     }
+
     let mut conn = db::connection().await?;
     let muted = || {
         mutes::table
             .filter(mutes::muter_id.eq(user.id.clone()))
             .select(mutes::muted_id)
     };
+
     if kind == SearchKind::Notes {
         let followed_authors = || {
             follows::table
@@ -43,6 +45,7 @@ pub async fn find(
         let eligible_author = notes::author_id
             .eq(user.id.clone())
             .or(notes::author_id.eq_any(followed_authors()));
+
         let matches_text = diesel::dsl::sql::<Bool>(
             "notes.id IN (
                 SELECT id FROM notes
@@ -54,6 +57,7 @@ pub async fn find(
                WHERE to_tsvector('pg_catalog.simple', coalesce(title,'')) @@ search_terms(")
         .bind::<Text, _>(term.to_owned())
         .sql("))");
+
         let query = posts::visible_notes(Some(&user.id))
             .filter(notes::author_id.ne_all(muted()))
             .filter(notes::visibility.ne("home").or(eligible_author))
@@ -61,15 +65,19 @@ pub async fn find(
                 "NOT federation_has_rule((SELECT host FROM accounts WHERE id=notes.author_id),'silenced')",
             ).or(notes::author_id.eq(user.id.clone())).or(notes::author_id.eq_any(followed_authors())))
             .filter(matches_text);
+
         let page = posts::page(&mut conn, query, before, Some(&user.id)).await?;
+
         return Ok(SearchResults {
             notes: page.items,
             next_cursor: page.next_cursor,
             ..Default::default()
         });
     }
+
     let mut query = visible_accounts(&user.id);
     let handle = term.trim_start_matches('@').to_lowercase();
+
     if let Some((name, host)) = handle.split_once('@') {
         query = query
             .filter(accounts::username.eq(name.to_owned()))
@@ -86,9 +94,11 @@ pub async fn find(
                 .sql(")"),
         );
     }
+
     if let Some(cursor) = before {
         query = query.filter(accounts::id.lt(cursor));
     }
+
     let mut rows = query
         .order(accounts::id.desc())
         .limit(21)
@@ -96,9 +106,11 @@ pub async fn find(
         .load::<db::UserRow>(&mut conn)
         .await
         .map_err(db::internal)?;
+
     let more = rows.len() > 20;
     rows.truncate(20);
     let next_cursor = more.then(|| rows.last().expect("non-empty page").id.clone());
+
     Ok(SearchResults {
         accounts: with_relationships(&mut conn, &user.id, &rows).await?,
         next_cursor,
@@ -174,7 +186,9 @@ pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnErr
     if handle.is_empty() || handle.len() > 320 || handle.chars().any(char::is_whitespace) {
         return Ok(Vec::new());
     }
+
     let mut candidates = visible_accounts(&viewer.id);
+
     if let Some((username, host)) = handle.split_once('@') {
         let local = url::Url::parse(&super::federation::origin()).map_err(db::internal)?;
         let local_host = local[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
@@ -192,6 +206,7 @@ pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnErr
                 .bind::<Text, _>(escaped_prefix(&handle)),
         );
     }
+
     let mut conn = db::connection().await?;
     let rows = candidates
         .order((
@@ -204,5 +219,6 @@ pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnErr
         .load(&mut conn)
         .await
         .map_err(db::internal)?;
+
     with_relationships(&mut conn, &viewer.id, &rows).await
 }

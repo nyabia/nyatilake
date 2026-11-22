@@ -43,6 +43,7 @@ pub fn launch() {
         .set(parsed)
         .ok()
         .expect("configuration initialized once");
+
     if config().command.is_some() || config().role == Role::Worker {
         if config().command.is_none() {
             dioxus::logger::initialize_default();
@@ -57,17 +58,20 @@ pub fn launch() {
         }
         return;
     }
+
     dioxus::serve(|| async {
         use dioxus::server::axum::{
             middleware,
             routing::{get, post},
         };
+
         initialize().await?;
         events::initialize().await?;
         if config().role == Role::All {
             events::spawn_worker();
             federation::delivery::spawn_worker();
         }
+
         let router = dioxus::server::router(crate::ui::App)
             .route("/launch", get(launch_page))
             .route("/media/{id}", get(media::serve))
@@ -82,6 +86,7 @@ pub fn launch() {
                 "/remote-note-emoji-icons/{id}/{name}",
                 get(emojis::body::icon),
             );
+
         let router = if config().federation_enabled {
             router
                 .route("/emojis/{name}", get(emojis::object))
@@ -109,6 +114,7 @@ pub fn launch() {
                 .route("/ap/actors/{id}/outbox", get(federation::public::outbox))
                 .route("/inbox", post(federation::inbox::receive))
                 .route("/users/{id}/inbox", post(federation::inbox::receive))
+
                 .route("/users/{id}/publickey", get(federation::legacy::key))
                 .route("/users/{id}/followers", get(federation::legacy::followers))
                 .route("/users/{id}/outbox", get(federation::legacy::outbox))
@@ -118,10 +124,12 @@ pub fn launch() {
         } else {
             router
         };
+
         let router = router
             .layer(middleware::from_fn(federation::legacy::negotiate))
             .layer(middleware::from_fn(request_limits))
             .layer(middleware::map_response(private_responses));
+
         Ok(router)
     });
 }
@@ -224,10 +232,12 @@ async fn run_cli() -> anyhow::Result<()> {
             emojis::register(name, file).await?;
             println!("Registered :{name}:");
         }
+
         Some(Command::RepublishProfile { username }) => {
             initialize().await?;
             profile_images::republish(username).await?;
         }
+
         Some(Command::RestoreMisskeyMedia { root, check_only }) => {
             db::init_pool(&config().database_url, config().db_pool_size).await?;
             if !check_only {
@@ -235,6 +245,7 @@ async fn run_cli() -> anyhow::Result<()> {
             }
             media_restore::restore(root, *check_only).await?;
         }
+
         Some(Command::Migrate) => {
             db::migrate(
                 config().database_url.clone(),
@@ -243,6 +254,7 @@ async fn run_cli() -> anyhow::Result<()> {
             .await?;
             println!("Database migrations applied.");
         }
+
         Some(Command::CreateAccount {
             username,
             admin,
@@ -263,6 +275,7 @@ async fn run_cli() -> anyhow::Result<()> {
             }
             println!("Created account @{}", user.username);
         }
+
         None => {
             initialize().await?;
             events::initialize().await?;

@@ -33,6 +33,7 @@ pub async fn list(after: Option<String>, q: Option<String>) -> Result<EmojiPage,
         .filter(available())
         .filter(custom_emojis::name.gt(after.unwrap_or_default()))
         .into_boxed();
+
     if let Some(term) = q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if term.chars().count() > 100 {
             return Ok(EmojiPage {
@@ -51,12 +52,14 @@ pub async fn list(after: Option<String>, q: Option<String>) -> Result<EmojiPage,
                 .sql(")) > 0))"),
         );
     }
+
     let category = diesel::dsl::sql::<Nullable<Text>>(
         "coalesce(custom_emojis.category,
           (SELECT nullif(btrim(e.category),'') FROM misskey_emoji_assets e
            JOIN misskey_public_emojis p USING(name)
            WHERE e.host IS NULL AND e.name=custom_emojis.name))",
     );
+
     let mut rows = query
         .order(custom_emojis::name.asc())
         .select((custom_emojis::name, category))
@@ -64,12 +67,14 @@ pub async fn list(after: Option<String>, q: Option<String>) -> Result<EmojiPage,
         .load::<(String, Option<String>)>(&mut db::connection().await?)
         .await
         .map_err(db::internal)?;
+
     let next_cursor = if rows.len() > PAGE_SIZE {
         rows.truncate(PAGE_SIZE);
         rows.last().map(|(name, _)| name.clone())
     } else {
         None
     };
+
     let mut categories = std::collections::BTreeMap::new();
     let names = rows
         .into_iter()
@@ -80,6 +85,7 @@ pub async fn list(after: Option<String>, q: Option<String>) -> Result<EmojiPage,
             name
         })
         .collect();
+
     Ok(EmojiPage {
         names,
         categories,
@@ -301,6 +307,7 @@ pub(super) async fn add_note_tags(
     if names.is_empty() {
         return Ok(());
     }
+
     let local = custom_emojis::table
         .filter(available())
         .filter(custom_emojis::name.eq_any(&names))
@@ -311,6 +318,7 @@ pub(super) async fn add_note_tags(
     if local.is_empty() {
         return Ok(());
     }
+
     #[derive(QueryableByName)]
     struct NamedArchive {
         #[diesel(sql_type = Text)]
@@ -318,17 +326,20 @@ pub(super) async fn add_note_tags(
         #[diesel(embed)]
         data: Archive,
     }
+
     let archives = diesel::sql_query(
         "SELECT name,icon_url,mime,license,updated_at FROM misskey_public_emojis WHERE name=ANY($1)",
     )
     .bind::<diesel::sql_types::Array<Text>, _>(&names)
     .load::<NamedArchive>(conn)
     .await?;
+
     let mut archives: std::collections::HashMap<_, _> = archives
         .into_iter()
         .filter(|archive| nyatilake_mfm::is_safe_url(&archive.data.icon_url))
         .map(|archive| (archive.name, archive.data))
         .collect();
+
     let base = super::config().public_url.trim_end_matches('/');
     let tags = local
         .into_iter()
@@ -336,11 +347,13 @@ pub(super) async fn add_note_tags(
             Some(archive) => archived_tag(&name, base, archive),
             None => tag(&name, base, &mime),
         });
+
     if let Some(current) = object["tag"].as_array_mut() {
         current.extend(tags);
     } else {
         object["tag"] = Value::Array(tags.collect());
     }
+
     if let Some(current) = object["@context"].as_array_mut() {
         current.push(context());
     } else {
@@ -515,6 +528,7 @@ pub async fn legacy_icon(
     let name = legacy_name(&path).ok_or(StatusCode::NOT_FOUND)?;
     let badge = query.badge.is_some();
     let still = query.r#static.is_some();
+
     if let Some(prefix) = super::config().misskey_emoji_proxy_path.as_deref() {
         let mut conn = db::connection()
             .await
@@ -523,6 +537,7 @@ pub async fn legacy_icon(
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         {
+
             let mut args = url::form_urlencoded::Serializer::new(String::new());
             args.append_pair("url", &archive.icon_url);
             if badge {
@@ -533,6 +548,7 @@ pub async fn legacy_icon(
                     args.append_pair("static", "1");
                 }
             }
+
             let suffix = if badge { "emoji.png" } else { "emoji.webp" };
             let location = format!("{prefix}/{suffix}?{}", args.finish());
             return Ok((
@@ -545,11 +561,13 @@ pub async fn legacy_icon(
                 .into_response());
         }
     }
+
     let (mime, key) = local_asset(name).await?;
     let etag = legacy_etag(&key, still, badge);
     if let Some(response) = not_modified(&headers, etag.as_deref()) {
         return Ok(response);
     }
+
     static SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
     let permit = SLOTS
@@ -563,9 +581,11 @@ pub async fn legacy_icon(
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let size = object.content_length();
+
     if size == 0 || size > limit {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
+
     let mut read = storage.read_with(&key).range(0..size);
     if let Some(etag) = object.etag() {
         read = read.if_match(etag);
@@ -577,6 +597,7 @@ pub async fn legacy_icon(
     if bytes.len() as u64 != size {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
+
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let (result, mime) = legacy_image(&bytes, &mime, still, badge)?;
@@ -596,26 +617,31 @@ fn legacy_image(
     use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
     use std::io::Cursor;
     let invalid = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| invalid)?;
     let format = reader.format().ok_or(invalid)?;
+
     if !matches!(
         format,
         ImageFormat::WebP | ImageFormat::Png | ImageFormat::Gif | ImageFormat::Jpeg
     ) {
         return Err(invalid);
     }
+
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16384);
     limits.max_image_height = Some(16384);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
+
     let decoder = reader.into_decoder().map_err(|_| invalid)?;
     let (w, h) = decoder.dimensions();
     if u64::from(w) * u64::from(h) > 32_000_000 {
         return Err(invalid);
     }
+
     if !still && !badge {
         let raw = match format {
             ImageFormat::Gif => Some("image/gif"),
@@ -635,6 +661,7 @@ fn legacy_image(
             return Ok((bytes.to_vec(), mime));
         }
     }
+
     let frame = DynamicImage::from_decoder(decoder).map_err(|_| invalid)?;
     let (result, format, mime) = if badge {
         let mut canvas = image::RgbaImage::new(96, 96);
@@ -647,6 +674,7 @@ fn legacy_image(
             ((96 - small.width()) / 2).into(),
             ((96 - small.height()) / 2).into(),
         );
+
         let mut hist = [0u16; 256];
         let samples: Vec<_> = canvas
             .pixels()
@@ -659,6 +687,7 @@ fn legacy_image(
                 y
             })
             .collect();
+
         let entropy: f64 = hist
             .iter()
             .copied()
@@ -668,9 +697,11 @@ fn legacy_image(
                 -p * p.log2()
             })
             .sum();
+
         if entropy < 0.1 {
             return Err(StatusCode::NOT_FOUND);
         }
+
         let lo = hist.iter().position(|&n| n > 0).unwrap_or(0) as f32;
         let hi = hist.iter().rposition(|&n| n > 0).unwrap_or(255) as f32;
         for (p, y) in canvas.pixels_mut().zip(samples) {
@@ -678,6 +709,7 @@ fn legacy_image(
             let value = ((normalized - 128.0) * 1.75 + 128.0).clamp(0.0, 255.0) as u8;
             *p = image::Rgba([value, value, value, value]);
         }
+
         (
             DynamicImage::ImageRgba8(canvas),
             ImageFormat::Png,
@@ -728,9 +760,11 @@ async fn fetch_remote_icon(url: &str, cache_control: &'static str) -> Result<Res
     static REQUESTS: Semaphore = Semaphore::const_new(32);
     static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
     const LIMIT: usize = 2 * 1024 * 1024;
+
     let _request = REQUESTS
         .try_acquire()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+
     let permit = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         SLOTS.clone().acquire_owned(),
@@ -738,8 +772,10 @@ async fn fetch_remote_icon(url: &str, cache_control: &'static str) -> Result<Res
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+
     let client = super::federation::network::client(&super::config().federation_test_origins)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+
     let mut response = client
         .get(url)
         .send()
@@ -752,6 +788,7 @@ async fn fetch_remote_icon(url: &str, cache_control: &'static str) -> Result<Res
     {
         return Err(StatusCode::BAD_GATEWAY);
     }
+
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -763,6 +800,7 @@ async fn fetch_remote_icon(url: &str, cache_control: &'static str) -> Result<Res
         }
         bytes.extend_from_slice(&chunk);
     }
+
     let (bytes, mime) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let mime = media::emoji_mime(&bytes)?;

@@ -47,6 +47,7 @@ pub(super) async fn actor_url(
                 .any(|c| c.is_whitespace() || "/?#@\\%".contains(c)),
         "invalid account host"
     );
+
     let mut url = Url::parse(&format!("https://{host}"))?;
     let origin = url.origin().ascii_serialization();
     let plain = origin.replacen("https:", "http:", 1);
@@ -64,6 +65,7 @@ pub(super) async fn actor_url(
     let handle = format!("acct:{name}@{host}");
     url.set_path("/.well-known/webfinger");
     url.query_pairs_mut().append_pair("resource", &handle);
+
     let mut r = client
         .get(url)
         .header(ACCEPT, "application/jrd+json, application/json")
@@ -88,6 +90,7 @@ pub(super) async fn actor_url(
         );
         bytes.extend_from_slice(&chunk);
     }
+
     let doc: Descriptor = serde_json::from_slice(&bytes)?;
     ensure!(
         doc.subject.eq_ignore_ascii_case(&handle),

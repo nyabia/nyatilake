@@ -76,6 +76,7 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
             || mime.eq_ignore_ascii_case("application/ld+json"),
         "invalid inbox media type"
     );
+
     let public = Url::parse(&super::origin())?;
     let authority = match public.port() {
         Some(p) => format!("{}:{p}", public.host_str().context("public host")?),
@@ -89,6 +90,7 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
             .is_some_and(|h| h.eq_ignore_ascii_case(&authority)),
         "incorrect host"
     );
+
     let bytes = to_bytes(body, context::MAX_DOCUMENT_BYTES)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
@@ -104,6 +106,7 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
         actor_uri.origin() != public.origin(),
         "remote actor cannot be local"
     );
+
     let client = network::client(&super::super::config().federation_test_origins)?;
     let mut budget = FetchBudget::default();
     let signer = super::instance::InstanceActor::get().await?;
@@ -115,6 +118,7 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
         &person.public_key.id,
         &person.public_key.public_key_pem,
     )?;
+
     let first = domain::receive(&raw, &actor_uri, &activity, Resolution::Discover).await;
     let Err(error) = first else { return Ok(()) };
     let Some(missing) = error.downcast_ref::<Missing>() else {

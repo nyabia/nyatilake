@@ -71,6 +71,7 @@ async fn public_key_in(
     {
         return Ok(row.public_key);
     }
+
     let _permit = KEY_GENERATION
         .get_or_init(|| Semaphore::new(1))
         .try_acquire()
@@ -121,6 +122,7 @@ async fn person(
     let locked = super::relationships::follow_approval_required(conn, id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
     #[derive(diesel::QueryableByName)]
     struct Image {
         #[diesel(sql_type=diesel::sql_types::Text)]
@@ -134,6 +136,7 @@ async fn person(
             .bind::<diesel::sql_types::Text,_>(id).load::<Image>(conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     let public_key = public_key_in(conn, id).await?;
     let uri = identity.uri;
+
     let mut person = json!({
         "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
         "id": uri, "type": "Person", "preferredUsername": user.0, "manuallyApprovesFollowers": locked,
@@ -183,6 +186,7 @@ pub async fn webfinger(Query(query): Query<WebfingerQuery>) -> Response {
             Some(port) => format!("{}:{port}", url.host_str().unwrap_or_default()),
             None => url.host_str().unwrap_or_default().to_owned(),
         };
+
         if !host.eq_ignore_ascii_case(&authority) {
             return Err(StatusCode::NOT_FOUND);
         }
@@ -196,6 +200,7 @@ pub async fn webfinger(Query(query): Query<WebfingerQuery>) -> Response {
         if username.is_empty() || username.len() > 128 {
             return Err(StatusCode::NOT_FOUND);
         }
+
         let mut conn = db::connection()
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;

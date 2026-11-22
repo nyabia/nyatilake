@@ -51,6 +51,7 @@ pub fn prepare(
         (-60..=300).contains(&skew),
         "signature date outside accepted window"
     );
+
     let digest = single(headers, "digest")?;
     let mut sha = None;
     for part in digest.split(',') {
@@ -131,6 +132,7 @@ pub fn sign(
             format!("SHA-256={}", STANDARD.encode(Sha256::digest(body))).parse()?,
         );
     }
+
     let unsigned = config(method)
         .begin_sign(method, uri.path_and_query(), headers.clone())
         .map_err(|e| anyhow!(e.to_string()))?;
@@ -163,10 +165,12 @@ mod tests {
             &private,
         )
         .unwrap();
+
         let checked = prepare(&headers, &Method::POST, &uri, b"{}").unwrap();
         verify(&checked, "https://sender.example/actor#main-key", &public).unwrap();
         assert!(prepare(&headers, &Method::POST, &uri, b"{ }").is_err());
         assert!(verify(&checked, "https://victim.example/actor#main-key", &public).is_err());
+
         let actor_uri = "https://sender.example/actor".parse().unwrap();
         let mut person: super::super::actor::Person = serde_json::from_value(serde_json::json!({
             "id":actor_uri, "type":"Person", "preferredUsername":"sender",
@@ -179,6 +183,7 @@ mod tests {
         person.public_key.owner = actor_uri.clone();
         person.public_key.id = "https://victim.example/actor#main-key".into();
         assert!(super::super::actor::verify_person(&person, &actor_uri).is_err());
+
         // A valid signature over an omitted digest is insufficient, even when
         // the attacker adds the correct unsigned Digest header afterward.
         let mut unsigned = HeaderMap::new();
@@ -196,6 +201,7 @@ mod tests {
                 .mastodon_compat()
                 .require_header("(request-target)"),
         };
+
         let sig = loose
             .begin_sign(&Method::POST, uri.path_and_query(), unsigned.clone())
             .unwrap()

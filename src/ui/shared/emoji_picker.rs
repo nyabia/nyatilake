@@ -122,6 +122,7 @@ fn load_page(mut cache: Signal<EmojiCatalogCache>, key: PageKey, refresh: bool) 
     }) {
         return;
     }
+
     let request = {
         let mut data = cache.write();
         if !data.pages.contains_key(&key) && data.pages.len() >= MAX_CACHED_PAGES {
@@ -148,6 +149,7 @@ fn load_page(mut cache: Signal<EmojiCatalogCache>, key: PageKey, refresh: bool) 
         );
         request
     };
+
     dioxus::core::spawn_forever(async move {
         let query = (!key.query.is_empty()).then(|| key.query.clone());
         let value = match api::local_emojis(key.after.clone(), query).await {
@@ -178,6 +180,7 @@ pub(in crate::ui) fn EmojiCatalog(
     let mut query = use_signal(String::new);
     let mut cursors = use_signal(Vec::<String>::new);
     let mut search_field = use_signal(|| None::<Rc<MountedData>>);
+
     use_effect(move || {
         let value = input();
         spawn(async move {
@@ -192,10 +195,12 @@ pub(in crate::ui) fn EmojiCatalog(
             }
         });
     });
+
     let key = PageKey {
         query: query(),
         after: cursors.read().last().cloned(),
     };
+
     use_effect(move || {
         load_page(
             cache,
@@ -206,6 +211,7 @@ pub(in crate::ui) fn EmojiCatalog(
             false,
         );
     });
+
     let page = cache
         .read()
         .pages

@@ -91,6 +91,7 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
     let state = use_context::<AppState>();
     let mut error = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
+
     let poll = state
         .changed_notes
         .read()
@@ -98,6 +99,7 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
         .and_then(|n| n.poll.clone())
         .unwrap_or(poll);
     let signed_in = (state.account)().is_some();
+
     let vote = use_callback(move |i: i32| {
         if busy() {
             return;
@@ -105,6 +107,7 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
         busy.set(true);
         error.set(None);
         let id = note_id.clone();
+
         spawn(async move {
             match api::vote_poll(id, i).await {
                 Ok(note) => state.note_changed(note),
@@ -113,11 +116,13 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
             busy.set(false);
         });
     });
+
     let has_voted = poll.choices.iter().any(|choice| choice.mine);
     let can_vote = signed_in
         && !poll.closed
         && (poll.multiple || !has_voted)
         && poll.choices.iter().any(|choice| !choice.mine);
+
     let votes: i64 = poll
         .choices
         .iter()
@@ -329,11 +334,13 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
     let mut state = use_context::<AppState>();
     let account = (state.account)();
     let current_route = use_route::<Route>();
+
     let own_profile = matches!((&current_route, account.as_ref()),
         (Route::AppProfile { username }, Some(account)) if username == &account.username);
     let expanded = (state.sidebar_expanded)();
     let mut expand_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut collapse_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+
     let toggle_sidebar = move |expanded| {
         let button = if expanded {
             collapse_button.peek().clone()
@@ -350,9 +357,11 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
             });
         }
     };
+
     let mut more_open = use_signal(|| false);
     let mut more_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
     use_effect(use_reactive((&active,), move |_| more_open.set(false)));
+
     let mut dismiss_more = move || {
         more_open.set(false);
         if let Some(button) = more_button.peek().clone() {
@@ -361,9 +370,11 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
             });
         }
     };
+
     let mut mode_busy = state.mode_saving;
     let mut mode_error = use_signal(|| None::<String>);
     let mut compose_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+
     let change_mode = use_callback(move |mode: DisplayMode| {
         if mode_busy() || (state.mode)() == mode {
             return;
@@ -371,13 +382,16 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
         let Some(account) = (state.account)() else {
             return;
         };
+
         let previous = (state.mode)();
         mode_busy.set(true);
         mode_error.set(None);
         state.mode.set(mode);
+
         dioxus::core::spawn_forever(async move {
             let result = api::update_display_settings(mode).await;
             mode_busy.set(false);
+
             if !state
                 .account
                 .peek()
@@ -386,6 +400,7 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
             {
                 return;
             }
+
             match result {
                 Ok(mode) => state.mode.set(mode),
                 Err(err) => {

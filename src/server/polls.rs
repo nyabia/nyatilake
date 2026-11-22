@@ -68,12 +68,14 @@ pub(super) async fn vote(
         #[diesel(sql_type=Bool)]
         local: bool,
     }
+
     let missing = || auth::error(404, "투표를 찾을 수 없습니다.");
     let p=diesel::sql_query("SELECT p.choices,p.multiple,p.expires_at,a.host IS NULL local FROM notes n JOIN note_polls p ON p.note_id=n.id JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL FOR UPDATE OF n,p")
         .bind::<Text,_>(id).get_result::<Poll>(conn).await.optional().map_err(db::internal)?.ok_or_else(missing)?;
     if !posts::can_view_note_with(conn, Some(voter), id).await? {
         return Err(missing());
     }
+
     let idx = match choice {
         Choice::Index(i) if (0..p.choices.len() as i32).contains(&i) => i,
         Choice::RemoteName(label) if p.local => {
@@ -92,6 +94,7 @@ pub(super) async fn vote(
         }
         _ => return Err(auth::error(400, "유효한 선택지를 지정해 주세요.")),
     };
+
     #[derive(QueryableByName)]
     struct Previous {
         #[diesel(sql_type=Integer)]
@@ -104,6 +107,7 @@ pub(super) async fn vote(
             .load::<Previous>(conn)
             .await
             .map_err(db::internal)?;
+
     if previous.iter().any(|v| v.choice == idx) {
         return Ok(());
     }
@@ -125,6 +129,7 @@ pub(super) async fn vote(
             "원격 투표의 선택지 이름이 중복되어 선택할 수 없습니다.",
         ));
     }
+
     let vote_id = uuid::Uuid::now_v7().to_string();
     posts::ensure_outbox_budget(conn).await?;
     diesel::sql_query(

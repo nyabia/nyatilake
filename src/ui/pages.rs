@@ -108,6 +108,7 @@ fn use_signup_invitation(joining: bool) -> Signal<SignupInvitationCheck> {
         use web_sys::wasm_bindgen::{closure::Closure, JsCast};
 
         let update = use_callback(move |()| update_signup_invitation(status));
+
         let listener = use_hook(|| Rc::new(RefCell::new(None::<Closure<dyn FnMut()>>)));
         let cleanup = listener.clone();
         use_drop(move || {
@@ -119,6 +120,7 @@ fn use_signup_invitation(joining: bool) -> Signal<SignupInvitationCheck> {
                 );
             }
         });
+
         use_effect(move || {
             if !joining || listener.borrow().is_some() {
                 return;
@@ -174,11 +176,13 @@ pub fn AccountForm(joining: bool) -> Element {
     let loading_site = site_info.is_none();
     let site_failed = matches!(site_info, Some(Err(_)));
     let site = site_info.and_then(Result::ok).unwrap_or_default();
+
     let site_name = if site.name.trim().is_empty() {
         "NyatiLake"
     } else {
         &site.name
     };
+
     let initial_setup = site.initial_setup;
     let action = if joining && initial_setup {
         Message::InitialSetup
@@ -189,6 +193,7 @@ pub fn AccountForm(joining: bool) -> Element {
     };
     let title = account_form_title(site_name, action);
     let heading = action.text();
+
     let mut state = use_context::<AppState>();
     let signed_in = (state.account)().is_some();
     let nav = navigator();
@@ -198,12 +203,14 @@ pub fn AccountForm(joining: bool) -> Element {
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let invitation = use_signup_invitation(joining);
+
     let invitation = invitation.read();
     let token = invitation
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .cloned()
         .flatten();
+
     if joining && signed_in {
         return rsx! {
             document::Title { "{title}" }
@@ -526,6 +533,7 @@ fn NoteDetail(id: String) -> Element {
     let initial_revision = use_hook(|| (*state.incoming.peek(), *state.revision.peek()));
     let fetch_id = id.clone();
     let initial = use_server_future(move || api::note_thread(fetch_id.clone()))?;
+
     let refreshed = use_resource(move || {
         let revision = ((state.incoming)(), (state.revision)());
         let id = id.clone();
@@ -537,12 +545,14 @@ fn NoteDetail(id: String) -> Element {
             }
         }
     });
+
     let Some((verified_revision, result)) = refreshed()
         .flatten()
         .or_else(|| initial().map(|value| (initial_revision.0, value)))
     else {
         return rsx! { Loading {} };
     };
+
     match result {
         Err(err) => {
             commit_api_error(&err);
@@ -558,9 +568,11 @@ fn NoteDetail(id: String) -> Element {
                 Some(&thread.note)
             };
             let author = displayed.map_or(&thread.note.author, |note| &note.author);
+
             let title = format!("{}님의 글 · NyatiLake", author.display_name);
             let indexed = thread.note.visibility == Visibility::Public
                 && displayed.is_some_and(|note| note.visibility == Visibility::Public);
+
             let share_description = displayed
                 .filter(|note| {
                     note.visibility != Visibility::Specified
@@ -612,6 +624,7 @@ fn ThreadReplies(
 ) -> Element {
     let state = use_context::<AppState>();
     let observed_id = note_id.clone();
+
     let current_count = use_memo(move || {
         state
             .changed_notes
@@ -620,6 +633,7 @@ fn ThreadReplies(
             .map_or(reply_count, |note| note.reply_count)
     });
     let first = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(true)));
+
     let fetch_id = note_id.clone();
     let refreshed = use_resource(move || {
         let count = current_count();
@@ -634,6 +648,7 @@ fn ThreadReplies(
             }
         }
     });
+
     let page = match refreshed.read().as_ref().and_then(Option::as_ref) {
         Some((revision, Ok(page))) if *revision == verified_revision => page.clone(),
         Some((revision, Err(err))) if *revision == verified_revision => {
@@ -722,15 +737,18 @@ fn PublicNotes(
 ) -> Element {
     // Public detail pages keep one bounded page and expose explicit pagination.
     let mut older = use_signal(|| None::<(u64, FeedPage)>);
+
     let page = match older() {
         Some((revision, page)) if revision == verified_revision => page,
         _ => initial,
     };
+
     let replies = matches!(&source, PublicSource::Replies(_));
     let next = page.next_cursor.clone();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let fetch_source = source.clone();
+
     let more = move |_| {
         if busy() {
             return;
@@ -741,6 +759,7 @@ fn PublicNotes(
         let source = fetch_source.clone();
         busy.set(true);
         error.set(None);
+
         spawn(async move {
             let result = match source {
                 PublicSource::Profile(username) => api::profile(username, Some(cursor))

@@ -77,6 +77,7 @@ pub async fn append_imported(
     if ids.is_empty() {
         return Ok(());
     }
+
     #[derive(QueryableByName)]
     struct Unrestored {
         #[diesel(sql_type=diesel::sql_types::Bool)]
@@ -92,6 +93,7 @@ pub async fn append_imported(
         #[diesel(sql_type=Text)]
         mime: String,
     }
+
     let rows = diesel::sql_query(
         "SELECT a.note_id,coalesce(installed.id,proxied.id,a.media_id) AS id,proxied.id AS proxy_id,coalesce(f.sensitive,false) AS sensitive,
                 CASE WHEN f.owner_id=n.author_id THEN coalesce(f.alt,'') ELSE '' END AS alt,
@@ -105,6 +107,7 @@ pub async fn append_imported(
     .load::<Unrestored>(conn)
     .await
     .map_err(db::internal)?;
+
     for row in rows {
         let items = attachments.entry(row.note_id).or_default();
         if let Some(index) = items.iter().position(|item| item.id == row.id) {
@@ -163,6 +166,7 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
     let (bytes, permit) = read_upload(file).await?;
     let limit = super::config().upload_limit_bytes as usize;
     let dimension = super::config().media_max_dimension;
+
     let (processed, _permit) =
         tokio::task::spawn_blocking(move || (process_upload(bytes, dimension, limit), permit))
             .await
@@ -172,6 +176,7 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
         mime,
         dimensions,
     } = processed?;
+
     let id = Uuid::new_v4().to_string();
     let key = format!("attachments/{id}.webp");
     let size = bytes.len() as i64;
@@ -187,6 +192,7 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
         alt: String::new(),
         note_id: None,
     };
+
     // Reserve the metadata before writing bytes so an interrupted upload remains discoverable for cleanup.
     {
         let mut conn = db::connection().await?;
@@ -199,6 +205,7 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
                     .first(conn)
                     .await
                     .map_err(db::internal)?;
+
                 if let Some(limit) = super::settings::effective_quota(conn, &current).await? {
                     let used = super::settings::used_bytes(conn, &user.id).await?;
                     if size > limit.saturating_sub(used) {
@@ -209,6 +216,7 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
                         .into());
                     }
                 }
+
                 diesel::insert_into(media::table)
                     .values((
                         media::id.eq(&row.id),
@@ -223,11 +231,13 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
                     .execute(conn)
                     .await
                     .map_err(db::internal)?;
+
                 Ok(())
             })
             .await
             .map_err(|error| error.0)?;
     }
+
     match tokio::time::timeout(Duration::from_secs(60), storage().write(&key, bytes)).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => {
@@ -275,6 +285,7 @@ pub(super) fn process_image(
 ) -> Result<(Vec<u8>, u32, u32), ServerFnError> {
     let fail = |_| auth::error(400, "읽을 수 있는 PNG·JPEG·WebP 이미지를 선택해 주세요.");
     let format = image::guess_format(bytes).map_err(fail)?;
+
     if !matches!(
         format,
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
@@ -284,6 +295,7 @@ pub(super) fn process_image(
             "PNG·JPEG·WebP 이미지만 첨부할 수 있습니다.",
         ));
     }
+
     let animated = match format {
         ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
             .map_err(fail)?
@@ -300,10 +312,12 @@ pub(super) fn process_image(
             "애니메이션 이미지는 아직 지원하지 않습니다.",
         ));
     }
+
     let mut decoder = image_decoder(bytes, format)?;
     let orientation = decoder.orientation().map_err(fail)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(fail)?;
     image.apply_orientation(orientation);
+
     if image.width() > max_dimension || image.height() > max_dimension {
         image = image.resize(
             max_dimension,
@@ -311,10 +325,12 @@ pub(super) fn process_image(
             image::imageops::FilterType::Triangle,
         );
     }
+
     let mut output = Cursor::new(Vec::new());
     image
         .write_to(&mut output, ImageFormat::WebP)
         .map_err(fail)?;
+
     if output.get_ref().len() > limit {
         return Err(auth::error(
             413,
@@ -380,6 +396,7 @@ pub(super) async fn stream_body(
     let range = headers
         .get(header::RANGE)
         .filter(|_| !headers.contains_key(header::IF_RANGE));
+
     let (start, end, status) = if let Some(value) = range {
         let parsed = value
             .to_str()
@@ -403,6 +420,7 @@ pub(super) async fn stream_body(
     } else {
         (0, size, StatusCode::OK)
     };
+
     let body = match body {
         MediaBody::Object(key) => Body::from_stream(
             storage()
@@ -415,6 +433,7 @@ pub(super) async fn stream_body(
         ),
         MediaBody::Bytes(bytes) => Body::from(bytes.slice(start as usize..end as usize)),
     };
+
     let mut response = (status, body).into_response();
     let h = response.headers_mut();
     h.insert(header::CONTENT_TYPE, mime.parse().map_err(db::internal)?);
@@ -445,6 +464,7 @@ pub(super) async fn stream_body(
 
 async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
     let mut conn = db::connection().await?;
+
     (*conn)
         .transaction::<(), db::TransactionError, _>(async |conn| {
             let owner = media::table
@@ -457,6 +477,7 @@ async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
             let Some(owner) = owner else {
                 return Ok(());
             };
+
             accounts::table
                 .find(owner)
                 .for_update()
@@ -464,7 +485,9 @@ async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
                 .first::<String>(conn)
                 .await
                 .map_err(db::internal)?;
+
             posts::ensure_outbox_budget(conn).await?;
+
             let row = diesel::delete(
                 media::table
                     .filter(media::id.eq(id))
@@ -476,6 +499,7 @@ async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
             .await
             .optional()
             .map_err(db::internal)?;
+
             if let Some(row) = row {
                 posts::emit_event(
                     conn,
@@ -504,12 +528,15 @@ pub async fn delete_object(key: &str) -> anyhow::Result<()> {
 
 pub async fn cleanup() -> Result<(), ServerFnError> {
     super::emojis::cleanup_objects().await?;
+
     super::media_restore::cleanup()
         .await
         .map_err(db::internal)?;
+
     super::federation::attachments::cleanup()
         .await
         .map_err(db::internal)?;
+
     let stale: Vec<String> = {
         let mut conn = db::connection().await?;
         media::table
@@ -523,11 +550,14 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
             .await
             .map_err(db::internal)?
     };
+
     for id in stale {
         schedule_removal(&id).await?;
     }
+
     let mut conn = db::connection().await?;
     // A deleted note makes its attachments unavailable immediately; reclaim bytes through durable jobs.
+
     let removed: Vec<MediaRow> = media::table
         .filter(
             media::note_id.eq_any(
@@ -541,6 +571,7 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
         .load(&mut conn)
         .await
         .map_err(db::internal)?;
+
     for row in removed {
         (*conn)
             .transaction::<(), db::TransactionError, _>(async |conn| {
@@ -565,6 +596,7 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
             .await
             .map_err(|error| error.0)?;
     }
+
     let delivered: Vec<String> = outbox::table
         .filter(outbox::delivered_at.lt(Some(Utc::now() - ChronoDuration::days(7))))
         .order(outbox::delivered_at.asc())
@@ -577,6 +609,7 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
         .execute(&mut conn)
         .await
         .map_err(db::internal)?;
+
     let expired: Vec<String> = sessions::table
         .filter(sessions::expires_at.lt(Utc::now()))
         .order(sessions::expires_at.asc())
@@ -661,11 +694,13 @@ fn animated_image(
         }
         _ => None,
     };
+
     if let Some(((w, h), frames)) = animation {
         let pixels = u64::from(w) * u64::from(h);
         if pixels == 0 || pixels > 32_000_000 || w > 16_384 || h > 16_384 {
             return Err(auth::error(400, "이미지는 3,200만 픽셀 이내여야 합니다."));
         }
+
         let mut count = 0;
         for frame in frames {
             count += 1;
@@ -677,14 +712,17 @@ fn animated_image(
             }
             frame.map_err(invalid)?;
         }
+
         if count == 0 {
             return Err(auth::error(400, "애니메이션 프레임을 읽을 수 없습니다."));
         }
+
         let mime = if format == ImageFormat::Png {
             "image/apng"
         } else {
             format.to_mime_type()
         };
+
         return Ok(Some((mime, w, h)));
     }
     Ok(None)

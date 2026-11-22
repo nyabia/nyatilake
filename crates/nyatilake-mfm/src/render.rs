@@ -125,6 +125,7 @@ fn html_nodes(nodes: &[Node], output: &mut String) {
             | Node::UnicodeEmoji(text)
             | Node::Mention(text) => escape_text(text, output),
             Node::Newline => output.push_str("<br>"),
+
             Node::CustomEmoji(name) => {
                 output.push(':');
                 escape(name, output);
@@ -134,12 +135,14 @@ fn html_nodes(nodes: &[Node], output: &mut String) {
                 output.push('#');
                 escape(tag, output);
             }
+
             Node::InlineCode(code) => wrap_text("code", code, output),
             Node::CodeBlock { code, .. } => {
                 output.push_str("<pre>");
                 wrap_text("code", code, output);
                 output.push_str("</pre>");
             }
+
             Node::Bold(children) => wrap("strong", children, output),
             Node::Italic(children) => wrap("em", children, output),
             Node::Strike(children) => wrap("del", children, output),
@@ -147,6 +150,7 @@ fn html_nodes(nodes: &[Node], output: &mut String) {
             Node::Quote(children) => wrap("blockquote", children, output),
             Node::Center(children) => wrap("div", children, output),
             Node::Function { children, .. } => html_nodes(children, output),
+
             Node::Url(url) => {
                 if is_safe_url(url) {
                     link_open(url, output);

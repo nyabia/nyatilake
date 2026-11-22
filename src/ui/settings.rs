@@ -401,14 +401,17 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
     let mut busy = use_signal(|| false);
     let mut input_version = use_signal(|| 0_u64);
     let mut error = use_signal(|| None::<String>);
+
     let label = match slot {
         ProfileImage::Avatar => "프로필 사진",
         ProfileImage::Banner => "프로필 배너",
     };
+
     let image = (state.account)().and_then(|a| match slot {
         ProfileImage::Avatar => a.avatar_url,
         ProfileImage::Banner => a.banner_url,
     });
+
     let set = use_callback(move |file: Option<dioxus::html::FileData>| {
         if busy() {
             return;
@@ -419,6 +422,7 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
         busy.set(true);
         error.set(None);
         status.set(false);
+
         spawn_forever(async move {
             let result = async {
                 let id = match file {
@@ -436,6 +440,7 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
                 api::set_profile_image(slot, id).await.map(Some)
             }
             .await;
+
             match result {
                 Ok(Some(updated)) => {
                     if let Some(mut account) =
@@ -458,9 +463,11 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
                     }
                 }
             }
+
             if let Ok(mut version) = input_version.try_write() {
                 *version += 1;
             }
+
             if let Ok(mut busy) = busy.try_write() {
                 *busy = false;
             }

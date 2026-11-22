@@ -127,6 +127,7 @@ pub async fn enqueue_follow(
         }
         return Ok(false);
     };
+
     if !super::super::config().federation_enabled {
         return Err(auth::error(503, "연합이 비활성화되어 있습니다."));
     }
@@ -137,6 +138,7 @@ pub async fn enqueue_follow(
         .map_err(internal)?
         .uri;
     let changed = following != existing.is_some();
+
     if following {
         if existing.is_some() {
             return Ok(false);
@@ -326,6 +328,7 @@ pub(crate) async fn enqueue_actor_updated(
         return Ok(0);
     }
     budget(conn, count).await?;
+
     let mut person = super::person(conn, account)
         .await
         .map_err(|status| auth::error(status.as_u16(), "연합 프로필을 준비할 수 없습니다."))?;
@@ -411,6 +414,7 @@ async fn enqueue_note(
             ));
         }
     }
+
     let mut recipients = if note.visibility == "specified" {
         diesel::sql_query("SELECT f.account_id,f.inbox_uri,f.actor_uri,true AS explicit,NULL::text AS shared_inbox_uri,NULL::text AS previous_inbox FROM misskey_note_recipients r JOIN federation_actors f USING(account_id) JOIN accounts a ON a.id=r.account_id WHERE r.note_id=$1 AND NOT a.is_suspended AND federation_contact_allowed(a.host,true) AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id)))")
             .bind::<Text,_>(note_id).bind::<Text,_>(&note.author_id).load::<Recipient>(conn).await.map_err(internal)?
@@ -439,6 +443,7 @@ async fn enqueue_note(
     if recipients.is_empty() {
         return Ok(());
     }
+
     let followers = followers_uri(conn, &note.audience_id).await?;
     const PUBLIC: &str = "https://www.w3.org/ns/activitystreams#Public";
     let (mut to, mut cc) = match note.visibility.as_str() {
@@ -461,6 +466,7 @@ async fn enqueue_note(
             addresses.push(recipient.actor_uri.clone());
         }
     }
+
     if note.visibility == "specified" {
         #[derive(QueryableByName)]
         struct Local {
@@ -487,6 +493,7 @@ async fn enqueue_note(
     } else {
         identity::activity_uri(note_id, note.misskey_id.as_deref(), note.pure_renote)
     };
+
     let payload = if note.pure_renote {
         let target = note
             .renote_of
@@ -513,6 +520,7 @@ async fn enqueue_note(
         } else {
             None
         };
+
         let document = note.is_mfm.then(|| nyatilake_mfm::parse(&note.text));
         let mut object = json!({"id":identity::note_uri(note_id, note.misskey_id.as_deref()),"type":"Note","attributedTo":actor,"published":note.created_at.to_rfc3339(),
         "url":format!("{}/notes/{}",origin(), note.misskey_id.clone().unwrap_or_else(|| crate::models::note_path_id(note_id))),"to":to,"cc":cc,
@@ -524,6 +532,7 @@ async fn enqueue_note(
                 .map(|uri| json!({"type":"Mention","href":uri}))
                 .collect::<Vec<_>>());
         }
+
         let mut history = super::super::note_history::read(conn, &[note_id.to_owned()], None)
             .await
             .map_err(internal)?;
@@ -535,6 +544,7 @@ async fn enqueue_note(
                 super::super::polls::render(&mut object, poll);
             }
         }
+
         super::quotes::decorate(
             conn,
             note_id,
@@ -554,6 +564,7 @@ async fn enqueue_note(
         }
         json!({"@context":["https://www.w3.org/ns/activitystreams",{"misskey":"https://misskey-hub.net/ns#","_misskey_content":"misskey:_misskey_content"}],"id":id,"type":if update {"Update"}else{"Create"},"actor":actor,"to":to,"cc":cc,"object":object})
     };
+
     let use_shared = !update
         && note.visibility == "public"
         && payload["object"]["type"] == "Note"
@@ -580,6 +591,7 @@ async fn enqueue_note(
         .await
         .map_err(internal)?;
     }
+
     let mut shared = Vec::new();
     let mut individual = Vec::new();
     for (inbox, via_shared) in destinations {
@@ -608,6 +620,7 @@ pub async fn enqueue_note_deleted(
             .await
             .map_err(internal)?;
     }
+
     let recipients = diesel::sql_query(
         "SELECT DISTINCT r.inbox_uri AS inbox FROM federation_object_recipients r JOIN federation_actors f ON f.account_id=r.account_id WHERE r.note_id=$1",
     )
@@ -656,6 +669,7 @@ pub async fn enqueue_reaction(
         #[diesel(sql_type=Text)]
         emoji: String,
     }
+
     let target=diesel::sql_query("SELECT o.object_uri,f.inbox_uri,f.actor_uri FROM federation_objects o JOIN notes n ON n.id=o.note_id JOIN federation_actors f ON f.account_id=n.author_id WHERE o.note_id=$1")
         .bind::<Text,_>(note_id).get_result::<Target>(conn).await.optional().map_err(internal)?;
     let Some(target) = target else { return Ok(()) };
@@ -665,6 +679,7 @@ pub async fn enqueue_reaction(
     let old=diesel::sql_query("SELECT activity_uri,emoji FROM federation_local_reactions WHERE note_id=$1 AND account_id=$2 FOR UPDATE")
         .bind::<Text,_>(note_id).bind::<Text,_>(actor_id).get_result::<Existing>(conn).await.optional().map_err(internal)?;
     let sender = identity::actor(conn, actor_id).await.map_err(internal)?.uri;
+
     if let Some(old) = old {
         if previous != Some(old.emoji.as_str()) {
             return Err(auth::error(409, "리액션 연합 상태가 일치하지 않습니다."));
@@ -687,6 +702,7 @@ pub async fn enqueue_reaction(
             "기존 리액션의 연합 상태를 찾을 수 없습니다.",
         ));
     }
+
     if let Some(emoji) = current {
         let id = activity_id();
         let mut payload = json!({"@context":["https://www.w3.org/ns/activitystreams",{"misskey":"https://misskey-hub.net/ns#","_misskey_reaction":"misskey:_misskey_reaction","toot":super::super::emojis::EMOJI_CONTEXT,"Emoji":"toot:Emoji"}],

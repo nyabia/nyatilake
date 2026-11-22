@@ -42,6 +42,7 @@ async fn activate(
         "banner" => Some(crate::models::ProfileImage::Banner),
         _ => None,
     };
+
     let reserve = if profile.is_some() {
         "UPDATE misskey_profile_assets SET restore_started=now() WHERE media_id=$1 AND NOT replaced"
     } else if t.shortcode.is_some() {
@@ -53,11 +54,13 @@ async fn activate(
         .bind::<Text, _>(&t.target_id)
         .execute(conn)
         .await?;
+
     conn.transaction::<_, anyhow::Error, _>(async |conn| {
         if profile.is_some(){
             schema::accounts::table.find(t.owner_id.as_deref().unwrap_or_default()).for_update()
                 .select(schema::accounts::id).first::<String>(conn).await?;
         }
+
         let clear = if profile.is_some(){
             "UPDATE misskey_profile_assets SET restore_started=NULL WHERE media_id=$1"
         } else if t.shortcode.is_some() {
@@ -65,9 +68,11 @@ async fn activate(
         } else {
             "UPDATE misskey_note_attachments SET restore_started=NULL WHERE media_id=$1"
         };
+
         if diesel::sql_query(reserve).bind::<Text, _>(&t.target_id).execute(conn).await? == 0 {
             return Ok("removed");
         }
+
         if let Some(name) = &t.shortcode {
             emojis::lock_name(conn,name).await?;
             if emojis::registered(conn, name).await? {
@@ -78,6 +83,7 @@ async fn activate(
             diesel::insert_into(schema::custom_emojis::table).values((schema::custom_emojis::name.eq(name),schema::custom_emojis::mime_type.eq(mime))).execute(conn).await?;
         } else {
             let owner = t.owner_id.as_ref().ok_or_else(||anyhow::anyhow!("Missing file owner"))?;
+
             let account = schema::accounts::table.find(owner)
                 .for_update().select(db::UserRow::as_select()).first(conn).await?;
             if let Some(slot)=profile{
@@ -88,6 +94,7 @@ async fn activate(
                 let active=schema::notes::table.find(note).filter(schema::notes::author_id.eq(owner)).filter(schema::notes::deleted_at.is_null()).for_share().select(schema::notes::id).first::<String>(conn).await.optional()?;
                 if active.is_none(){return Ok("removed");}
             }
+
             if diesel::select(diesel::dsl::exists(schema::media::table.find(&t.target_id))).get_result(conn).await? {
                 return Ok("already_present");
             }
@@ -97,6 +104,7 @@ async fn activate(
                     return Ok("quota");
                 }
             }
+
             let key = format!("attachments/{}.webp",t.target_id);
             let mime=original.mime;
             let width=original.dimensions.map(|(w,_)|w);
@@ -109,7 +117,9 @@ async fn activate(
                 .execute(conn).await?;
             if let Some(slot)=profile {super::profile_images::assign(conn,owner,slot,Some(&t.target_id)).await?;}
         }
+
         diesel::sql_query(clear).bind::<Text,_>(&t.target_id).execute(conn).await?;
+
         Ok("activated")
     }).await
 }
@@ -121,6 +131,7 @@ pub async fn restore(root: &Path, check_only: bool) -> anyhow::Result<()> {
     anyhow::ensure!(root.is_dir(), "Media root must be a directory");
     let mut conn = db::connection().await?;
     let mut counts = BTreeMap::new();
+
     for kind in ["attachment", "emoji", "avatar", "banner"] {
         let mut after = String::new();
         loop {
@@ -135,6 +146,7 @@ pub async fn restore(root: &Path, check_only: bool) -> anyhow::Result<()> {
             if batch.is_empty() {
                 break;
             }
+
             for target in batch {
                 after.clone_from(&target.target_id);
                 let outcome = match Original::verify(&root, &target.object_key, &target.media_type, target.size_bytes, &target.md5) {
@@ -149,13 +161,16 @@ pub async fn restore(root: &Path, check_only: bool) -> anyhow::Result<()> {
             }
         }
     }
+
     println!(
         "Pending eligible targets processed: {}",
         counts.values().sum::<u64>()
     );
+
     for ((kind, result), count) in counts {
         println!("{kind} {result} {count}");
     }
+
     Ok(())
 }
 
@@ -167,7 +182,9 @@ pub async fn cleanup() -> anyhow::Result<()> {
         #[diesel(sql_type=Text)]
         key: String,
     }
+
     let mut conn = db::connection().await?;
+
     for kind in ["attachment", "emoji", "profile"] {
         let emoji = kind == "emoji";
         let (read, clear) = if kind == "profile" {
@@ -182,6 +199,7 @@ pub async fn cleanup() -> anyhow::Result<()> {
               WHERE restore_started < now()-interval '1 hour' ORDER BY restore_started LIMIT 1 FOR UPDATE SKIP LOCKED",
              "UPDATE misskey_note_attachments SET restore_started=NULL WHERE media_id=$1")
         };
+
         conn.transaction::<_, anyhow::Error, _>(async |conn| {
             let row = diesel::sql_query(read)
                 .get_result::<Abandoned>(conn)
@@ -202,6 +220,7 @@ pub async fn cleanup() -> anyhow::Result<()> {
                     format!("attachments/{}.webp", row.key),
                 )
             };
+
             if !present {
                 tokio::time::timeout(Duration::from_secs(5), media::storage().delete(&key))
                     .await??;

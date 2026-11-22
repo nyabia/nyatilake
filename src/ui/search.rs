@@ -21,6 +21,7 @@ fn SearchForm() -> Element {
     let state = use_context::<AppState>();
     let mut search_submission = state.search_submission;
     let settings = use_resource(|| async { api::settings().await });
+
     let mut input = use_signal(|| {
         search_submission
             .peek()
@@ -35,10 +36,12 @@ fn SearchForm() -> Element {
             .map(|(_, scope)| *scope)
             .unwrap_or_default()
     });
+
     let mut submitted = use_signal(String::new);
     let mut page = use_signal(SearchResults::default);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+
     let run = use_callback(move |(scope, more): (SearchKind, bool)| {
         if busy() {
             return;
@@ -53,6 +56,7 @@ fn SearchForm() -> Element {
         } else {
             None
         };
+
         kind.set(scope);
         error.set(None);
         if !more {
@@ -60,9 +64,11 @@ fn SearchForm() -> Element {
             submitted.set(term.clone());
             page.set(SearchResults::default());
         }
+
         if term.is_empty() {
             return;
         }
+
         busy.set(true);
         spawn(async move {
             match api::search(term, scope, cursor).await {

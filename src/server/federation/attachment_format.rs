@@ -103,6 +103,7 @@ fn mp3(bytes: &[u8]) -> bool {
         };
         data = body;
     }
+
     let Some(h) = data.get(..4) else {
         return false;
     };
@@ -119,6 +120,7 @@ fn mp3(bytes: &[u8]) -> bool {
     {
         return false;
     }
+
     let rate = if version == 3 {
         [
             0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,

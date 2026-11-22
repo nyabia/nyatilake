@@ -103,6 +103,7 @@ pub(super) async fn store(
     if identity::resolve_note(conn, uri).await?.is_some() {
         return Ok(());
     }
+
     ensure!(
         super::policy::allowed(conn, &fetched.owner, false).await?,
         "reference origin blocked"
@@ -111,6 +112,7 @@ pub(super) async fn store(
         Some(raw) => actor::store_person_in(conn, raw.clone(), &fetched.owner).await?,
         None => sender.clone(),
     };
+
     use crate::server::schema::accounts;
     let active = accounts::table
         .find(&owner.account_id)
@@ -121,6 +123,7 @@ pub(super) async fn store(
         .await
         .optional()?;
     ensure!(active.is_some(), "reference owner suspended");
+
     super::receive::create_note(
         conn,
         &owner,
@@ -275,6 +278,7 @@ mod database_tests {
                 ('blocked-reply','https://town.example/notes/one'),('private-reply','https://town.example/notes/two');
         ").await.unwrap();
         mark_delivered(&mut conn, "reply", "public").await.unwrap();
+
         let parent = Fetched {
             object: json!({"id":"https://town.example/notes/one"}),
             owner: "https://town.example/users/writer".parse().unwrap(),
@@ -284,6 +288,7 @@ mod database_tests {
         attach_waiting(&mut conn, &direct, Resolution::Available(&parent))
             .await
             .unwrap();
+
         let promoted = notes::table
             .find("reply")
             .select((notes::reference_only, notes::reply_to))
@@ -297,6 +302,7 @@ mod database_tests {
                 .await
                 .unwrap();
         }
+
         let links = notes::table
             .filter(notes::reply_to.is_not_null())
             .filter(notes::author_id.eq_any(["writer", "responder", "blocked"]))
@@ -312,6 +318,7 @@ mod database_tests {
                 ("reply".into(), Some("one".into()))
             ]
         );
+
         let updates = outbox::table
             .filter(outbox::event_type.eq("note.updated"))
             .filter(outbox::object_id.eq_any([

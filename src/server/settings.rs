@@ -105,14 +105,17 @@ async fn update_fields(
             "표시 이름은 1~50자, 소개는 500자까지 작성할 수 있습니다.",
         ));
     }
+
     let mut conn = db::connection().await?;
     let mode = display_mode.map(|mode| match mode {
         DisplayMode::Single => "single",
         DisplayMode::Deck => "deck",
     });
+
     (*conn)
         .transaction::<db::UserRow, db::TransactionError, _>(async |conn| {
             super::posts::ensure_outbox_budget(conn).await?;
+
             let previous_profile = if profile.is_some() {
                 Some(
                     accounts::table
@@ -126,6 +129,7 @@ async fn update_fields(
             } else {
                 None
             };
+
             let updated = diesel::update(accounts::table.find(&user.id))
                 .set((
                     profile.map(|(name, _)| accounts::display_name.eq(name)),
@@ -136,11 +140,13 @@ async fn update_fields(
                 .get_result::<db::UserRow>(conn)
                 .await
                 .map_err(db::internal)?;
+
             if previous_profile
                 .is_some_and(|(name, bio)| name != updated.display_name || bio != updated.bio)
             {
                 super::federation::outgoing::enqueue_actor_updated(conn, &user.id).await?;
             }
+
             super::posts::emit_event(
                 conn,
                 "settings.updated",
@@ -149,6 +155,7 @@ async fn update_fields(
                 serde_json::json!({"account_id":user.id}),
             )
             .await?;
+
             Ok(updated)
         })
         .await
@@ -163,6 +170,7 @@ pub async fn set_quota(username: String, quota: AccountMediaQuota) -> Result<(),
             "관리자만 누적 용량 한도를 변경할 수 있습니다.",
         ));
     }
+
     let bytes = match quota {
         AccountMediaQuota::Bytes(n) if n >= 0 => Some(n),
         AccountMediaQuota::Bytes(_) => {
@@ -170,6 +178,7 @@ pub async fn set_quota(username: String, quota: AccountMediaQuota) -> Result<(),
         }
         AccountMediaQuota::Inherit | AccountMediaQuota::Unlimited => None,
     };
+
     let mut conn = db::connection().await?;
     let changed = diesel::update(
         accounts::table
@@ -183,6 +192,7 @@ pub async fn set_quota(username: String, quota: AccountMediaQuota) -> Result<(),
     .execute(&mut conn)
     .await
     .map_err(db::internal)?;
+
     if changed == 0 {
         return Err(auth::error(404, "사용자를 찾을 수 없습니다."));
     }

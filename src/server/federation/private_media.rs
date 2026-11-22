@@ -49,6 +49,7 @@ pub(super) async fn address(activity: &mut Value, author: &str, inbox: &str) -> 
     if !has_files || public {
         return Ok(());
     }
+
     let mut conn = db::connection()
         .await
         .map_err(|_| anyhow::anyhow!("database unavailable"))?;
@@ -70,6 +71,7 @@ pub(super) async fn address(activity: &mut Value, author: &str, inbox: &str) -> 
         ORDER BY r.account_id LIMIT 1
         ON CONFLICT(note_id,account_id) DO UPDATE SET note_id=EXCLUDED.note_id RETURNING account_id,secret")
         .bind::<Text,_>(&note).bind::<Text,_>(author).bind::<Text,_>(inbox).get_result::<Grant>(&mut conn).await?;
+
     let base = origin();
     for file in object["attachment"]
         .as_array_mut()
@@ -122,6 +124,7 @@ async fn read(id: &str, access: &Access, headers: &HeaderMap) -> anyhow::Result<
         id.len() <= 128 && access.recipient.len() <= 128 && access.proof.len() == 43,
         "invalid media reference"
     );
+
     let proof = URL_SAFE_NO_PAD.decode(&access.proof)?;
     let mut conn = db::connection()
         .await
@@ -134,10 +137,12 @@ async fn read(id: &str, access: &Access, headers: &HeaderMap) -> anyhow::Result<
         WHERE m.id=$1 AND g.account_id=$2 AND n.deleted_at IS NULL AND n.visibility IN ('followers','specified')
           AND NOT a.is_suspended AND federation_contact_allowed(a.host,true) AND m.owner_id=n.author_id")
         .bind::<Text,_>(id).bind::<Text,_>(&access.recipient).get_result::<Grant>(&mut conn).await?;
+
     ensure!(
         openssl::memcmp::eq(&proof, &grant.proof(id)?),
         "invalid media reference"
     );
+
     let row = files::table
         .find(id)
         .select(db::MediaRow::as_select())

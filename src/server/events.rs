@@ -42,6 +42,7 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
     if EVENTS.get().is_some() {
         return Ok(());
     }
+
     let (changes, _) = broadcast::channel(256);
     let reconnect_changes = changes.clone();
     let client = async_nats::ConnectOptions::new()
@@ -63,6 +64,7 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
         .connect(nats_url)
         .await
         .map_err(err)?;
+
     let jetstream = jetstream::new(client.clone());
     let stream = jetstream
         .get_or_create_stream(jetstream::stream::Config {
@@ -78,6 +80,7 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
         })
         .await
         .map_err(err)?;
+
     let cfg = &stream.cached_info().config;
     anyhow::ensure!(
         cfg.retention == jetstream::stream::RetentionPolicy::WorkQueue
@@ -90,6 +93,7 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
             && cfg.max_bytes <= 64 * 1024 * 1024,
         "NYATILAKE_JOBS configuration differs from the required durable queue policy"
     );
+
     let revision = match jetstream.get_key_value("NYATILAKE_RUNTIME").await {
         Ok(kv) => kv,
         Err(_) => jetstream
@@ -103,6 +107,7 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
             .await
             .map_err(err)?,
     };
+
     let mut subscription = client.subscribe("nyatilake.live").await.map_err(err)?;
     let initial_revision = revision
         .entry("revision")
@@ -110,6 +115,7 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
         .map_err(err)?
         .map_or(0, |entry| entry.revision);
     let cursor = Arc::new(Mutex::new(initial_revision));
+
     let tx = changes.clone();
     let current = cursor.clone();
     tokio::spawn(async move {
@@ -121,6 +127,7 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
     });
     // KV preserves the last change across process/network loss. A missing revision
     // becomes one reset, never a silently missed update or browser polling.
+
     let kv = revision.clone();
     let tx = changes.clone();
     let current = cursor.clone();
@@ -146,6 +153,7 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
+
     EVENTS
         .set(Events {
             client,
@@ -287,6 +295,7 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
         reset: change.reset,
         ..Default::default()
     };
+
     if change.kind == "bookmark.changed" {
         if change.account_id == account {
             event.bookmarks = true;
@@ -294,15 +303,18 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
         }
         return event;
     }
+
     if change.account_id == account {
         event.notifications = change.kind.starts_with("notification")
             && !interests.blocked.contains(&change.actor_id)
             && !interests.muted.contains(&change.actor_id);
         event.account = change.kind == "settings.updated";
     }
+
     event.follow_requests = (matches!(change.kind.as_str(), "follow.changed" | "follow.request")
         && (change.actor_id == account || change.target_id == account))
         || (change.kind == "relationship.changed" && change.account_id == account);
+
     if change.kind == "follow.changed" && change.actor_id == account {
         event.home = true;
         event.reset = true; // Revoked visibility also invalidates already loaded pages.
@@ -310,6 +322,7 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
     if change.kind == "relationship.changed" && change.account_id == account {
         event.reset = true;
     }
+
     let visible = !interests.blocked.contains(&change.author_id)
         && !change.note_id.is_empty()
         && match change.visibility.as_str() {
@@ -323,6 +336,7 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
             "specified" => change.author_id == account || addressed,
             _ => false,
         };
+
     if visible {
         if change.kind == "note.created" {
             let timeline_allowed = !interests.muted.contains(&change.author_id)
@@ -343,11 +357,13 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
                     || following.contains(&change.author_id) && reply_allowed);
             event.local = timeline_allowed && change.visibility == "public" && change.author_local;
         }
+
         if change.kind == "note.deleted" {
             event.deleted_ids.push(change.note_id.clone());
         } else if change.kind != "note.created" {
             event.note_ids.push(change.note_id.clone());
         }
+
         // Parent visibility can differ. Its body is fetched only if already
         // mounted; lookup_notes applies the current database permission again.
         if change.parent_public
@@ -372,12 +388,14 @@ async fn interests(account: &str) -> Result<Interests, ServerFnError> {
         .load::<(String, bool)>(&mut conn)
         .await
         .map_err(db::internal)?;
+
     let hide_replies = subscriptions
         .iter()
         .filter(|(_, replies)| !replies)
         .map(|(id, _)| id.clone())
         .collect();
     let following = subscriptions.into_iter().map(|(id, _)| id).collect();
+
     let renote_mutes = renote_mutes::table
         .filter(renote_mutes::muter_id.eq(account))
         .select(renote_mutes::muted_id)
@@ -386,6 +404,7 @@ async fn interests(account: &str) -> Result<Interests, ServerFnError> {
         .map_err(db::internal)?
         .into_iter()
         .collect();
+
     let blocked = blocks::table
         .filter(
             blocks::blocker_id
@@ -399,6 +418,7 @@ async fn interests(account: &str) -> Result<Interests, ServerFnError> {
         .into_iter()
         .map(|(by, target)| if by == account { target } else { by })
         .collect();
+
     let muted = mutes::table
         .filter(mutes::muter_id.eq(account))
         .select(mutes::muted_id)
@@ -407,6 +427,7 @@ async fn interests(account: &str) -> Result<Interests, ServerFnError> {
         .map_err(db::internal)?
         .into_iter()
         .collect();
+
     Ok(Interests {
         following,
         hide_replies,
@@ -420,6 +441,7 @@ pub fn spawn_worker() {
     if WORKER_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
+
     tokio::spawn(async {
         let mut last_publish_warning: Option<tokio::time::Instant> = None;
         loop {
@@ -438,6 +460,7 @@ pub fn spawn_worker() {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     });
+
     tokio::spawn(async {
         loop {
             if consume().await.is_err() {
@@ -446,6 +469,7 @@ pub fn spawn_worker() {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
+
     tokio::spawn(async {
         loop {
             if super::polls::expire().await.is_err() {
@@ -454,6 +478,7 @@ pub fn spawn_worker() {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
+
     tokio::spawn(async {
         loop {
             if super::media::cleanup().await.is_err() {
@@ -469,6 +494,7 @@ async fn dispatch() -> anyhow::Result<Option<bool>> {
     let mut conn = db::connection().await.map_err(err)?;
     // Shared workers claim disjoint batches. Holding the row locks until the
     // publish acknowledgements and delivered markers commit closes the claim gap.
+
     (*conn)
         .transaction::<Option<bool>, anyhow::Error, _>(async move |conn| {
             let rows: Vec<(String, String, serde_json::Value)> = outbox::table
@@ -480,9 +506,11 @@ async fn dispatch() -> anyhow::Result<Option<bool>> {
                 .select((outbox::id, outbox::event_type, outbox::payload))
                 .load(conn)
                 .await?;
+
             let mut delivered = Vec::new();
             let mut unconfirmed = None;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+
             for (id, kind, payload) in rows {
                 let mut headers = async_nats::HeaderMap::new();
                 headers.insert("Nats-Msg-Id", id.clone());
@@ -506,6 +534,7 @@ async fn dispatch() -> anyhow::Result<Option<bool>> {
                 }
                 delivered.push(id);
             }
+
             if !delivered.is_empty() {
                 diesel::update(outbox::table.filter(outbox::id.eq_any(delivered)))
                     .set(outbox::delivered_at.eq(Some(chrono::Utc::now())))
@@ -524,6 +553,7 @@ async fn consume() -> anyhow::Result<()> {
         .get_stream("NYATILAKE_JOBS")
         .await
         .map_err(err)?;
+
     let consumer: PullConsumer = stream
         .get_or_create_consumer(
             "effects",
@@ -536,6 +566,7 @@ async fn consume() -> anyhow::Result<()> {
         )
         .await
         .map_err(err)?;
+
     let cfg = &consumer.cached_info().config;
     anyhow::ensure!(
         cfg.ack_policy == jetstream::consumer::AckPolicy::Explicit
@@ -545,14 +576,17 @@ async fn consume() -> anyhow::Result<()> {
             && cfg.filter_subject.is_empty(),
         "effects consumer configuration differs from the required acknowledgement policy"
     );
+
     let mut messages = consumer
         .stream()
         .max_messages_per_batch(32)
         .messages()
         .await
         .map_err(err)?;
+
     while let Some(message) = messages.next().await {
         let message = message.map_err(err)?;
+
         if message.subject.ends_with("media.delete") {
             let payload: serde_json::Value = serde_json::from_slice(&message.payload)?;
             let key = payload["storage_key"]
@@ -564,6 +598,7 @@ async fn consume() -> anyhow::Result<()> {
             message.ack().await.map_err(err)?;
             continue;
         }
+
         let payload: serde_json::Value = serde_json::from_slice(&message.payload)?;
         let mut change: Change = serde_json::from_value(payload).map_err(err)?;
         change.kind = message
@@ -571,6 +606,7 @@ async fn consume() -> anyhow::Result<()> {
             .strip_prefix("nyatilake.jobs.")
             .unwrap_or_default()
             .into();
+
         // Old queued events may predate the routing fields. Hydrate once in the
         // worker, rather than querying for every connected account.
         if !change.note_id.is_empty()
@@ -580,15 +616,8 @@ async fn consume() -> anyhow::Result<()> {
                 || change.reply_to.is_some())
         {
             let mut conn = db::connection().await.map_err(err)?;
-            if let Some((
-                author,
-                local_author,
-                audience,
-                visibility,
-                reply_to,
-                pure_renote,
-                renote_of,
-            )) = notes::table
+
+            let row = notes::table
                 .find(&change.note_id)
                 .select((
                     notes::author_id,
@@ -609,12 +638,23 @@ async fn consume() -> anyhow::Result<()> {
                     Option<String>,
                 )>(&mut conn)
                 .await
-                .optional()?
+                .optional()?;
+
+            if let Some((
+                author,
+                local_author,
+                audience,
+                visibility,
+                reply_to,
+                pure_renote,
+                renote_of,
+            )) = row
             {
                 change.author_local = local_author;
                 change.author_id = author;
                 change.audience_id = audience;
                 change.visibility = visibility;
+
                 if let Some(parent) = &reply_to {
                     let metadata = notes::table
                         .inner_join(accounts::table)
@@ -633,12 +673,15 @@ async fn consume() -> anyhow::Result<()> {
                         change.parent_public = matches!(visibility.as_str(), "public" | "home");
                     }
                 }
+
                 if matches!(change.visibility.as_str(), "followers" | "specified") {
                     change.explicit_recipients =
                         local_recipients(&mut conn, &change.note_id).await?;
                 }
+
                 change.reply_to = reply_to;
                 change.pure_renote = pure_renote;
+
                 if let Some(target) = renote_of.filter(|_| pure_renote) {
                     change.renote_author = notes::table
                         .find(target)
@@ -649,8 +692,10 @@ async fn consume() -> anyhow::Result<()> {
                 }
             }
         }
+
         publish_change(&events.revision, &events.client, change, &message).await?;
     }
+
     Ok(())
 }
 
@@ -681,16 +726,20 @@ pub async fn subscribe(
     let events = EVENTS
         .get()
         .ok_or_else(|| auth::error(503, "실시간 연결을 준비하고 있습니다."))?;
+
     // Subscribe before loading interests to close the read/subscription race.
     let mut changes = events.changes.subscribe();
     let mut selected_interests = interests(&account).await?;
+
     let stream = async_stream::stream! {
         let revision = *events.cursor.lock().unwrap();
         yield LiveEvent {
             kind: "connected".into(), revision, reset: true, ..Default::default()
         };
+
         let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
         heartbeat.tick().await;
+
         loop {
             let first = tokio::select! {
                 changed = changes.recv() => match changed {
@@ -703,8 +752,10 @@ pub async fn subscribe(
                     continue;
                 }
             };
+
             let mut batch = vec![first];
             tokio::time::sleep(Duration::from_millis(50)).await;
+
             while batch.len() < 128 {
                 match changes.try_recv() {
                     Ok(change) => batch.push(change),
@@ -718,7 +769,9 @@ pub async fn subscribe(
             if batch.iter().any(|change| change.reset || (change.kind == "follow.changed" && change.actor_id == account) || (change.kind == "relationship.changed" && change.account_id == account)) {
                 match interests(&account).await { Ok(next) => selected_interests = next, Err(_) => break }
             }
+
             let mut event = LiveEvent { kind: "changed".into(), revision: 0, ..Default::default() };
+
             for change in batch {
                 let selected = scoped(&change, &account, &selected_interests);
                 event.revision = event.revision.max(change.revision);
@@ -732,8 +785,10 @@ pub async fn subscribe(
                 event.note_ids.extend(selected.note_ids);
                 event.deleted_ids.extend(selected.deleted_ids);
             }
+
             event.note_ids.sort_unstable(); event.note_ids.dedup();
             event.deleted_ids.sort_unstable(); event.deleted_ids.dedup();
+
             if event.reset || event.home || event.local || event.notifications || event.bookmarks || event.follow_requests || event.account
                 || !event.note_ids.is_empty() || !event.deleted_ids.is_empty() {
                 yield event;
@@ -850,11 +905,13 @@ mod tests {
         };
         assert!(scoped(&change, "follower", &insiders).home);
         assert!(!scoped(&change, "follower", &insiders).local);
+
         let blocked = Interests {
             following: insiders.following.clone(),
             blocked: HashSet::from(["author".into()]),
             ..Default::default()
         };
+
         let reaction = Change {
             kind: "reaction.changed".into(),
             ..change.clone()
@@ -863,6 +920,7 @@ mod tests {
             .note_ids
             .is_empty());
         assert!(scoped(&reaction, "follower", &blocked).note_ids.is_empty());
+
         let muted = Interests {
             following: insiders.following.clone(),
             muted: HashSet::from(["author".into()]),
@@ -959,6 +1017,7 @@ mod tests {
             })
             .await
             .unwrap();
+
         for _ in 0..3 {
             kv.put(
                 "revision",
@@ -973,12 +1032,14 @@ mod tests {
             .await
             .unwrap();
         }
+
         let mut watch = kv.watch_from_revision("revision", 1).await.unwrap();
         let entry = tokio::time::timeout(Duration::from_secs(3), watch.next())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
+
         let (tx, mut rx) = broadcast::channel(2);
         let mut change: Change = serde_json::from_slice(&entry.value).unwrap();
         change.revision = entry.revision;

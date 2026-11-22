@@ -164,8 +164,10 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
     if !config().federation_enabled || uuid::Uuid::parse_str(id).is_err() || !is_emoji_name(name) {
         return Err(StatusCode::NOT_FOUND);
     }
+
     let current_viewer = viewer(headers).await?;
     let local = Url::parse(&config().public_url).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+
     let url = {
         let mut conn = db::connection()
             .await
@@ -176,6 +178,7 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
         {
             return Err(StatusCode::NOT_FOUND);
         }
+
         let note = load(&mut conn, &[id], true)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -186,6 +189,7 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
             .remove(name)
             .flatten()
             .ok_or(StatusCode::NOT_FOUND)?;
+
         let present = if note.is_mfm {
             nyatilake_mfm::custom_emoji_names(&nyatilake_mfm::parse(&note.text)).contains(name)
         } else {
@@ -193,9 +197,11 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
                 !html::occurrences(source, &note.text, |token| token == name).is_empty()
             })
         };
+
         if !present {
             return Err(StatusCode::NOT_FOUND);
         }
+
         if !federation::policy::allowed(&mut conn, &url, false)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -204,6 +210,7 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
         }
         url
     };
+
     let response = super::fetch_remote_icon(url.as_str(), NOTE_ICON_CACHE).await?;
     let current_viewer = viewer(headers).await?;
     let mut conn = db::connection()
@@ -231,6 +238,7 @@ mod tests {
         let local = Url::parse("https://local.example").unwrap();
         let actor = Url::parse("https://peer.example/users/cat").unwrap();
         let emoji = |identity: &str, icon: &str| json!({"type":"Emoji","name":":cat:","id":identity,"icon":{"type":"Image","url":icon}});
+
         let good = emoji(
             "https://peer.example/emojis/cat",
             "https://cdn.example/cat.gif",
@@ -243,9 +251,11 @@ mod tests {
             "https://peer.example/emojis/cat",
             "https://local.example/emoji-icons/cat",
         );
+
         assert_eq!(note_emoji(&good, &actor, &local).unwrap().0, "cat");
         assert!(note_emoji(&other, &actor, &local).is_none());
         assert!(note_emoji(&local_asset, &actor, &local).is_none());
+
         let tags = NoteTags {
             actor_uri: actor.to_string(),
             id: String::new(),

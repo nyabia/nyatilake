@@ -359,6 +359,7 @@ fn marked(i: &mut Input<'_, '_>, marker: &'static str, kind: u8) -> ModalResult<
     if kind == 1 && previous(i).is_some_and(|c| c.is_ascii_alphanumeric()) {
         return mismatch();
     }
+
     let start = i.input;
     let children = delimited(
         marker,
@@ -368,6 +369,7 @@ fn marked(i: &mut Input<'_, '_>, marker: &'static str, kind: u8) -> ModalResult<
     .parse_next(i)?;
     let raw = &start[..start.len() - i.input.len()];
     let inner = &raw[marker.len()..raw.len() - marker.len()];
+
     if inner.is_empty()
         || ((kind == 1 || marker == "__")
             && !inner
@@ -628,6 +630,7 @@ fn raw_text(i: &mut Input<'_, '_>) -> ModalResult<Node> {
                         | '>'
                         | '`'
                         | '\\'
+
                         | '$'
                         | '*'
                         | '_'
@@ -636,15 +639,18 @@ fn raw_text(i: &mut Input<'_, '_>) -> ModalResult<Node> {
                         | ']'
                         | '?'
                         | 'h'
+
                         | '@'
                         | '#'
                         | ':'
+
                         | '0'..='9'
                 )
         }),
     )
         .take()
         .parse_next(i)?;
+
     i.state.budget.charge(text.len())?;
     Ok(Node::Text(text.into()))
 }

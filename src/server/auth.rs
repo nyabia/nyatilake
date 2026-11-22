@@ -228,12 +228,14 @@ pub async fn login(
     code: Option<String>,
 ) -> Result<Account, ServerFnError> {
     require_same_origin()?;
+
     let username = username.trim().to_ascii_lowercase();
     if !valid_username(&username) || password.len() > 1024 || password.is_empty() {
         return Err(error(401, "아이디 또는 비밀번호가 올바르지 않습니다."));
     }
     let permit = password_permit()?;
     let mut conn = db::connection().await?;
+
     let user = accounts::table
         .filter(accounts::username.eq(&username))
         .filter(accounts::host.is_null())
@@ -245,6 +247,7 @@ pub async fn login(
         .map_err(db::internal)?;
     drop(conn);
     let stored_hash = user.as_ref().map(|u| u.password_hash.clone());
+
     let valid = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         match stored_hash {
@@ -258,8 +261,10 @@ pub async fn login(
     })
     .await
     .map_err(db::internal)?;
+
     let user = user.filter(|_| valid).ok_or_else(invalid_login)?;
     let mut conn = db::connection().await?;
+
     let token = conn.transaction::<String, db::TransactionError, _>(async |conn| {
         if !lock_active_account(conn, &user).await? {
             return Err(invalid_login().into());
@@ -392,12 +397,15 @@ pub async fn signup(
     invitation: Option<String>,
 ) -> Result<Account, ServerFnError> {
     use super::{membership, schema::site_settings as site};
+
     require_same_origin()?;
+
     let invitation = invitation
         .map(|token| {
             membership::invitation_hash(&token).ok_or_else(|| error(403, INVITATION_UNAVAILABLE))
         })
         .transpose()?;
+
     {
         let mut conn = db::connection().await?;
         if let Some(hash) = invitation.as_deref() {
@@ -419,6 +427,7 @@ pub async fn signup(
     }
     let (username, hash) = new_credentials(username, password).await?;
     let mut conn = db::connection().await?;
+
     let (user, token) = register(
         &mut conn,
         &username,
@@ -536,13 +545,16 @@ mod invitation_tests {
                 duration
             ),
         );
+
         assert_ne!(a.is_ok(), b.is_ok());
         let (success, rejected, rejected_name) = if a.is_ok() {
             (a, b, second)
         } else {
             (b, a, first)
         };
+
         let (member, session) = success.unwrap();
+
         assert!(matches!(
             rejected,
             Err(db::TransactionError(ServerFnError::ServerError {
@@ -565,6 +577,7 @@ mod invitation_tests {
             })),
         ));
         assert!(!membership::available(&mut conn, &hash).await.unwrap());
+
         let count: i32 = invites::table
             .find(&id)
             .select(invites::used_count)

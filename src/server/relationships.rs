@@ -70,9 +70,11 @@ pub async fn set_as(
         return Err(auth::error(400, "관계 변경 요청이 올바르지 않습니다."));
     }
     let mut conn = db::connection().await?;
+
     (*conn).transaction::<(), db::TransactionError, _>(async |conn| {
         posts::lock_relationship(conn, &current.id, &target).await?;
         posts::ensure_outbox_budget(conn).await?;
+
         if let Some(blocked) = blocked {
             if blocked {
                 if super::config().federation_enabled {
@@ -96,6 +98,7 @@ pub async fn set_as(
             posts::emit_event(conn, "relationship.changed", &target, 1,
                 serde_json::json!({"account_id":target,"target_id":current.id})).await?;
         }
+
         if let Some(muted) = muted {
             if muted {
                 diesel::insert_into(mutes::table)
@@ -106,10 +109,12 @@ pub async fn set_as(
             }
         }
         // A block removes old subscriptions. Unblocking never recreates them.
+
         posts::emit_event(conn, "relationship.changed", &current.id, 1,
             serde_json::json!({"account_id":current.id,"target_id":target})).await?;
         Ok(())
     }).await.map_err(|e| e.0)?;
+
     drop(conn);
     get_as(&current.id, &target).await
 }
@@ -131,6 +136,7 @@ pub async fn set_locked(locked: bool) -> Result<bool, ServerFnError> {
 pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, ServerFnError> {
     let user = auth::require_user().await?;
     let mut conn = db::connection().await?;
+
     let mut query = requests_table::table
         .inner_join(accounts::table.on(accounts::id.eq(requests_table::follower_id)))
         .filter(requests_table::followee_id.eq(&user.id))
@@ -140,11 +146,13 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
             "NOT federation_has_rule(accounts.host,'blocked')",
         ))
         .into_boxed();
+
     if let Some(cursor) = before {
         let cursor = uuid::Uuid::parse_str(&cursor)
             .map_err(|_| auth::error(400, "페이지 위치가 올바르지 않습니다."))?;
         query = query.filter(requests_table::request_id.lt(cursor.to_string()));
     }
+
     let mut rows = query
         .order(requests_table::request_id.desc())
         .limit(31)
@@ -160,6 +168,7 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
         .load::<(String, db::UserRow, bool)>(&mut conn)
         .await
         .map_err(db::internal)?;
+
     let more = rows.len() > 30;
     rows.truncate(30);
     let next_cursor = if more {
@@ -167,6 +176,7 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
     } else {
         None
     };
+
     let items = rows
         .into_iter()
         .map(|(id, user, following)| FollowRequest {
@@ -180,18 +190,22 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
 pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnError> {
     let user = auth::mutation_user().await?;
     auth::ensure_local_actor(&user)?;
+
     let request_id = uuid::Uuid::parse_str(&request_id)
         .map_err(|_| auth::error(400, "팔로우 요청 ID가 올바르지 않습니다."))?
         .to_string();
+
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {
+
             let request = || {
                 requests_table::table
                     .filter(requests_table::request_id.eq(&request_id))
                     .filter(requests_table::followee_id.eq(&user.id))
                     .filter(requests_table::state.eq("pending"))
             };
+
             let Some(follower) = request()
                 .select(requests_table::follower_id)
                 .first::<String>(conn)
@@ -202,6 +216,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
                 return Ok(());
             };
             posts::lock_relationship(conn, &user.id, &follower).await?;
+
             let Some(with_replies) = request()
                 .for_update()
                 .select(requests_table::with_replies)
@@ -213,6 +228,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
                 return Ok(());
             };
             posts::ensure_outbox_budget(conn).await?;
+
             let remote = accounts::table
                 .find(&follower)
                 .select((
@@ -225,6 +241,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
                 .first::<(Option<String>, bool, bool)>(conn)
                 .await
                 .map_err(db::internal)?;
+
             if approve
                 && (remote.1
                     || remote.2
@@ -234,6 +251,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
             }
             super::federation::outgoing::follow_response(conn, &follower, &user.id, approve)
                 .await?;
+
             if approve {
                 diesel::insert_into(follows::table)
                     .values((
@@ -247,6 +265,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
                     .map_err(db::internal)?;
                 posts::notify(conn, &user.id, &follower, "follow", None, "").await?;
             }
+
             if approve && remote.0.is_some() {
                 diesel::update(request())
                     .set(requests_table::state.eq("accepted"))
@@ -259,6 +278,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
                     .await
                     .map_err(db::internal)?;
             }
+
             let kind = if approve {
                 "follow.changed"
             } else {

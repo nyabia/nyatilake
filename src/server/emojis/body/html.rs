@@ -120,6 +120,7 @@ pub(super) fn occurrences(
     };
     let mut output = String::new();
     let mut matches = Vec::new();
+
     for line in lines {
         for segment in line.tagged_strings() {
             if !segment.tag.contains(&Mark::Literal) {
@@ -135,6 +136,7 @@ pub(super) fn occurrences(
         }
         output.push('\n');
     }
+
     let plain = output.trim_end();
     // A rejected quote may have appended a link to the original plain text.
     if text != plain
@@ -163,10 +165,12 @@ fn collect(
         };
         let name = &text[content..content + length];
         cursor = content;
+
         if !is_emoji_name(name) {
             continue;
         }
         cursor += length + 1;
+
         let start = if image_alt {
             if colon == 0
                 || text.as_bytes()[colon - 1] != b'['
@@ -178,6 +182,7 @@ fn collect(
         } else {
             colon
         };
+
         if allowed(name) {
             matches.push(EmojiOccurrence {
                 start: base + start,

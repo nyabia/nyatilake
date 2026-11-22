@@ -54,6 +54,7 @@ fn presentation(file: &File, declared: &str) -> Result<Presentation, &'static st
         .read(&mut head)
         .map_err(|_| "missing_or_unreadable")?;
     let h = &head[..length];
+
     match declared {
         "image/png" | "image/apng" | "image/gif" | "image/jpeg" | "image/webp" => {
             let format = image::guess_format(h).map_err(|_| "mime_mismatch")?;
@@ -82,6 +83,7 @@ fn presentation(file: &File, declared: &str) -> Result<Presentation, &'static st
                 )),
             ))
         }
+
         "video/mp4" | "video/quicktime" | "video/x-matroska" | "video/webm" | "audio/ogg"
         | "audio/opus" | "audio/mpeg" => {
             let mime = audiovisual_type(h).ok_or("mime_mismatch")?;

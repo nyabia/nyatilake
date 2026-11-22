@@ -92,6 +92,7 @@ pub async fn negotiate(req: Request, next: Next) -> Response {
             }
             return Ok(next.run(req).await);
         }
+
         if !super::super::config().federation_enabled {
             return Err(StatusCode::NOT_FOUND);
         }
@@ -111,6 +112,7 @@ pub async fn negotiate(req: Request, next: Next) -> Response {
             };
             super::actor(Path(id)).await
         };
+
         if result.status().is_success() {
             result.headers_mut().insert(
                 header::CONTENT_TYPE,

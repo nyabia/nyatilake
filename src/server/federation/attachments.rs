@@ -122,12 +122,14 @@ async fn readable(id: &str, headers: &HeaderMap) -> Result<(Source, Option<Strin
     .optional()
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     .ok_or(StatusCode::NOT_FOUND)?;
+
     if !posts::can_view_note_with(&mut conn, viewer.as_deref(), &source.note_id)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     {
         return Err(StatusCode::NOT_FOUND);
     }
+
     let destination = Url::parse(&source.source_url).map_err(|_| StatusCode::NOT_FOUND)?;
     if !super::policy::allowed(&mut conn, &destination, false)
         .await
@@ -182,6 +184,7 @@ async fn signing_headers(
             .sign_get(url)
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     };
+
     if let Some(signature) = headers.get_mut("signature") {
         signature.set_sensitive(true);
     }
@@ -195,6 +198,7 @@ async fn download(source: &Source, viewer: Option<&str>) -> Result<(Vec<u8>, Str
     let client = network::client(&config().federation_test_origins)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let headers = signing_headers(&url, &actor, source.restricted, viewer).await?;
+
     let request = client.get(url).headers(headers).header(
         header::ACCEPT,
         super::attachment_format::accept(&source.declared_mime),
@@ -203,6 +207,7 @@ async fn download(source: &Source, viewer: Option<&str>) -> Result<(Vec<u8>, Str
     if source.restricted && matches!(reply.status().as_u16(), 401 | 403 | 404 | 410) {
         return Err(StatusCode::NOT_FOUND);
     }
+
     let expected = reply.content_length();
     let mime = reply
         .headers()
@@ -214,6 +219,7 @@ async fn download(source: &Source, viewer: Option<&str>) -> Result<(Vec<u8>, Str
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+
     if reply.status() != StatusCode::OK
         || reply
             .content_length()
@@ -221,6 +227,7 @@ async fn download(source: &Source, viewer: Option<&str>) -> Result<(Vec<u8>, Str
     {
         return Err(StatusCode::BAD_GATEWAY);
     }
+
     let mut bytes = Vec::new();
     while let Some(chunk) = reply.chunk().await.map_err(|_| StatusCode::BAD_GATEWAY)? {
         if bytes.len().saturating_add(chunk.len()) > limit {
@@ -288,6 +295,7 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Respons
             }
         }
     }
+
     let _waiting = WAITERS
         .try_acquire()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -295,6 +303,7 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Respons
     let _guard = tokio::time::timeout(Duration::from_secs(12), IN_FLIGHT[lane].lock())
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+
     let (source, _) = readable(&id, &headers).await?;
     if !source.restricted && source.reserved {
         if let Some(hit) = cached(&key, &source, &headers).await {
@@ -307,11 +316,13 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Respons
             }
         }
     }
+
     let permit = tokio::time::timeout(Duration::from_secs(12), FETCHES.clone().acquire_owned())
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let (source, viewer) = readable(&id, &headers).await?;
+
     let (input, http) = download(&source, viewer.as_deref()).await?;
     let declared = source.declared_mime.clone();
     let (upload, _permit) = tokio::task::spawn_blocking(move || {
@@ -328,6 +339,7 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Respons
     })
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+
     let upload = upload?;
     let mime = upload.mime;
     let bytes = Bytes::from(upload.bytes);

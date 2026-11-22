@@ -118,6 +118,7 @@ async fn read(
         .send()
         .await?;
     ensure!(res.status().is_success(), "site metadata request failed");
+
     let kind = res
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -139,6 +140,7 @@ async fn read(
         },
         "unexpected site metadata type"
     );
+
     let mut bytes = Vec::new();
     while let Some(chunk) = res.chunk().await? {
         let remaining = limit - bytes.len();
@@ -224,6 +226,7 @@ fn homepage_links(page: &Url, bytes: &[u8]) -> Option<Homepage> {
         let url = base.as_ref().unwrap_or(page).join(href).ok()?;
         peer_url(page, url.as_str())
     };
+
     let mut result = Homepage::default();
     for element in elements.iter() {
         if let Some(attr) = attributes(element, "link") {
@@ -311,6 +314,7 @@ async fn discover(
         }
         None => (None, None),
     };
+
     let title = match manifest_title.or(homepage.title) {
         Some(title) => Some(title),
         None => node_name(client, base).await,
@@ -353,6 +357,7 @@ async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
         WHERE host=(SELECT host FROM federation_site_profiles WHERE pending AND next_attempt<=now() ORDER BY next_attempt LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING host")
         .get_result::<Job>(&mut conn).await.optional()?;
     drop(conn);
+
     let Some(job) = job else { return Ok(false) };
     let fixtures = &crate::server::config().federation_test_origins;
     let base = if fixtures.contains(&format!("http://{}", job.host)) {
@@ -425,6 +430,7 @@ mod tests {
             .write_to(&mut icon, image::ImageFormat::Png)
             .unwrap();
         let icon = icon.into_inner();
+
         let app = Router::new()
             .route("/", get(|| async {
                 Html(r#"<head><base href="/branding/"><link href="release-2.webmanifest" rel=MANIFEST>

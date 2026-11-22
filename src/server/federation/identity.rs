@@ -96,6 +96,7 @@ pub(in crate::server) async fn source_urls(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
+
     let rows = diesel::sql_query(
         "SELECT f.note_id, a.host, f.object_uri,
             CASE WHEN jsonb_typeof(f.raw_json->'url')='string' THEN f.raw_json->>'url'

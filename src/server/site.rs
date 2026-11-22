@@ -7,6 +7,7 @@ use url::Url;
 
 pub async fn info() -> Result<SiteInfo, ServerFnError> {
     let mut conn = db::connection().await?;
+
     let (
         name,
         description,
@@ -31,6 +32,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
         .first::<(String, String, Option<String>, bool, bool, bool, bool, bool)>(&mut conn)
         .await
         .map_err(db::internal)?;
+
     Ok(SiteInfo {
         name,
         description,
@@ -77,6 +79,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
             site::default_media_quota_bytes,
             site::registration_open,
         ))
+
         .first::<(
             String,
             String,
@@ -89,6 +92,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
         )>(conn)
         .await
         .map_err(db::internal)?;
+
     Ok(SiteSettings {
         name,
         description,
@@ -116,9 +120,11 @@ pub async fn update(
     if !auth::mutation_user().await?.is_admin {
         return Err(auth::error(403, "관리자만 서버 정보를 변경할 수 있습니다."));
     }
+
     let general = group.is_none_or(|group| group == SiteSettingsGroup::General);
     let policies = group.is_none_or(|group| group == SiteSettingsGroup::Policies);
     let storage = group.is_none_or(|group| group == SiteSettingsGroup::Storage);
+
     if storage
         && input
             .default_media_quota_bytes
@@ -126,11 +132,13 @@ pub async fn update(
     {
         return Err(auth::error(400, "첨부 용량 한도는 0 이상이어야 합니다."));
     }
+
     input.name = input.name.trim().to_owned();
     input.description = input.description.trim().to_owned();
     input.rules = input.rules.trim().to_owned();
     input.terms = input.terms.trim().to_owned();
     input.privacy = input.privacy.trim().to_owned();
+
     if (general && (input.name.chars().count() > 100 || input.description.chars().count() > 2000))
         || (policies
             && [&input.rules, &input.terms, &input.privacy]
@@ -142,12 +150,14 @@ pub async fn update(
             "서버 이름은 100자, 소개는 2,000자, 각 정책은 32 KiB까지 입력할 수 있습니다.",
         ));
     }
+
     let software_url = input
         .software_url
         .as_deref()
         .filter(|_| general)
         .map(validate_software_url)
         .transpose()?;
+
     let mut conn = db::connection().await?;
     diesel::update(site::table.find(true))
         .set((
@@ -166,6 +176,7 @@ pub async fn update(
         .execute(&mut conn)
         .await
         .map_err(db::internal)?;
+
     read(&mut conn).await
 }
 

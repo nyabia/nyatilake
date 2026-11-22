@@ -37,14 +37,17 @@ pub(super) async fn read(
         #[diesel(sql_type=Nullable<Timestamptz>)]
         expires_at: Option<DateTime<Utc>>,
     }
+
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
+
     let rows=diesel::sql_query("SELECT ids.id,h.title,p.choices,p.votes,p.multiple,p.expires_at,coalesce(p.totals_hidden,false) totals_hidden,
         ARRAY(SELECT b.choice FROM note_poll_votes b WHERE b.note_id=p.note_id AND b.account_id=$2) AS mine
         FROM unnest($1::text[]) ids(id) LEFT JOIN note_history h ON h.note_id=ids.id
         LEFT JOIN note_polls p ON p.note_id=ids.id WHERE h.title IS NOT NULL OR p.note_id IS NOT NULL")
         .bind::<Array<Text>,_>(ids).bind::<Nullable<Text>,_>(viewer).load::<Row>(conn).await?;
+
     Ok(rows
         .into_iter()
         .map(|r| {
@@ -64,6 +67,7 @@ pub(super) async fn read(
                 closed: r.expires_at.is_some_and(|t| t <= Utc::now()),
                 expires_at: r.expires_at.map(|t| t.to_rfc3339()),
             });
+
             (
                 r.id,
                 Content {

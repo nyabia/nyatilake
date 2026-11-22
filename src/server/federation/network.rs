@@ -55,6 +55,7 @@ fn public_unicast(ip: IpAddr) -> bool {
         .map(|net| net.parse().expect("static IP network"))
         .collect()
     });
+
     if ip.is_ipv6()
         && !V6_GLOBAL
             .get_or_init(|| "2000::/3".parse().unwrap())
@@ -188,6 +189,7 @@ fn builder(fixture_origins: &[String]) -> anyhow::Result<ClientBuilder> {
         );
         origins.insert(url.origin().ascii_serialization());
     }
+
     let policy = DestinationPolicy {
         fixture_origins: Arc::new(origins),
     };

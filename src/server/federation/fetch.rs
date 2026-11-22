@@ -212,6 +212,7 @@ mod tests {
             .route("/forged", get(|| async {
                 ([(header::CONTENT_TYPE, "application/activity+json")], r#"{"@context":"https://www.w3.org/ns/activitystreams","id":"https://victim.example/note"}"#)
             }));
+
         let server =
             tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await.unwrap() });
         let client =

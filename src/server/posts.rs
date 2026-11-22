@@ -62,6 +62,7 @@ fn visible_to(
     if viewer_id.is_none() {
         authors = authors.filter(guest_profile_visible());
     }
+
     let viewer = viewer_id.unwrap_or_default().to_owned();
     let blocked = blocks::table
         .filter(blocks::blocker_id.eq(viewer.clone()))
@@ -69,6 +70,7 @@ fn visible_to(
     let blocked_by = blocks::table
         .filter(blocks::blocked_id.eq(viewer.clone()))
         .select(blocks::blocker_id);
+
     Box::new(
         notes::deleted_at
             .is_null()
@@ -200,6 +202,7 @@ pub(super) async fn hydrate(
             .load::<NoteRow>(conn)
             .await
             .map_err(db::internal)?;
+
         let positions: HashMap<_, _> = rows
             .iter()
             .enumerate()
@@ -223,6 +226,7 @@ pub(super) async fn hydrate(
         .iter()
         .filter_map(|row| row.reply_to.as_deref())
         .collect();
+
     let visible_parents: HashSet<String> = if parents.is_empty() {
         HashSet::new()
     } else {
@@ -244,6 +248,7 @@ pub(super) async fn hydrate(
         .filter(|r| r.renote_of.is_some())
         .map(|r| r.id.as_str())
         .collect();
+
     let blocked_shares: HashSet<String> = if shares.is_empty() {
         HashSet::new()
     } else {
@@ -272,6 +277,7 @@ pub(super) async fn hydrate(
             .await
             .map_err(db::internal)?
     };
+
     let history_ids: Vec<_> = rows
         .iter()
         .map(|r| r.id.clone())
@@ -297,6 +303,7 @@ pub(super) async fn hydrate(
         .await
         .map_err(db::internal)?;
     let user_map: HashMap<_, _> = users.into_iter().map(|u| (u.id.clone(), u)).collect();
+
     let local_body_sources: HashSet<_> = rows
         .iter()
         .map(|row| (&row.id, &row.author_id))
@@ -326,6 +333,7 @@ pub(super) async fn hydrate(
             }
         }
     }
+
     let excerpt_documents: HashMap<_, _> = previews
         .iter()
         .filter_map(|(id, _, _, _, _, source)| {
@@ -347,6 +355,7 @@ pub(super) async fn hydrate(
     } else {
         HashSet::new()
     };
+
     let attachments = media::table
         .filter(media::note_id.eq_any(&ids))
         .select(MediaRow::as_select())
@@ -375,6 +384,7 @@ pub(super) async fn hydrate(
         .values()
         .filter_map(|user| user.host.as_deref())
         .collect::<Vec<_>>();
+
     let site_profiles = super::federation::site_profile::labels(conn, &site_hosts)
         .await
         .map_err(db::internal)?;
@@ -395,6 +405,7 @@ pub(super) async fn hydrate(
         .load(conn)
         .await
         .map_err(db::internal)?;
+
     let mine: HashSet<(String, String)> = if let Some(viewer) = viewer {
         reactions::table
             .filter(reactions::note_id.eq_any(&ids))
@@ -413,6 +424,7 @@ pub(super) async fn hydrate(
         .filter(|row| row.visibility == "specified")
         .map(|r| r.id.clone())
         .collect::<Vec<_>>();
+
     let mut recipients: HashMap<String, Vec<String>> = HashMap::new();
     if !direct_ids.is_empty() {
         #[derive(QueryableByName)]
@@ -438,6 +450,7 @@ pub(super) async fn hydrate(
     {
         mention_map.entry(note_id).or_default().push(account_id);
     }
+
     let mut local_names: Vec<_> = counts
         .iter()
         .filter_map(|(_, emoji, _)| local_emoji_name(emoji))
@@ -462,6 +475,7 @@ pub(super) async fn hydrate(
         .map_err(db::internal)?
         .into_iter()
         .collect();
+
     let mut remote_body_sources: Vec<_> = body_emoji_names
         .keys()
         .map(String::as_str)
@@ -483,6 +497,7 @@ pub(super) async fn hydrate(
     let remote_body_icons = emojis::body::by_note(conn, &remote_body_sources)
         .await
         .map_err(db::internal)?;
+
     let no_icons = HashSet::new();
     let body_icons = |id: &str| {
         if local_body_sources.contains(id) {
@@ -499,6 +514,7 @@ pub(super) async fn hydrate(
         .filter_map(|(id, old, author, excerpt, cw, _)| {
             let content = history.get(&id).filter(|_| !cw);
             let author = user_map.get(&author)?;
+
             let html_emojis = if cw {
                 Vec::new()
             } else {
@@ -518,6 +534,7 @@ pub(super) async fn hydrate(
                 .get(&id)
                 .and_then(|parsed| emoji_excerpt(parsed, body_icons(&id)))
                 .unwrap_or((excerpt, html_emojis));
+
             Some((
                 id.clone(),
                 RenotePreview {
@@ -538,6 +555,7 @@ pub(super) async fn hydrate(
         .map(|(_, emoji, _)| emoji.as_str())
         .filter(|value| value.starts_with(':') && value.contains('@'))
         .collect();
+
     let remote_icons: HashMap<String, String> = if remote_keys.is_empty() {
         HashMap::new()
     } else {
@@ -553,6 +571,7 @@ pub(super) async fn hydrate(
             .into_iter()
             .collect()
     };
+
     let mut reaction_map: HashMap<String, Vec<Reaction>> = HashMap::new();
     for (id, emoji, count) in counts {
         let is_mine = mine.contains(&(id.clone(), emoji.clone()));
@@ -572,6 +591,7 @@ pub(super) async fn hydrate(
     }
     let mut bookmarks = HashSet::new();
     let mut my_renotes = HashMap::new();
+
     if let Some(viewer) = viewer {
         use super::schema::bookmarks as saved;
         bookmarks = saved::table
@@ -595,6 +615,7 @@ pub(super) async fn hydrate(
             .bind::<Text,_>(viewer).bind::<Array<Text>,_>(&ids).load::<ActiveShare>(conn).await.map_err(db::internal)?;
         my_renotes.extend(own.into_iter().map(|share| (share.target, share.id)));
     }
+
     let reply_counts: Vec<(Option<String>, i64)> = notes::table
         .filter(visible_to(viewer))
         .filter(notes::reply_to.eq_any(&ids))
@@ -623,6 +644,7 @@ pub(super) async fn hydrate(
             let author = user_map
                 .get(&row.author_id)
                 .ok_or_else(|| auth::error(500, "작성자를 찾을 수 없습니다."))?;
+
             let mut reactions = reaction_map.remove(&row.id).unwrap_or_default();
             reactions.sort_by(|a, b| b.count.cmp(&a.count).then(a.emoji.cmp(&b.emoji)));
             let content = history.remove(&row.id).unwrap_or_default();
@@ -649,6 +671,7 @@ pub(super) async fn hydrate(
                     .cloned(),
                 id: row.id.clone(),
                 author: author.account(following.contains(&author.id)),
+
                 text: row.text,
                 is_mfm: row.is_mfm,
                 body_emojis: body_emoji_names
@@ -674,11 +697,13 @@ pub(super) async fn hydrate(
             })
         })
         .collect::<Result<Vec<_>, ServerFnError>>()?;
+
     for (index, target) in renote_targets.into_iter().enumerate() {
         if let Some(target) = target {
             hydrated[index].renote_target = Some(Box::new(hydrated[target].clone()));
         }
     }
+
     hydrated.truncate(page_len);
     Ok(hydrated)
 }
@@ -691,6 +716,7 @@ fn emoji_excerpt(
     let mut text = String::new();
     let mut emojis = Vec::new();
     let mut remaining = 280;
+
     nyatilake_mfm::visit_text(document, |part| {
         if remaining == 0 {
             return;
@@ -964,6 +990,7 @@ async fn read_thread(
     } else {
         None
     };
+
     let replies = if content.pure_renote {
         FeedPage {
             items: Vec::new(),
@@ -1039,6 +1066,7 @@ pub async fn profile_as(
         Some((name, host)) => (name.to_ascii_lowercase(), Some(host.to_ascii_lowercase())),
         None => (handle.to_ascii_lowercase(), None),
     };
+
     let mut query = accounts::table
         .filter(accounts::username.eq(username))
         .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
@@ -1060,6 +1088,7 @@ pub async fn profile_as(
         .optional()
         .map_err(db::internal)?
         .ok_or_else(|| auth::error(404, "사용자를 찾을 수 없습니다."))?;
+
     let relationship = match viewer {
         Some(viewer) => {
             Some(super::relationships::relationship(&mut conn, viewer, &user.id).await?)
@@ -1073,6 +1102,7 @@ pub async fn profile_as(
         viewer,
     )
     .await?;
+
     Ok(ProfileView {
         user: user.account(relationship.as_ref().is_some_and(|r| r.following)),
         relationship,
@@ -1094,6 +1124,7 @@ fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
             "본문은 5000자, 내용 경고는 200자까지 작성할 수 있습니다.",
         ));
     }
+
     if let Some(poll) = &input.poll {
         super::polls::validate(poll)?;
     }
@@ -1105,6 +1136,7 @@ fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
     {
         return Err(auth::error(400, "첨부는 중복 없이 4개까지 가능합니다."));
     }
+
     let sensitive = &input.sensitive_attachment_ids;
     if sensitive.len() > input.attachment_ids.len()
         || sensitive.iter().collect::<HashSet<_>>().len() != sensitive.len()
@@ -1117,6 +1149,7 @@ fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
             "민감 표시할 파일은 이 글의 첨부에서 중복 없이 선택해 주세요.",
         ));
     }
+
     if input.attachment_alts.len() > 4
         || input
             .attachment_alts
@@ -1145,6 +1178,7 @@ pub(crate) async fn notify(
     if recipient == actor {
         return Ok(());
     }
+
     let eligible = accounts::table
         .find(recipient)
         .filter(accounts::host.is_null())
@@ -1164,6 +1198,7 @@ pub(crate) async fn notify(
     {
         return Ok(());
     }
+
     let notification_id: String = diesel::insert_into(notices::table)
         .values((
             notices::id.eq(Uuid::now_v7().to_string()),
@@ -1188,6 +1223,7 @@ pub(crate) async fn notify(
         .get_result(conn)
         .await
         .map_err(db::internal)?;
+
     emit_event(
         conn,
         "notification.changed",
@@ -1237,6 +1273,7 @@ async fn store_mentions(
         .load::<UserRow>(conn)
         .await
         .map_err(db::internal)?;
+
     for user in users {
         if !handles.contains(&user.account(false).handle().to_ascii_lowercase())
             || relationship_blocked(conn, author_id, &user.id).await?
@@ -1292,6 +1329,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
                 .first::<String>(conn)
                 .await
                 .map_err(db::internal)?;
+
             if let Some(existing) = notes::table
                 .filter(notes::author_id.eq(&user_id))
                 .filter(notes::request_id.eq(&input.request_id))
@@ -1319,6 +1357,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
             let recipients = if input.visibility == Visibility::Specified {
                 super::direct::select(conn,&user_id,&input.recipient_handles,direct_parent.map(|n|n.id.as_str())).await?
             } else {Vec::new()};
+
             if parent.as_ref().is_some_and(|n| n.visibility == "followers")
                 && input.visibility != Visibility::Followers
             {
@@ -1348,6 +1387,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
                     validate_note(&input)?;
                 }
             }
+
             let attached = media::table
                 .filter(media::id.eq_any(&input.attachment_ids))
                 .filter(media::owner_id.eq(&user_id))
@@ -1365,6 +1405,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
             {
                 return Err(auth::error(400, "첨부 파일을 사용할 수 없습니다.").into());
             }
+
             let id = Uuid::now_v7().to_string();
             diesel::insert_into(notes::table)
                 .values((
@@ -1386,6 +1427,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
             if let Some(poll) = &input.poll {
                 super::polls::create(conn, &id, poll).await?;
             }
+
             if !input.attachment_ids.is_empty() {
                 let claimed = diesel::update(
                     media::table
@@ -1404,6 +1446,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
                     )
                     .into());
                 }
+
                 for (attachment_id, alt) in input.attachment_alts {
                     diesel::update(
                         media::table
@@ -1430,6 +1473,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
             if let Some(parent) = parent.filter(|p| input.visibility != Visibility::Specified || recipients.contains(&p.author_id)) {
                 notify(conn, &parent.author_id, &user_id, "reply", Some(&id), "").await?;
             }
+
             emit_event(
                 conn,
                 "note.created",
@@ -1476,6 +1520,7 @@ pub async fn renote(
                 .execute(conn)
                 .await
                 .map_err(db::internal)?;
+
             if let Some((id, original, previous, deleted)) = notes::table
                 .filter(notes::author_id.eq(&user.id))
                 .filter(notes::request_id.eq(&request))
@@ -1498,6 +1543,7 @@ pub async fn renote(
                 }
                 return Ok(id);
             }
+
             let target = notes::table
                 .find(&target_id)
                 .filter(notes::deleted_at.is_null())
@@ -1526,6 +1572,7 @@ pub async fn renote(
             {
                 return Ok(existing);
             }
+
             ensure_outbox_budget(conn).await?;
             let id = Uuid::now_v7().to_string();
             diesel::insert_into(notes::table)
@@ -1553,6 +1600,7 @@ pub async fn renote(
             "audience_id":user.id,"visibility":visibility_name(visibility),"author_local":true}),
             )
             .await?;
+
             Ok(id)
         })
         .await
@@ -1585,6 +1633,7 @@ pub async fn delete_as(id: String, user: UserRow) -> Result<(), ServerFnError> {
             }
             ensure_outbox_budget(conn).await?;
             super::federation::outgoing::enqueue_note_deleted(conn, &id).await?;
+
             diesel::update(notes::table.find(&id))
                 .set((
                     notes::deleted_at.eq(Utc::now()),
@@ -1602,6 +1651,7 @@ pub async fn delete_as(id: String, user: UserRow) -> Result<(), ServerFnError> {
                 .execute(conn)
                 .await
                 .map_err(db::internal)?;
+
             emit_event(
                 conn,
                 "note.deleted",
@@ -1678,6 +1728,7 @@ pub async fn react_as(
                 .await
                 .optional()
                 .map_err(db::internal)?;
+
             if previous == emoji {
                 return Ok(());
             }
@@ -1694,6 +1745,7 @@ pub async fn react_as(
             super::federation::outgoing::enqueue_reaction(
                 conn, &id, &actor_id, previous.as_deref(), emoji.as_deref(),
             ).await?;
+
             match &emoji {
                 Some(emoji) => {
                     diesel::insert_into(reactions::table)
@@ -1718,6 +1770,7 @@ pub async fn react_as(
                     )
                     .await?;
                 }
+
                 None => {
                     diesel::delete(reactions::table.find((&id, &actor_id)))
                         .execute(conn)
@@ -1741,6 +1794,7 @@ pub async fn react_as(
                     "audience_id":note.audience_id,"visibility":note.visibility,"reply_to":note.reply_to,"author_local":author_local}),
             )
             .await?;
+
             Ok(())
         })
         .await
@@ -1808,6 +1862,7 @@ pub async fn follow_as(
                     .find((&current.id, &user_id))
                     .filter(requests::state.eq("pending"))
             };
+
             if local
                 && following
                 && !diesel::select(exists(follows::table.find((&current.id, &user_id))))
@@ -1832,6 +1887,7 @@ pub async fn follow_as(
                     .execute(conn)
                     .await
                     .map_err(db::internal)?;
+
                 if inserted > 0 {
                     emit_event(
                         conn,
@@ -1855,6 +1911,7 @@ pub async fn follow_as(
                 super::federation::outgoing::enqueue_follow(conn, &current.id, &user_id, following)
                     .await?
             };
+
             let changed = if following && local {
                 diesel::insert_into(follows::table)
                     .values((
@@ -1873,6 +1930,7 @@ pub async fn follow_as(
             } else {
                 0
             };
+
             if changed > 0 {
                 if following {
                     notify(conn, &user_id, &current.id, "follow", None, "").await?;
@@ -1896,6 +1954,7 @@ pub async fn follow_as(
                 )
                 .await?;
             }
+
             let accepted = diesel::select(exists(follows::table.find((&current.id, &user_id))))
                 .get_result::<bool>(conn)
                 .await
@@ -1935,6 +1994,7 @@ fn visible_notifications(viewer: &str) -> notices::BoxedQuery<'static, Pg> {
                     .select(blocks::blocker_id),
             ),
         )
+
         .filter(
             notices::actor_id.ne_all(
                 mutes::table
@@ -1987,6 +2047,7 @@ async fn hydrate_notifications(
         .into_iter()
         .map(|(id, cw, text)| (id, notification_excerpt(cw.as_deref(), &text)))
         .collect();
+
     Ok(rows
         .into_iter()
         .filter_map(|row| {

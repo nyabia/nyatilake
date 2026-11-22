@@ -100,6 +100,7 @@ pub fn verify_person(person: &Person, expected: &Url) -> anyhow::Result<()> {
             && key_id.port_or_known_default() == person.id.port_or_known_default(),
         "key is not on actor origin"
     );
+
     ensure!(
         !person.preferred_username.is_empty()
             && person.preferred_username.chars().count() <= 64
@@ -131,6 +132,7 @@ pub(crate) async fn store_person_in(
         serde_json::to_vec(&raw)?.len() <= 204_800,
         "actor document too large"
     );
+
     let uri = person.id.to_string();
     let host = match person.id.port() {
         Some(p) => format!(
@@ -146,6 +148,7 @@ pub(crate) async fn store_person_in(
             .ok_or_else(|| anyhow!("actor lacks host"))?
             .to_owned(),
     };
+
     let inbox = person.inbox.to_string();
     let followers = person.followers.as_ref().map(Url::to_string);
     let shared = person
@@ -160,6 +163,7 @@ pub(crate) async fn store_person_in(
         #[diesel(sql_type=Text)]
         account_id: String,
     }
+
     lock_person(conn, &uri).await?;
     let existing = diesel::sql_query(
         "SELECT account_id FROM federation_actors WHERE actor_uri = $1 FOR UPDATE",
@@ -249,6 +253,7 @@ pub async fn resolve_remote_actor_as(
     if url.len() > 2048 {
         return Err(auth::error(400, "원격 계정 주소가 너무 깁니다."));
     }
+
     static RESOLVE_LIMIT: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
     let _permit = RESOLVE_LIMIT
         .get_or_init(|| tokio::sync::Semaphore::new(8))
@@ -258,7 +263,8 @@ pub async fn resolve_remote_actor_as(
                 503,
                 "원격 계정 조회가 많습니다. 잠시 후 다시 시도해 주세요.",
             )
-        })?;
+         })?;
+
     let client = super::network::client(&super::super::config().federation_test_origins)
         .map_err(|_| auth::error(503, "연합 연결을 준비할 수 없습니다."))?;
     let (uri, expected_name) = tokio::time::timeout(
@@ -268,11 +274,13 @@ pub async fn resolve_remote_actor_as(
     .await
     .map_err(|_| auth::error(503, "원격 계정 조회 시간이 초과되었습니다."))?
     .map_err(|_| auth::error(400, "원격 계정 주소를 확인할 수 없습니다."))?;
+
     let local = Url::parse(&super::origin())
         .map_err(|_| auth::error(500, "서버 주소가 올바르지 않습니다."))?;
     if uri.origin() == local.origin() || uri.fragment().is_some() {
         return Err(auth::error(400, "원격 actor 주소가 필요합니다."));
     }
+
     let mut budget = super::fetch::FetchBudget::default();
     let signer = super::instance::InstanceActor::get()
         .await
@@ -286,7 +294,8 @@ pub async fn resolve_remote_actor_as(
             } else {
                 auth::error(400, "원격 actor를 확인할 수 없습니다.")
             }
-        })?;
+         })?;
+
     let person: Person = serde_json::from_value(raw.clone())
         .map_err(|_| auth::error(400, "원격 actor 형식이 올바르지 않습니다."))?;
     if expected_name.is_some_and(|name| !person.preferred_username.eq_ignore_ascii_case(&name)) {

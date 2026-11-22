@@ -43,6 +43,7 @@ async fn members_page(
     }) {
         return Err(auth::error(400, "목록 주소가 올바르지 않습니다."));
     }
+
     let mut query = accounts::table
         .filter(accounts::host.is_null())
         .order(accounts::username.asc())
@@ -56,13 +57,16 @@ async fn members_page(
             accounts::created_at,
         ))
         .into_boxed();
+
     if let Some(after) = after {
         query = query.filter(accounts::username.gt(after));
     }
+
     let rows = query
         .load::<(String, String, bool, bool, bool, DateTime<Utc>)>(conn)
         .await
         .map_err(db::internal)?;
+
     let has_more = rows.len() > PAGE_SIZE;
     let members: Vec<_> = rows
         .into_iter()
@@ -78,10 +82,12 @@ async fn members_page(
             },
         )
         .collect();
+
     let next_cursor = members
         .last()
         .filter(|_| has_more)
         .map(|item| item.username.clone());
+
     Ok(AdminMemberPage {
         members,
         next_cursor,
@@ -90,6 +96,7 @@ async fn members_page(
 
 pub async fn invitations(before: Option<String>) -> Result<SignupInvitationPage, ServerFnError> {
     require_admin(false).await?;
+
     let mut query = invites::table
         .order(invites::id.desc())
         .limit((PAGE_SIZE + 1) as i64)
@@ -101,15 +108,18 @@ pub async fn invitations(before: Option<String>) -> Result<SignupInvitationPage,
             invites::created_at,
         ))
         .into_boxed();
+
     if let Some(before) = before {
         let before = parse_id(&before)?;
         query = query.filter(invites::id.lt(before));
     }
+
     let mut conn = db::connection().await?;
     let rows = query
         .load::<(String, i32, i32, bool, DateTime<Utc>)>(&mut conn)
         .await
         .map_err(db::internal)?;
+
     let has_more = rows.len() > PAGE_SIZE;
     let invitations: Vec<_> = rows
         .into_iter()
@@ -124,10 +134,12 @@ pub async fn invitations(before: Option<String>) -> Result<SignupInvitationPage,
             },
         )
         .collect();
+
     let next_cursor = invitations
         .last()
         .filter(|_| has_more)
         .map(|item| item.id.clone());
+
     Ok(SignupInvitationPage {
         invitations,
         next_cursor,
@@ -229,11 +241,13 @@ mod tests {
         db::migrate(url.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
+
         let prefix = format!("cursor_{}_", &Uuid::new_v4().simple().to_string()[..8]);
         let legacy = format!("{prefix}29.{}", "x".repeat(90));
         let after_legacy = format!("{prefix}30");
         let mut members: Vec<String> = (0..29).map(|n| format!("{prefix}{n:02}")).collect();
         members.extend([legacy.clone(), after_legacy.clone()]);
+
         let mut rows: Vec<_> = members
             .iter()
             .map(|name| {
@@ -246,6 +260,7 @@ mod tests {
                 )
             })
             .collect();
+
         rows.push((
             accounts::id.eq(Uuid::now_v7().to_string()),
             accounts::username.eq(format!("{prefix}28remote")),
@@ -253,6 +268,7 @@ mod tests {
             accounts::password_hash.eq("!"),
             accounts::host.eq(Some("example.invalid")),
         ));
+
         diesel::insert_into(accounts::table)
             .values(&rows)
             .execute(&mut conn)

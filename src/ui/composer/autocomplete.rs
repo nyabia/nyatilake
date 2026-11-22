@@ -47,15 +47,18 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
             (here == caret).then_some(index)
         })
         .or_else(|| (caret == offset).then_some(text.len()))?;
+
     let account_char = |ch: char| {
         ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-' | '@' | ':' | '[' | ']')
     };
     let emoji_char = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+');
+
     let before = &text[..cursor];
     let rest = &text[cursor..];
     let account_start = before.trim_end_matches(account_char).len();
     let account_candidate = before[account_start..].trim_start_matches('[');
     let emoji_start = before.trim_end_matches(emoji_char).len();
+
     let (kind, start, end) = if let Some(handle) =
         account_candidate.strip_prefix('@').filter(|handle| {
             let (user, host) = handle.split_once('@').unwrap_or((handle, ""));
@@ -85,6 +88,7 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
         let closing = usize::from(rest[suffix..].starts_with(':'));
         (CompletionKind::Emoji, marker, cursor + suffix + closing)
     };
+
     let query = &text[start + 1..cursor];
     if query.is_empty() || query.len() > 254 {
         return None;
@@ -135,6 +139,7 @@ pub(super) fn insert(
                 editor.selection_end().ok()??,
             )
         };
+
         let next = editor.value().encode_utf16().nth(end as usize);
         let value = if _token.is_some_and(|token| token.kind == CompletionKind::Account)
             && next
@@ -145,6 +150,7 @@ pub(super) fn insert(
         } else {
             _value
         };
+
         editor
             .set_range_text_with_start_and_end_and_mode(value, start, end, "end")
             .ok()?;
@@ -221,12 +227,14 @@ pub(super) fn handle_suggestion_key(
     let Some((token, choices)) = current_suggestions(completion, suggestions) else {
         return;
     };
+
     let current = selected();
     let forward = || Some(current.map_or(0, |index| (index + 1) % choices.len()));
     let backward = || {
         let last = choices.len() - 1;
         Some(current.map_or(last, |index| (index + last) % choices.len()))
     };
+
     match event.key() {
         Key::ArrowDown => selected.set(forward()),
         Key::ArrowRight if token.kind == CompletionKind::Emoji => selected.set(forward()),
@@ -255,6 +263,7 @@ pub(super) fn handle_suggestion_key(
         }
         _ => return,
     }
+
     event.prevent_default();
 }
 

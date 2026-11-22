@@ -155,6 +155,7 @@ async fn social_timeline_merges_home_and_local_with_one_cursor() {
     let before = &first[PAGE_SIZE as usize - 1].id;
     let ceiling = &first[0].id;
     assert_eq!(ceiling, "social_30");
+
     let more = social_rows(&mut conn, "reader", Some(before), Some(ceiling))
         .await
         .unwrap();
@@ -172,6 +173,7 @@ async fn social_timeline_merges_home_and_local_with_one_cursor() {
             .map(|n| format!("social_{n:02}"))
             .collect::<Vec<_>>()
     );
+
     let clipped = social_rows(&mut conn, "reader", None, Some("social_10"))
         .await
         .unwrap();

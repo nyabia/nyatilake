@@ -261,22 +261,27 @@ pub fn App() -> Element {
     let snapshot = initial().unwrap_or(Err(()));
     let recover_session = snapshot.is_err();
     let session = snapshot.ok().flatten();
+
     let mut interactive = use_signal(|| false);
     use_effect(move || interactive.set(true));
+
     use_context_provider(move || AppState {
         interactive,
         account: Signal::new(session.as_ref().map(|s| s.account.clone())),
         viewer_revision: Signal::new(0),
         revision: Signal::new(0),
+
         incoming: Signal::new(0),
         home_incoming: Signal::new(0),
         local_incoming: Signal::new(0),
         notifications_incoming: Signal::new(0),
         follow_requests_incoming: Signal::new(0),
         follow_locked: Signal::new(false),
+
         visible_notes: Signal::new(HashMap::new()),
         mode: Signal::new(session.as_ref().map(|s| s.display_mode).unwrap_or_default()),
         mode_saving: Signal::new(false),
+
         sidebar_expanded: Signal::new(None),
         composer_open: Signal::new(false),
         composer_parent: Signal::new(None),
@@ -287,8 +292,10 @@ pub fn App() -> Element {
         composer_draft: composer::DraftState::new(Visibility::Public),
         emoji_catalog: Signal::new(shared::EmojiCatalogCache::default()),
         search_submission: Signal::new(None),
+
         max_upload_bytes: Signal::new(session.map_or(DEFAULT_UPLOAD_BYTES, |s| s.max_upload_bytes)),
         live: Signal::new("연결 준비 중".into()),
+
         changed_notes: Signal::new(HashMap::new()),
         note_version: Signal::new(0),
         bookmark_revision: Signal::new(0),
@@ -333,6 +340,7 @@ fn SessionConnection(recover_session: bool) -> Element {
 #[component]
 fn LiveUpdates(account_id: String) -> Element {
     let state = use_context::<AppState>();
+
     use_future(move || {
         let _account_id = account_id.clone();
         async move {
@@ -341,6 +349,7 @@ fn LiveUpdates(account_id: String) -> Element {
                 let mut state = state;
                 let mut attempts = 0_u32;
                 let mut revision = None;
+
                 loop {
                     state.live.set(
                         if attempts == 0 {
@@ -350,6 +359,7 @@ fn LiveUpdates(account_id: String) -> Element {
                         }
                         .into(),
                     );
+
                     if let Ok(mut events) = crate::live::stream_updates().await {
                         state.live.set("실시간 연결됨".into());
                         attempts = 0;
@@ -364,21 +374,26 @@ fn LiveUpdates(account_id: String) -> Element {
                                         if event.follow_requests {
                                             state.follow_requests_incoming += 1;
                                         }
+
                                         if event.home {
                                             state.home_incoming += 1;
                                         }
+
                                         if event.local {
                                             state.local_incoming += 1;
                                         }
+
                                         if event.notifications || event.reset {
                                             state.notifications_incoming += 1;
                                         }
+
                                         if event.bookmarks
                                             || event.reset
                                             || !event.deleted_ids.is_empty()
                                         {
                                             state.bookmark_revision += 1;
                                         }
+
                                         for id in event.deleted_ids {
                                             state.changed_notes.write().remove(&id);
                                             if state.deleted_notes.peek().len() >= 200 {
@@ -386,6 +401,7 @@ fn LiveUpdates(account_id: String) -> Element {
                                             }
                                             state.deleted_notes.write().insert(id);
                                         }
+
                                         let ids: Vec<_> = event
                                             .note_ids
                                             .into_iter()
@@ -405,6 +421,7 @@ fn LiveUpdates(account_id: String) -> Element {
                                                 Err(_) => break,
                                             }
                                         }
+
                                         if event.account || event.reset {
                                             match api::settings().await {
                                                 Ok(settings) => {
@@ -424,6 +441,7 @@ fn LiveUpdates(account_id: String) -> Element {
                             }
                         }
                     }
+
                     attempts = attempts.saturating_add(1);
                     state.live.set("다시 연결 중".into());
                     let delay = (1_000_u32.saturating_mul(2_u32.pow(attempts.min(4)))).min(20_000);

@@ -135,6 +135,7 @@ pub(super) async fn receive(
         &claimed == actor_uri && same_origin(&id, actor_uri),
         "activity actor or id origin mismatch"
     );
+
     let kind = activity
         .get("type")
         .and_then(Value::as_str)
@@ -144,6 +145,7 @@ pub(super) async fn receive(
     let mut conn = db::connection()
         .await
         .map_err(|_| anyhow!(super::inbox::Retryable))?;
+
     (*conn)
         .transaction::<(), anyhow::Error, _>(async move |conn| {
             ensure!(
@@ -161,6 +163,7 @@ pub(super) async fn receive(
             if !record(conn, &actor, activity, id.as_str()).await? {
                 return Ok(());
             }
+
             if matches!(
                 kind.as_str(),
                 "Create" | "Update" | "Announce" | "Like" | "EmojiReact"
@@ -182,9 +185,11 @@ pub(super) async fn receive(
                     super::actor::lock_person(conn, fetched.owner.as_str()).await?;
                 }
             }
+
             if kind == "Create" || matches!(resolution, Resolution::Available(_)) {
                 reference::lock_objects(conn, activity, resolution).await?;
             }
+
             if let Resolution::Available(fetched) = resolution {
                 let import = conn
                     .transaction::<(), anyhow::Error, _>(async |conn| {
@@ -197,11 +202,13 @@ pub(super) async fn receive(
                     }
                 }
             }
+
             match kind.as_str() {
                 "Follow" => follow(conn, &actor, activity, id.as_str(), &object).await?,
                 "Accept" => accept(conn, &actor, &object).await?,
                 "Reject" => reject(conn, &actor, &object).await?,
                 "Undo" => undo(conn, &actor, &activity["object"], &object, pair_undo).await?,
+
                 "Create" => {
                     create_note(
                         conn,
@@ -214,6 +221,7 @@ pub(super) async fn receive(
                     )
                     .await?
                 }
+
                 "Update"
                     if matches!(
                         activity["object"]["type"].as_str(),
@@ -226,6 +234,7 @@ pub(super) async fn receive(
                     );
                 }
                 "Update" => super::question::update(conn, &actor, activity).await?,
+
                 "Announce" => {
                     announce(
                         conn,
@@ -296,6 +305,7 @@ async fn follow(
         }
         return Ok(());
     }
+
     let changed = diesel::sql_query("INSERT INTO federation_follows(follower_id,followee_id,follow_uri,state) VALUES($1,$2,$3,'accepted') ON CONFLICT (follower_id,followee_id) DO UPDATE SET state='accepted', follow_uri=EXCLUDED.follow_uri")
         .bind::<Text,_>(&actor.account_id).bind::<Text,_>(&target).bind::<Text,_>(id).execute(conn).await?;
     if changed == 0 {
@@ -313,6 +323,7 @@ async fn follow(
             .await
             .map_err(|_| anyhow!(super::inbox::Retryable))?;
     }
+
     let accept_id = format!("{}/ap/activities/{}", origin(), Uuid::now_v7());
     let local_actor = identity::actor(conn, &target).await?.uri;
     let response = json!({"@context":"https://www.w3.org/ns/activitystreams","id":accept_id,"type":"Accept","actor":local_actor,"object":activity});
@@ -380,6 +391,7 @@ async fn reject(
     else {
         return Ok(());
     };
+
     let local = accounts::table
         .find(&follower)
         .select(accounts::host.is_null())
@@ -430,6 +442,7 @@ async fn undo(
     } else {
         None
     };
+
     let share=diesel::sql_query("SELECT n.renote_of AS id FROM federation_objects o JOIN notes n ON n.id=o.note_id WHERE o.object_uri=$1 AND o.actor_id=$2 AND n.pure_renote")
         .bind::<Text,_>(undone).bind::<Text,_>(&actor.account_id).get_result::<Id>(conn).await.optional()?;
     if let Some(share) = share {
@@ -450,6 +463,7 @@ async fn undo(
         }
         return delete_note(conn, actor, undone).await;
     }
+
     let imported_note = match embedded_target {
         Some(("Like" | "EmojiReact", target)) => identity::resolve_note(conn, target).await?,
         _ => None,
@@ -470,6 +484,7 @@ async fn undo(
         )
         .await;
     }
+
     let imported_followee = match embedded_target {
         Some(("Follow", target)) => Some(local_id(conn, target).await?),
         _ => None,
@@ -627,6 +642,7 @@ async fn announce(
                 .into());
         }
     };
+
     let eligible = diesel::sql_query("SELECT n.id FROM notes n JOIN accounts a ON n.author_id=a.id WHERE n.id=$1
         AND n.deleted_at IS NULL AND n.visibility='public' AND NOT n.pure_renote AND NOT a.is_suspended
         AND NOT federation_has_rule(a.host,'blocked')
@@ -644,6 +660,7 @@ async fn announce(
         ensure!(matches.is_some(),"Announce identity conflict");
         return Ok(());
     }
+
     let id = Uuid::now_v7().to_string();
     let published = activity["published"]
         .as_str()
@@ -709,12 +726,14 @@ pub(super) async fn create_note(
         same_origin(&uri, &actor.uri),
         "note id is not owned by actor origin"
     );
+
     if source != NoteSource::Reference
         && object["type"] == "Note"
         && super::question::receive_vote(conn, actor, activity).await?
     {
         return Ok(());
     }
+
     let object_visibility = audience(object, actor.followers.as_ref())?;
     let activity_visibility = audience(activity, actor.followers.as_ref())?;
     let visibility = if object_visibility == "specified" || activity_visibility == "specified" {
@@ -729,6 +748,7 @@ pub(super) async fn create_note(
     } else {
         "public"
     };
+
     let reference = source == NoteSource::Reference;
     ensure!(
         !reference || visibility == "public",
@@ -758,6 +778,7 @@ pub(super) async fn create_note(
     } else {
         vec![]
     };
+
     let mut mention_ids = Vec::<String>::new();
     let mut legacy_mentions = Vec::<String>::new();
     if let Some(tags) = note.get("tag").and_then(Value::as_array) {
@@ -780,6 +801,7 @@ pub(super) async fn create_note(
             }
         }
     }
+
     mention_ids.sort();
     mention_ids.dedup();
     legacy_mentions.sort();
@@ -788,6 +810,7 @@ pub(super) async fn create_note(
         mention_ids.len() + legacy_mentions.len() <= 32,
         "too many local mentions"
     );
+
     let mut mentions=diesel::sql_query("SELECT a.id FROM accounts a LEFT JOIN federation_local_keys k ON k.account_id=a.id WHERE ((k.misskey_id IS NULL AND a.id=ANY($1)) OR k.misskey_id=ANY($4)) AND a.host IS NULL AND NOT a.is_suspended AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker_id=a.id AND b.blocked_id=$2) OR (b.blocker_id=$2 AND b.blocked_id=a.id)) AND ($3<>'followers' OR EXISTS(SELECT 1 FROM follows WHERE follower_id=a.id AND followee_id=$2))")
         .bind::<diesel::sql_types::Array<Text>,_>(&mention_ids).bind::<Text,_>(&actor.account_id).bind::<Text,_>(visibility).bind::<diesel::sql_types::Array<Text>,_>(&legacy_mentions).load::<Id>(conn).await?;
     if visibility == "specified" {
@@ -800,6 +823,7 @@ pub(super) async fn create_note(
             }
         }
     }
+
     let (mut text, is_mfm) = note_body(note)?;
     let quoted = super::quotes::incoming(conn, object, &actor.account_id, &mut text).await?;
     ensure!(text.chars().count() <= 5000, "note text too long");
@@ -819,6 +843,7 @@ pub(super) async fn create_note(
         #[diesel(sql_type=Bool)]
         same_structure: bool,
     }
+
     let existing = diesel::sql_query(
         "SELECT o.actor_id, n.id, n.reference_only AND n.deleted_at IS NULL AS promotable,
         (o.raw_json->>'type') IS NOT DISTINCT FROM $2
@@ -844,6 +869,7 @@ pub(super) async fn create_note(
             "cached object type or reply target differs"
         );
     }
+
     let parent = match note.get("inReplyTo").and_then(Value::as_str) {
         Some(parent) => identity::resolve_note(conn, parent).await?,
         None => None,
@@ -862,6 +888,7 @@ pub(super) async fn create_note(
                     .map_err(|_| anyhow!(super::inbox::Retryable))?,
             "reply parent unavailable"
         );
+
         if parent_visibility == "specified" {
             let members = crate::server::direct::participants(conn, id).await?;
             ensure!(
@@ -876,6 +903,7 @@ pub(super) async fn create_note(
             "unsupported reply audience"
         );
     }
+
     let mut reply_author = if let Some(parent_id) = &parent {
         diesel::sql_query("SELECT a.id FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND a.host IS NULL AND NOT a.is_suspended AND n.deleted_at IS NULL AND (n.visibility<>'followers' OR n.author_id=$2 OR n.audience_id=$2 OR EXISTS(SELECT 1 FROM follows WHERE follower_id=$2 AND followee_id=n.audience_id)) AND ($3<>'followers' OR EXISTS(SELECT 1 FROM follows WHERE follower_id=a.id AND followee_id=$2)) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker_id=a.id AND b.blocked_id=$2) OR (b.blocker_id=$2 AND b.blocked_id=a.id))")
             .bind::<Text,_>(parent_id).bind::<Text,_>(&actor.account_id).bind::<Text,_>(visibility).get_result::<Id>(conn).await.optional()?.map(|r|r.id)
@@ -885,6 +913,7 @@ pub(super) async fn create_note(
     if visibility == "specified" {
         reply_author = reply_author.filter(|a| direct.contains(a));
     }
+
     let local_quote = if let Some(id) = quoted
         .as_ref()
         .filter(|_| matches!(visibility, "public" | "home"))
@@ -898,6 +927,7 @@ pub(super) async fn create_note(
         reference || followed || !mentions.is_empty() || reply_author.is_some() || local_quote,
         "no eligible local recipient"
     );
+
     let pending = note
         .get("inReplyTo")
         .and_then(Value::as_str)
@@ -908,6 +938,7 @@ pub(super) async fn create_note(
             return Err(missing.into());
         }
     }
+
     let promoted = existing.is_some();
     let id = existing
         .map(|r| r.id)
@@ -930,6 +961,7 @@ pub(super) async fn create_note(
             .bind::<Text,_>(uri.as_str()).bind::<Text,_>(&id)
             .bind::<Text,_>(&actor.account_id).bind::<Jsonb,_>(object).execute(conn).await?;
     }
+
     if let Some((parent_uri, _)) = pending {
         reference::waiting(conn, &id, parent_uri).await?;
     }
@@ -946,14 +978,17 @@ pub(super) async fn create_note(
             .execute(conn)
             .await?;
     }
+
     if reference {
         return Ok(());
     }
+
     if let Some(author) = reply_author.as_deref() {
         posts::notify(conn, author, &actor.account_id, "reply", Some(&id), "")
             .await
             .map_err(|_| anyhow!(super::inbox::Retryable))?;
     }
+
     for mention in mentions {
         diesel::sql_query(
             "INSERT INTO note_mentions(note_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
@@ -995,6 +1030,7 @@ async fn delete_note(
     );
     let id=diesel::sql_query("SELECT note_id AS id FROM federation_objects WHERE object_uri=$1 AND actor_id=$2 FOR UPDATE")
         .bind::<Text,_>(object).bind::<Text,_>(&actor.account_id).get_result::<Id>(conn).await.optional()?.context("unknown or foreign object")?.id;
+
     let changed=diesel::sql_query("UPDATE notes SET deleted_at=now(),text='',cw=NULL,version=version+1 WHERE id=$1 AND deleted_at IS NULL")
         .bind::<Text,_>(&id).execute(conn).await?;
     if changed > 0 {
@@ -1006,6 +1042,7 @@ async fn delete_note(
             .bind::<Text, _>(&id)
             .execute(conn)
             .await?;
+
         let tombstone = json!({"id":object,"type":"Tombstone","formerType":"Note"});
         diesel::sql_query(
             "UPDATE federation_objects SET raw_json=$2 WHERE object_uri=$1 AND actor_id=$3",
@@ -1048,6 +1085,7 @@ async fn like(
     let visible=diesel::sql_query("SELECT EXISTS(SELECT 1 FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL AND NOT a.is_suspended AND n.visibility<>'specified' AND (n.visibility <> 'followers' OR n.author_id=$2 OR n.audience_id=$2 OR EXISTS (SELECT 1 FROM follows WHERE follower_id=$2 AND followee_id=n.audience_id)) AND NOT EXISTS(SELECT 1 FROM blocks WHERE (blocker_id=$2 AND blocked_id=n.author_id) OR (blocker_id=n.author_id AND blocked_id=$2))) AS visible")
         .bind::<Text,_>(&id).bind::<Text,_>(&actor.account_id).get_result::<Visible>(conn).await?;
     ensure!(visible.visible, "note is not visible to actor");
+
     let (emoji, icon) = incoming_reaction(activity, &actor.uri, &origin())?;
     if let Some(name) = crate::models::local_emoji_name(&emoji) {
         ensure!(
@@ -1073,6 +1111,7 @@ async fn like(
         .bind::<Text,_>(&id).bind::<Text,_>(&actor.account_id).bind::<Text,_>(&emoji).execute(conn).await?;
     diesel::sql_query("INSERT INTO federation_reactions(note_id,actor_id,activity_uri) VALUES($1,$2,$3) ON CONFLICT(note_id,actor_id) DO UPDATE SET activity_uri=EXCLUDED.activity_uri")
         .bind::<Text,_>(&id).bind::<Text,_>(&actor.account_id).bind::<Text,_>(activity_id).execute(conn).await?;
+
     let author = diesel::sql_query("SELECT author_id AS id FROM notes WHERE id=$1")
         .bind::<Text, _>(&id)
         .get_result::<Id>(conn)
@@ -1110,6 +1149,7 @@ fn incoming_reaction(
         return Ok(("❤️".into(), None));
     };
     ensure!(!value.is_empty() && value.len() <= 512, "invalid reaction");
+
     if let Some(name) = crate::models::local_emoji_name(value) {
         let emoji = match activity.get("tag") {
             None if activity["type"] == "Like"
@@ -1128,6 +1168,7 @@ fn incoming_reaction(
             "reaction tag mismatch"
         );
         ensure!(emoji["icon"]["type"] == "Image", "invalid Emoji icon");
+
         let icon: Url = emoji["icon"]["url"]
             .as_str()
             .context("missing icon")?
@@ -1157,6 +1198,7 @@ fn incoming_reaction(
                 return Ok((value.to_owned(), None));
             }
         }
+
         let issuer = identity.as_ref().unwrap_or(actor);
         let authority = &issuer[url::Position::BeforeHost..url::Position::AfterPort];
         let trusted_icon = same_origin(issuer, actor).then_some(icon);
@@ -1189,6 +1231,7 @@ mod content_tests {
                 "https://one.example/emoji-icons/cat"
             );
         }
+
         emoji["id"] = json!("https://another.example/emojis/cat");
         let activity = json!({"type":"Like", "content":":cat:", "tag":emoji});
         assert_eq!(
@@ -1221,6 +1264,7 @@ mod content_tests {
             note_body(note.as_object().unwrap()).unwrap(),
             ("$[spin literal]".to_owned(), false)
         );
+
         for media_type in ["text/markdown", "text/html", "text/plain"] {
             let note = json!({
                 "content": "<p>$[spin literal] :cat:</p>",
@@ -1233,6 +1277,7 @@ mod content_tests {
                 ("$[spin literal] :cat:".to_owned(), false)
             );
         }
+
         let note = json!({"content":"<p>fallback</p>", "_misskey_content":"$[spin legacy]"});
         assert_eq!(
             note_body(note.as_object().unwrap()).unwrap(),
@@ -1247,6 +1292,7 @@ mod content_tests {
             note_body(incomplete.as_object().unwrap()).unwrap(),
             ("fallback".to_owned(), false)
         );
+
         let direct = json!({"mediaType":"text/x.misskeymarkdown","content":"$[spin direct]"});
         assert_eq!(
             note_body(direct.as_object().unwrap()).unwrap(),
@@ -1292,6 +1338,7 @@ mod follow_tests {
         db::migrate(database.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
+
         conn.batch_execute(
             "INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES
                 ('follower','follower','Follower','!','peer.test'),
@@ -1307,6 +1354,7 @@ mod follow_tests {
         )
         .await
         .unwrap();
+
         for (id, followee, pair_undo, expected) in [
             (
                 "https://peer.test/log;revision=8",
@@ -1332,6 +1380,7 @@ mod follow_tests {
                 true,
                 Some("legacy"),
             ),
+
             (
                 "https://peer.test/import?id=4",
                 Some("imported"),

@@ -20,6 +20,7 @@ fn home_notes(viewer: &str) -> notes::BoxedQuery<'static, Pg> {
     delivered.filter(
         notes::author_id
             .eq(viewer.to_owned())
+
             .or(notes::visibility.eq("specified").and(
                 notes::id.eq_any(
                     misskey_note_recipients::table
@@ -27,6 +28,7 @@ fn home_notes(viewer: &str) -> notes::BoxedQuery<'static, Pg> {
                         .select(misskey_note_recipients::note_id),
                 ),
             ))
+
             .or(notes::author_id
                 .eq_any(followed.clone().select(follows::followee_id))
                 .and(
@@ -108,6 +110,7 @@ pub(super) async fn rows(
         timeline = timeline.filter(notes::id.le(ceiling.to_owned()));
         recent = recent.filter(notes::id.le(ceiling));
     }
+
     let floor = recent
         .select(notes::id)
         .order(notes::id.desc())
@@ -118,6 +121,7 @@ pub(super) async fn rows(
     if let Some(floor) = &floor {
         timeline = timeline.filter(notes::id.ge(floor.clone()));
     }
+
     let mut rows = timeline
         .order(notes::id.desc())
         .limit(PAGE_SIZE + 1)
@@ -147,9 +151,11 @@ async fn fill_older(
     }
     .load::<String>(conn)
     .await?;
+
     if ids.is_empty() {
         return Ok(());
     }
+
     let tail = ids.get(SOURCE_WINDOW as usize - 1).cloned();
     rows.extend(
         home_notes(viewer)
@@ -160,6 +166,7 @@ async fn fill_older(
             .load::<NoteRow>(conn)
             .await?,
     );
+
     if let Some(before) = tail.filter(|_| rows.len() < (PAGE_SIZE + 1) as usize) {
         diesel::sql_query("SET LOCAL jit = off")
             .execute(conn)

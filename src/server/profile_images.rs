@@ -58,6 +58,7 @@ pub(crate) async fn set(
     let actor = auth::mutation_user().await?;
     auth::ensure_local_actor(&actor)?;
     let mut conn = db::connection().await?;
+
     (*conn)
         .transaction::<Account, db::TransactionError, _>(async |conn| {
             let account = accounts::table
@@ -67,13 +68,16 @@ pub(crate) async fn set(
                 .first(conn)
                 .await
                 .map_err(db::internal)?;
+
             let (kind, current) = match slot {
                 ProfileImage::Avatar => ("avatar", &account.avatar_media_id),
                 ProfileImage::Banner => ("banner", &account.banner_media_id),
             };
+
             if media_id.is_some() && current == &media_id {
                 return Ok(account.account(false));
             }
+
             if let Some(id) = media_id.as_deref() {
                 let image = files::table
                     .find(id)
@@ -102,6 +106,7 @@ pub(crate) async fn set(
                     .into());
                 }
             }
+
             diesel::sql_query(
                 "UPDATE misskey_profile_assets SET replaced=true WHERE account_id=$1 AND kind=$2",
             )
@@ -110,13 +115,17 @@ pub(crate) async fn set(
             .execute(conn)
             .await
             .map_err(db::internal)?;
+
             assign(conn, &actor.id, slot, media_id.as_deref())
                 .await
                 .map_err(db::internal)?;
+
             if current != &media_id {
                 super::federation::outgoing::enqueue_actor_updated(conn, &actor.id).await?;
             }
+
             posts::ensure_outbox_budget(conn).await?;
+
             posts::emit_event(
                 conn,
                 "settings.updated",
@@ -125,6 +134,7 @@ pub(crate) async fn set(
                 serde_json::json!({"account_id":actor.id}),
             )
             .await?;
+
             Ok(accounts::table
                 .find(&actor.id)
                 .select(db::UserRow::as_select())
@@ -150,10 +160,12 @@ fn default_picture(handle: &str, site_icon: bool) -> Response {
     use dioxus::server::axum::http::header;
     use image::{codecs::png::PngEncoder, ImageEncoder};
     use sha2::{Digest, Sha256};
+
     let headers = [
         (header::CONTENT_TYPE, "image/png"),
         (header::CACHE_CONTROL, "private, no-store"),
     ];
+
     if site_icon {
         return (
             headers,
@@ -161,6 +173,7 @@ fn default_picture(handle: &str, site_icon: bool) -> Response {
         )
             .into_response();
     }
+
     let hash = Sha256::digest(handle.as_bytes());
     let color = [hash[0] / 2, hash[1] / 2, hash[2] / 2];
     let pixels = image::RgbImage::from_fn(56, 56, |x, y| {
@@ -170,6 +183,7 @@ fn default_picture(handle: &str, site_icon: bool) -> Response {
             && ((row == 3 && col == 3) || hash[(3 + row) as usize] & (1 << col.min(6 - col)) != 0);
         image::Rgb(if filled { color } else { [236, 243, 240] })
     });
+
     let mut png = Vec::new();
     match PngEncoder::new(&mut png).write_image(&pixels, 56, 56, image::ExtendedColorType::Rgb8) {
         Ok(()) => (headers, png).into_response(),
@@ -194,6 +208,7 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
         .split_once('@')
         .map_or((acct, None), |(u, h)| (u, Some(h)));
     let path = identicon_path(&username.to_ascii_lowercase());
+
     if username.is_empty()
         || username.len() > 128
         || !username
@@ -207,12 +222,15 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
     {
         return StatusCode::NOT_FOUND.into_response();
     }
+
     let Ok(viewer) = auth::current_user_from_headers(&headers).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+
     let Ok(mut conn) = db::connection().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+
     #[derive(QueryableByName)]
     struct Avatar {
         #[diesel(sql_type=Nullable<Text>)]
@@ -220,6 +238,7 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
         #[diesel(sql_type=Bool)]
         pending: bool,
     }
+
     let result=diesel::sql_query("SELECT a.avatar_media_id id,EXISTS(SELECT FROM misskey_profile_assets p
             WHERE p.account_id=a.id AND p.kind='avatar' AND NOT p.replaced) AS pending
         FROM accounts a WHERE a.host IS NULL AND NOT a.is_suspended AND a.username=$1
@@ -228,6 +247,7 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
         .bind::<Text,_>(username.to_ascii_lowercase()).bind::<Nullable<Text>,_>(viewer.as_ref().map(|u|u.id.as_str()))
         .get_result::<Avatar>(&mut conn).await.optional();
     drop(conn);
+
     match result {
         Ok(Some(_)) if identicon => default_picture(&path, username.contains('.')),
         Ok(Some(Avatar { id: Some(id), .. })) => media::serve(Path(id), headers).await,
