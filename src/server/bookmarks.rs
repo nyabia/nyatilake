@@ -17,6 +17,7 @@ pub async fn list(before: Option<String>) -> Result<FeedPage, ServerFnError> {
     {
         return Err(auth::error(400, "북마크 목록 위치가 올바르지 않습니다."));
     }
+
     let mut conn = db::connection().await?;
     let mut query = bookmarks::table
         .inner_join(notes::table)
@@ -26,6 +27,7 @@ pub async fn list(before: Option<String>) -> Result<FeedPage, ServerFnError> {
     if let Some(cursor) = before {
         query = query.filter(bookmarks::saved_id.lt(cursor));
     }
+
     let mut rows = query
         .order(bookmarks::saved_id.desc())
         .limit(posts::PAGE_SIZE + 1)
@@ -48,6 +50,7 @@ pub async fn set(note_id: String, bookmarked: bool) -> Result<bool, ServerFnErro
     if note_id.is_empty() || note_id.len() > 64 {
         return Err(auth::error(400, "글 식별자가 올바르지 않습니다."));
     }
+
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {
@@ -60,6 +63,7 @@ pub async fn set(note_id: String, bookmarked: bool) -> Result<bool, ServerFnErro
                 if !allowed {
                     return Err(auth::error(404, "이 글을 찾을 수 없거나 볼 수 없습니다.").into());
                 }
+
                 diesel::insert_into(bookmarks::table)
                     .values((
                         bookmarks::account_id.eq(&owner),
@@ -74,6 +78,7 @@ pub async fn set(note_id: String, bookmarked: bool) -> Result<bool, ServerFnErro
                     .execute(conn)
                     .await?
             };
+
             if changed > 0 {
                 posts::ensure_outbox_budget(conn).await?;
                 posts::emit_event(

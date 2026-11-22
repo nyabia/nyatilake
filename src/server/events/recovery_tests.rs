@@ -20,6 +20,7 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
     initialize_with(&std::env::var("NYATILAKE_TEST_NATS_URL").unwrap())
         .await
         .unwrap();
+
     let events = EVENTS.get().unwrap();
     let note = uuid::Uuid::new_v4().to_string();
     let prefix = &note[..8];
@@ -35,6 +36,7 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
     ))
     .await
     .unwrap();
+
     let ids = local_recipients(&mut conn, &note).await.unwrap();
     assert_eq!(ids.len(), 32);
     let old_value = serde_json::to_vec(&Change {
@@ -43,6 +45,7 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
     })
     .unwrap();
     assert!(old_value.len() > REVISION_BYTES);
+
     assert!(events
         .revision
         .put("legacy_probe", old_value.into())
@@ -52,6 +55,7 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
     let mut core = events.client.subscribe("nyatilake.live").await.unwrap();
     events.client.flush().await.unwrap();
     let worker = tokio::spawn(consume());
+
     events
         .jetstream
         .publish(
@@ -64,6 +68,7 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
         .unwrap()
         .await
         .unwrap();
+
     let message = tokio::time::timeout(Duration::from_secs(5), core.next())
         .await
         .unwrap()
@@ -80,6 +85,7 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
         message.payload.len(),
         entry.value.len()
     );
+
     let mut marker: Change = serde_json::from_slice(&entry.value).unwrap();
     assert!(
         marker.reset && marker.recover_audience.is_some() && marker.explicit_recipients.is_empty()

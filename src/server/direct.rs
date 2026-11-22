@@ -53,6 +53,7 @@ pub(super) async fn resolve_handles(
     sender: &db::UserRow,
 ) -> Result<(), ServerFnError> {
     use super::schema::accounts;
+
     for handle in handles {
         if handle.is_empty() || handle.len() > 320 {
             return Err(auth::error(400, "올바른 수신자 주소를 입력해 주세요."));
@@ -60,6 +61,7 @@ pub(super) async fn resolve_handles(
         let Some((name, host)) = handle.split_once('@') else {
             continue;
         };
+
         let mut conn = db::connection().await?;
         let known = diesel::select(diesel::dsl::exists(
             accounts::table
@@ -69,9 +71,11 @@ pub(super) async fn resolve_handles(
         .get_result::<bool>(&mut conn)
         .await
         .map_err(db::internal)?;
+
         if known {
             continue;
         }
+
         let allowed = diesel::select(
             diesel::dsl::sql::<Bool>("federation_contact_allowed(")
                 .bind::<Text, _>(host)
@@ -103,16 +107,19 @@ pub(super) async fn select(
     } else {
         vec![]
     };
+
     let selected: BTreeSet<_> = handles
         .iter()
         .map(|s| s.trim().trim_start_matches('@').to_ascii_lowercase())
         .collect();
+
     if selected.len() > 32 || selected.iter().any(|h| h.is_empty() || h.len() > 320) {
         return Err(auth::error(
             400,
             "수신자는 정확한 계정 주소로 32명까지 지정할 수 있습니다.",
         ));
     }
+
     let ids = if selected.is_empty() {
         members
             .iter()
@@ -128,18 +135,21 @@ pub(super) async fn select(
         }
         rows.into_iter().map(|a| a.id).collect::<Vec<_>>()
     };
+
     if ids.is_empty() || ids.len() > 32 {
         return Err(auth::error(
             400,
             "다이렉트 글을 받을 계정을 1~32명 멘션해 주세요.",
         ));
     }
+
     if parent.is_some() && ids.iter().any(|id| !members.contains(id)) {
         return Err(auth::error(
             403,
             "원래 수신 범위 안에서만 보낼 수 있습니다.",
         ));
     }
+
     #[derive(QueryableByName)]
     struct Eligible {
         #[diesel(sql_type=Bool)]

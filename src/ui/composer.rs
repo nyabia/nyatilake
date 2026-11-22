@@ -280,6 +280,7 @@ pub fn Composer(
         (Some(_), None) => state.composer_draft,
         (None, _) => local,
     };
+
     let mut busy = use_signal(|| false);
     let mut preview_revealed = use_signal(|| false);
     let mut focus_cw = use_signal(|| false);
@@ -287,6 +288,7 @@ pub fn Composer(
     let mut completion = use_signal(|| None::<Completion>);
     let mut selected = use_signal(|| None::<usize>);
     let completion_id = format!("composer-suggestions-{}", current_scope_id().0);
+
     let suggestions = use_resource(move || {
         let query = completion();
         async move { fetch_suggestions(query).await }
@@ -312,6 +314,7 @@ pub fn Composer(
         suggestion_dismiss(completion, selected);
         request_id.set(None);
     });
+
     use_effect(move || {
         if modal_open.is_some_and(|open| !open()) {
             suggestion_dismiss(completion, selected);
@@ -320,6 +323,7 @@ pub fn Composer(
     });
     let mut progress = use_signal(String::new);
     let mut error = use_signal(|| None::<String>);
+
     use_effect(move || {
         let account = (state.account)().map(|account| account.id);
         if *owner.peek() != account {
@@ -338,6 +342,7 @@ pub fn Composer(
             owner.set(account);
         }
     });
+
     let count = text.read().chars().count();
     let submit_reply = reply_to.clone();
     let submit_quote = quote_id.clone();
@@ -351,6 +356,7 @@ pub fn Composer(
             error.set(Some("글을 쓰거나 파일을 첨부해 주세요.".into()));
             return;
         }
+
         if draft_text.chars().count() > 5000 {
             error.set(Some("글은 5,000자까지 쓸 수 있어요.".into()));
             return;
@@ -374,6 +380,7 @@ pub fn Composer(
         }
         busy.set(true);
         error.set(None);
+
         let id = request_id
             .peek()
             .clone()
@@ -388,6 +395,7 @@ pub fn Composer(
         let quote_id = submit_quote.clone();
         let allow = allow_quotes() && draft_visibility == Visibility::Public;
         let selected_files = files.peek().clone();
+
         spawn(async move {
             let mut attachment_ids = Vec::new();
             let mut attachment_alts = BTreeMap::new();
@@ -416,6 +424,7 @@ pub fn Composer(
                         }
                     }
                 };
+
                 if selected.sensitive {
                     sensitive_attachment_ids.push(attachment.id.clone());
                 }
@@ -441,6 +450,7 @@ pub fn Composer(
                 sensitive_attachment_ids,
                 request_id: id,
             };
+
             match api::create_note(input).await {
                 Ok(note) => {
                     text.set(String::new());
@@ -486,6 +496,7 @@ pub fn Composer(
                     }
                 }
             }
+
             if let Some(note) = parent.as_ref() { ReplyContext { note: note.clone() } }
             div { class: if preview() { "composer-panes preview-open" } else { "composer-panes" },
                 div { class: "composer-editor",
@@ -513,6 +524,7 @@ pub fn Composer(
                             }
                         }
                     }
+
                     div { class: "composer-input-wrap",
                         textarea {
                             class: if poll.read().is_some() || !files.read().is_empty() { "composer-input with-extras" } else { "composer-input" },
@@ -539,6 +551,7 @@ pub fn Composer(
                                     suggest.call(());
                                 }
                             },
+
                             onkeydown: move |event| {
                                 if event.key() == Key::Enter && (event.modifiers().ctrl() || event.modifiers().meta()) {
                                     event.prevent_default();
@@ -552,6 +565,7 @@ pub fn Composer(
                             SuggestionList { id: completion_id.clone(), token, choices, selected: selected(), on_pick: pick }
                         }
                     }
+
                     if let Some(current) = poll() {
                         fieldset { class: "poll-editor", disabled: busy(),
                             legend { "투표" }
@@ -571,6 +585,7 @@ pub fn Composer(
                                         }
                                     }
                                 }
+
                                 div { class: "poll-editor-actions",
                                     if current.choices.len() < 10 {
                                         button { class: "text-button", r#type: "button",
@@ -597,6 +612,7 @@ pub fn Composer(
                                         }
                                     }
                                 }
+
                                 div { class: "poll-editor-options",
                                     label { class: "composer-checkbox",
                                         input { r#type: "checkbox", checked: current.multiple,
@@ -609,6 +625,7 @@ pub fn Composer(
                                         }
                                         "복수 선택"
                                     }
+
                                     label { class: "poll-editor-duration",
                                         select { aria_label: "투표 기간",
                                             onchange: move |event| {
@@ -631,6 +648,7 @@ pub fn Composer(
                             }
                         }
                     }
+
                     if !files.read().is_empty() {
                         div { class: "pending-files",
                             for (index, selected) in files().into_iter().enumerate() {
@@ -642,6 +660,7 @@ pub fn Composer(
                                             File {}
                                         }
                                     }
+
                                     div { class: "pending-file-detail",
                                         strong { title: "{selected.file.name()} · {bytes_label(selected.file.size() as i64)}", "{selected.file.name()}" }
                                         input { aria_label: "첨부 설명 · {selected.file.name()}", placeholder: "첨부 설명 (선택)", value: "{selected.alt}", maxlength: "1500", disabled: busy(),
@@ -661,6 +680,7 @@ pub fn Composer(
                         }
                     }
                 }
+
                 if preview() {
                     section { class: "composer-preview", aria_label: "미리보기",
                         if cw_open() && !cw.read().trim().is_empty() {
@@ -683,6 +703,7 @@ pub fn Composer(
                     }
                 }
             }
+
             if let Some(message) = error() { ErrorNotice { message } }
             if visibility() == Visibility::Public {
                 label { class: "composer-checkbox quote-permission",
@@ -695,6 +716,7 @@ pub fn Composer(
                     "다른 사람의 인용 허용"
                 }
             }
+
             div { class: "composer-footer",
                 div { class: "composer-tools",
                     label { class: if busy() || files.read().len() >= 4 { "file-picker disabled" } else { "file-picker" }, title: "이미지·동영상·오디오 첨부 · {bytes_label((state.max_upload_bytes)() as i64)}까지",
@@ -711,6 +733,7 @@ pub fn Composer(
                                         input.set_value("");
                                     }
                                 }
+
                                 error.set(None);
                                 let remaining = 4_usize.saturating_sub(files.peek().len());
                                 if selected.len() > remaining { error.set(Some("파일은 한 글에 4개까지 첨부할 수 있어요.".into())); return; }
@@ -727,6 +750,7 @@ pub fn Composer(
                             }
                         }
                     }
+
                     button { class: if cw_open() { "icon-button active" } else { "icon-button" }, r#type: "button", aria_label: "내용 경고", title: "내용 경고", aria_pressed: cw_open(), disabled: busy(),
                         onclick: move |_| {
                             let opening = !cw_open();
@@ -750,6 +774,7 @@ pub fn Composer(
                         },
                         ListChecks {}
                     }
+
                     ComposerEmojiPicker { disabled: busy(), on_pick: move |shortcode| pick.call((shortcode, None)) }
                     if modal_open.is_none() {
                         button { class: "icon-button", r#type: "button", title: "미리보기", aria_label: "미리보기",
@@ -769,6 +794,7 @@ pub fn Composer(
             if busy() { p { class: "upload-progress", role: "status", "{progress}" } }
         }
     };
+
     if let Some(mut open) = modal_open {
         rsx! {
             DialogRoot {
@@ -814,6 +840,7 @@ fn VisibilityPicker(
             Visibility::Specified,
         ]
     };
+
     rsx! {
         button { class: "visibility-picker-trigger", r#type: "button", disabled,
             title: "공개 범위", aria_label: "공개 범위 · {visibility_label(value)}",
@@ -856,6 +883,7 @@ fn ReplyContext(note: Note) -> Element {
             if let Some(title) = note.cw.as_ref() {
                 ContentWarning { title: title.clone(), revealed: reveal }
             }
+
             if note.cw.is_none() || reveal() {
                 if let Some(title) = &note.title { strong { "{title}" } }
                 if !note.text.is_empty() {

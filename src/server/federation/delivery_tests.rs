@@ -37,8 +37,10 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         "use an isolated test database"
     );
     let nats = std::env::var("NYATILAKE_TEST_NATS_URL").unwrap();
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
     let active = Arc::new(AtomicUsize::new(0));
@@ -54,6 +56,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     );
     let fast_state = (active.clone(), peak.clone(), fast_done.clone());
     let first_failures = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+
     let app = Router::new()
         .route(
             "/fanout/{peer}",
@@ -74,6 +77,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
             }),
         )
         .route("/shared/{server}", post(|| async { StatusCode::ACCEPTED }))
+
         .route(
             "/inbox",
             post(move || {
@@ -86,6 +90,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
                 }
             }),
         )
+
         .route(
             "/slow/{id}",
             post(move || {
@@ -100,6 +105,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
                 }
             }),
         )
+
         .route(
             "/fast",
             post(move || {
@@ -113,8 +119,10 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
                 }
             }),
         );
+
     let server =
         tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await.unwrap() });
+
     let config = super::super::super::config::Config::parse_from([
         "test",
         "--database-url",
@@ -131,6 +139,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     assert!(super::super::super::CONFIG.set(config).is_ok());
     db::migrate(database.clone(), None).await.unwrap();
     db::init_pool(&database, 2).await.unwrap();
+
     let mut conn = db::connection().await.unwrap();
     diesel::sql_query("INSERT INTO accounts(id,username,display_name,password_hash) VALUES('sender','delivery_test','Delivery test','!')")
         .execute(&mut conn).await.unwrap();
@@ -139,10 +148,12 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         diesel::sql_query("INSERT INTO federation_deliveries(id,activity_uri,actor_id,inbox_uri,activity) VALUES($1,$1,'sender',$2,$3)")
             .bind::<Text,_>(id).bind::<Text,_>(format!("{origin}/inbox")).bind::<Jsonb,_>(payload).execute(&mut conn).await.unwrap();
     }
+
     // Crash after committing a dispatch claim but before publishing its token.
     diesel::sql_query("UPDATE federation_deliveries SET dispatch_generation=1,dispatch_until=now()+interval '120 seconds' WHERE id='first'")
         .execute(&mut conn).await.unwrap();
     drop(conn);
+
     let (js, consumer) = queue().await.unwrap();
     assert_eq!(dispatch_ready(&js).await.unwrap(), 0); // successors stay blocked
     let mut conn = db::connection().await.unwrap();
@@ -150,6 +161,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .execute(&mut conn).await.unwrap();
     drop(conn);
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
+
     let message = next(&consumer).await;
     let token: Dispatch = serde_json::from_slice(&message.payload).unwrap();
     assert_eq!(token.id, "first");
@@ -163,7 +175,8 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     .is_none());
     assert!(claim(&token).await.unwrap().is_some());
     assert!(claim(&token).await.unwrap().is_none()); // live execution lease
-                                                     // Recover a worker that died after claiming but before its HTTP request.
+
+    // Recover a worker that died after claiming but before its HTTP request.
     let mut conn = db::connection().await.unwrap();
     diesel::sql_query(
         "UPDATE federation_deliveries SET leased_until=now()-interval '1 second' WHERE id='first'",
@@ -172,6 +185,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     .await
     .unwrap();
     drop(conn);
+
     let client = network::client(std::slice::from_ref(&origin)).unwrap();
     let fixture_host = origin.strip_prefix("http://").unwrap();
     let mut policy_conn = db::connection().await.unwrap();
@@ -201,20 +215,24 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .await
         .unwrap();
     drop(policy_conn);
+
     let job = claim(&token).await.unwrap().unwrap();
     execute(&client, &job).await.unwrap(); // HTTP 503, durable delayed retry
     message.double_ack().await.unwrap();
     assert_eq!(dispatch_ready(&js).await.unwrap(), 0);
+
     let mut conn = db::connection().await.unwrap();
     diesel::sql_query("UPDATE federation_deliveries SET next_attempt_at=now()-interval '1 second' WHERE id='first'")
         .execute(&mut conn).await.unwrap();
     drop(conn);
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
+
     let message = next(&consumer).await;
     let token: Dispatch = serde_json::from_slice(&message.payload).unwrap();
     let job = claim(&token).await.unwrap().unwrap();
     execute(&client, &job).await.unwrap(); // HTTP 202 and DB result committed
-                                           // Force redelivery instead of waiting 90s: model losing the ACK after commit.
+
+    // Force redelivery instead of waiting 90s: model losing the ACK after commit.
     message
         .ack_with(jetstream::AckKind::Nak(Some(Duration::from_millis(10))))
         .await
@@ -224,13 +242,15 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     assert!(claim(&token).await.unwrap().is_none());
     duplicate.double_ack().await.unwrap();
     assert_eq!(calls.as_ref().load(Ordering::SeqCst), 2); // no HTTP replay after saved result
-                                                          // Terminal failure is a durable dead letter and releases the next ordered job.
+
+    // Terminal failure is a durable dead letter and releases the next ordered job.
     let mut conn = db::connection().await.unwrap();
     diesel::sql_query("UPDATE federation_deliveries SET attempt_count=15 WHERE id='second'")
         .execute(&mut conn)
         .await
         .unwrap();
     drop(conn);
+
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
     let message = next(&consumer).await;
     let token: Dispatch = serde_json::from_slice(&message.payload).unwrap();
@@ -248,6 +268,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .unwrap();
     message.double_ack().await.unwrap();
     assert_eq!(calls.as_ref().load(Ordering::SeqCst), 4);
+
     // A queued Accept must not outlive its exact accepted Follow relationship.
     let mut conn = db::connection().await.unwrap();
     diesel::sql_query("INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES('recipient','delivery_recipient','Recipient','!','remote.example')")
@@ -261,17 +282,20 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .await
         .unwrap();
     drop(conn);
+
     enqueue(
         "stale_accept",
         &format!("{origin}/inbox"),
         serde_json::json!({"type":"Accept","object":{"id":"https://remote.example/follow"}}),
     )
     .await;
+
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
     let message = next(&consumer).await;
     let token: Dispatch = serde_json::from_slice(&message.payload).unwrap();
     let job = claim(&token).await.unwrap().unwrap();
     assert!(permitted(&job).await.unwrap());
+
     let mut conn = db::connection().await.unwrap();
     diesel::sql_query("DELETE FROM follows WHERE follower_id='recipient'")
         .execute(&mut conn)
@@ -298,6 +322,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         )
         .await;
     }
+
     let consuming_client = client.clone();
     let consuming_consumer = consumer.clone();
     let consuming =
@@ -310,12 +335,14 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     })
     .await
     .unwrap();
+
     enqueue("parallel_fast", &format!("{origin}/fast"), delete.clone()).await;
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
     tokio::time::timeout(Duration::from_secs(2), fast_done.notified())
         .await
         .unwrap();
     assert_eq!(active.as_ref().load(Ordering::SeqCst), 3);
+
     for index in 3..5 {
         enqueue(
             &format!("parallel_slow_{index}"),
@@ -333,6 +360,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     .await
     .unwrap();
     assert_eq!(peak.as_ref().load(Ordering::SeqCst), 4);
+
     release.add_permits(5);
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -348,6 +376,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     }).await.unwrap();
     assert_eq!(peak.as_ref().load(Ordering::SeqCst), 4);
     consuming.abort();
+
     // GC removes payload history, leaving current domain state independent.
     let mut conn = db::connection().await.unwrap();
     diesel::sql_query(
@@ -360,6 +389,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .execute(&mut conn).await.unwrap();
     drop(conn);
     cleanup().await.unwrap();
+
     let mut conn = db::connection().await.unwrap();
     #[derive(QueryableByName)]
     struct Count {
@@ -384,6 +414,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .count,
         0
     );
+
     assert_eq!(
         diesel::sql_query(
             "SELECT count(*) AS count FROM federation_deliveries WHERE id IN ('first','third') AND delivered_at IS NOT NULL"
@@ -394,6 +425,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .count,
         2
     );
+
     drop(conn);
     verify_fanout_batches(&origin).await;
     verify_fanout_delivery().await;
@@ -427,12 +459,14 @@ async fn verify_fanout_batches(origin: &str) {
             CASE WHEN i=1 THEN 'https://elsewhere.invalid/shared' WHEN i<>2 THEN $1||'/shared/'||((i-1)%83) END,
             'https://fanout.example/u/'||i||'#key','unused','{}' FROM generate_series(1,264) i")
         .bind::<Text,_>(origin).execute(&mut conn).await.unwrap();
+
     diesel::sql_query("INSERT INTO follows(follower_id, followee_id) SELECT 'peer-'||i,'sender' FROM generate_series(1,260) i")
         .execute(&mut conn).await.unwrap();
     diesel::sql_query("INSERT INTO blocks(blocker_id,blocked_id) VALUES('sender','peer-259')")
         .execute(&mut conn)
         .await
         .unwrap();
+
     for (name, visibility, expected_grants, expected_jobs, expected_shared) in [
         ("fanout-public", "public", 259, 258, 0),
         ("fanout-grouped", "public", 258, 85, 83),
@@ -454,6 +488,7 @@ async fn verify_fanout_batches(origin: &str) {
             outgoing::enqueue_note_created(conn,name).await.unwrap();
             Ok(())
         }).await.unwrap();
+
         let summary = diesel::sql_query("SELECT (SELECT count(*) FROM federation_object_recipients WHERE note_id=$1) AS grants,
             count(*) AS jobs, count(*) FILTER (WHERE public_shared) AS shared, bool_and(activity->'object'->>'type'='Note'
                 AND NOT (activity->'to' ? ($4||'/actors/259') OR activity->'cc' ? ($4||'/actors/259'))
@@ -462,6 +497,7 @@ async fn verify_fanout_batches(origin: &str) {
             FROM federation_deliveries WHERE activity_uri=$3")
             .bind::<Text,_>(name).bind::<Text,_>(visibility)
             .bind::<Text,_>(super::super::identity::create_uri(name,None)).bind::<Text,_>(origin).get_result::<Snapshot>(&mut conn).await.unwrap();
+
         assert_eq!(
             (
                 summary.grants,
@@ -484,17 +520,20 @@ async fn verify_fanout_delivery() {
         #[diesel(sql_type=BigInt)]
         attempts: i64,
     }
+
     let started = tokio::time::Instant::now();
     let (js, consumer) = queue().await.unwrap();
     let client = network::client(&super::super::super::config().federation_test_origins).unwrap();
     let relay_task = tokio::spawn(async move { relay(&js).await });
     let worker = tokio::spawn(async move { consume(&client, consumer).await });
+
     let sender = crate::server::schema::accounts::table
         .find("sender")
         .select(db::UserRow::as_select())
         .first::<db::UserRow>(&mut db::connection().await.unwrap())
         .await
         .unwrap();
+
     let mut read_times = Vec::new();
     let totals = tokio::time::timeout(Duration::from_secs(180), async {
         loop {
@@ -504,19 +543,23 @@ async fn verify_fanout_delivery() {
             let page = crate::server::posts::feed_as(feed,None,None,sender.clone()).await.unwrap();
             assert!(!page.items.is_empty());
             read_times.push(read.elapsed().as_secs_f64()*1000.);
+
             let mut conn = db::connection().await.unwrap();
             let totals = diesel::sql_query("SELECT count(delivered_at) AS delivered, count(failed_at) AS failed,
                 sum(attempt_count)::bigint AS attempts FROM federation_deliveries WHERE activity_uri LIKE '%/fanout-%'")
                 .get_result::<Totals>(&mut conn).await.unwrap();
+
             assert_eq!(totals.failed,0);
             if totals.delivered == 602 {break totals;}
             drop(conn);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }).await.unwrap();
+
     worker.abort();
     relay_task.abort();
     assert_eq!(totals.attempts, 773);
+
     read_times.sort_by(f64::total_cmp);
     eprintln!(
         "concurrent feed reads: {}, median {:.1} ms",

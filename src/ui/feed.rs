@@ -38,7 +38,9 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
         .get(&note.id)
         .cloned()
         .unwrap_or(note);
+
     use_visible_note(state, note.id.clone());
+
     let reveal = use_signal(|| expanded);
     let mut reply_trigger = use_signal(|| None::<Rc<MountedData>>);
     let mut quoting = use_signal(|| false);
@@ -46,6 +48,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
     let mut deleted = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+
     let signed_in = (state.account)().is_some();
     let interactive = (state.interactive)();
     let id = note.id.clone();
@@ -55,6 +58,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
     let card_quote = note.is_mine || (note.author.host.is_none() && note.allow_quotes);
     let actionable = matches!(note.visibility, Visibility::Public) && !note.pure_renote;
     let shared = note.my_renote_id.is_some();
+
     let share_note = note.clone();
     let share = use_callback(move |visibility: Option<Visibility>| {
         if busy() {
@@ -84,6 +88,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
             busy.set(false);
         });
     });
+
     let bookmark_note = note.clone();
     let bookmark = use_callback(move |()| {
         if busy() {
@@ -100,6 +105,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
             busy.set(false);
         });
     });
+
     let react_id = id.clone();
     let react = use_callback(move |emoji: Option<String>| {
         if busy() {
@@ -116,9 +122,11 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
             busy.set(false);
         });
     });
+
     if deleted() || state.deleted_notes.read().contains(&id) {
         return rsx! { div { class: "deleted-note", "삭제된 글입니다." } };
     }
+
     rsx! {
         article { class: if app_card && !expanded { "note-card app-note-card" } else { "note-card" }, "data-note-id": "{note.id}",
             onclick: move |event| { if app_card && !expanded && card_body_clicked(&event) { open_note.call(event); } },
@@ -128,6 +136,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
             if !note.recipient_handles.is_empty() {
                 small {class:"reply-context","수신자 " {note.recipient_handles.iter().map(|h|format!("@{h}")).collect::<Vec<_>>().join(", ")}}
             }
+
             if let Some(cw) = &note.cw {
                 ContentWarning { title: cw.clone(), revealed: reveal }
             }
@@ -147,6 +156,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                     }
                 }
             }
+
             if !note.reactions.is_empty() {
                 div { class: "reaction-list", aria_label: "리액션",
                     for reaction in &note.reactions {
@@ -158,6 +168,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                     }
                 }
             }
+
             div { class: "note-actions",
                 if signed_in || note.visibility != Visibility::Specified {
                     div { class: "note-reply-actions",
@@ -176,6 +187,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                         }
                     }
                 }
+
                 if signed_in && (actionable || shared) {
                     div { class: "renote-actions", role: "group", aria_label: "리노트",
                         NoteAction { class_name: if shared { "note-action active" } else { "note-action" },
@@ -192,6 +204,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                         }
                     }
                 }
+
                 if signed_in && actionable {
                     NoteAction { label: if card_quote { "인용하기" } else { "원문 링크로 공유" },
                         disabled: !interactive, aria_expanded: quoting(), onclick: move |_| quoting.toggle(), Quote {} }
@@ -212,6 +225,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                         on_delete: note.is_mine.then(|| EventHandler::new(move |_| deleting.set(true))) }
                 }
             }
+
             if quoting() {
                 InlineComposer { quote_id: note.id.clone(), quote_label: if card_quote { format!("{} 님의 글 인용", note.author.display_name) } else { format!("{} 님의 원문 링크 공유", note.author.display_name) }, on_posted: move |_| quoting.set(false) }
                 button { class: "text-button", onclick: move |_| quoting.set(false), "작성 취소" }
@@ -352,8 +366,10 @@ fn use_feed_scroll(shown: bool) -> (EventHandler<MountedEvent>, Rc<FeedScrollMem
             .set(memory.generation.get().wrapping_add(1));
         memory.restoring.set(shown && memory.offset.get() > 0.0);
     }
+
     let mut element = use_signal(|| None::<Rc<MountedData>>);
     let stored = memory.clone();
+
     use_effect(use_reactive((&shown,), move |(shown,)| {
         if let Some(element) = element() {
             if shown && stored.restoring.get() {
@@ -376,6 +392,7 @@ fn use_feed_scroll(shown: bool) -> (EventHandler<MountedEvent>, Rc<FeedScrollMem
             }
         }
     }));
+
     (
         EventHandler::new(move |event: MountedEvent| element.set(Some(event.data()))),
         memory,
@@ -393,6 +410,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
     let mut near_top = use_signal(|| true);
     let mut ceiling = use_signal(|| None::<String>);
     let mut head_dirty = use_signal(|| false);
+
     use_effect(use_reactive((&active,), move |(active,)| {
         if !active {
             return;
@@ -402,6 +420,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
             observed.set(version);
             head_dirty.set(true);
         }
+
         let at_top = near_top();
         let current = center();
         let current_generation = generation();
@@ -425,6 +444,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                 (i, slot.before.clone(), latest)
             })
             .collect();
+
         if snapshot
             .iter()
             .enumerate()
@@ -436,12 +456,14 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                 }
             }
         }
+
         for (index, before, latest) in wanted {
             slots.write()[index].loading = true;
             let query_ceiling = if latest { None } else { ceiling.peek().clone() };
             spawn(async move {
                 let mutation_version = *state.note_version.peek();
                 let result = api::feed(kind, before.clone(), query_ceiling).await;
+
                 if *generation.peek() != current_generation {
                     return;
                 }
@@ -453,6 +475,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                     return;
                 }
                 slot.loading = false;
+
                 // A reader may have left the live edge while this request was in flight.
                 if latest && !*near_top.peek() && slot.notes.is_some() {
                     return;
@@ -471,6 +494,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                             }
                         }
                         let reset_history = latest && slot.visited && slot.next != page.next_cursor;
+
                         if latest {
                             ceiling.set(page.items.first().map(|note| note.id.clone()));
                             if version == state.feed_version(kind) {
@@ -486,6 +510,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                             slot.next = page.next_cursor;
                             slot.visited = true;
                         }
+
                         slot.notes = Some(page.items);
                         slot.version = version;
                         if reset_history {
@@ -498,6 +523,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
             });
         }
     }));
+
     let snapshot = slots();
     let lower = center().saturating_sub(1);
     let upper = (center() + 1).min(snapshot.len().saturating_sub(1));
@@ -507,6 +533,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
         .skip(upper + 1)
         .map(|slot| slot.height_px)
         .sum();
+
     let (label, empty, description) = match kind {
         FeedKind::Home => (
             "홈",
@@ -524,6 +551,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
             "홈과 로컬 타임라인의 글을 함께 볼 수 있어요.",
         ),
     };
+
     rsx! {
         section { class: if active { "feed-column" } else { "feed-column hidden-column" }, aria_label: "{label} 타임라인",
             header { class: "column-heading",
@@ -533,6 +561,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                     FeedKind::Social => rsx! { Users {} },
                 } "{label}" }
             }
+
             div { class: "feed-scroll", onmounted: mount_scroll,
                 onscroll: move |event| {
                     let top = event.scroll_top();
@@ -548,6 +577,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                     if center() != current { center.set(current); }
                     if let Some(cursor) = next { slots.write().push(PageSlot::new(Some(cursor))); if current + 2 >= len { center.set(len.saturating_sub(1)); } }
                 },
+
                 div { style: "height: {top_height}px; overflow-anchor: none", aria_hidden: "true" }
                 for (index, slot) in snapshot.iter().enumerate().skip(lower).take(upper - lower + 1) {
                     Fragment { key: "{index}",
@@ -563,6 +593,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                         }
                     }
                 }
+
                 div { style: "height: {bottom_height}px; overflow-anchor: none", aria_hidden: "true" }
                 if let Some(last) = snapshot.last() {
                     if last.notes.is_some() {
@@ -595,6 +626,7 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
     let (mount_scroll, scroll) = use_feed_scroll(shown);
     let state = use_context::<AppState>();
     let mut requests_before = use_signal(|| None::<String>);
+
     let mut requests = use_resource(use_reactive((&active,), move |(active,)| {
         let before = requests_before();
         (state.incoming)();
@@ -607,6 +639,7 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
             }
         }
     }));
+
     let mut reviewing = use_signal(|| false);
     let mut review_error = use_signal(|| None::<String>);
     let decide = use_callback(move |(request_id, approve): (String, bool)| {
@@ -623,13 +656,16 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
             reviewing.set(false);
         });
     });
+
     let request_page = requests();
     let no_requests = matches!(&request_page, Some(Ok(page)) if page.items.is_empty());
+
     let mut data = use_signal(|| None::<NotificationPage>);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut seen = use_signal(|| ((state.incoming)(), (state.notifications_incoming)()));
     let mut current_before = use_signal(|| None::<String>);
+
     let fetch = use_callback(move |before: Option<String>| {
         if busy() {
             return;
@@ -649,6 +685,7 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
             busy.set(false);
         });
     });
+
     use_effect(use_reactive((&active,), move |(active,)| {
         if active && !busy() && error().is_none() {
             let version = ((state.incoming)(), (state.notifications_incoming)());
@@ -657,13 +694,16 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
             }
         }
     }));
+
     rsx! {
         section { class: if active { "feed-column notification-column" } else { "feed-column hidden-column" },
             header { class: "column-heading", h2 { Bell {} "알림" } }
             div { class: "feed-scroll", onmounted: mount_scroll,
                 onscroll: move |event| { scroll.observe(event.scroll_top()); },
+
                 if let Some(message) = review_error() { ErrorNotice { message } }
                 if requests_before().is_some() { button { class: "load-more", onclick: move |_| requests_before.set(None), ArrowUp {} "최근 팔로우 신청으로" } }
+
                 match request_page {
                     Some(Ok(page)) => rsx! {
                         if !page.items.is_empty() {
@@ -684,6 +724,7 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
                                         }
                                     }
                                 }
+
                                 if let Some(cursor) = page.next_cursor { button { class: "load-more", onclick: move |_| requests_before.set(Some(cursor.clone())), "이전 팔로우 신청", ArrowDown {} } }
                             }
                         }
@@ -691,11 +732,13 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
                     Some(Err(err)) => rsx! { ErrorNotice { message: format!("팔로우 신청을 불러오지 못했어요. {err}") } button { class: "button retry-button", onclick: move |_| requests.restart(), "신청 다시 불러오기" } },
                     None => rsx! {},
                 }
+
                 if current_before().is_some() { button { class: "load-more", onclick: move |_| fetch.call(None), ArrowUp {} "최근 알림으로" } }
                 if let Some(message) = error() {
                     ErrorNotice { message }
                     button { class: "button retry-button", onclick: move |_| fetch.call(current_before.peek().clone()), "다시 시도" }
                 }
+
                 if let Some(page) = data() {
                     if page.items.iter().any(|item| !item.read) { button { class: "mark-read", onclick: move |_| { spawn(async move { match api::read_notifications().await { Ok(()) => fetch.call(None), Err(err) => error.set(Some(err.to_string())) } }); }, CheckCheck {} "모두 읽음으로 표시" } }
                     if page.items.is_empty() && no_requests { EmptyState { kind: "notifications", title: "알림이 없어요", description: "답글, 리액션, 새 팔로우가 여기에 표시돼요." } }
