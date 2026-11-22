@@ -57,6 +57,7 @@ check:
     cargo check --no-default-features --features web --target wasm32-unknown-unknown
 
 lint:
+    cargo run -q -p nyatilake-lints
     python3 scripts/check-ui-disclosures.py
     cargo clippy --no-default-features --features server -- -D warnings
     cargo clippy --no-default-features --features web --target wasm32-unknown-unknown -- -D warnings

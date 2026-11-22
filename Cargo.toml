@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nyatilake-mfm"]
+members = ["crates/nyatilake-lints", "crates/nyatilake-mfm"]
 resolver = "2"
 
 [package]
