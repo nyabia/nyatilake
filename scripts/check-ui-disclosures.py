@@ -11,7 +11,7 @@ errors = []
 for path in sorted(ui.rglob("*.rs")):
     if path == ui / "shared" / "disclosure.rs":
         continue
-    source = path.read_text()
+    source = path.read_text(encoding="utf-8")
     for match in native_tag.finditer(source):
         line = source.count("\n", 0, match.start(1)) + 1
         errors.append(f"{path.relative_to(ui.parent.parent)}:{line}: 공통 Disclosure를 사용하세요.")

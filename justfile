@@ -58,7 +58,7 @@ check:
 
 lint:
     cargo run -q -p nyatilake-lints
-    python3 scripts/check-ui-disclosures.py
+    python scripts/check-ui-disclosures.py
     cargo clippy --no-default-features --features server -- -D warnings
     cargo clippy --no-default-features --features web --target wasm32-unknown-unknown -- -D warnings
 
@@ -69,4 +69,4 @@ build:
     dx build --platform web @client --wasm-split
 
 docs:
-    python3 scripts/check_docs.py
+    python scripts/check_docs.py

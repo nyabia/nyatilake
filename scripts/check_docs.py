@@ -26,7 +26,9 @@ def main():
     documents = {}
     for path in files:
         html = subprocess.check_output(
-            ["pandoc", "--from=gfm", "--to=html5", str(path)], text=True
+            ["pandoc", "--from=gfm", "--to=html5", str(path)],
+            text=True,
+            encoding="utf-8",
         )
         document = Document()
         document.feed(html)
