@@ -7,13 +7,17 @@ use dioxus::server::axum::http::{
     HeaderMap, Method, Uri,
 };
 use http_signature_normalization::verify::{Algorithm, DeprecatedAlgorithm, Unverified};
-use openssl::{
-    hash::MessageDigest,
-    pkey::PKey,
-    sign::{Signer, Verifier},
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use rsa::{
+    pkcs1::DecodeRsaPrivateKey,
+    pkcs1v15::{SigningKey, VerifyingKey},
+    traits::PublicKeyParts,
+    PrivateKey, PublicKey,
 };
 use sha2::{Digest, Sha256};
+use signature::{SignatureEncoding, Signer, Verifier};
 use std::time::Duration;
+use subtle::ConstantTimeEq;
 
 fn config(method: &Method) -> http_signature_normalization_http::Config {
     let mut config = http_signature_normalization::Config::new()
@@ -64,7 +68,7 @@ pub fn prepare(
     let supplied = sha.context("missing SHA-256 digest")?;
     let computed = Sha256::digest(body);
     ensure!(
-        supplied.len() == computed.len() && openssl::memcmp::eq(&supplied, computed.as_slice()),
+        supplied.len() == computed.len() && bool::from(supplied.ct_eq(computed.as_slice())),
         "body digest mismatch"
     );
     let checked = config(method)
@@ -86,16 +90,20 @@ pub fn verify(signature: &Unverified, key_id: &str, public_key_pem: &str) -> any
         signature.key_id() == key_id,
         "signature key id differs from actor key"
     );
-    let key = PKey::public_key_from_pem(public_key_pem.as_bytes())?;
-    let rsa = key.rsa()?;
+    let key = PublicKey::from_public_key_pem(public_key_pem)?;
     ensure!(
-        (2048..=8192).contains(&rsa.size().saturating_mul(8)),
+        (2048..=8192).contains(&key.n().bit_width()),
         "invalid RSA key size"
     );
     let bytes = STANDARD.decode(signature.signature())?;
-    let mut verifier = Verifier::new(MessageDigest::sha256(), &key)?;
-    verifier.update(signature.signing_string().as_bytes())?;
-    ensure!(verifier.verify(&bytes)?, "invalid HTTP signature");
+    let verifier = VerifyingKey::<Sha256>::new(key);
+    let rsa_sig = rsa::pkcs1v15::Signature::try_from(bytes.as_slice())?;
+    ensure!(
+        verifier
+            .verify(signature.signing_string().as_bytes(), &rsa_sig)
+            .is_ok(),
+        "invalid HTTP signature"
+    );
     Ok(())
 }
 pub fn sign(
@@ -136,11 +144,12 @@ pub fn sign(
     let unsigned = config(method)
         .begin_sign(method, uri.path_and_query(), headers.clone())
         .map_err(|e| anyhow!(e.to_string()))?;
-    let key = PKey::private_key_from_pem(private_key_pem.as_bytes())?;
+    // 이관은 Misskey 키를 원본 바이트(PKCS#1)로 보존하므로 두 컨테이너를 순서대로 시도한다.
+    let private_key = PrivateKey::from_pkcs8_pem(private_key_pem)
+        .or_else(|_| PrivateKey::from_pkcs1_pem(private_key_pem))?;
+    let key = SigningKey::<Sha256>::new(private_key);
     let signed = unsigned.sign(key_id.to_owned(), |text| -> anyhow::Result<String> {
-        let mut signer = Signer::new(MessageDigest::sha256(), &key)?;
-        signer.update(text.as_bytes())?;
-        Ok(STANDARD.encode(signer.sign_to_vec()?))
+        Ok(STANDARD.encode(key.sign(text.as_bytes()).to_bytes()))
     })?;
     headers.insert("signature", signed.signed.signature_header().parse()?);
     Ok(())
@@ -149,11 +158,41 @@ pub fn sign(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsa::pkcs1::EncodeRsaPrivateKey;
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+    use rsa::Generate;
+    #[test]
+    fn pkcs1_imported_keys_round_trip() {
+        let key = rsa::PrivateKey::generate();
+        let pkcs1 = key.to_pkcs1_pem(LineEnding::LF).unwrap();
+        assert!(pkcs1.contains("BEGIN RSA PRIVATE KEY"));
+        let public = key
+            .to_public_key()
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap();
+        let uri: Uri = "https://example.org/inbox".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        sign(
+            &Method::POST,
+            &uri,
+            &mut headers,
+            b"{}",
+            "https://sender.example/actor#main-key",
+            &pkcs1,
+        )
+        .unwrap();
+        let checked = prepare(&headers, &Method::POST, &uri, b"{}").unwrap();
+        verify(&checked, "https://sender.example/actor#main-key", &public).unwrap();
+    }
+
     #[test]
     fn digest_must_be_signed() {
-        let key = PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
-        let private = String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap();
-        let public = String::from_utf8(key.public_key_to_pem().unwrap()).unwrap();
+        let key = rsa::PrivateKey::generate();
+        let private = key.to_pkcs8_pem(LineEnding::LF).unwrap();
+        let public = key
+            .to_public_key()
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap();
         let uri: Uri = "https://example.org/inbox".parse().unwrap();
         let mut headers = HeaderMap::new();
         sign(
@@ -208,9 +247,11 @@ mod tests {
             .sign(
                 "https://sender.example/actor#main-key".into(),
                 |data| -> anyhow::Result<String> {
-                    let mut signer = Signer::new(MessageDigest::sha256(), &key)?;
-                    signer.update(data.as_bytes())?;
-                    Ok(STANDARD.encode(signer.sign_to_vec()?))
+                    Ok(STANDARD.encode(
+                        SigningKey::<Sha256>::new(key.clone())
+                            .sign(data.as_bytes())
+                            .to_bytes(),
+                    ))
                 },
             )
             .unwrap();

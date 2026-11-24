@@ -196,7 +196,7 @@ fn audience_digest(recipients: &[String]) -> String {
         digest.update(id.as_bytes());
         digest.update([0]);
     }
-    format!("{:x}", digest.finalize())
+    data_encoding::HEXLOWER.encode(&digest.finalize())
 }
 
 async fn local_recipients(

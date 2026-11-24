@@ -12,9 +12,10 @@ use dioxus::server::axum::{
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use openssl::{hash::MessageDigest, pkey::PKey, sign::Signer};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::Sha256;
 
 #[derive(QueryableByName)]
 struct Grant {
@@ -26,10 +27,15 @@ struct Grant {
 
 impl Grant {
     fn proof(&self, media: &str) -> anyhow::Result<Vec<u8>> {
-        let key = PKey::hmac(&self.secret)?;
-        let mut signer = Signer::new(MessageDigest::sha256(), &key)?;
-        signer.update(media.as_bytes())?;
-        Ok(signer.sign_to_vec()?)
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret)?;
+        mac.update(media.as_bytes());
+        Ok(mac.finalize().into_bytes().to_vec())
+    }
+
+    fn verify_proof(&self, media: &str, supplied: &[u8]) -> anyhow::Result<()> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret)?;
+        mac.update(media.as_bytes());
+        Ok(mac.verify_slice(supplied)?)
     }
 }
 
@@ -138,10 +144,9 @@ async fn read(id: &str, access: &Access, headers: &HeaderMap) -> anyhow::Result<
           AND NOT a.is_suspended AND federation_contact_allowed(a.host,true) AND m.owner_id=n.author_id")
         .bind::<Text,_>(id).bind::<Text,_>(&access.recipient).get_result::<Grant>(&mut conn).await?;
 
-    ensure!(
-        openssl::memcmp::eq(&proof, &grant.proof(id)?),
-        "invalid media reference"
-    );
+    grant
+        .verify_proof(id, &proof)
+        .context("invalid media reference")?;
 
     let row = files::table
         .find(id)

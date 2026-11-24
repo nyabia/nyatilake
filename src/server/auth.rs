@@ -74,7 +74,7 @@ fn token_from_headers(headers: &HeaderMap) -> Option<String> {
 }
 
 pub(super) fn token_hash(token: &str) -> String {
-    format!("{:x}", Sha256::digest(token.as_bytes()))
+    data_encoding::HEXLOWER.encode(&Sha256::digest(token.as_bytes()))
 }
 
 pub async fn current_user_from_headers(

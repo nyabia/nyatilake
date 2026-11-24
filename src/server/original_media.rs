@@ -1,6 +1,7 @@
 use super::media;
 use futures_util::StreamExt;
-use openssl::hash::{Hasher, MessageDigest};
+use md5::Md5;
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{BufReader, Read},
@@ -123,26 +124,18 @@ impl Original {
         }
         let (mime, dimensions) = presentation(&file, declared)?;
         file.rewind().map_err(|_| "missing_or_unreadable")?;
-        let mut digest = Hasher::new(MessageDigest::md5()).map_err(|_| "checksum_unavailable")?;
-        let mut sha = Hasher::new(MessageDigest::sha256()).map_err(|_| "checksum_unavailable")?;
+        let mut digest = Md5::new();
+        let mut sha = Sha256::new();
         let mut block = vec![0; 1024 * 1024];
         loop {
             let n = file.read(&mut block).map_err(|_| "missing_or_unreadable")?;
             if n == 0 {
                 break;
             }
-            digest
-                .update(&block[..n])
-                .map_err(|_| "checksum_unavailable")?;
-            sha.update(&block[..n])
-                .map_err(|_| "checksum_unavailable")?;
+            digest.update(&block[..n]);
+            sha.update(&block[..n]);
         }
-        let hex: String = digest
-            .finish()
-            .map_err(|_| "checksum_unavailable")?
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let hex = data_encoding::HEXLOWER.encode(&digest.finalize());
         if !hex.eq_ignore_ascii_case(md5) {
             return Err("checksum_mismatch");
         }
@@ -151,7 +144,7 @@ impl Original {
             file,
             mime,
             dimensions,
-            digest: sha.finish().map_err(|_| "checksum_unavailable")?.to_vec(),
+            digest: sha.finalize().to_vec(),
         })
     }
 
@@ -169,12 +162,12 @@ impl Original {
         }
         writer.close().await?;
         let mut dest = store.reader(key).await?.into_bytes_stream(..).await?;
-        let mut hash = Hasher::new(MessageDigest::sha256())?;
+        let mut hash = Sha256::new();
         while let Some(chunk) = dest.next().await {
-            hash.update(&chunk?)?;
+            hash.update(&chunk?);
         }
         anyhow::ensure!(
-            hash.finish()?.as_ref() == self.digest,
+            hash.finalize().as_slice() == self.digest,
             "Destination checksum mismatch"
         );
         Ok(())

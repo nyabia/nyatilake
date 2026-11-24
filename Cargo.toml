@@ -28,7 +28,13 @@ anyhow = { version = "1", optional = true }
 bcrypt = { version = "=0.19.3", optional = true }
 totp-rs = { version = "=6.0.0", default-features = false, features = ["std", "zeroize"], optional = true }
 argon2 = { version = "0.5", features = ["std"], optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
+subtle = { version = "2", optional = true }
+rsa = { version = "0.10", features = ["pkcs1v15"], optional = true }
+hmac = { version = "0.13", optional = true }
+md-5 = { version = "0.11", optional = true }
+signature = { version = "3", optional = true }
+data-encoding = { version = "2", optional = true }
 cookie = { version = "0.18", optional = true }
 chrono = { version = "0.4", features = ["serde"] }
 diesel = { version = "2.3", features = ["postgres", "chrono", "serde_json"], optional = true }
@@ -44,7 +50,6 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 url = { version = "2", features = ["serde"], optional = true }
 http-signature-normalization = { version = "=0.7.1", optional = true }
 http-signature-normalization-http = { version = "=0.6.0", optional = true }
-openssl = { version = "0.10", optional = true }
 base64 = { version = "0.22", optional = true }
 html2text = { version = "=0.16.7", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"], optional = true }
@@ -56,7 +61,7 @@ fluent-bundle = "0.16"
 [features]
 default = ["web"]
 web = ["dioxus/web", "dioxus-primitives/web", "dep:gloo-timers", "dep:wasm-splitter", "dep:web-sys"]
-server = ["dep:http-range-header", "dep:negotiator", "dioxus/server", "dep:anyhow", "dep:argon2", "dep:bcrypt", "dep:totp-rs", "dep:sha2", "dep:cookie", "dep:diesel", "dep:diesel-async", "dep:diesel_migrations", "dep:clap", "dep:dotenvy", "dep:opendal", "dep:async-nats", "dep:tokio", "dep:async-stream", "dep:image", "dep:url", "dep:http-signature-normalization", "dep:http-signature-normalization-http", "dep:openssl", "dep:base64", "dep:html2text", "dep:reqwest", "dep:reqwest-middleware", "dep:async-trait", "dep:ipnet"]
+server = ["dep:http-range-header", "dep:negotiator", "dioxus/server", "dep:anyhow", "dep:argon2", "dep:bcrypt", "dep:totp-rs", "dep:sha2", "dep:subtle", "dep:rsa", "dep:hmac", "dep:md-5", "dep:signature", "dep:data-encoding", "dep:cookie", "dep:diesel", "dep:diesel-async", "dep:diesel_migrations", "dep:clap", "dep:dotenvy", "dep:opendal", "dep:async-nats", "dep:tokio", "dep:async-stream", "dep:image", "dep:url", "dep:http-signature-normalization", "dep:http-signature-normalization-http", "dep:base64", "dep:html2text", "dep:reqwest", "dep:reqwest-middleware", "dep:async-trait", "dep:ipnet"]
 
 [profile.dev]
 debug = 0

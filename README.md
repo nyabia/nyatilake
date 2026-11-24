@@ -20,7 +20,7 @@ Misskey의 계정·관계·글과 첨부 참조를 옮기는 도구가 있다. �
 
 ## 개발 실행
 
-필수 도구는 Rust stable과 `wasm32-unknown-unknown`, just, Dioxus CLI 0.7.10, Docker Compose, PostgreSQL 클라이언트 라이브러리(`libpq`; Arch/CachyOS는 `postgresql-libs`)다.
+필수 도구는 Rust stable과 `wasm32-unknown-unknown`, just, Dioxus CLI 0.7.10, Docker Compose, PostgreSQL 클라이언트 라이브러리(`libpq`; Arch/CachyOS는 `postgresql-libs`, Windows는 PostgreSQL 설치본의 `lib` 디렉터리를 `PQ_LIB_DIR`로 지정)다.
 
 ```bash
 cp .env.example .env
@@ -51,7 +51,7 @@ dx build --release --platform web @client --wasm-split \
   @server --server --target "$host" --no-default-features --features server
 ```
 
-`target/dx/nyatilake/release/web/`의 서버와 `public/`을 함께 배치한다. Linux 런타임에는 `libpq.so.5`, OpenSSL 3과 시스템 CA 인증서가 필요하다. 기존 도메인 교체는 [전환 절차](docs/cutover.md)를 따른다. Firefox와 geckodriver가 있는 환경에서는 실행 중인 후보에 `python3 scripts/check-release-web.py http://127.0.0.1:8080`을 실행해 공개·로그인·앱 화면을 확인한다.
+`target/dx/nyatilake/release/web/`의 서버와 `public/`을 함께 배치한다. Linux 런타임에는 `libpq.so.5`와 시스템 CA 인증서가 필요하다. 기존 도메인 교체는 [전환 절차](docs/cutover.md)를 따른다. Firefox와 geckodriver가 있는 환경에서는 실행 중인 후보에 `python3 scripts/check-release-web.py http://127.0.0.1:8080`을 실행해 공개·로그인·앱 화면을 확인한다.
 
 ## 검증
 

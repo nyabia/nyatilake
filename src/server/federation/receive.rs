@@ -72,7 +72,7 @@ async fn record(
     activity: &Value,
     id: &str,
 ) -> anyhow::Result<bool> {
-    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(activity)?));
+    let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(serde_json::to_vec(activity)?));
     let inserted = diesel::sql_query("INSERT INTO federation_receipts(activity_uri,actor_id,digest) VALUES($1,$2,$3) ON CONFLICT(activity_uri) DO NOTHING")
         .bind::<Text,_>(id).bind::<Text,_>(&actor.account_id).bind::<Text,_>(&digest).execute(conn).await?;
     if inserted == 0 {
@@ -1380,7 +1380,6 @@ mod follow_tests {
                 true,
                 Some("legacy"),
             ),
-
             (
                 "https://peer.test/import?id=4",
                 Some("imported"),

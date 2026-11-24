@@ -7,7 +7,7 @@ use dioxus::server::axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use openssl::{pkey::PKey, rsa::Rsa};
+use rsa::{Generate, PrivateKey};
 use serde_json::json;
 use tokio::sync::OnceCell;
 use url::Url;
@@ -25,10 +25,11 @@ pub(super) struct KeyPair {
 impl KeyPair {
     pub(super) async fn generate() -> Result<Self> {
         tokio::task::spawn_blocking(|| {
-            let key = PKey::from_rsa(Rsa::generate(2048)?)?;
+            use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+            let key = PrivateKey::generate();
             Ok(Self {
-                public_key: String::from_utf8(key.public_key_to_pem()?)?,
-                private_key: String::from_utf8(key.private_key_to_pem_pkcs8()?)?,
+                public_key: key.to_public_key().to_public_key_pem(LineEnding::LF)?,
+                private_key: key.to_pkcs8_pem(LineEnding::LF)?.to_string(),
             })
         })
         .await?
