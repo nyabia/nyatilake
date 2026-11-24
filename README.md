@@ -20,7 +20,7 @@ Misskey의 계정·관계·글과 첨부 참조를 옮기는 도구가 있다. �
 
 ## 개발 실행
 
-필수 도구는 Rust stable과 `wasm32-unknown-unknown`, nightly와 `rustc-codegen-cranelift`, just, Dioxus CLI 0.7.10, Docker Compose, PostgreSQL 클라이언트 라이브러리(`libpq`; Arch/CachyOS는 `postgresql-libs`)다.
+필수 도구는 Rust stable과 `wasm32-unknown-unknown`, just, Dioxus CLI 0.7.10, Docker Compose, PostgreSQL 클라이언트 라이브러리(`libpq`; Arch/CachyOS는 `postgresql-libs`)다.
 
 ```bash
 cp .env.example .env
@@ -28,7 +28,7 @@ just db-up
 just dev
 ```
 
-`http://localhost:8080`에 접속한다. `PUBLIC_URL`은 접속 주소와 정확히 맞춰야 하며 마이그레이션은 서버 시작 시 적용한다. `just dev`는 `dx serve`를 사용해 서버는 nightly + Cranelift, WASM은 stable로 빌드한다. 개발 Compose는 서비스 포트를 localhost에 바인딩한다. `just db-down`은 볼륨을 삭제하지 않는다.
+`http://localhost:8080`에 접속한다. `PUBLIC_URL`은 접속 주소와 정확히 맞춰야 하며 마이그레이션은 서버 시작 시 적용한다. `just dev`는 `dx serve`를 사용해 서버와 WASM을 함께 stable로 빌드한다. 개발 Compose는 서비스 포트를 localhost에 바인딩한다. `just db-down`은 볼륨을 삭제하지 않는다.
 
 웹에서 첫 관리자를 만들거나 다음 CLI 명령을 사용할 수 있다. 비밀번호는 12자 이상이다. 일반 계정은 `--admin`을 생략하고 봇은 `--bot`을 지정한다.
 

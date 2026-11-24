@@ -1,37 +1,9 @@
 default:
     @just --list
 
-# 앱은 호스트에서 Dioxus CLI로 실행합니다.
+# 앱은 호스트에서 Dioxus CLI로 실행합니다. 서버와 WASM 모두 stable로 빌드합니다.
 dev:
-    #!/usr/bin/env bash
-    set -eu
-    nightly_compiler="$(rustup which --toolchain nightly rustc)"
-    stable_compiler="$(rustup which --toolchain stable rustc)"
-    host="$("$stable_compiler" -vV | sed -n 's/^host: //p')"
-    target_flags="CARGO_TARGET_${host^^}_RUSTFLAGS"
-    target_flags="${target_flags//-/_}"
-    for name in RUSTC CARGO_BUILD_RUSTC RUSTFLAGS CARGO_ENCODED_RUSTFLAGS "$target_flags"; do
-        if [[ -n "${!name:-}" ]]; then
-            printf 'just dev: unset %s so the server and WASM compilers stay separate\n' "$name" >&2
-            exit 1
-        fi
-    done
-    server_path="${nightly_compiler%/*}:$PATH"
-    # DX 0.7.10's rustc wrapper ignores Cargo's compiler path and runs `rustc`
-    # from PATH; restrict the nightly PATH to Cargo's server child processes.
-    toml_string() {
-        local value="$1"
-        value="${value//\\/\\\\}"
-        value="${value//\"/\\\"}"
-        value="${value//\'/\\u0027}"
-        value="${value//$'\n'/\\n}"
-        value="${value//$'\r'/\\r}"
-        value="${value//$'\t'/\\t}"
-        printf '"%s"' "$value"
-    }
-    compiler_toml="$(toml_string "$nightly_compiler")"
-    path_toml="$(toml_string "$server_path")"
-    RUSTUP_TOOLCHAIN=stable dx serve @client --wasm-split @server --server --target "$host" --no-default-features --features server "--cargo-args=--config=build.rustc='$compiler_toml' --config=env.PATH.value='$path_toml' --config=env.PATH.force=true --config=target.$host.rustflags='[\"-Zcodegen-backend=cranelift\"]'"
+    dx serve @client --wasm-split @server --server --no-default-features --features server
 
 db-up:
     docker compose up -d --wait
