@@ -20,6 +20,7 @@
 ## 원격 글을 받으면 누가 볼 수 있나
 
 [inbox.rs](../src/server/federation/inbox.rs)의 `receive_inner`에서 HTTP 입력과 서명을 검사하고 서명자의 actor를 확인한다. 이어 [receive.rs](../src/server/federation/receive.rs)의 `receive`가 활동 종류를 나누고 `create_note`가 글의 소유자·주소 지정·중복 처리를 확인한다. 참조를 추가로 가져와야 할 경우 제어가 inbox로 돌아간다. 검증 순서나 권한을 바꾸기 전에는 [연합 안전 계약](architecture.md#federation-safety)을 확인한다.
+원격 actor·글을 조회할 때와 수신 활동을 읽을 때 모두 [context.rs](../src/server/federation/context.rs)의 `parse`를 거친다. 모르는 확장 때문에 누락이 의심되면 `validate`에서 해당 정의가 고정 프로파일의 해석에 영향을 주는지 확인한다.
 
 브라우저 쪽에서는 [App](../src/ui/mod.rs)이 [stream_updates](../src/live.rs)로 SSE를 열고 홈·로컬 등 바뀐 영역을 표시한다. [FeedColumn](../src/ui/feed.rs)에서 `api::feed` 호출을 따라가면 [posts.rs](../src/server/posts.rs)의 `feed_as`에 도착한다. 홈 후보를 모으고 과거 페이지를 채우는 코드는 [home.rs](../src/server/posts/home.rs)에 있다. 누락된 글을 조사할 때는 후보 조회, 현재 사용자의 가시성·뮤트 조건, 실시간 구독 순으로 범위를 좁힌다. 연결 복구와 페이지 경계는 각각 [실시간 복구 테스트](../src/server/events/recovery_tests.rs)와 [홈 조회 테스트](../src/server/posts/home/tests.rs)에서 확인한다.
 

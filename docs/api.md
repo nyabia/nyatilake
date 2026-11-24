@@ -30,7 +30,7 @@
 | 관계 | `POST /api/follow`, `GET /api/relationships/{user_id}`, `POST /api/relationships` | 로그인한 계정이 팔로우·차단·뮤트를 바꾼다. 승인 대기는 `follow_pending`으로 반환한다. 대기 중 `following: false`를 전송하면 요청을 취소한다. |
 | 팔로우 승인 | `POST /api/settings/follow-approval`, `GET /api/follow-requests?before=…`, `POST /api/follow-requests/respond` | 설정은 `locked`를 받는다. 받은 요청은 커서로 이어 읽으며, 당사자가 `request_id`와 `approve`로 응답한다. |
 | 프로필·화면 설정 | `GET /api/settings`, `POST /api/settings/profile`, `POST /api/settings/display` | 로그인한 로컬 계정의 프로필은 `display_name`·`bio`를 저장하고 갱신된 계정을 반환한다. 화면 설정은 `display_mode` 한 필드만 저장하고 `single` 또는 `deck`을 반환한다. 기존 일괄 저장 경로 `POST /api/settings`도 지원한다. |
-| 원격 계정 | `POST /api/relationships/resolve` | 연합이 활성화됐을 때 로그인한 계정이 `@사용자@서버` 또는 원격 actor URL로 프로필을 조회한다. WebFinger에서 받은 계정 이름과 actor ID를 검증한다. |
+| 원격 계정 | `POST /api/relationships/resolve` | 연합이 활성화됐을 때 로그인한 계정이 `@사용자@서버` 또는 원격 actor URL로 프로필을 조회한다. WebFinger에서 받은 계정 이름과 actor ID를 검증한다. 프로필 해석에 영향을 주지 않는 ActivityStreams 확장은 무시한다. |
 | 첨부 | `POST /api/media/upload`, `GET /media/{id}` | 업로드는 세션이 필요하다. 글을 쓸 때 `attachment_alts`와 `sensitive_attachment_ids`를 첨부별로 지정한다. 게시 전에는 소유자, 게시 후에는 글을 읽을 수 있는 웹 세션에 제공하며 공개 글은 익명으로 읽을 수 있다. 단일 바이트 범위 읽기는 206, 범위를 벗어나면 416이다. |
 | 수신한 원격 첨부 | `GET /remote-media/{id}` | 글을 볼 수 있을 때 로컬 주소로 제공한다. 이미지 최대 4 MiB, 음성·동영상은 `MAX_UPLOAD_BYTES`와 16 MiB 중 작은 값까지다. GIF·APNG·애니메이션 WebP, MP4·MOV·MKV·WebM, Ogg·Opus·MP3를 지원한다. 단일 범위 읽기를 지원하며 실제 재생 가능한 코덱은 브라우저에 따른다. |
 | 원격 비공개 첨부 | `GET /ap/media/{id}` | 발송된 개인별 URL에 들어 있는 수신자와 증명이 필요하다. GET·범위 요청 때마다 현재 권한을 확인하며, 권한이 사라지면 404를 반환한다. |

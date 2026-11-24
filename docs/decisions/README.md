@@ -27,7 +27,7 @@
 | [앱 탐색과 노트 주소](20261121-app-navigation.md) | `implemented` | 주소는 노트를 식별하고, 현재 덱에서 돌아갈 열은 방문 기록에 둔다. 앱과 공개 프로필은 각자의 WASM에서 렌더링한다. |
 | [초대 링크를 통한 가입](20261121-invitation-signup.md) | `implemented` | 공개 가입을 닫아도 초대 링크로 가입할 수 있으며, 계정 생성과 초대 횟수 차감을 함께 확정한다. |
 | [첫 웹 가입자의 관리자 권한](20261121-first-administrator.md) | `implemented` | 첫 로컬 계정이 생성되면 초기 설정이 끝나며 이후 가입은 기존 권한을 따른다. |
-| [ActivityStreams 확장 처리](20261125-activitystreams-extensions.md) | `suggested` | 독립 확장 정의만 무시하고 고정 프로파일의 의미를 바꾸는 입력은 거부한다. |
+| [ActivityStreams 확장 처리](20261125-activitystreams-extensions.md) | `implemented` | 독립 확장 정의만 무시하고 고정 프로파일의 의미를 바꾸는 입력은 거부한다. |
 
 ## 작성과 상태
 

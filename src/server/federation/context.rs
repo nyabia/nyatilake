@@ -3,11 +3,14 @@
 // SPDX-FileCopyrightText: syuilo and misskey-project
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A deliberately narrow ActivityStreams profile, not a general JSON-LD processor.
-//! Never retrieve remote contexts or interpret arbitrary aliases.
+//! Never retrieve remote contexts or interpret arbitrary aliases; see
+//! `extensions` for the bounded acceptance of inert extension definitions.
 use anyhow::{bail, ensure};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::fmt;
+
+mod extensions;
 
 pub const MAX_DOCUMENT_BYTES: usize = 200 * 1024;
 const MAX_DEPTH: usize = 32;
@@ -104,49 +107,15 @@ pub fn parse(body: &[u8]) -> anyhow::Result<Value> {
     Ok(value)
 }
 
-fn known_inline(term: &str, value: &Value) -> bool {
-    static TERMS: std::sync::OnceLock<std::collections::HashMap<String, Vec<Value>>> =
-        std::sync::OnceLock::new();
-    TERMS
-        .get_or_init(|| {
-            serde_json::from_str(include_str!("context_terms.json"))
-                .expect("bundled ActivityStreams terms")
-        })
-        .get(term)
-        .is_some_and(|definitions| definitions.contains(value))
-}
-fn check_context_entry(context: &Value) -> anyhow::Result<()> {
-    match context {
-        Value::String(s)
-            if s == "https://www.w3.org/ns/activitystreams"
-                || s == "https://w3id.org/security/v1"
-                || s == "https://gotosocial.org/ns"
-                || s == "https://purl.archive.org/socialweb/webfinger" =>
-        {
-            Ok(())
-        }
-        Value::Object(map) if map.len() <= 64 => {
-            for (key, value) in map {
-                ensure!(
-                    known_inline(key, value),
-                    "unsupported or redefined context term"
-                );
-            }
-            Ok(())
-        }
-        _ => bail!("unsupported JSON-LD context"),
-    }
-}
 fn check_context(context: &Value) -> anyhow::Result<()> {
     if let Value::Array(items) = context {
         ensure!(items.len() <= 8, "too many context entries");
         for item in items {
-            check_context_entry(item)?;
+            extensions::check_entry(item)?;
         }
-        Ok(())
-    } else {
-        check_context_entry(context)
+        return Ok(());
     }
+    extensions::check_entry(context)
 }
 fn inspect(value: &Value, depth: usize, nodes: &mut usize) -> anyhow::Result<()> {
     ensure!(depth <= MAX_DEPTH, "JSON nesting limit exceeded");
@@ -157,8 +126,9 @@ fn inspect(value: &Value, depth: usize, nodes: &mut usize) -> anyhow::Result<()>
             for (key, value) in map {
                 match key.as_str() {
                     // Embedded originals in Accept/Undo commonly repeat their
-                    // trusted context. The same fixed definitions are permitted
-                    // at every depth; resets and arbitrary scopes remain invalid.
+                    // trusted context. Fixed definitions and inert
+                    // extension definitions are permitted at every depth;
+                    // resets and arbitrary scopes remain invalid.
                     "@context" => check_context(value)?,
                     // A keyword ignored here could change an embedded raw
                     // object's meaning when a peer interprets JSON-LD.
@@ -184,17 +154,20 @@ pub fn validate(value: &Value) -> anyhow::Result<()> {
     let context = root
         .get("@context")
         .ok_or_else(|| anyhow::anyhow!("missing ActivityStreams context"))?;
-    check_context(context)?;
     let has_as = context.as_str() == Some("https://www.w3.org/ns/activitystreams")
-        || context.as_array().is_some_and(|a| {
-            a.iter()
-                .any(|v| v.as_str() == Some("https://www.w3.org/ns/activitystreams"))
+        || context.as_array().is_some_and(|entries| {
+            entries.len() <= 8
+                && entries
+                    .iter()
+                    .any(|entry| entry.as_str() == Some("https://www.w3.org/ns/activitystreams"))
         });
     ensure!(has_as, "missing ActivityStreams context");
     let mut count = 0;
     inspect(value, 0, &mut count)
 }
 
+#[cfg(test)]
+mod extension_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -62,6 +62,7 @@ dx build --release --platform web @client --wasm-split \
 ## 연합 경계
 
 WebFinger와 ActivityPub으로 계정 조회·팔로우·글·답글·삭제·리액션을 주고받는다. 상대 제품명으로 기능을 추측하지 않고 서명·객체 소유권·공개 범위와 안전한 외부 연결을 검사한다. 지원 활동과 입력 예산은 [연합 안전 계약](docs/architecture.md#federation-safety), 제품별 확인 범위는 [연합 검증](docs/federation-testing.md)에 있다.
+원격 프로필과 글의 독립적인 ActivityStreams 확장은 무시한다. `@context`가 계정·권한·공개 범위 등 해석에 쓰이는 정의를 바꾸면 문서를 거부한다.
 
 ## 기술 문서와 참고 자료
 
