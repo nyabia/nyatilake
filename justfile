@@ -1,3 +1,6 @@
+# Windows에서는 sh 없이 cmd.exe로 실행한다(레시피마다 셸 의존 문법 없음).
+set windows-shell := ["cmd.exe", "/C"]
+
 default:
     @just --list
 
