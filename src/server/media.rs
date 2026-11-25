@@ -68,6 +68,39 @@ pub(super) fn storage() -> &'static Operator {
     STORAGE.get().expect("storage initialized")
 }
 
+pub(super) fn public_object_url(key: &str) -> anyhow::Result<url::Url> {
+    let cfg = super::config();
+    let base = cfg
+        .s3_public_base_url
+        .0
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("S3_PUBLIC_BASE_URL is not configured"))?;
+    public_object_url_from(base, &cfg.s3_prefix, key)
+}
+
+fn public_object_url_from(base: &url::Url, prefix: &str, key: &str) -> anyhow::Result<url::Url> {
+    anyhow::ensure!(
+        is_path_safe_key(key),
+        "object key must be a relative path with non-empty plain segments"
+    );
+    let mut url = base.clone();
+    let mut segments = url.path_segments_mut().expect("HTTP(S) URL");
+    segments.pop_if_empty();
+    if !prefix.is_empty() {
+        segments.extend(prefix.split('/'));
+    }
+    segments.extend(key.split('/'));
+    drop(segments);
+    Ok(url)
+}
+
+fn is_path_safe_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 pub async fn append_imported(
     conn: &mut diesel_async::AsyncPgConnection,
     ids: Vec<&str>,
@@ -238,7 +271,13 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
             .map_err(|error| error.0)?;
     }
 
-    match tokio::time::timeout(Duration::from_secs(60), storage().write(&key, bytes)).await {
+    // The stored MIME travels with the object, so a direct bucket read
+    // answers with the same type the proxy would, whatever `.webp` in the
+    // key may disguise.
+    let write = storage()
+        .write_with(&key, bytes)
+        .content_type(&row.mime_type);
+    match tokio::time::timeout(Duration::from_secs(60), write).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => {
             let _ = schedule_removal(&id).await;
@@ -340,6 +379,35 @@ pub(super) fn process_image(
     Ok((output.into_inner(), image.width(), image.height()))
 }
 
+pub(super) fn local_object_url(key: &str) -> anyhow::Result<Option<String>> {
+    if !super::config().uses_public_media() {
+        return Ok(None);
+    }
+    public_object_url(key).map(|url| Some(url.into()))
+}
+
+fn redirect_to_object(url: url::Url) -> Response {
+    (
+        StatusCode::TEMPORARY_REDIRECT,
+        [
+            (header::LOCATION, String::from(url)),
+            (header::CACHE_CONTROL, "private, no-store".to_owned()),
+        ],
+    )
+        .into_response()
+}
+
+async fn public_note_media(note: &str) -> Result<bool, ServerFnError> {
+    #[derive(QueryableByName)]
+    struct Answer {
+        #[diesel(sql_type=diesel::sql_types::Bool)]
+        allowed: bool,
+    }
+    let mut conn = db::connection().await?;
+    Ok(diesel::sql_query("SELECT EXISTS(SELECT FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL AND a.host IS NULL AND NOT a.is_suspended AND n.visibility IN ('public','home')) AS allowed")
+        .bind::<diesel::sql_types::Text,_>(note).get_result::<Answer>(&mut conn).await.map_err(db::internal)?.allowed)
+}
+
 pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Response {
     match response(id, headers).await {
         Ok(response) => response,
@@ -369,6 +437,16 @@ async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnEr
     if !allowed {
         return Err(auth::error(404, "첨부를 찾을 수 없습니다."));
     }
+    if super::config().uses_public_media() {
+        let public_scope = match &row.note_id {
+            Some(note) => public_note_media(note).await?,
+            None => super::profile_images::visible(&row.id, None).await?,
+        };
+        if public_scope {
+            let url = public_object_url(&row.storage_key).map_err(db::internal)?;
+            return Ok(redirect_to_object(url));
+        }
+    }
     stream(&row, &headers).await
 }
 
@@ -388,6 +466,7 @@ pub(super) async fn stream_body(
     size: u64,
     headers: &HeaderMap,
 ) -> Result<Response, ServerFnError> {
+    let cache_control = "private, no-store";
     let range = headers
         .get(header::RANGE)
         .filter(|_| !headers.contains_key(header::IF_RANGE));
@@ -406,7 +485,7 @@ pub(super) async fn stream_body(
                     StatusCode::RANGE_NOT_SATISFIABLE,
                     [
                         (header::CONTENT_RANGE, format!("bytes */{size}")),
-                        (header::CACHE_CONTROL, "private, no-store".into()),
+                        (header::CACHE_CONTROL, cache_control.to_owned()),
                     ],
                 )
                     .into_response())
@@ -434,7 +513,7 @@ pub(super) async fn stream_body(
         header::CONTENT_SECURITY_POLICY,
         "default-src 'none'; sandbox".parse().unwrap(),
     );
-    h.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+    h.insert(header::CACHE_CONTROL, cache_control.parse().unwrap());
     h.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
     h.insert(
         header::CONTENT_LENGTH,
@@ -782,6 +861,59 @@ mod tests {
         operator.delete(&key).await.unwrap();
         assert_eq!(content.unwrap().to_vec(), bytes);
         assert!(!operator.exists(&key).await.unwrap());
+    }
+
+    fn base_at(root: &str) -> url::Url {
+        url::Url::parse(root).unwrap()
+    }
+
+    #[test]
+    fn public_object_url_joins_prefix_and_true_key() {
+        // Config normalizes the root to a trailing slash; joining must not double it.
+        let joined = public_object_url_from(
+            &base_at("http://127.0.0.1:9000/nyatilake/"),
+            "",
+            "attachments/9f8e7d6c-5b4a-3210-fe98-76543210abcd.webp",
+        )
+        .unwrap();
+        assert_eq!(
+            joined.as_str(),
+            "http://127.0.0.1:9000/nyatilake/attachments/9f8e7d6c-5b4a-3210-fe98-76543210abcd.webp"
+        );
+        assert!(joined.query().is_none());
+        // The bucket object prefix composes ahead of the key.
+        assert_eq!(
+            public_object_url_from(
+                &base_at("https://media.example.org/"),
+                "tenant/a",
+                "remote-cache/public/ab/v1",
+            )
+            .unwrap()
+            .as_str(),
+            "https://media.example.org/tenant/a/remote-cache/public/ab/v1"
+        );
+        // Anything outside the path-safe set is percent-encoded, not rejected.
+        assert_eq!(
+            public_object_url_from(
+                &base_at("https://m.example.org/"),
+                "",
+                "attachments/한 img.webp"
+            )
+            .unwrap()
+            .as_str(),
+            "https://m.example.org/attachments/%ED%95%9C%20img.webp"
+        );
+    }
+
+    #[test]
+    fn public_object_url_rejects_escaping_keys() {
+        let base = base_at("https://m.example.org/");
+        for key in ["", "a//b", "../x", "./x", "x/", "attachments/../secret"] {
+            assert!(
+                public_object_url_from(&base, "", key).is_err(),
+                "key unexpectedly accepted: {key:?}"
+            );
+        }
     }
 
     #[test]

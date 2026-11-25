@@ -53,6 +53,8 @@ struct Attachment {
     mime_type: String,
     #[diesel(sql_type=Text)]
     alt: String,
+    #[diesel(sql_type=Text)]
+    storage_key: String,
 }
 #[derive(QueryableByName)]
 struct Count {
@@ -95,10 +97,10 @@ pub async fn note(Path(id): Path<String>) -> Response {
         let mut conn=db::connection().await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
         let n=diesel::sql_query("SELECT n.renote_of,n.pure_renote,n.misskey_id,n.author_id,n.text,n.is_mfm,n.cw,n.visibility,n.reply_to,n.created_at FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL AND n.visibility IN ('public','home') AND a.host IS NULL AND NOT a.is_suspended")
             .bind::<Text,_>(&id).get_result::<Note>(&mut conn).await.optional().map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
-        let attachments=diesel::sql_query("SELECT m.id,m.mime_type,m.alt,m.sensitive FROM media m LEFT JOIN misskey_note_attachments a ON a.media_id=m.id WHERE m.note_id=$1 ORDER BY a.position NULLS LAST,m.id")
+        let attachments=diesel::sql_query("SELECT m.id,m.mime_type,m.alt,m.sensitive,m.storage_key FROM media m LEFT JOIN misskey_note_attachments a ON a.media_id=m.id WHERE m.note_id=$1 ORDER BY a.position NULLS LAST,m.id")
             .bind::<Text,_>(&id).load::<Attachment>(&mut conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
         let sensitive=attachments.iter().any(|a|a.sensitive);
-        let attachments:Vec<_>=attachments.into_iter().map(|a|json!({"type":"Document","mediaType":a.mime_type,"url":format!("{}/media/{}",origin(),a.id),"name":a.alt,"sensitive":a.sensitive})).collect();
+        let attachments:Vec<_>=attachments.into_iter().map(|a|Ok(json!({"type":"Document","mediaType":a.mime_type,"url":super::ap_media_url(&a.id,&a.storage_key).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?,"name":a.alt,"sensitive":a.sensitive}))).collect::<Result<Vec<_>,StatusCode>>()?;
         let reply=public_object_uri(&mut conn, n.reply_to.as_deref()).await?;
         let public="https://www.w3.org/ns/activitystreams#Public";
         let author=identity::actor(&mut conn,&n.author_id).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.uri;

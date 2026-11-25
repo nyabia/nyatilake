@@ -22,10 +22,9 @@ raw JSON 없이도 본문·식별자·관계·공개 범위·삭제 상태 등 �
 
 ## 현재 구현과 남은 부분
 
-원격 글을 나이로 자동 삭제하지 않는다. 최소 receipt와 종료된 발신 작업의 정리는 구현되어 있다.
-최신 actor/object의 `raw_json`은 현재 필수 컬럼이고 raw JSON 정리와 원격 미디어 캐시는
-아직 구현하지 않았다. 정리 도입 시 raw JSON에만 의존하는 필드를 확인하고 필요한 스키마 변경을 함께 한다.
-보존량·정리 배치의 구체 예산은 구현 시 정한다. 검색 범위·엔진 선택은 이 결정으로 확정하지 않는다.
+원격 글을 나이로 자동 삭제하지 않는다. 최소 receipt와 종료된 발신 작업의 정리는 구현되어 있다. 최신 actor/object의 `raw_json` 정리는 아직 구현하지 않았다.
+
+원격 미디어는 로컬 파일과 같은 버킷의 `remote-cache/`에 보관한다. [GoToSocial](https://docs.gotosocial.org/en/stable/admin/media_caching/)은 원격 캐시에 기본 7일을 적용하고, 글에 붙은 로컬 파일은 제외한다. [Mastodon의 정리 코드](https://github.com/mastodon/mastodon/blob/main/app/lib/vacuum/media_attachments_vacuum.rb)도 원격 캐시의 보존 기간과 미첨부 파일의 1일 정리를 구분한다. NyatiLake는 저장 시점부터 7일을 적용해 매일 같은 원본을 다시 받지 않는다. 기존 용량·개수 상한에 먼저 닿으면 일찍 회수할 수 있다. 관리자 설정이나 별도 cron은 필요하지 않다.
 
 구조: [저장소와 보존](../architecture.md#storage).
 코드: [연합 스키마](../../migrations/2026-11-13-000004_federation/up.sql),

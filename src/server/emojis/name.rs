@@ -245,6 +245,8 @@ pub async fn icon(Path((account, name)): Path<(String, String)>, headers: Header
     let cached = match super::super::remote_cache::get_or_fill(
         &format!("name/{account}"),
         icon.as_str(),
+        // Name tags decorate public profiles: safe to publish anonymously.
+        super::super::remote_cache::Visibility::Public,
         super::fetch_remote_icon(icon.clone()),
     )
     .await
@@ -262,7 +264,7 @@ pub async fn icon(Path((account, name)): Path<(String, String)>, headers: Header
         Err(status) => return status.into_response(),
     }
     cached
-        .respond(&headers, !config().remote_media_proxy)
+        .respond(&headers, config().uses_public_media())
         .await
         .unwrap_or_else(|status| status.into_response())
 }

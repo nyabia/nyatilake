@@ -652,6 +652,8 @@ pub async fn profile_media(
     let cached = match super::super::remote_cache::get_or_fill(
         &format!("profile/{account}"),
         url.as_str(),
+        // Avatars and banners decorate public posts: safe to publish.
+        super::super::remote_cache::Visibility::Public,
         fill,
     )
     .await
@@ -683,7 +685,7 @@ pub async fn profile_media(
         return denied;
     }
     cached
-        .respond(&headers, !config().remote_media_proxy)
+        .respond(&headers, config().uses_public_media())
         .await
         .unwrap_or_else(|status| status.into_response())
 }

@@ -151,7 +151,7 @@ impl Original {
     pub async fn store(self, key: &str) -> anyhow::Result<()> {
         let mut src = tokio::fs::File::from_std(self.file);
         let store = media::storage();
-        let mut writer = store.writer(key).await?;
+        let mut writer = store.writer_with(key).content_type(self.mime).await?;
         let mut buffer = vec![0; 1024 * 1024];
         loop {
             let n = src.read(&mut buffer).await?;

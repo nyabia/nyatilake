@@ -37,7 +37,10 @@ pub struct Config {
     pub s3_bucket: Option<String>,
     #[arg(long, env = "S3_PREFIX", default_value = "")]
     pub s3_prefix: String,
-    /// Direct mode requires a browser-reachable HTTPS endpoint (HTTP allowed on loopback).
+    /// Public bucket or CDN root. Leave empty to serve media through the app.
+    #[arg(long, env = "S3_PUBLIC_BASE_URL", default_value = "")]
+    pub s3_public_base_url: MediaBase,
+    /// S3 API endpoint used by the application.
     #[arg(long, env = "S3_ENDPOINT")]
     pub s3_endpoint: Option<String>,
     #[arg(long, env = "S3_REGION", default_value = "us-east-1")]
@@ -63,9 +66,6 @@ pub struct Config {
     /// Exact loopback origins for isolated federation fixtures only.
     #[arg(long, env = "FEDERATION_TEST_ORIGINS", value_delimiter = ',')]
     pub federation_test_origins: Vec<String>,
-    /// Stream sanitized remote media via the app instead of redirecting public reads to S3.
-    #[arg(long, env = "REMOTE_MEDIA_PROXY", default_value_t = false)]
-    pub remote_media_proxy: bool,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -96,7 +96,38 @@ pub enum Command {
     },
 }
 
+#[derive(Clone, Debug)]
+pub struct MediaBase(pub Option<url::Url>);
+
+impl std::str::FromStr for MediaBase {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> anyhow::Result<Self> {
+        if value.is_empty() {
+            return Ok(Self(None));
+        }
+        let url = url::Url::parse(value)?;
+        let loopback = match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+            None => false,
+        };
+        anyhow::ensure!(
+            (url.scheme() == "https" || url.scheme() == "http" && loopback)
+                && url.host().is_some() && url.username().is_empty() && url.password().is_none()
+                && url.query().is_none() && url.fragment().is_none(),
+            "expected an HTTPS bucket URL without credentials, query or fragment (HTTP allowed on loopback)"
+        );
+        Ok(Self(Some(url)))
+    }
+}
+
 impl Config {
+    pub fn uses_public_media(&self) -> bool {
+        self.s3_public_base_url.0.is_some()
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         let public = url::Url::parse(&self.public_url)?;
         anyhow::ensure!(
@@ -170,5 +201,26 @@ impl Config {
             "STORAGE must be s3; copy existing attachment objects to the configured bucket before switching"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MediaBase;
+
+    #[test]
+    fn public_base_knob_and_rejected_inputs() {
+        assert!("".parse::<MediaBase>().unwrap().0.is_none());
+        for bad in [
+            "https://media.example.org?X-Amz-Signature=1",
+            "https://media.example.org/#p",
+            "https://key:secret@media.example.org",
+            "http://media.example.org",
+            "http://silo:9000/nyatilake",
+            "s3://bucket/prefix",
+            "not a url",
+        ] {
+            assert!(bad.parse::<MediaBase>().is_err(), "accepted {bad}");
+        }
     }
 }

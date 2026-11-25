@@ -110,7 +110,7 @@ pub async fn append(
     // recipient-bound proof and is never fetched at all, so its attachment
     // renders as an inaccessible placeholder.
     let unavailable_all = !config().federation_enabled;
-    let proxy = config().remote_media_proxy;
+    let proxy = !config().uses_public_media();
     for row in rows {
         notes.entry(row.note_id).or_default().push(Attachment {
             url: format!("/remote-media/{}", row.id),
@@ -308,34 +308,41 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Respons
         .try_acquire()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let (source, viewer) = readable(&id, &headers).await?;
-    let proxy = config().remote_media_proxy;
+    let proxy = !config().uses_public_media();
     let source_url = source.source_url.clone();
     let cached = if source.restricted {
-        // A restricted attachment never leaves the app: no presigned URL and
-        // no direct redirect could express per-recipient rights, and with the
-        // proxy off these files are simply not fetched.
+        // A direct URL cannot enforce recipient rights.
         if !proxy {
             return Err(StatusCode::NOT_FOUND);
         }
-        // The signed upstream read is itself the live permission check, so a
-        // stored copy must not shortcut it: revalidate first, then bind the
-        // sanitized bytes to this viewer and to their digest — refreshed
-        // peer bytes under the same URL land in a new entry instead of
-        // rewriting the old one.
+        // A cached private copy never substitutes for the signed upstream permission check.
         let viewer = viewer.as_deref().ok_or(StatusCode::NOT_FOUND)?;
         let upload = fetch(source.clone(), Some(viewer)).await?;
         let scope = format!(
             "restricted/{viewer}/attachments/{id}/{}",
             digest(&upload.bytes)
         );
-        remote_cache::get_or_fill(&scope, &source_url, async { Ok(upload) }).await?
+        remote_cache::get_or_fill(
+            &scope,
+            &source_url,
+            remote_cache::Visibility::Restricted,
+            async { Ok(upload) },
+        )
+        .await?
     } else {
-        // Public shared copy: read-through, quotas and single-flight belong
-        // to the remote cache itself.
+        let fill = async {
+            let upload = fetch(source.clone(), None).await?;
+            let (current, _) = readable(&id, &headers).await?;
+            if current.restricted || current.source_url != source_url {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            Ok(upload)
+        };
         remote_cache::get_or_fill(
             &format!("attachments/{id}"),
             &source_url,
-            fetch(source.clone(), None),
+            remote_cache::Visibility::Public,
+            fill,
         )
         .await?
     };
@@ -349,7 +356,7 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Respons
     {
         return Err(StatusCode::NOT_FOUND);
     }
-    // Only the public shared copy may redirect to presigned storage.
+    // Only a public shared copy may be redirected to its public link.
     cached.respond(&headers, !source.restricted && !proxy).await
 }
 

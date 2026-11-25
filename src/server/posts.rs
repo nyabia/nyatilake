@@ -362,13 +362,24 @@ pub(super) async fn hydrate(
         .load::<MediaRow>(conn)
         .await
         .map_err(db::internal)?;
+    let public_media_notes: HashSet<&str> = if !attachments.is_empty() && super::config().uses_public_media() {
+        rows.iter()
+            .filter(|row| matches!(row.visibility.as_str(), "public" | "home"))
+            .filter(|row| user_map.get(&row.author_id).is_some_and(|a| a.host.is_none()))
+            .map(|row| row.id.as_str())
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let mut attachment_map: HashMap<String, Vec<Attachment>> = HashMap::new();
     for attachment in attachments {
         if let Some(note) = &attachment.note_id {
-            attachment_map
-                .entry(note.clone())
-                .or_default()
-                .push(attachment.attachment());
+            let mut hydrated = attachment.attachment();
+            if public_media_notes.contains(note.as_str()) {
+                hydrated.url = super::media::public_object_url(&attachment.storage_key)
+                    .map_err(db::internal)?.into();
+            }
+            attachment_map.entry(note.clone()).or_default().push(hydrated);
         }
     }
     let remote_ids: Vec<_> = rows

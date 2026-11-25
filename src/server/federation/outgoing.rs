@@ -268,6 +268,8 @@ struct Attachment {
     mime_type: String,
     #[diesel(sql_type=Text)]
     alt: String,
+    #[diesel(sql_type=Text)]
+    storage_key: String,
 }
 pub(super) fn html_text(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -504,13 +506,21 @@ async fn enqueue_note(
                "published":note.created_at.to_rfc3339(),"to":to,"cc":cc})
     } else {
         let attachments =
-        diesel::sql_query("SELECT m.id,m.mime_type,m.alt,m.sensitive FROM media m LEFT JOIN misskey_note_attachments a ON a.media_id=m.id WHERE m.note_id=$1 ORDER BY a.position NULLS LAST,m.id")
+        diesel::sql_query("SELECT m.id,m.mime_type,m.alt,m.sensitive,m.storage_key FROM media m LEFT JOIN misskey_note_attachments a ON a.media_id=m.id WHERE m.note_id=$1 ORDER BY a.position NULLS LAST,m.id")
             .bind::<Text, _>(note_id)
             .load::<Attachment>(conn)
             .await
             .map_err(internal)?;
         let sensitive = attachments.iter().any(|a| a.sensitive);
-        let attachments:Vec<_>=attachments.into_iter().map(|m| json!({"type":"Document","mediaType":m.mime_type,"url":format!("{}/media/{}",origin(),m.id),"name":m.alt,"sensitive":m.sensitive})).collect();
+        // Only notes every visitor may read (the same pair `public.rs`
+        // dereferences) may carry the direct bucket address, and it then
+        // matches the address a later dereference hands out. A restricted
+        // note keeps the canonical `/media/{id}` in the stored intent,
+        // because `private_media::address` parses exactly that route to
+        // rewrite per-recipient grant URLs; a plain public URL must never
+        // ride along in a private delivery.
+        let open = matches!(note.visibility.as_str(), "public" | "home");
+        let attachments:Vec<_>=attachments.into_iter().map(|m|Ok(json!({"type":"Document","mediaType":m.mime_type,"url":if open {super::ap_media_url(&m.id,&m.storage_key).map_err(|_| auth::error(500, "첨부 주소를 만들 수 없습니다."))?} else {format!("{}/media/{}",origin(),m.id)},"name":m.alt,"sensitive":m.sensitive}))).collect::<Result<Vec<_>,ServerFnError>>()?;
         let reply = if let Some(parent) = note.reply_to {
             Some(
                 identity::object_uri(conn, &parent)
@@ -557,7 +567,7 @@ async fn enqueue_note(
         if let Some(document) = &document {
             super::super::emojis::add_note_tags(conn, document, &mut object)
                 .await
-                .map_err(internal)?;
+                .map_err(|_| auth::error(500, "본문 이모지 주소를 만들 수 없습니다."))?;
         }
         if update {
             object["updated"] = json!(chrono::Utc::now().to_rfc3339());
@@ -711,7 +721,7 @@ pub async fn enqueue_reaction(
         if let Some(name) = crate::models::local_emoji_name(emoji) {
             let tag = super::super::emojis::published_tag(conn, name)
                 .await
-                .map_err(internal)?
+                .map_err(|_| auth::error(500, "이모지 주소를 만들 수 없습니다."))?
                 .ok_or_else(|| auth::error(404, "이모지를 찾을 수 없습니다."))?;
             let mut context = super::super::emojis::context();
             context["_misskey_reaction"] = json!("misskey:_misskey_reaction");

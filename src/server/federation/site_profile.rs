@@ -59,9 +59,9 @@ async fn fill_response(
     headers: &HeaderMap,
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Response {
-    match remote_cache::get_or_fill(scope, source, fill).await {
+    match remote_cache::get_or_fill(scope, source, remote_cache::Visibility::Public, fill).await {
         Ok(cached) => cached
-            .respond(headers, !crate::server::config().remote_media_proxy)
+            .respond(headers, crate::server::config().uses_public_media())
             .await
             .into_response(),
         Err(status) => status.into_response(),
@@ -446,7 +446,12 @@ async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
         if source.len() > 2048 {
             continue;
         }
-        if remote_cache::get_or_fill("site-icons", &source, fill_icon(candidate))
+        if remote_cache::get_or_fill(
+                "site-icons",
+                &source,
+                remote_cache::Visibility::Public,
+                fill_icon(candidate),
+            )
             .await
             .is_ok()
         {

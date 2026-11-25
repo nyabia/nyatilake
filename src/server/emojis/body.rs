@@ -436,7 +436,7 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
         return Err(StatusCode::NOT_FOUND);
     };
     // With the proxy off a restricted note's icon is unavailable.
-    if restricted && !config().remote_media_proxy {
+    if restricted && config().uses_public_media() {
         return Err(StatusCode::NOT_FOUND);
     }
     // Restricted copies are isolated per viewer, public ones shared.
@@ -445,12 +445,25 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
     } else {
         format!("note/{id}")
     };
-    let cached = super::super::remote_cache::get_or_fill(
-        &scope,
-        url.as_str(),
-        super::fetch_remote_icon(url.clone()),
-    )
-    .await?;
+    let visibility = if restricted {
+        super::super::remote_cache::Visibility::Restricted
+    } else {
+        super::super::remote_cache::Visibility::Public
+    };
+    let (fill_id, fill_name, fill_local, fetch_url) =
+        (id.to_owned(), name.to_owned(), local.clone(), url.clone());
+    let fill_viewer = initial.clone();
+    let fill = async move {
+        let upload = super::fetch_remote_icon(fetch_url).await?;
+        // A public fill publishes: re-run the gate after the slow fetch so
+        // a note that turned restricted never lands in the public cohort.
+        if !restricted && !matches!(gate(&fill_id, &fill_name, fill_viewer.as_deref(), &fill_local).await?, Some((_, false))) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(upload)
+    };
+    let cached = super::super::remote_cache::get_or_fill(&scope, url.as_str(), visibility, fill)
+        .await?;
     // Deliver only on an identical view: same viewer, same visibility
     // class, same source URL.
     let current = gate(id, name, initial.as_deref(), &local).await?;
@@ -463,7 +476,7 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
         return Err(StatusCode::NOT_FOUND);
     }
     cached
-        .respond(headers, !restricted && !config().remote_media_proxy)
+        .respond(headers, !restricted && config().uses_public_media())
         .await
 }
 

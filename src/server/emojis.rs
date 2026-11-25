@@ -201,7 +201,8 @@ async fn install(
             return Err(auth::error(503, "이모지 등록을 다시 시도해 주세요.").into());
         }
         lock_name(conn, name).await?;
-        tokio::time::timeout(std::time::Duration::from_secs(60), media::storage().write(&key, bytes))
+        let write = media::storage().write_with(&key, bytes).content_type(mime);
+        tokio::time::timeout(std::time::Duration::from_secs(60), write)
             .await.map_err(db::internal)?.map_err(db::internal)?;
         diesel::sql_query("INSERT INTO emoji_object_cleanup(storage_key)
             SELECT coalesce(storage_key,'emojis/' || name || '.webp') FROM custom_emojis WHERE name=$1")
@@ -251,6 +252,27 @@ pub fn tag(name: &str, origin: &str, mime: &str) -> Value {
         "url":format!("{origin}/emoji-icons/{name}")}})
 }
 
+fn local_tag(
+    name: &str,
+    base: &str,
+    mime: &str,
+    storage_key: Option<&str>,
+) -> anyhow::Result<Value> {
+    let mut emoji = tag(name, base, mime);
+    if super::config().uses_public_media() {
+        let fallback;
+        let key = match storage_key {
+            Some(key) => key,
+            None => {
+                fallback = format!("emojis/{name}.webp");
+                &fallback
+            }
+        };
+        emoji["icon"]["url"] = Value::String(media::public_object_url(key)?.into());
+    }
+    Ok(emoji)
+}
+
 #[derive(QueryableByName)]
 struct Archive {
     #[diesel(sql_type = Text)]
@@ -287,21 +309,22 @@ fn archived_tag(name: &str, base: &str, archived: Archive) -> Value {
 pub(super) async fn published_tag(
     conn: &mut AsyncPgConnection,
     name: &str,
-) -> QueryResult<Option<Value>> {
+) -> anyhow::Result<Option<Value>> {
     let base = super::config().public_url.trim_end_matches('/');
     if let Some(archived) = archive(conn, name).await? {
         return Ok(Some(archived_tag(name, base, archived)));
     }
-    Ok(native_mime(conn, name)
+    native_asset(conn, name)
         .await?
-        .map(|mime| tag(name, base, &mime)))
+        .map(|(mime, storage_key)| local_tag(name, base, &mime, storage_key.as_deref()))
+        .transpose()
 }
 
 pub(super) async fn add_note_tags(
     conn: &mut AsyncPgConnection,
     document: &nyatilake_mfm::Document,
     object: &mut Value,
-) -> QueryResult<()> {
+) -> anyhow::Result<()> {
     let names: Vec<_> = nyatilake_mfm::custom_emoji_names(document)
         .into_iter()
         .filter(|name| is_emoji_name(name))
@@ -314,8 +337,12 @@ pub(super) async fn add_note_tags(
         .filter(available())
         .filter(custom_emojis::name.eq_any(&names))
         .order(custom_emojis::name.asc())
-        .select((custom_emojis::name, custom_emojis::mime_type))
-        .load::<(String, String)>(conn)
+        .select((
+            custom_emojis::name,
+            custom_emojis::mime_type,
+            custom_emojis::storage_key,
+        ))
+        .load::<(String, String, Option<String>)>(conn)
         .await?;
     if local.is_empty() {
         return Ok(());
@@ -345,15 +372,16 @@ pub(super) async fn add_note_tags(
     let base = super::config().public_url.trim_end_matches('/');
     let tags = local
         .into_iter()
-        .map(|(name, mime)| match archives.remove(&name) {
-            Some(archive) => archived_tag(&name, base, archive),
-            None => tag(&name, base, &mime),
-        });
+        .map(|(name, mime, storage_key)| match archives.remove(&name) {
+            Some(archive) => Ok(archived_tag(&name, base, archive)),
+            None => local_tag(&name, base, &mime, storage_key.as_deref()),
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
 
     if let Some(current) = object["tag"].as_array_mut() {
         current.extend(tags);
     } else {
-        object["tag"] = Value::Array(tags.collect());
+        object["tag"] = Value::Array(tags);
     }
 
     if let Some(current) = object["@context"].as_array_mut() {
@@ -370,11 +398,14 @@ pub(super) fn context() -> Value {
         "freeText":{"@id":"misskey:freeText","@type":"schema:text"}})
 }
 
-async fn native_mime(conn: &mut AsyncPgConnection, name: &str) -> QueryResult<Option<String>> {
+async fn native_asset(
+    conn: &mut AsyncPgConnection,
+    name: &str,
+) -> QueryResult<Option<(String, Option<String>)>> {
     custom_emojis::table
         .find(name)
         .filter(available())
-        .select(custom_emojis::mime_type)
+        .select((custom_emojis::mime_type, custom_emojis::storage_key))
         .first(conn)
         .await
         .optional()
@@ -443,6 +474,13 @@ fn with_icon_etag(mut response: Response, etag: Option<&str>) -> Result<Response
 
 pub async fn icon(Path(name): Path<String>, headers: HeaderMap) -> Result<Response, StatusCode> {
     let (mime, key) = local_asset(&name).await?;
+    // The original is a plain object like any other public media: under a
+    // public base the endpoint hands out its URL instead of proxying bytes.
+    // Transformed renditions (`legacy_icon`'s `?badge`/`?static`) keep
+    // generating here, since the object URL cannot answer for them.
+    if let Some(url) = media::local_object_url(&key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)? {
+        return Ok((StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, url)]).into_response());
+    }
     let etag = key
         .strip_prefix("emojis/originals/")
         .map(|revision| format!("\"{revision}\""));
@@ -762,9 +800,11 @@ pub async fn remote_icon(
         return Err(StatusCode::NOT_FOUND);
     }
     drop(conn);
+    // Reaction icons back public posts: safe to publish anonymously.
     let cached = super::remote_cache::get_or_fill(
         &format!("reaction/{id}"),
         url.as_str(),
+        super::remote_cache::Visibility::Public,
         fetch_remote_icon(url.clone()),
     )
     .await?;
@@ -788,7 +828,7 @@ pub async fn remote_icon(
         return Err(StatusCode::NOT_FOUND);
     }
     cached
-        .respond(&headers, !super::config().remote_media_proxy)
+        .respond(&headers, super::config().uses_public_media())
         .await
 }
 

@@ -101,6 +101,21 @@ async fn public_key_in(
 pub(super) fn origin() -> String {
     super::config().public_url.trim_end_matches('/').to_owned()
 }
+
+/// The URL this instance declares to peers for a local media row. With a
+/// configured public base that is the plain unsigned bucket address of the
+/// row's true storage key: no signature and no expiry, so a link delivered
+/// in one activity stays retrievable and a later dereference of the same
+/// object hands out the identical address. Without a public base the
+/// canonical app route `/media/{id}` remains the only address, as it has
+/// been for every note shared so far. Under a public base a stored key that
+/// cannot address a bucket object is reported, not papered over with the
+/// fallback route: the fallback would claim proxy mode while the operator
+/// asked for direct serving.
+pub(super) fn ap_media_url(id: &str, storage_key: &str) -> anyhow::Result<String> {
+    Ok(super::media::local_object_url(storage_key)?
+        .unwrap_or_else(|| format!("{}/media/{}", origin(), id)))
+}
 async fn person(
     conn: &mut diesel_async::AsyncPgConnection,
     id: &str,
@@ -131,8 +146,10 @@ async fn person(
         id: String,
         #[diesel(sql_type=diesel::sql_types::Text)]
         mime_type: String,
+        #[diesel(sql_type=diesel::sql_types::Text)]
+        storage_key: String,
     }
-    let images=diesel::sql_query("SELECT s.slot,m.id,m.mime_type FROM accounts a CROSS JOIN LATERAL (VALUES('icon',a.avatar_media_id),('image',a.banner_media_id)) s(slot,id) JOIN media m ON m.id=s.id AND m.owner_id=a.id WHERE a.id=$1 AND NOT m.sensitive AND m.note_id IS NULL")
+    let images=diesel::sql_query("SELECT s.slot,m.id,m.mime_type,m.storage_key FROM accounts a CROSS JOIN LATERAL (VALUES('icon',a.avatar_media_id),('image',a.banner_media_id)) s(slot,id) JOIN media m ON m.id=s.id AND m.owner_id=a.id WHERE a.id=$1 AND NOT m.sensitive AND m.note_id IS NULL")
             .bind::<diesel::sql_types::Text,_>(id).load::<Image>(conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     let public_key = public_key_in(conn, id).await?;
     let uri = identity.uri;
@@ -147,7 +164,9 @@ async fn person(
         "publicKey": {"id": identity.key, "owner": uri, "publicKeyPem": public_key}
     });
     for image in images {
-        person[image.slot] = json!({"type":"Image","mediaType":image.mime_type,"url":format!("{}/media/{}",origin(),image.id)});
+        let url = ap_media_url(&image.id, &image.storage_key)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        person[image.slot] = json!({"type":"Image","mediaType":image.mime_type,"url":url});
     }
     Ok(person)
 }
