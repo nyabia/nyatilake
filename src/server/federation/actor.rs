@@ -3,7 +3,7 @@ use super::{db, identity, instance, network, policy, public_key};
 use anyhow::{anyhow, ensure};
 use diesel::{
     prelude::*,
-    sql_types::{Jsonb, Nullable, Text},
+    sql_types::{Array, Bool, Jsonb, Nullable, Text},
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -399,6 +399,8 @@ impl RemoteProfileImages {
 #[derive(QueryableByName)]
 struct AssetRow {
     #[diesel(sql_type = Text)]
+    account_id: String,
+    #[diesel(sql_type = Text)]
     actor_uri: String,
     #[diesel(sql_type = Nullable<Jsonb>)]
     icon: Option<serde_json::Value>,
@@ -410,34 +412,55 @@ struct AssetRow {
 
 // Remote actors only; mirrors the profile page rules for suspended accounts,
 // blocked domains, guest modes and mutual blocks. Shared by the profile
-// hydration hook and the proxy route so both enforce the same visibility.
-// The summary projection backfills profiles stored before bio hydration; it
-// never overrides a stored bio and costs no extra query or fetch.
-const PROFILE_ASSET_SQL: &str = "SELECT f.actor_uri, f.raw_json->'icon' AS icon, f.raw_json->'image' AS image, \
-    CASE WHEN a.bio='' AND jsonb_typeof(f.raw_json->'summary')='string' \
+// hydration hook, the proxy route and the timeline batch so all enforce the
+// same visibility over any set of account ids. $3 selects the detail
+// columns: the banner and summary projection backfill profiles stored before
+// bio hydration, never override a stored bio, and are skipped on the avatar
+// hot path, which reads only the icon.
+const PROFILE_ASSET_SQL: &str = "SELECT f.account_id, f.actor_uri, f.raw_json->'icon' AS icon, \
+    CASE WHEN $3::bool THEN f.raw_json->'image' END AS image, \
+    CASE WHEN $3::bool AND a.bio='' AND jsonb_typeof(f.raw_json->'summary')='string' \
          THEN f.raw_json->>'summary' END AS summary \
     FROM federation_actors f JOIN accounts a ON a.id=f.account_id \
-    WHERE f.account_id=$1 AND a.host IS NOT NULL AND NOT a.is_suspended \
+    WHERE f.account_id = ANY($1) AND a.host IS NOT NULL AND NOT a.is_suspended \
     AND NOT federation_has_rule(a.host,'blocked') \
     AND ($2::text IS NOT NULL OR NOT EXISTS(SELECT FROM site_settings WHERE guest_content IN ('none','local'))) \
     AND ($2::text IS NULL OR NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id))))";
+
+// One query for any set of account ids under the shared visibility filter.
+// Empty id sets must be skipped by the caller so local-only pages pay
+// nothing.
+async fn asset_rows(
+    conn: &mut AsyncPgConnection,
+    account_ids: &[&str],
+    viewer: Option<&str>,
+    with_details: bool,
+) -> Vec<AssetRow> {
+    diesel::sql_query(PROFILE_ASSET_SQL)
+        .bind::<Array<Text>, _>(account_ids)
+        .bind::<Nullable<Text>, _>(viewer)
+        .bind::<Bool, _>(with_details)
+        .load::<AssetRow>(conn)
+        .await
+        .unwrap_or_default()
+}
 
 async fn asset_row(
     conn: &mut AsyncPgConnection,
     account_id: &str,
     viewer: Option<&str>,
 ) -> Option<(String, RemoteProfileImages, Option<String>)> {
-    let row = diesel::sql_query(PROFILE_ASSET_SQL)
-        .bind::<Text, _>(account_id)
-        .bind::<Nullable<Text>, _>(viewer)
-        .get_result::<AssetRow>(conn)
+    asset_rows(conn, &[account_id], viewer, true)
         .await
-        .ok()?;
-    Some((
-        row.actor_uri,
-        profile_images_from(row.icon.as_ref(), row.image.as_ref()),
-        row.summary,
-    ))
+        .into_iter()
+        .next()
+        .map(|row| {
+            (
+                row.actor_uri,
+                profile_images_from(row.icon.as_ref(), row.image.as_ref()),
+                row.summary,
+            )
+        })
 }
 
 /// Adds display avatar/banner, and for pre-hydration actors a projected plain
@@ -459,6 +482,44 @@ pub(crate) async fn apply_remote_assets(
             if let Some(summary) = summary {
                 account.bio = profile_bio(&summary).chars().take(500).collect();
             }
+        }
+    }
+}
+
+/// Sets the display avatar on already-visible remote accounts in one batched
+/// pass, projecting only the icon and reusing the profile page's validated
+/// images, display route and visibility. No fetch happens here; with the
+/// proxy on, the browser pulls `/profile-media` per avatar. Authors whose
+/// actor row the shared visibility filter hides keep their stored profile,
+/// and banners and bios of timeline accounts stay untouched.
+pub(crate) async fn apply_remote_avatars<'a>(
+    conn: &mut AsyncPgConnection,
+    viewer: Option<&str>,
+    accounts: impl IntoIterator<Item = &'a mut crate::models::Account>,
+) {
+    let targets: Vec<&mut crate::models::Account> = accounts
+        .into_iter()
+        .filter(|account| account.host.is_some())
+        .collect();
+    let mut ids: Vec<&str> = targets.iter().map(|account| account.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return;
+    }
+    let resolved: std::collections::HashMap<String, Option<String>> = asset_rows(conn, &ids, viewer, false)
+        .await
+        .into_iter()
+        .map(|row| {
+            let avatar = profile_images_from(row.icon.as_ref(), None)
+                .display_urls(&row.account_id)
+                .0;
+            (row.account_id, avatar)
+        })
+        .collect();
+    for account in targets {
+        if let Some(avatar) = resolved.get(&account.id) {
+            account.avatar_url = avatar.clone();
         }
     }
 }

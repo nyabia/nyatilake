@@ -707,6 +707,16 @@ pub(super) async fn hydrate(
         .await
         .map_err(db::internal)?;
 
+    // One batched lookup for the distinct remote authors' avatars under the
+    // profile page's visibility rules; renote targets clone from here too,
+    // so a pure renote's original inherits the same avatar.
+    super::federation::actor::apply_remote_avatars(
+        conn,
+        viewer,
+        hydrated.iter_mut().map(|note| &mut note.author),
+    )
+    .await;
+
     for (index, target) in renote_targets.into_iter().enumerate() {
         if let Some(target) = target {
             hydrated[index].renote_target = Some(Box::new(hydrated[target].clone()));
