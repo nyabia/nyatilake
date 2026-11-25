@@ -11,14 +11,14 @@
 | Create | object가 JSON으로 내장된 `Note`·`Question`뿐. URI 문자열 참조만 오는 경우는 거부하고, `Article`·`Page`·`Event`·`Video`·`Audio` 같은 다른 object type은 글로 변환하지 않는다. 작성자는 서명 actor, 글 ID는 actor와 같은 출처. 활동과 object의 주소에서 공개·홈·팔로워·지정을 정한다. `name`과 `inReplyTo`가 있고 투표 작성자만 주소에 담긴 `Note` Create는 투표로 소비한다 | [receive.rs `create_note`](../src/server/federation/receive.rs) · [question.rs `receive_vote`](../src/server/federation/question.rs) |
 | Update (actor) | object type이 `Person`·`Application`·`Service`이고 object ID가 서명 actor와 같을 때 프로필을 갱신한다. 남의 프로필 Update는 거부 | [receive.rs](../src/server/federation/receive.rs) |
 | Update (Question) | 이미 보관된 `Question`이고 작성자가 서명 actor일 때만 집계·마감·집계 노출을 갱신한다. 보기 구성과 단일·복수 선택 구분이 같고, 타임스탬프가 있으면 저장된 최신 값보다 새로워야 한다. 일반 `Note`의 편집은 지원하지 않는다 | [question.rs `update`](../src/server/federation/question.rs) |
-| Announce | 활동 주소가 공개 또는 홈이고 원문이 이미 저장되어 있거나 참조 조회로 확보된 공개 원문(삭제 전, 일반 글)일 때 공유로 저장한다. 원격 actor의 원문 참조 조회는 로컬에서 팔로우한 경우에만 한다 | [receive.rs `announce`](../src/server/federation/receive.rs) |
+| Announce | 활동과 원문이 각각 공개 또는 홈이어야 한다. 원문이 홈이면 리노트 역시 홈으로 저장한다. 삭제된 글이나 순수 리노트는 원문으로 받지 않는다. 아직 저장하지 않은 원문은 로컬에서 팔로우한 actor의 Announce에 한해 조회한다. | [receive.rs `announce`](../src/server/federation/receive.rs) |
 | Delete | object가 서명자의 저장된 글(같은 출처, `federation_objects`의 소유 행)일 때만 삭제로 반영한다. actor 자신의 삭제는 처리하지 않는다. 처리한 삭제는 저장 기록에 `Tombstone`(`formerType: Note`)을 남긴다. ID를 참조한 Delete만 받고 단독 `Tombstone` 객체는 받지 않는다 | [receive.rs `delete_note`](../src/server/federation/receive.rs) |
 | Follow | 로컬 계정에 대한 팔로우 요청. 잠긴 계정은 승인 전까지 대기 | [receive.rs `follow`](../src/server/federation/receive.rs) |
 | Accept / Reject | Accept는 로컬 계정이 보낸 대기 중인 Follow를 수락으로만 바꾼다. Reject는 보낸 Follow 요청에 대응하고, 대응하는 관계가 이미 있으면 함께 삭제한다 | [receive.rs `accept` · `reject`](../src/server/federation/receive.rs) |
 | Undo | 저장한 Announce(공유 삭제), Like·EmojiReact(반응 삭제), Follow(관계·대기 삭제)의 취소만. 내장 object의 actor와 원래 행위자를 대조한다. Misskey의 계정 쌍형 Follow 취소는 서명자가 내장한 object에 그 형식이 명시된 경우에만 별도 해석한다 | [receive.rs `undo`](../src/server/federation/receive.rs) |
 | Like · EmojiReact | 열람 가능한 글에 대한 반응. `Like`는 내용이 없으면 기본 하트로 저장되고, 둘 다 허용된 이모지 이름 하나를 담을 수 있다. 커스텀 이름은 `Emoji` tag와 라벨이 맞아야 하고, 아이콘은 해당 `Emoji`의 identity에서 얻는 권한(identity가 없으면 발행 actor)이 발행 actor와 같은 출처일 때만 신뢰해 보관한다 | [receive.rs `like` · `incoming_reaction`](../src/server/federation/receive.rs) |
 
-참조 경로는 별도다. 답글의 부모나 Announce의 원문을 처음 받을 때 [reference.rs](../src/server/federation/reference.rs)의 canonical 경로 조회로만 추가 확보한다. 이 경로는 `Note`·`Question`이고 object ID가 조회 URL과 같으며 공개이고 작성자 출처가 같은 문서만 받아들인다. 다른 type의 참조는 일반 링크와 달리 보관 대상으로 삼지 않는다.
+참조 경로는 별도다. 답글의 부모나 Announce의 원문을 처음 받을 때 [reference.rs](../src/server/federation/reference.rs)에서 원래 주소를 조회한다. `Note`·`Question`이고 object ID가 조회 URL과 같으며 작성자 출처가 일치해야 한다. 답글 부모 조회는 `Public`이 `to`에 있는 글만, Announce 원문 조회는 `Public`이 `cc`에 있는 홈 글까지 받는다. 참조만으로 원글을 독립 타임라인 항목으로 올리지 않는다.
 
 actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `Person`·`Service`·`Application`·`Group`·`Organization`을 같은 일반 계정으로 보관한다. `Group`·`Organization`에 포럼·중재 같은 별도 제품 의미를 붙이지는 않는다. 글 첨부는 수신 시 별도 기능으로 [attachments.rs](../src/server/federation/attachments.rs)가 같은 조회 경계에서 읽고 캐시한다.
 

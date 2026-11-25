@@ -11,10 +11,16 @@ use reqwest_middleware::ClientWithMiddleware;
 use serde_json::Value;
 use url::Url;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReferenceKind {
+    ReplyParent,
+    AnnounceTarget,
+}
+
 #[derive(Debug)]
 pub(super) struct Missing {
     uri: Url,
-    pub optional: bool,
+    kind: ReferenceKind,
 }
 
 impl std::fmt::Display for Missing {
@@ -38,7 +44,11 @@ pub(super) enum Resolution<'a> {
 }
 
 impl Missing {
-    pub fn remote(uri: &str, optional: bool) -> Option<Self> {
+    pub fn optional(&self) -> bool {
+        self.kind == ReferenceKind::ReplyParent
+    }
+
+    pub fn remote(uri: &str, kind: ReferenceKind) -> Option<Self> {
         let uri = Url::parse(uri).ok()?;
         (uri.as_str().len() <= 2048
             && uri.origin() != Url::parse(&origin()).ok()?.origin()
@@ -46,7 +56,7 @@ impl Missing {
             && uri.username().is_empty()
             && uri.password().is_none()
             && uri.fragment().is_none())
-        .then_some(Self { uri, optional })
+        .then_some(Self { uri, kind })
     }
 
     pub async fn fetch(
@@ -57,7 +67,7 @@ impl Missing {
         sender: &Url,
     ) -> anyhow::Result<Fetched> {
         let object = budget.canonical(client, &self.uri, 1, signer).await?;
-        let owner = public_owner(&object, &self.uri)?;
+        let owner = public_owner(&object, &self.uri, self.kind)?;
         let person = if &owner == sender {
             None
         } else {
@@ -73,11 +83,12 @@ impl Missing {
     }
 }
 
-fn public_owner(object: &Value, uri: &Url) -> anyhow::Result<Url> {
+fn public_owner(object: &Value, uri: &Url, kind: ReferenceKind) -> anyhow::Result<Url> {
+    let scope = audience(object, None)?;
     ensure!(
         matches!(object["type"].as_str(), Some("Note" | "Question"))
             && object["id"].as_str() == Some(uri.as_str())
-            && audience(object, None)? == "public",
+            && (scope == "public" || (kind == ReferenceKind::AnnounceTarget && scope == "home")),
         "reference is not a canonical public post"
     );
     let owner = Url::parse(
@@ -218,26 +229,30 @@ pub(super) async fn waiting(
 
 #[cfg(test)]
 mod tests {
-    use super::public_owner;
+    use super::{public_owner, ReferenceKind::*};
     use serde_json::json;
     use url::Url;
 
     #[test]
-    fn references_require_a_public_object_from_its_authors_origin() {
+    fn references_require_a_public_object_and_announces_may_add_home() {
         let id = Url::parse("https://town.example/notes/one").unwrap();
         let actor = Url::parse("https://town.example/users/writer").unwrap();
         let public = "https://www.w3.org/ns/activitystreams#Public";
+        let followers = json!([format!("{actor}/followers")]);
         let mut note = json!({"id":id, "type":"Note", "attributedTo":actor, "to":[public]});
-        assert_eq!(public_owner(&note, &id).unwrap(), actor);
+        assert_eq!(public_owner(&note, &id, ReplyParent).unwrap(), actor);
         note["type"] = json!("Question");
-        assert_eq!(public_owner(&note, &id).unwrap(), actor);
-        note["to"] = json!(["https://town.example/users/writer/followers"]);
-        assert!(public_owner(&note, &id).is_err());
+        assert_eq!(public_owner(&note, &id, ReplyParent).unwrap(), actor);
+        note["to"] = followers;
+        assert!(public_owner(&note, &id, ReplyParent).is_err());
         note["cc"] = json!([public]);
-        assert!(public_owner(&note, &id).is_err());
+        assert!(public_owner(&note, &id, ReplyParent).is_err());
+        assert_eq!(public_owner(&note, &id, AnnounceTarget).unwrap(), actor);
+        note["cc"] = json!([]);
+        assert!(public_owner(&note, &id, AnnounceTarget).is_err());
         note["to"] = json!([public]);
         note["attributedTo"] = json!("https://village.example/users/writer");
-        assert!(public_owner(&note, &id).is_err());
+        assert!(public_owner(&note, &id, AnnounceTarget).is_err());
     }
 }
 

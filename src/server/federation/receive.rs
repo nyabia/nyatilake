@@ -3,7 +3,7 @@ use super::super::posts;
 use super::{
     actor::FederatedActor,
     db, identity, origin,
-    reference::{self, Missing, Resolution},
+    reference::{self, Missing, ReferenceKind, Resolution},
 };
 use anyhow::{anyhow, ensure, Context};
 use diesel::{
@@ -637,22 +637,31 @@ async fn announce(
                 discover && locally_followed(conn, actor).await?,
                 "announced object unavailable"
             );
-            return Err(Missing::remote(original, false)
+            return Err(Missing::remote(original, ReferenceKind::AnnounceTarget)
                 .context("unknown announced object")?
                 .into());
         }
     };
 
-    let eligible = diesel::sql_query("SELECT n.id FROM notes n JOIN accounts a ON n.author_id=a.id WHERE n.id=$1
-        AND n.deleted_at IS NULL AND n.visibility='public' AND NOT n.pure_renote AND NOT a.is_suspended
+    #[derive(QueryableByName)]
+    struct Original {
+        #[diesel(sql_type=Text)]
+        source_visibility: String,
+    }
+    let eligible = diesel::sql_query("SELECT n.visibility AS source_visibility FROM notes n JOIN accounts a ON n.author_id=a.id WHERE n.id=$1
+        AND n.deleted_at IS NULL AND n.visibility IN ('public','home') AND NOT n.pure_renote AND NOT a.is_suspended
         AND NOT federation_has_rule(a.host,'blocked')
         AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id)))
         AND (a.host IS NULL OR EXISTS(SELECT FROM follows f JOIN accounts local ON local.id=f.follower_id
             WHERE f.followee_id=$2 AND local.host IS NULL AND NOT local.is_suspended
             AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((local.id,$2),($2,local.id),(local.id,a.id),(a.id,local.id)))))
         FOR SHARE OF n").bind::<Text,_>(&target).bind::<Text,_>(&actor.account_id)
-        .get_result::<Id>(conn).await.optional()?;
-    ensure!(eligible.is_some(), "announced object unavailable");
+        .get_result::<Original>(conn).await.optional()?;
+    let visibility = match eligible {
+        Some(source) if source.source_visibility == "home" => "home",
+        Some(_) => visibility,
+        None => anyhow::bail!("announced object unavailable"),
+    };
     if let Some(existing) = diesel::sql_query("SELECT n.id FROM federation_objects o JOIN notes n ON n.id=o.note_id WHERE o.object_uri=$1")
         .bind::<Text,_>(uri).get_result::<Id>(conn).await.optional()? {
         let matches=diesel::sql_query("SELECT id FROM notes WHERE id=$1 AND author_id=$2 AND renote_of=$3 AND pure_renote")
@@ -751,7 +760,7 @@ pub(super) async fn create_note(
 
     let reference = source == NoteSource::Reference;
     ensure!(
-        !reference || visibility == "public",
+        !reference || matches!(visibility, "public" | "home"),
         "reference visibility restricted"
     );
     let followed = !reference && locally_followed(conn, actor).await?;
@@ -932,7 +941,7 @@ pub(super) async fn create_note(
         .get("inReplyTo")
         .and_then(Value::as_str)
         .filter(|v| parent.is_none() && *v != uri.as_str())
-        .and_then(|v| Missing::remote(v, true).map(|missing| (v, missing)));
+        .and_then(|v| Missing::remote(v, ReferenceKind::ReplyParent).map(|missing| (v, missing)));
     if matches!(source, NoteSource::Delivery { discover: true }) {
         if let Some((_, missing)) = pending {
             return Err(missing.into());

@@ -92,11 +92,16 @@ async fn public_object_uri(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+async fn local_note(conn: &mut diesel_async::AsyncPgConnection, id: &str) -> Result<Note, StatusCode> {
+    diesel::sql_query("SELECT n.renote_of,n.pure_renote,n.misskey_id,n.author_id,n.text,n.is_mfm,n.cw,n.visibility,n.reply_to,n.created_at FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL AND n.visibility IN ('public','home') AND a.host IS NULL AND NOT a.is_suspended")
+        .bind::<Text,_>(id).get_result(conn).await.optional()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)
+}
+
 pub async fn note(Path(id): Path<String>) -> Response {
     let result=async {
         let mut conn=db::connection().await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-        let n=diesel::sql_query("SELECT n.renote_of,n.pure_renote,n.misskey_id,n.author_id,n.text,n.is_mfm,n.cw,n.visibility,n.reply_to,n.created_at FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL AND n.visibility IN ('public','home') AND a.host IS NULL AND NOT a.is_suspended")
-            .bind::<Text,_>(&id).get_result::<Note>(&mut conn).await.optional().map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
+        let n=local_note(&mut conn, &id).await?;
         let attachments=diesel::sql_query("SELECT m.id,m.mime_type,m.alt,m.sensitive,m.storage_key FROM media m LEFT JOIN misskey_note_attachments a ON a.media_id=m.id WHERE m.note_id=$1 ORDER BY a.position NULLS LAST,m.id")
             .bind::<Text,_>(&id).load::<Attachment>(&mut conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
         let sensitive=attachments.iter().any(|a|a.sensitive);
@@ -226,8 +231,7 @@ pub async fn announce_activity(Path(id): Path<String>) -> Response {
 pub async fn create_activity(Path(id): Path<String>) -> Response {
     let result=async {
         let mut conn=db::connection().await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-        let note=diesel::sql_query("SELECT n.renote_of,n.pure_renote,n.misskey_id,n.author_id,n.text,n.cw,n.visibility,n.reply_to,n.created_at FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL AND n.visibility IN ('public','home') AND a.host IS NULL AND NOT a.is_suspended")
-            .bind::<Text,_>(&id).get_result::<Note>(&mut conn).await.optional().map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
+        let note=local_note(&mut conn, &id).await?;
         let author=identity::actor(&mut conn,&note.author_id).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.uri;
         let followers=format!("{author}/followers");
         let public="https://www.w3.org/ns/activitystreams#Public";

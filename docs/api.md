@@ -23,7 +23,7 @@
 | 인용 | `POST /api/notes` | `quote_id`는 공개 원문의 내부 ID다. 자신의 공개 글에 `allow_quotes: true`를 지정하면 다른 계정이 카드로 인용할 수 있다. 기본값은 false다. 카드 표시 권한을 확인할 수 없는 원문은 링크로 게시한다. |
 | 투표 | `POST /api/notes`, `POST /api/polls/vote` | 작성할 때 `poll.choices` 2~10개, `multiple`, 선택적인 `expires_in_seconds`를 보낸다. 기표는 `note_id`와 0부터 시작하는 `choice`를 받고 현재 집계를 반환한다. |
 | 검색 | `GET /api/search?q=…&kind=accounts`, `kind=notes` | 로그인한 세션에서 2~100자와 최대 8개 단어를 검색한다. 계정·글 결과는 최대 20개이며 `before`에 `next_cursor`를 넘겨 이어 읽는다. |
-| 리노트·취소 | `POST /api/renotes`, `POST /api/notes/delete` | 리노트는 공개 일반 글의 내부 `note_id`, `visibility`(public/home), 재시도용 `request_id`를 받는다. 반환한 내 리노트 ID를 삭제하면 취소된다. 피드 항목의 `id`와 `author`는 리노트 활동에 속한다. 순수 리노트에서 열람 가능한 원글은 선택 필드 `renote_target`으로 한 단계만 제공한다. 원글에 답글·리액션을 달거나 북마크할 때는 `renote_target.id`를 사용한다. 인용의 원문 요약은 `renote`에 들어간다. |
+| 리노트·취소 | `POST /api/renotes`, `POST /api/notes/delete` | 공개·홈 일반 글의 내부 `note_id`, `visibility`(`public`/`home`), 재시도용 `request_id`를 받는다. 홈 원글에는 `public`을 요청해도 `home`으로 저장·전달한다. 팔로워·지정 수신자 원글은 공유할 수 없다. 반환한 내 리노트 ID를 삭제하면 취소된다. 피드의 `id`와 `author`는 리노트 활동에 속한다. 순수 리노트에서 열람 가능한 원글은 `renote_target`으로 한 단계만 제공하며 답글·리액션·북마크에는 `renote_target.id`를 쓴다. 인용 요약은 `renote`에 들어간다. |
 | 커스텀 이모지 찾기 | `GET /api/emojis?q=…&after=…`, `GET /api/emojis/matches?names=…` | 카탈로그는 공개 이름과 이관한 별칭을 부분 검색한다. 응답의 `categories`는 해당 페이지에서 그룹이 지정된 이름과 그룹명의 대응표다. 각 페이지에 이름을 최대 32개 반환하며 다음 요청의 `after`에 `next_cursor`를 넣는다. `matches`는 쉼표로 구분한 정확한 이름 중 공개된 이름만 반환한다. |
 | 리액션 | `POST /api/reactions` | `note_id`와 `emoji`(Unicode 또는 로컬 `:이름:`)를 받는다. 계정당 글 하나에 하나를 설정하며 `emoji: null`로 취소한다. |
 | 이모지 등록·교체 | `POST /api/admin/emojis/{name}` | 같은 origin에서 로그인한 관리자가 Dioxus FileStream으로 한 개의 이미지를 보낸다. 원본 형식·크기·프레임을 보존한다. 선택적 쿼리 `category`로 그룹을 지정한다. 생략하거나 비워서 교체하면 기존 그룹을 유지한다. |

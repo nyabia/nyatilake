@@ -1538,7 +1538,6 @@ pub async fn renote(
     visibility: Visibility,
     request_id: String,
 ) -> Result<String, ServerFnError> {
-    use diesel::sql_types::Text;
     let user = auth::mutation_user().await?;
     auth::ensure_local_actor(&user)?;
     if !matches!(visibility, Visibility::Public | Visibility::Home) {
@@ -1553,97 +1552,110 @@ pub async fn renote(
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<String, TransactionError, _>(async |conn| {
-            let pair = format!("{}:{}", user.id, target_id);
-            diesel::sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,790331))")
-                .bind::<Text, _>(&pair)
-                .execute(conn)
-                .await
-                .map_err(db::internal)?;
-
-            if let Some((id, original, previous, deleted)) = notes::table
-                .filter(notes::author_id.eq(&user.id))
-                .filter(notes::request_id.eq(&request))
-                .select((
-                    notes::id,
-                    notes::renote_of,
-                    notes::visibility,
-                    notes::deleted_at.is_not_null(),
-                ))
-                .first::<(String, Option<String>, String, bool)>(conn)
-                .await
-                .optional()
-                .map_err(db::internal)?
-            {
-                if deleted
-                    || original.as_deref() != Some(&target_id)
-                    || previous != visibility_name(visibility)
-                {
-                    return Err(auth::error(409, "이 요청 식별자는 이미 사용했습니다.").into());
-                }
-                return Ok(id);
-            }
-
-            let target = notes::table
-                .find(&target_id)
-                .filter(notes::deleted_at.is_null())
-                .filter(notes::visibility.eq("public"))
-                .filter(notes::pure_renote.eq(false))
-                .select(notes::author_id)
-                .for_share()
-                .first::<String>(conn)
-                .await
-                .optional()
-                .map_err(db::internal)?;
-            if target.is_none() || !can_view_note_with(conn, Some(&user.id), &target_id).await? {
-                return Err(auth::error(404, "공유할 수 있는 공개 글을 찾을 수 없습니다.").into());
-            }
-            if let Some(existing) = notes::table
-                .filter(notes::author_id.eq(&user.id))
-                .filter(notes::renote_of.eq(&target_id))
-                .filter(notes::pure_renote)
-                .filter(notes::deleted_at.is_null())
-                .order(notes::id.desc())
-                .select(notes::id)
-                .first::<String>(conn)
-                .await
-                .optional()
-                .map_err(db::internal)?
-            {
-                return Ok(existing);
-            }
-
-            ensure_outbox_budget(conn).await?;
-            let id = Uuid::now_v7().to_string();
-            diesel::insert_into(notes::table)
-                .values((
-                    notes::id.eq(&id),
-                    notes::author_id.eq(&user.id),
-                    notes::local_author.eq(true),
-                    notes::audience_id.eq(&user.id),
-                    notes::text.eq(""),
-                    notes::visibility.eq(visibility_name(visibility)),
-                    notes::request_id.eq(&request),
-                    notes::renote_of.eq(&target_id),
-                    notes::pure_renote.eq(true),
-                ))
-                .execute(conn)
-                .await
-                .map_err(db::internal)?;
-            super::federation::outgoing::enqueue_note_created(conn, &id).await?;
-            emit_event(
-                conn,
-                "note.created",
-                &id,
-                1,
-                json!({"note_id":id,"author_id":user.id,
-            "audience_id":user.id,"visibility":visibility_name(visibility),"author_local":true}),
-            )
-            .await?;
-
-            Ok(id)
+            renote_local(conn, &user.id, &target_id, visibility, &request).await
         })
         .await
         .map_err(|error| error.0)
+}
+
+async fn renote_local(
+    conn: &mut AsyncPgConnection,
+    user_id: &str,
+    target_id: &str,
+    visibility: Visibility,
+    request: &str,
+) -> Result<String, TransactionError> {
+    use diesel::sql_types::Text;
+    let pair = format!("{user_id}:{target_id}");
+    diesel::sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,790331))")
+        .bind::<Text, _>(&pair)
+        .execute(conn)
+        .await
+        .map_err(db::internal)?;
+
+    let target_is_home = notes::table
+        .find(target_id)
+        .filter(notes::deleted_at.is_null())
+        .filter(notes::visibility.eq_any(["public", "home"]))
+        .filter(notes::pure_renote.eq(false))
+        .select(notes::visibility.eq("home"))
+        .for_share()
+        .first::<bool>(conn)
+        .await
+        .optional()
+        .map_err(db::internal)?
+        .ok_or_else(|| auth::error(404, "공유할 수 있는 글을 찾을 수 없습니다."))?;
+    if !can_view_note_with(conn, Some(user_id), target_id).await? {
+        return Err(auth::error(404, "공유할 수 있는 글을 찾을 수 없습니다.").into());
+    }
+    let visibility = if target_is_home { Visibility::Home } else { visibility };
+
+    if let Some((id, original, previous, deleted)) = notes::table
+        .filter(notes::author_id.eq(user_id))
+        .filter(notes::request_id.eq(request))
+        .select((
+            notes::id,
+            notes::renote_of,
+            notes::visibility,
+            notes::deleted_at.is_not_null(),
+        ))
+        .first::<(String, Option<String>, String, bool)>(conn)
+        .await
+        .optional()
+        .map_err(db::internal)?
+    {
+        if deleted
+            || original.as_deref() != Some(target_id)
+            || previous != visibility_name(visibility)
+        {
+            return Err(auth::error(409, "이 요청 식별자는 이미 사용했습니다.").into());
+        }
+        return Ok(id);
+    }
+    if let Some(existing) = notes::table
+        .filter(notes::author_id.eq(user_id))
+        .filter(notes::renote_of.eq(target_id))
+        .filter(notes::pure_renote)
+        .filter(notes::deleted_at.is_null())
+        .order(notes::id.desc())
+        .select(notes::id)
+        .first::<String>(conn)
+        .await
+        .optional()
+        .map_err(db::internal)?
+    {
+        return Ok(existing);
+    }
+
+    ensure_outbox_budget(conn).await?;
+    let id = Uuid::now_v7().to_string();
+    diesel::insert_into(notes::table)
+        .values((
+            notes::id.eq(&id),
+            notes::author_id.eq(user_id),
+            notes::local_author.eq(true),
+            notes::audience_id.eq(user_id),
+            notes::text.eq(""),
+            notes::visibility.eq(visibility_name(visibility)),
+            notes::request_id.eq(request),
+            notes::renote_of.eq(target_id),
+            notes::pure_renote.eq(true),
+        ))
+        .execute(conn)
+        .await
+        .map_err(db::internal)?;
+    super::federation::outgoing::enqueue_note_created(conn, &id).await?;
+    emit_event(
+        conn,
+        "note.created",
+        &id,
+        1,
+        json!({"note_id":id,"author_id":user_id,
+    "audience_id":user_id,"visibility":visibility_name(visibility),"author_local":true}),
+    )
+    .await?;
+
+    Ok(id)
 }
 
 pub async fn delete(id: String) -> Result<(), ServerFnError> {

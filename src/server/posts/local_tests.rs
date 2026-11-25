@@ -117,6 +117,97 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
 
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
+    use clap::Parser;
+    super::super::CONFIG.get_or_init(|| super::super::config::Config::parse_from(["test"]));
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+    conn.batch_execute(
+        "INSERT INTO accounts(id,username,display_name,password_hash) VALUES
+            ('rn_sharer','rn_sharer','Sharer','!'), ('rn_author','rn_author','Author','!');
+         INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id) VALUES
+            ('rn_home','rn_author','rn_author','Home original','home','rh'),
+            ('rn_public','rn_author','rn_author','Public','public','rp');",
+    )
+    .await
+    .unwrap();
+
+    async fn stored_visibility(conn: &mut AsyncPgConnection, id: &str) -> String {
+        notes::table
+            .find(id)
+            .select(notes::visibility)
+            .first::<String>(conn)
+            .await
+            .unwrap()
+    }
+
+    // A public request on a home original is stored as home, never a wider scope.
+    let first = renote_local(
+        &mut conn,
+        "rn_sharer",
+        "rn_home",
+        Visibility::Public,
+        "renote-local:rn-1",
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored_visibility(&mut conn, &first).await, "home");
+
+    // The same request id replays to the same renote no matter which eligible
+    // scope the client repeats.
+    let replay = renote_local(
+        &mut conn,
+        "rn_sharer",
+        "rn_home",
+        Visibility::Home,
+        "renote-local:rn-1",
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay, first);
+
+    // The original reports the share as the viewer's own renote for cancellation.
+    let own = page(
+        &mut conn,
+        visible_notes(Some("rn_sharer")).filter(notes::id.eq("rn_home")),
+        None,
+        Some("rn_sharer"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(own.items[0].my_renote_id.as_deref(), Some(first.as_str()));
+
+    // A home request on a public original keeps home; the request id stays
+    // bound to its original target.
+    let home_on_public = renote_local(
+        &mut conn,
+        "rn_sharer",
+        "rn_public",
+        Visibility::Home,
+        "renote-local:rn-2",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        stored_visibility(&mut conn, &home_on_public).await,
+        "home"
+    );
+    let conflict = renote_local(
+        &mut conn,
+        "rn_sharer",
+        "rn_home",
+        Visibility::Home,
+        "renote-local:rn-2",
+    )
+    .await
+    .unwrap_err();
+    assert!(conflict.0.to_string().contains("이미 사용"), "{conflict:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
 async fn social_timeline_merges_home_and_local_with_one_cursor() {
     let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
     db::migrate(url.clone(), None).await.unwrap();

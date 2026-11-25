@@ -131,7 +131,7 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
         Ok(fetched) => {
             domain::receive(&raw, &actor_uri, &activity, Resolution::Available(&fetched)).await
         }
-        Err(error) if !missing.optional || is_retryable(&error) => Err(error),
+        Err(error) if !missing.optional() || is_retryable(&error) => Err(error),
         Err(_) => domain::receive(&raw, &actor_uri, &activity, Resolution::Unavailable).await,
     }
 }

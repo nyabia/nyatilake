@@ -420,10 +420,12 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
         let uri = job.activity["id"].as_str().context("missing Announce id")?;
         let id = super::identity::path_id(uri, &super::origin(), "/ap/activities/announce/")
             .context("invalid local Announce URI")?;
+        let to_public = super::receive::addressed(&job.activity, "to")
+            .is_ok_and(|to| to.iter().any(|v| v == "https://www.w3.org/ns/activitystreams#Public"));
         let query=format!("SELECT ({base}) AND EXISTS(
             SELECT FROM notes share JOIN notes target ON target.id=share.renote_of JOIN accounts author ON author.id=target.author_id
             WHERE share.id=$3 AND share.author_id=$1 AND share.pure_renote AND share.deleted_at IS NULL AND target.deleted_at IS NULL
-              AND target.visibility='public' AND NOT author.is_suspended AND NOT federation_has_rule(author.host,'blocked')
+              AND (target.visibility='public' OR (target.visibility='home' AND NOT $4)) AND NOT author.is_suspended AND NOT federation_has_rule(author.host,'blocked')
               AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN (($1,author.id),(author.id,$1)))
               AND EXISTS(SELECT FROM federation_object_recipients WHERE note_id=share.id AND inbox_uri=$2)
               AND NOT EXISTS(SELECT FROM federation_object_recipients r JOIN accounts peer ON peer.id=r.account_id WHERE r.note_id=share.id AND r.inbox_uri=$2
@@ -434,6 +436,7 @@ async fn permitted(job: &Job) -> anyhow::Result<bool> {
             .bind::<Text, _>(&job.actor_id)
             .bind::<Text, _>(&job.inbox_uri)
             .bind::<Text, _>(id)
+            .bind::<diesel::sql_types::Bool, _>(to_public)
             .get_result::<Answer>(&mut conn)
             .await?
             .allowed);
