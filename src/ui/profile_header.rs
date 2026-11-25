@@ -21,6 +21,7 @@ pub(super) fn ProfileHeader(
     let mut error = use_signal(|| None::<String>);
     let mut confirming_block = use_signal(|| false);
     let unavailable = !(state.interactive)() || busy();
+    let mut failed_banner = use_signal(|| None::<String>);
     let id = user.id.clone();
     let change = use_callback(move |(blocked, muted): (Option<bool>, Option<bool>)| {
         let id = id.clone();
@@ -41,7 +42,13 @@ pub(super) fn ProfileHeader(
     let account = user;
     rsx! {
         section { class: "profile-card",
-            div { class: "profile-cover", if let Some(src)=account.banner_url.clone(){img {class:"profile-banner-image",src,alt:"",referrerpolicy:"no-referrer"}}else{WavesHorizontal {}} }
+            div { class: "profile-cover",
+                if let Some(src) = account.banner_url.as_ref().filter(|url| Some(url.as_str()) != failed_banner.read().as_deref()).cloned() {
+                    img { class: "profile-banner-image", src: "{src}", alt: "", referrerpolicy: "no-referrer",
+                        onerror: move |_| failed_banner.set(Some(src.clone()))
+                    }
+                } else { WavesHorizontal {} }
+            }
             div { class: "profile-details",
                 div { class: "profile-top", Avatar { account: account.clone(), large: true } }
                 h1 { DisplayName { account: account.clone() } } p { class: "profile-username", "@{account.handle()}" }

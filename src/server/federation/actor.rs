@@ -364,13 +364,9 @@ fn profile_images_from(
     icon: Option<&serde_json::Value>,
     image: Option<&serde_json::Value>,
 ) -> RemoteProfileImages {
-    // Loopback fixtures are only fetchable through the local proxy.
-    let empty: Vec<String> = Vec::new();
-    let fixtures: &[String] = if config().remote_media_proxy {
-        &config().federation_test_origins
-    } else {
-        &empty
-    };
+    // Display always runs through the local proxy route, so loopback
+    // fixtures are fetchable no matter what the media proxy setting says.
+    let fixtures = &config().federation_test_origins;
     RemoteProfileImages {
         avatar: validated_image(icon, fixtures),
         banner: validated_image(image, fixtures),
@@ -378,16 +374,12 @@ fn profile_images_from(
 }
 
 impl RemoteProfileImages {
-    /// URLs fit for client display: the same-origin account path when the
-    /// media proxy is enabled, otherwise the validated direct URL itself.
+    /// Paths fit for client display: always the same-origin account route,
+    /// so a peer URL never reaches the browser; the route answers only from
+    /// this instance's managed sanitized mirror.
     fn display_urls(&self, account_id: &str) -> (Option<String>, Option<String>) {
         let show = |slot: &str, url: Option<&Url>| {
-            let url = url?;
-            Some(if config().remote_media_proxy {
-                format!("/profile-media/{account_id}/{slot}")
-            } else {
-                url.to_string()
-            })
+            url.map(|_| format!("/profile-media/{account_id}/{slot}"))
         };
         (
             show("avatar", self.avatar.as_ref()),
@@ -488,10 +480,11 @@ pub(crate) async fn apply_remote_assets(
 
 /// Sets the display avatar on already-visible remote accounts in one batched
 /// pass, projecting only the icon and reusing the profile page's validated
-/// images, display route and visibility. No fetch happens here; with the
-/// proxy on, the browser pulls `/profile-media` per avatar. Authors whose
-/// actor row the shared visibility filter hides keep their stored profile,
-/// and banners and bios of timeline accounts stay untouched.
+/// images, display route and visibility. No fetch happens here; the browser
+/// always pulls `/profile-media` per avatar, served from this instance's
+/// managed mirror. Authors whose actor row the shared visibility filter hides
+/// keep their stored profile, and banners and bios of timeline accounts stay
+/// untouched.
 pub(crate) async fn apply_remote_avatars<'a>(
     conn: &mut AsyncPgConnection,
     viewer: Option<&str>,
@@ -507,16 +500,17 @@ pub(crate) async fn apply_remote_avatars<'a>(
     if ids.is_empty() {
         return;
     }
-    let resolved: std::collections::HashMap<String, Option<String>> = asset_rows(conn, &ids, viewer, false)
-        .await
-        .into_iter()
-        .map(|row| {
-            let avatar = profile_images_from(row.icon.as_ref(), None)
-                .display_urls(&row.account_id)
-                .0;
-            (row.account_id, avatar)
-        })
-        .collect();
+    let resolved: std::collections::HashMap<String, Option<String>> =
+        asset_rows(conn, &ids, viewer, false)
+            .await
+            .into_iter()
+            .map(|row| {
+                let avatar = profile_images_from(row.icon.as_ref(), None)
+                    .display_urls(&row.account_id)
+                    .0;
+                (row.account_id, avatar)
+            })
+            .collect();
     for account in targets {
         if let Some(avatar) = resolved.get(&account.id) {
             account.avatar_url = avatar.clone();
@@ -585,35 +579,29 @@ async fn fetch_profile_image(
     if bytes.is_empty() {
         return Err(StatusCode::BAD_GATEWAY);
     }
-    // The shared attachment validator decides the real type from magic bytes;
-    // a declared SVG or HTML head never passes its raster allowlist. The
-    // owned permit lives inside the blocking task, mirroring the attachment
-    // path, so a cancelled request cannot exceed the fetch budget.
-    let (upload, _permit) = tokio::task::spawn_blocking(move || {
-        (
-            super::attachment_format::validate(
-                bytes,
-                declared,
-                &http,
-                config().media_max_dimension,
-                PROFILE_IMAGE_BYTES,
-            ),
-            permit,
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        super::attachment_format::sanitize_image(
+            bytes,
+            declared,
+            &http,
+            config().media_max_dimension,
+            PROFILE_IMAGE_BYTES,
         )
     })
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    upload
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
 }
 
 /// Same-origin local path for one remote account's proxyed profile image.
+/// Bytes come from the managed sanitized mirror in object storage, filled
+/// lazily from the peer; the peer URL never reaches the browser.
 pub async fn profile_media(
     Path((account, slot)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
     let denied = StatusCode::NOT_FOUND.into_response();
     if !config().federation_enabled
-        || !config().remote_media_proxy
         || !matches!(slot.as_str(), "avatar" | "banner")
         || !account
             .bytes()
@@ -646,38 +634,58 @@ pub async fn profile_media(
         return denied;
     }
     drop(conn);
-    let Ok(Ok(permit)) = tokio::time::timeout(
-        Duration::from_secs(12),
-        PROFILE_FETCHES.clone().acquire_owned(),
+    // The permit is taken inside the fill future so a cache hit never
+    // spends a fetch slot; the shared validator decides from the bytes.
+    let fill_actor = actor_uri.clone();
+    let fill_url = url.clone();
+    let fill = async move {
+        let Ok(Ok(permit)) = tokio::time::timeout(
+            Duration::from_secs(12),
+            PROFILE_FETCHES.clone().acquire_owned(),
+        )
+        .await
+        else {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        fetch_profile_image(&fill_url, &fill_actor, "image/*", permit).await
+    };
+    let cached = match super::super::remote_cache::get_or_fill(
+        &format!("profile/{account}"),
+        url.as_str(),
+        fill,
     )
     .await
-    else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    {
+        Ok(cached) => cached,
+        Err(status) => return status.into_response(),
     };
-    // Any explicit declaration was filtered at validation time; the shared
-    // validator below still decides from the actual bytes.
-    match fetch_profile_image(&url, &actor_uri, "image/*", permit).await {
-        // The shared media streamer owns nosniff, sandbox CSP, no-store and
-        // range handling; no-store also bounds stale assets after a profile
-        // permission change.
-        Ok(upload) => {
-            let size = upload.bytes.len() as u64;
-            match super::super::media::stream_body(
-                super::super::media::MediaBody::Bytes(dioxus::server::axum::body::Bytes::from(
-                    upload.bytes,
-                )),
-                upload.mime,
-                size,
-                &headers,
-            )
+    // Deliver only while this exact slot still resolves to this URL for this
+    // viewer on an allowed host; a move, hide or block during the fill 404s.
+    let mut conn = match db::connection().await {
+        Ok(conn) => conn,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let same = asset_row(&mut conn, &account, viewer.as_deref())
+        .await
+        .is_some_and(|(_, images, _)| {
+            let current = match slot.as_str() {
+                "avatar" => images.avatar,
+                _ => images.banner,
+            };
+            current == Some(url.clone())
+        });
+    let deliverable = same
+        && policy::allowed(&mut conn, &url, false)
             .await
-            {
-                Ok(response) => response,
-                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-            }
-        }
-        Err(status) => status.into_response(),
+            .unwrap_or(false);
+    drop(conn);
+    if !deliverable {
+        return denied;
     }
+    cached
+        .respond(&headers, !config().remote_media_proxy)
+        .await
+        .unwrap_or_else(|status| status.into_response())
 }
 
 pub(super) struct LocalSigningKey {
@@ -736,7 +744,7 @@ pub async fn resolve_remote_actor_as(
                 503,
                 "원격 계정 조회가 많습니다. 잠시 후 다시 시도해 주세요.",
             )
-         })?;
+        })?;
 
     let client = super::network::client(&super::super::config().federation_test_origins)
         .map_err(|_| auth::error(503, "연합 연결을 준비할 수 없습니다."))?;
@@ -767,7 +775,7 @@ pub async fn resolve_remote_actor_as(
             } else {
                 auth::error(400, "원격 actor를 확인할 수 없습니다.")
             }
-         })?;
+        })?;
 
     let person: Person = serde_json::from_value(raw.clone())
         .map_err(|_| auth::error(400, "원격 actor 형식이 올바르지 않습니다."))?;
@@ -883,6 +891,35 @@ mod tests {
         let fixtures = vec!["http://localhost:8099".to_owned()];
         assert!(validated_image(Some(&image("http://localhost:8099/i.png")), &fixtures).is_some());
         assert!(validated_image(Some(&image("http://localhost:7070/i.png")), &fixtures).is_none());
+    }
+
+    #[test]
+    fn profile_images_always_project_the_same_origin_route() {
+        // Both proxy modes hand the browser only the local route; the peer
+        // URL stays server-side and the fixture allowance is mode-free.
+        let images = RemoteProfileImages {
+            avatar: Some(Url::parse("https://cdn.example/a.png").unwrap()),
+            banner: Some(Url::parse("https://cdn.example/b.jpg").unwrap()),
+        };
+        assert_eq!(
+            images.display_urls("acct-1"),
+            (
+                Some("/profile-media/acct-1/avatar".to_owned()),
+                Some("/profile-media/acct-1/banner".to_owned()),
+            )
+        );
+        assert_eq!(
+            RemoteProfileImages {
+                avatar: None,
+                banner: Some(Url::parse("https://cdn.example/b.jpg").unwrap()),
+            }
+            .display_urls("acct-1"),
+            (None, Some("/profile-media/acct-1/banner".to_owned()))
+        );
+        assert_eq!(
+            RemoteProfileImages::default().display_urls("a"),
+            (None, None)
+        );
     }
 
     #[test]

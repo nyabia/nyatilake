@@ -2,7 +2,9 @@ mod mentions;
 mod note_html;
 mod note_id;
 pub use mentions::mention_handles;
-pub use note_html::{HtmlBlock, HtmlBody, HtmlInline};
+pub use note_html::{HtmlBlock, HtmlBody, HtmlInline, mention_acct};
+#[cfg(feature = "server")]
+pub use note_html::MentionTags;
 pub use note_id::{note_db_id, note_path_id};
 
 use serde::{Deserialize, Serialize};
@@ -81,8 +83,10 @@ pub enum PolicyKind {
 }
 
 /// One `:shortcode:` a display name may render as an image, with the URL the
-/// client should load: a local icon route, the account's own remote icon route,
-/// or the peer's direct HTTPS URL when this instance does not proxy media.
+/// client should load. Every browser projection is a same-origin route on this
+/// instance that rechecks visibility when it serves the bytes
+/// (`/emoji-icons/{name}`, the account name-icon routes); a peer's raw URL is
+/// never handed to the browser, so no origin leaks and no cross-site load.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NameEmoji {
     pub name: String,
@@ -384,7 +388,24 @@ pub struct Notification {
     pub kind: String,
     pub actor: Account,
     pub note_id: Option<String>,
+    /// For `reply`/`mention`: a short excerpt of the subject note (its
+    /// content warning when it has one). For `reaction`: the emoji token
+    /// itself, as older clients render it directly; the column there links
+    /// with a fixed label instead of echoing the token twice.
     pub text: String,
+    /// Image positions inside a `reply`/`mention` excerpt, resolved under the
+    /// note body's rules (registered local names, a remote note's own tags).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_emojis: Vec<EmojiOccurrence>,
+    /// The excerpt's images belong to a remote note; route them through its
+    /// per-note remote icon path instead of this instance's registry.
+    #[serde(default)]
+    pub remote_text_emojis: bool,
+    /// Same-origin icon route when a `reaction` notification's `text` token
+    /// is a custom emoji this instance can serve, local or ingested from the
+    /// peer. Without one the consumer renders the token as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaction_icon_url: Option<String>,
     pub created_at: String,
     pub read: bool,
 }

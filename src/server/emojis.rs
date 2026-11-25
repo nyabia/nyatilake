@@ -20,6 +20,7 @@ use dioxus::{
 };
 use serde_json::{json, Value};
 use std::{io::Read, path::Path as FilePath};
+use url::Url;
 
 pub const EMOJI_CONTEXT: &str = "http://joinmastodon.org/ns#";
 
@@ -538,7 +539,6 @@ pub async fn legacy_icon(
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         {
-
             let mut args = url::form_urlencoded::Serializer::new(String::new());
             args.append_pair("url", &archive.icon_url);
             if badge {
@@ -733,28 +733,70 @@ fn legacy_image(
     Ok((out.into_inner(), mime))
 }
 
-pub async fn remote_icon(Path(id): Path<String>) -> Result<Response, StatusCode> {
+pub async fn remote_icon(
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
     use super::schema::remote_reaction_emojis as remote;
 
     if !super::config().federation_enabled || uuid::Uuid::parse_str(&id).is_err() {
         return Err(StatusCode::NOT_FOUND);
     }
+    let mut conn = db::connection()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let url = remote::table
-        .filter(remote::icon_id.eq(id))
+        .filter(remote::icon_id.eq(id.clone()))
         .select(remote::icon_url)
-        .first::<String>(
-            &mut db::connection()
-                .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
-        )
+        .first::<String>(&mut conn)
         .await
         .optional()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    fetch_remote_icon(&url, "public, max-age=3600").await
+    let url = Url::parse(&url).map_err(|_| StatusCode::NOT_FOUND)?;
+    // Instance federation rules gate the source before any fetch...
+    if !super::federation::policy::allowed(&mut conn, &url, false)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    drop(conn);
+    let cached = super::remote_cache::get_or_fill(
+        &format!("reaction/{id}"),
+        url.as_str(),
+        fetch_remote_icon(url.clone()),
+    )
+    .await?;
+    // ...and deliver only while the stored row still names this exact URL
+    // on an allowed host; a change during the fill 404s.
+    let mut conn = db::connection()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let current = remote::table
+        .filter(remote::icon_id.eq(id))
+        .select(remote::icon_url)
+        .first::<String>(&mut conn)
+        .await
+        .ok();
+    let deliverable = current.as_deref() == Some(url.as_str())
+        && super::federation::policy::allowed(&mut conn, &url, false)
+            .await
+            .unwrap_or(false);
+    drop(conn);
+    if !deliverable {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    cached
+        .respond(&headers, !super::config().remote_media_proxy)
+        .await
 }
 
-async fn fetch_remote_icon(url: &str, cache_control: &'static str) -> Result<Response, StatusCode> {
+// Fill future shared by every remote emoji proxy route: capped peer fetch
+// through the shared image sanitizer, so the mirror in object storage and
+// the bytes handed to a browser are a re-encoded (or fully decoded and
+// bounded, for animation) copy — never raw sniffed bytes or peer metadata.
+pub(super) async fn fetch_remote_icon(url: Url) -> Result<media::Upload, StatusCode> {
     use std::sync::{Arc, LazyLock};
     use tokio::sync::Semaphore;
 
@@ -779,13 +821,17 @@ async fn fetch_remote_icon(url: &str, cache_control: &'static str) -> Result<Res
 
     let mut response = client
         .get(url)
+        .header(
+            header::ACCEPT,
+            "image/apng,image/gif,image/jpeg,image/png,image/webp",
+        )
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     if !response.status().is_success()
         || response
             .content_length()
-            .is_some_and(|size| size > LIMIT as u64)
+            .is_some_and(|size| size == 0 || size > LIMIT as u64)
     {
         return Err(StatusCode::BAD_GATEWAY);
     }
@@ -802,20 +848,93 @@ async fn fetch_remote_icon(url: &str, cache_control: &'static str) -> Result<Res
         bytes.extend_from_slice(&chunk);
     }
 
-    let (bytes, mime) = tokio::task::spawn_blocking(move || {
+    let http = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    let max_dimension = super::config().media_max_dimension;
+    tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let mime = media::emoji_mime(&bytes)?;
-        Ok::<_, ServerFnError>((bytes, mime))
+        sanitize_emoji(bytes, &http, max_dimension, LIMIT)
     })
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE)?;
-    Ok(emoji_response(bytes, mime, cache_control))
+}
+
+// Shared fill step behind every remote emoji proxy route: the peer's bytes
+// go through the attachment sanitizer, which accepts only decodable raster
+// images, re-encodes stills to a fresh WebP and rebuilds animations with
+// peer metadata stripped, so raw sniffed bytes are never stored or served.
+// An `image/*` declaration lets any raster through and the sanitizer's own
+// bounds reject everything else; the caller serves Upload.mime, never the
+// declaration.
+fn sanitize_emoji(
+    bytes: Vec<u8>,
+    http: &str,
+    max_dimension: u32,
+    limit: usize,
+) -> Result<media::Upload, StatusCode> {
+    super::federation::attachment_format::sanitize_image(
+        bytes,
+        "image/*",
+        http,
+        max_dimension,
+        limit,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_emoji_bytes_are_reencoded_not_passed_through() {
+        let source = {
+            let frame = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                8,
+                8,
+                image::Rgb([10, 120, 200]),
+            ));
+            let mut out = std::io::Cursor::new(Vec::new());
+            frame
+                .write_to(&mut out, image::ImageFormat::Png)
+                .expect("png encode fixture");
+            out.into_inner()
+        };
+        let upload =
+            sanitize_emoji(source.clone(), "image/png", 2560, 1 << 20).expect("png sanitizes");
+        assert_eq!(upload.mime, "image/webp");
+        assert_ne!(
+            upload.bytes, source,
+            "a still must not be mirrored verbatim"
+        );
+        assert!(media::emoji_mime(&upload.bytes).is_ok());
+        assert!(!upload.bytes.is_empty());
+
+        // Markup never reaches an encoder, whatever its declared type says.
+        assert!(sanitize_emoji(
+            b"<html><script>alert(1)</script></html>".to_vec(),
+            "text/html",
+            2560,
+            1 << 20
+        )
+        .is_err());
+        assert!(sanitize_emoji(
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec(),
+            "image/svg+xml",
+            2560,
+            1 << 20
+        )
+        .is_err());
+        assert!(sanitize_emoji(Vec::new(), "image/png", 2560, 1 << 20).is_err());
+    }
 
     #[test]
     fn emoji_revalidation_distinguishes_replacements_and_renditions() {

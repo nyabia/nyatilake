@@ -43,7 +43,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
             }
             if note.cw.is_none() || reveal() {
                 if let Some(title) = &note.title { strong { "{title}" } }
-                if !note.text.is_empty() || note.html.is_some() { NoteBody { text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(), html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()), html: note.html.clone(), embeds: true } }
+                if !note.text.is_empty() || note.html.is_some() { NoteBody { text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(), html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()), html: note.html.clone(), embeds: true, author_host: note.author.host.clone() } }
                 if let Some(poll) = &note.poll { PublicPoll { key: "{note.id}", note_id:note.id.clone(), remote: note.author.host.is_some(), poll: poll.clone() } }
                 if note.text.is_empty() && note.html.is_none() && note.title.is_none() && note.poll.is_none() && !note.has_renote && note.attachments.is_empty() {
                     span { "본문이 없는 글" }

@@ -45,6 +45,8 @@ pub fn NoteBody(
     remote_emoji_note_id: Option<String>,
     #[props(default)] html: Option<HtmlBody>,
     #[props(default)] embeds: bool,
+    /// Author host for mention resolution in MFM bodies of remote notes.
+    #[props(default)] author_host: Option<String>,
 ) -> Element {
     // One parse feeds both the rendering and the link destinations below.
     let parsed = use_memo(use_reactive(
@@ -74,7 +76,7 @@ pub fn NoteBody(
             let document = parsed.read().clone().unwrap_or_default();
             rsx! {
                 div { class: "note-body",
-                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id }
+                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id, author_host }
                 }
             }
         }
@@ -291,10 +293,19 @@ pub fn SharedNote(preview: Option<RenotePreview>) -> Element {
 
 #[component]
 pub fn ReactionLabel(emoji: String, #[props(default)] icon_url: Option<String>) -> Element {
-    if let Some(src) = icon_url {
-        rsx! { img { src, alt: "{emoji}", title: "{emoji}", class: "reaction-emoji", loading: "lazy" } }
-    } else {
-        rsx! { span { class: nyatilake_mfm::is_display_emoji(&emoji).then_some("reaction-unicode-emoji"), "{emoji}" } }
+    let text = rsx! {
+        span { class: nyatilake_mfm::is_display_emoji(&emoji).then_some("reaction-unicode-emoji"), "{emoji}" }
+    };
+    // A remembered address rather than a flag: a failed load falls back to
+    // the token text, and a re-served icon under a new URL is tried again.
+    let mut broken = use_signal(|| None::<String>);
+    let Some(src) = icon_url else { return text };
+    if broken().as_deref() == Some(src.as_str()) {
+        return text;
+    }
+    rsx! {
+        img { src: src.clone(), alt: "{emoji}", title: "{emoji}", class: "reaction-emoji", loading: "lazy",
+            onerror: move |_| broken.set(Some(src.clone())) }
     }
 }
 
@@ -326,7 +337,23 @@ pub fn Avatar(account: Account, #[props(default = false)] large: bool) -> Elemen
         .bytes()
         .fold(0_usize, |n, b| n + b as usize)
         % 5;
-    rsx! { span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", aria_hidden: "true", if let Some(src)=account.avatar_url {img {class:"profile-avatar-image",src,alt:"",loading:"lazy",referrerpolicy:"no-referrer"}} else {"{initial}"} } }
+    // A remembered address rather than a flag: a failed load shows the
+    // initial, and a replaced or refreshed URL is tried again.
+    let mut broken = use_signal(|| None::<String>);
+    let src = account.avatar_url.clone();
+    let failed = src
+        .as_deref()
+        .is_some_and(|url| broken().as_deref() == Some(url));
+    rsx! {
+        span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", aria_hidden: "true",
+            if let Some(src) = src.filter(|_| !failed) {
+                img { class: "profile-avatar-image", src: src.clone(), alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+                    onerror: move |_| broken.set(Some(src.clone())) }
+            } else {
+                "{initial}"
+            }
+        }
+    }
 }
 
 pub fn use_site_info() -> Signal<Option<Result<SiteInfo, ServerFnError>>> {
@@ -595,6 +622,7 @@ pub fn bytes_label(bytes: i64) -> String {
 #[component]
 pub fn NoteAttachment(attachment: crate::models::Attachment) -> Element {
     let mut reveal = use_signal(|| false);
+    let mut failed = use_signal(|| None::<String>);
     let visible = !attachment.sensitive || reveal();
     rsx! {
         div { class: "note-attachment",
@@ -604,11 +632,13 @@ pub fn NoteAttachment(attachment: crate::models::Attachment) -> Element {
                 }
             }
             if visible {
-                if attachment.unavailable {
+                if attachment.unavailable || failed.read().as_deref() == Some(attachment.url.as_str()) {
                     span { if attachment.alt.is_empty() { "첨부를 볼 수 없습니다." } else { "{attachment.alt} · 첨부를 볼 수 없습니다." } }
                 } else if attachment.mime_type.starts_with("image/") {
                     a { href:"{attachment.url}", target:"_blank", rel:"noopener noreferrer", class:"attachment-link",
-                        img { src:"{attachment.url}", alt:"{attachment.alt}", width:attachment.width, height:attachment.height, loading:"lazy", decoding:"async", referrerpolicy:"no-referrer" }
+                        img { src:"{attachment.url}", alt:"{attachment.alt}", width:attachment.width, height:attachment.height, loading:"lazy", decoding:"async", referrerpolicy:"no-referrer",
+                            onerror: move |_| failed.set(Some(attachment.url.clone()))
+                        }
                     }
                 } else {
                     if attachment.mime_type.starts_with("video/") {

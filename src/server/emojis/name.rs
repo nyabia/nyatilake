@@ -1,9 +1,9 @@
 //! Display-name custom emoji. A `:shortcode:` inside a name renders only when
 //! the name is a registered local emoji or when the remote actor publishes a
-//! matching accepted `Emoji` tag of its own. Remote icons reach the browser
-//! through the account+name route below, so a peer never picks an arbitrary
-//! URL for this instance to fetch; with the proxy off only a validated
-//! public HTTPS URL is handed out.
+//! matching accepted `Emoji` tag of its own. Remote icons always reach the
+//! browser through the account+name route below — a peer URL never enters the
+//! page, and the route only ever points at this instance's managed sanitized
+//! mirror.
 
 use super::super::{auth, config, db, federation};
 use super::body::accepted_icons;
@@ -25,9 +25,6 @@ use url::Url;
 /// Accounts per page; a larger author set is truncated, which only costs the
 /// accounts past the limit their name images.
 const MAX_ACCOUNTS: usize = 200;
-// Shared caches could otherwise reveal a peer icon to a viewer who may not
-// read the profile it decorates.
-const ICON_CACHE: &str = "private, no-store";
 
 #[derive(QueryableByName)]
 struct NameRow {
@@ -45,8 +42,8 @@ struct NameRow {
 
 // One pass for the authors a page already showed, so the viewer may already see
 // these accounts: neither a mutual block nor a guest policy restriction can
-// reach this query, which keeps the proxy-off direct URL from leaking a
-// profile the browser should not have loaded. Suspended accounts and blocked
+// reach this query, which keeps proxy-off mirror redirects from pointing a
+// browser at a profile it should not have loaded. Suspended accounts and blocked
 // hosts still never load an icon.
 const NAME_SQL: &str =
     "SELECT a.id, a.host, a.display_name, f.actor_uri, f.raw_json->'tag' AS tags \
@@ -101,7 +98,7 @@ pub(in crate::server) async fn for_accounts(
                     Some(_) => icons
                         .get(name)
                         .and_then(|icon| icon.as_ref())
-                        .and_then(|icon| display_url(&row.id, name, icon)),
+                        .map(|_| name_emoji_route(&row.id, name)),
                     None => None,
                 };
                 if let Some(url) = url {
@@ -111,7 +108,7 @@ pub(in crate::server) async fn for_accounts(
                     });
                 }
             }
-            (!emojis.is_empty()).then(|| (row.id, emojis))
+            (!emojis.is_empty()).then_some((row.id, emojis))
         })
         .collect())
 }
@@ -157,13 +154,10 @@ fn remote_icons(row: &NameRow, local: &Url) -> BTreeMap<String, Option<Url>> {
     accepted_icons(tags, &actor, local)
 }
 
-fn display_url(account: &str, name: &str, icon: &Url) -> Option<String> {
-    if config().remote_media_proxy {
-        return Some(format!("/remote-name-emoji-icons/{account}/{name}"));
-    }
-    // With the proxy off the browser fetches the peer itself, so the address
-    // handed out has to be a public HTTPS URL.
-    federation::attachments::direct_https_url(icon.as_str()).map(|url| url.to_string())
+// Always the same-origin route; the peer address stays server-side in both
+// proxy modes, so nothing a peer controls appears in the page.
+fn name_emoji_route(account: &str, name: &str) -> String {
+    format!("/remote-name-emoji-icons/{account}/{name}")
 }
 
 #[derive(QueryableByName)]
@@ -188,7 +182,6 @@ const ICON_SQL: &str = "SELECT f.actor_uri, a.display_name, f.raw_json->'tag' AS
 pub async fn icon(Path((account, name)): Path<(String, String)>, headers: HeaderMap) -> Response {
     let denied = StatusCode::NOT_FOUND.into_response();
     if !config().federation_enabled
-        || !config().remote_media_proxy
         || !is_emoji_name(&name)
         || uuid::Uuid::parse_str(&account).is_err()
     {
@@ -201,45 +194,77 @@ pub async fn icon(Path((account, name)): Path<(String, String)>, headers: Header
     let Ok(local) = Url::parse(&config().public_url) else {
         return denied;
     };
-    let Ok(mut conn) = db::connection().await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    // Resolves the icon an accepted tag actually backs for this account
+    // under live visibility rules; runs once to gate the fill and again
+    // before delivery so an account hidden or a host blocked mid-fetch
+    // cannot answer this request.
+    async fn verified(
+        account: &str,
+        name: &str,
+        viewer: Option<&str>,
+        local: &Url,
+    ) -> Result<Option<Url>, StatusCode> {
+        let mut conn = db::connection()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let Ok(row) = diesel::sql_query(ICON_SQL)
+            .bind::<Text, _>(account)
+            .bind::<Nullable<Text>, _>(viewer)
+            .get_result::<IconRow>(&mut conn)
+            .await
+        else {
+            return Ok(None);
+        };
+        // The tag has to back a `:shortcode:` this account actually shows, and the
+        // name may not be claimed by two tags carrying different icons.
+        let Ok(actor) = Url::parse(&row.actor_uri) else {
+            return Ok(None);
+        };
+        let Some(icon) = row
+            .tags
+            .as_ref()
+            .and_then(|tags| accepted_icons(tags, &actor, local).remove(name))
+            .flatten()
+            .filter(|_| shortcodes(&row.display_name).contains(&name))
+        else {
+            return Ok(None);
+        };
+        if !federation::policy::allowed(&mut conn, &icon, false)
+            .await
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        Ok(Some(icon))
+    }
+    let icon = match verified(&account, &name, viewer.as_deref(), &local).await {
+        Ok(Some(icon)) => icon,
+        Ok(None) => return denied,
+        Err(status) => return status.into_response(),
     };
-    let Ok(row) = diesel::sql_query(ICON_SQL)
-        .bind::<Text, _>(&account)
-        .bind::<Nullable<Text>, _>(viewer.as_deref())
-        .get_result::<IconRow>(&mut conn)
-        .await
-    else {
-        return denied;
-    };
-    // The tag has to back a `:shortcode:` this account actually shows, and the
-    // name may not be claimed by two tags carrying different icons.
-    let Ok(actor) = Url::parse(&row.actor_uri) else {
-        return denied;
-    };
-    let icon = row
-        .tags
-        .as_ref()
-        .and_then(|tags| accepted_icons(tags, &actor, &local).remove(&name))
-        .flatten();
-    let Some(icon) = icon.filter(|_| {
-        shortcodes(&row.display_name)
-            .iter()
-            .any(|code| *code == name)
-    }) else {
-        return denied;
-    };
-    if !federation::policy::allowed(&mut conn, &icon, false)
-        .await
-        .unwrap_or(false)
+    let cached = match super::super::remote_cache::get_or_fill(
+        &format!("name/{account}"),
+        icon.as_str(),
+        super::fetch_remote_icon(icon.clone()),
+    )
+    .await
     {
-        return denied;
+        Ok(cached) => cached,
+        // A peer that will not serve renders as the plain short code, like a
+        // missing tag; the route never hands out the peer address instead.
+        Err(_) => return denied,
+    };
+    match verified(&account, &name, viewer.as_deref(), &local).await {
+        // Deliver only while this account's tag still resolves to the exact
+        // icon that was filled; a change during the fill 404s.
+        Ok(Some(current)) if current == icon => {}
+        Ok(_) => return denied,
+        Err(status) => return status.into_response(),
     }
-    drop(conn);
-    match super::fetch_remote_icon(icon.as_str(), ICON_CACHE).await {
-        Ok(response) => response,
-        Err(_) => denied,
-    }
+    cached
+        .respond(&headers, !config().remote_media_proxy)
+        .await
+        .unwrap_or_else(|status| status.into_response())
 }
 
 #[cfg(test)]
@@ -253,6 +278,16 @@ mod tests {
             found.push((start, format!(":{code}:")))
         });
         found
+    }
+
+    #[test]
+    fn remote_name_icons_project_only_the_local_route() {
+        // No peer address, query or fragment can ride along in the projected
+        // URL, and the projection does not depend on the proxy mode.
+        assert_eq!(
+            name_emoji_route("acct-1", "cat"),
+            "/remote-name-emoji-icons/acct-1/cat"
+        );
     }
 
     #[test]

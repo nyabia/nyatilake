@@ -14,6 +14,7 @@ mod original_media;
 mod polls;
 pub mod posts;
 pub(crate) mod profile_images;
+mod remote_cache;
 pub mod relationships;
 pub mod schema;
 pub mod search;

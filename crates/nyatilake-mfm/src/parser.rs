@@ -545,11 +545,8 @@ fn entity(i: &mut Input<'_, '_>) -> ModalResult<Node> {
     alt((mention, hashtag, custom_emoji, unicode_emoji)).parse_next(i)
 }
 
-fn mention(i: &mut Input<'_, '_>) -> ModalResult<Node> {
-    if !i.state.links || previous(i).is_some_and(|c| c.is_ascii_alphanumeric()) {
-        return mismatch();
-    }
-    let host = alt((
+fn mention_host<'s>(i: &mut Input<'s, '_>) -> ModalResult<&'s str> {
+    alt((
         account,
         delimited(
             '[',
@@ -559,15 +556,49 @@ fn mention(i: &mut Input<'_, '_>) -> ModalResult<Node> {
             ']',
         )
         .take(),
-    ));
+    ))
+    .parse_next(i)
+}
+
+/// `user[@host][:port]`, the acct suffix of a mention token, without the `@` sigil.
+fn acct<'s>(i: &mut Input<'s, '_>) -> ModalResult<&'s str> {
     (
-        '@',
         account,
         opt((
             '@',
-            host,
+            mention_host,
             opt((':', take_while(1.., |c: char| c.is_ascii_digit()))),
         )),
+    )
+        .take()
+        .parse_next(i)
+}
+
+/// Checks a bare acct (`user` or `user@host[:port]`) against the exact mention
+/// grammar, so handle validation and mention parsing never disagree.
+pub fn is_valid_acct(source: &str) -> bool {
+    if source.is_empty() || source.len() > 320 {
+        return false;
+    }
+    let budget = Budget {
+        work: Cell::new(256),
+        nodes: Cell::new(0),
+        animations: Cell::new(0),
+        limited: Cell::new(false),
+    };
+    (acct, eof)
+        .take()
+        .parse_next(&mut input(source, &budget, 0, false, true))
+        .is_ok()
+}
+
+fn mention(i: &mut Input<'_, '_>) -> ModalResult<Node> {
+    if !i.state.links || previous(i).is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return mismatch();
+    }
+    (
+        '@',
+        acct,
         winnow::combinator::not('@'),
     )
         .take()

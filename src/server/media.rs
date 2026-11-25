@@ -374,7 +374,7 @@ async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnEr
 
 pub(crate) async fn stream(row: &MediaRow, headers: &HeaderMap) -> Result<Response, ServerFnError> {
     stream_body(
-        MediaBody::Object(&row.storage_key),
+        &row.storage_key,
         &row.mime_type,
         row.size_bytes as u64,
         headers,
@@ -382,13 +382,8 @@ pub(crate) async fn stream(row: &MediaRow, headers: &HeaderMap) -> Result<Respon
     .await
 }
 
-pub(super) enum MediaBody<'a> {
-    Object(&'a str),
-    Bytes(dioxus::server::axum::body::Bytes),
-}
-
 pub(super) async fn stream_body(
-    body: MediaBody<'_>,
+    key: &str,
     mime: &str,
     size: u64,
     headers: &HeaderMap,
@@ -421,18 +416,15 @@ pub(super) async fn stream_body(
         (0, size, StatusCode::OK)
     };
 
-    let body = match body {
-        MediaBody::Object(key) => Body::from_stream(
-            storage()
-                .reader(key)
-                .await
-                .map_err(db::internal)?
-                .into_bytes_stream(start..end)
-                .await
-                .map_err(db::internal)?,
-        ),
-        MediaBody::Bytes(bytes) => Body::from(bytes.slice(start as usize..end as usize)),
-    };
+    let body = Body::from_stream(
+        storage()
+            .reader(key)
+            .await
+            .map_err(db::internal)?
+            .into_bytes_stream(start..end)
+            .await
+            .map_err(db::internal)?,
+    );
 
     let mut response = (status, body).into_response();
     let h = response.headers_mut();
@@ -625,10 +617,23 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
     Ok(())
 }
 
+#[derive(Debug)]
 pub(super) struct Upload {
     pub(super) bytes: Vec<u8>,
     pub(super) mime: &'static str,
-    dimensions: Option<(u32, u32)>,
+    pub(super) dimensions: Option<(u32, u32)>,
+}
+
+impl Upload {
+    /// Wraps bytes that are already a sanitized still WebP, such as site
+    /// icon cache seeds, where no fresh processing takes place.
+    pub(super) fn webp(bytes: Vec<u8>, dimensions: Option<(u32, u32)>) -> Self {
+        Self {
+            bytes,
+            mime: "image/webp",
+            dimensions,
+        }
+    }
 }
 
 pub(super) fn process_upload(

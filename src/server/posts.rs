@@ -532,7 +532,7 @@ pub(super) async fn hydrate(
             };
             let (excerpt, excerpt_emojis) = excerpt_documents
                 .get(&id)
-                .and_then(|parsed| emoji_excerpt(parsed, body_icons(&id)))
+                .and_then(|parsed| emoji_excerpt(parsed, body_icons(&id), 280))
                 .unwrap_or((excerpt, html_emojis));
 
             Some((
@@ -550,40 +550,14 @@ pub(super) async fn hydrate(
             ))
         })
         .collect();
-    let remote_keys: Vec<_> = counts
-        .iter()
-        .map(|(_, emoji, _)| emoji.as_str())
-        .filter(|value| value.starts_with(':') && value.contains('@'))
-        .collect();
-
-    let remote_icons: HashMap<String, String> = if remote_keys.is_empty() {
-        HashMap::new()
-    } else {
-        remote_reaction_emojis::table
-            .filter(remote_reaction_emojis::reaction_key.eq_any(remote_keys))
-            .select((
-                remote_reaction_emojis::reaction_key,
-                remote_reaction_emojis::icon_id,
-            ))
-            .load(conn)
-            .await
-            .map_err(db::internal)?
-            .into_iter()
-            .collect()
-    };
+    let remote_icons =
+        remote_reaction_icons(conn, counts.iter().map(|(_, emoji, _)| emoji.as_str())).await?;
 
     let mut reaction_map: HashMap<String, Vec<Reaction>> = HashMap::new();
     for (id, emoji, count) in counts {
         let is_mine = mine.contains(&(id.clone(), emoji.clone()));
         reaction_map.entry(id).or_default().push(Reaction {
-            icon_url: remote_icons
-                .get(&emoji)
-                .map(|id| format!("/remote-emoji-icons/{id}"))
-                .or_else(|| {
-                    local_emoji_name(&emoji)
-                        .filter(|name| local_icons.contains(*name))
-                        .map(|name| format!("/emoji-icons/{name}"))
-                }),
+            icon_url: reaction_icon_route(&emoji, &local_icons, &remote_icons),
             emoji,
             count,
             mine: is_mine,
@@ -727,14 +701,42 @@ pub(super) async fn hydrate(
     Ok(hydrated)
 }
 
+/// Batched `reaction_key -> icon_id` for the remote `:name@host:` tokens in
+/// `emojis`, shared by note reaction chips and notification projection.
+async fn remote_reaction_icons<'a>(
+    conn: &mut AsyncPgConnection,
+    emojis: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, String>, ServerFnError> {
+    let mut keys: Vec<&str> = emojis
+        .into_iter()
+        .filter(|value| value.starts_with(':') && value.contains('@'))
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    if keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    remote_reaction_emojis::table
+        .filter(remote_reaction_emojis::reaction_key.eq_any(keys))
+        .select((
+            remote_reaction_emojis::reaction_key,
+            remote_reaction_emojis::icon_id,
+        ))
+        .load::<(String, String)>(conn)
+        .await
+        .map(|pairs| pairs.into_iter().collect())
+        .map_err(db::internal)
+}
+
 fn emoji_excerpt(
     document: &nyatilake_mfm::Document,
     names: &HashSet<String>,
+    limit: usize,
 ) -> Option<(String, Vec<EmojiOccurrence>)> {
     use nyatilake_mfm::TextPart;
     let mut text = String::new();
     let mut emojis = Vec::new();
-    let mut remaining = 280;
+    let mut remaining = limit;
 
     nyatilake_mfm::visit_text(document, |part| {
         if remaining == 0 {
@@ -2020,7 +2022,6 @@ fn visible_notifications(viewer: &str) -> notices::BoxedQuery<'static, Pg> {
                     .select(blocks::blocker_id),
             ),
         )
-
         .filter(
             notices::actor_id.ne_all(
                 mutes::table
@@ -2048,50 +2049,217 @@ fn notification_excerpt(cw: Option<&str>, text: &str) -> String {
     cw.unwrap_or(text).chars().take(140).collect()
 }
 
+/// Same-origin icon route for a reaction emoji, shared by note reaction
+/// chips and notification projection: a remote `:name@host:` token resolves
+/// through the ingested icon table, a local `:shortcode:` only when the name
+/// is a registered emoji. Anything else, a unicode emoji or an emoji whose
+/// icon this instance cannot serve, renders as its own text.
+fn reaction_icon_route(
+    emoji: &str,
+    local_icons: &HashSet<String>,
+    remote_icons: &HashMap<String, String>,
+) -> Option<String> {
+    if emoji.starts_with(':') && emoji.contains('@') {
+        remote_icons
+            .get(emoji)
+            .map(|id| format!("/remote-emoji-icons/{id}"))
+    } else {
+        local_emoji_name(emoji)
+            .filter(|name| local_icons.contains(*name))
+            .map(|name| format!("/emoji-icons/{name}"))
+    }
+}
+
+#[derive(Clone, Default)]
+struct NoticeExcerpt {
+    text: String,
+    emojis: Vec<EmojiOccurrence>,
+    remote: bool,
+}
+
+/// A notification's view of a subject note. A CW-hidden note shows the plain
+/// warning title only. An MFM body may show images for a local note's
+/// registered names or a remote note's own tag names; a remote HTML note
+/// reuses its tag-derived positions, kept only where the excerpt still holds
+/// the whole token. Anything else stays plain text.
+fn notice_excerpt(
+    plain: &str,
+    warned: bool,
+    local: bool,
+    document: Option<&nyatilake_mfm::Document>,
+    local_icons: &HashSet<String>,
+    body: Option<&super::emojis::body::Resolved>,
+) -> NoticeExcerpt {
+    let mut out = NoticeExcerpt {
+        text: plain.to_owned(),
+        ..Default::default()
+    };
+    if warned {
+        return out;
+    }
+    let no_names = HashSet::new();
+    if let Some(parsed) = document {
+        let names = match (local, body) {
+            (true, _) => local_icons,
+            (false, Some(source)) => &source.names,
+            (false, None) => &no_names,
+        };
+        if let Some((text, emojis)) = emoji_excerpt(parsed, names, 140) {
+            out.text = text;
+            out.emojis = emojis;
+            out.remote = !local && !out.emojis.is_empty();
+            return out;
+        }
+    }
+    if let Some(source) = body.filter(|_| !local) {
+        out.emojis = source
+            .html_emojis
+            .iter()
+            .filter(|emoji| {
+                out.text
+                    .get(emoji.start..)
+                    .is_some_and(|text| text.starts_with(&emoji.token()))
+            })
+            .cloned()
+            .collect();
+        out.remote = !out.emojis.is_empty();
+    }
+    out
+}
+
 async fn hydrate_notifications(
     conn: &mut AsyncPgConnection,
     rows: Vec<NoticeRow>,
     viewer: &str,
 ) -> Result<Vec<Notification>, ServerFnError> {
     let actor_ids: Vec<_> = rows.iter().map(|n| n.actor_id.clone()).collect();
-    let actors: HashMap<_, _> = accounts::table
+    let mut actors: HashMap<_, _> = accounts::table
         .filter(accounts::id.eq_any(actor_ids))
         .select(UserRow::as_select())
         .load::<UserRow>(conn)
         .await
         .map_err(db::internal)?
         .into_iter()
-        .map(|u| (u.id.clone(), u))
+        .map(|u| (u.id.clone(), u.account(false)))
         .collect();
+
+    // Same batched enrichment the feed applies to authors.
+    super::emojis::name::apply(conn, actors.values_mut())
+        .await
+        .map_err(db::internal)?;
+    super::federation::actor::apply_remote_avatars(conn, Some(viewer), actors.values_mut()).await;
+
     let ids: Vec<_> = rows.iter().filter_map(|n| n.note_id.clone()).collect();
-    let note_excerpts: HashMap<_, _> = visible_notes(Some(viewer))
+    let subjects: Vec<NoteRow> = visible_notes(Some(viewer))
         .filter(notes::id.eq_any(ids))
-        .select((notes::id, notes::cw, notes::text))
-        .load::<(String, Option<String>, String)>(conn)
+        .select(NoteRow::as_select())
+        .load::<NoteRow>(conn)
+        .await
+        .map_err(db::internal)?;
+    let subject_authors: Vec<_> = subjects.iter().map(|s| s.author_id.clone()).collect();
+    let local_authors: HashSet<String> = accounts::table
+        .filter(accounts::id.eq_any(subject_authors))
+        .filter(accounts::host.is_null())
+        .select(accounts::id)
+        .load::<String>(conn)
         .await
         .map_err(db::internal)?
         .into_iter()
-        .map(|(id, cw, text)| (id, notification_excerpt(cw.as_deref(), &text)))
+        .collect();
+    let documents: HashMap<_, nyatilake_mfm::Document> = subjects
+        .iter()
+        .filter(|subject| {
+            subject.is_mfm
+                && subject.cw.is_none()
+                && notification_excerpt(None, &subject.text).contains(':')
+        })
+        .map(|subject| (subject.id.clone(), nyatilake_mfm::parse(&subject.text)))
+        .collect();
+
+    let reaction_emojis: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.kind == "reaction")
+        .map(|row| row.detail.as_str())
+        .collect();
+    let mut local_names: Vec<&str> = reaction_emojis
+        .iter()
+        .copied()
+        .filter_map(local_emoji_name)
+        .collect();
+    for subject in &subjects {
+        let parsed = local_authors
+            .contains(&subject.author_id)
+            .then(|| documents.get(&subject.id))
+            .flatten();
+        if let Some(parsed) = parsed {
+            local_names.extend(
+                nyatilake_mfm::custom_emoji_names(parsed)
+                    .into_iter()
+                    .filter(|name| is_emoji_name(name)),
+            );
+        }
+    }
+    local_names.sort_unstable();
+    local_names.dedup();
+    let local_icons: HashSet<String> = emojis::matching_names(conn, &local_names)
+        .await
+        .map_err(db::internal)?
+        .into_iter()
+        .collect();
+    let remote_icons = remote_reaction_icons(conn, reaction_emojis.iter().copied()).await?;
+    let remote_body_ids: Vec<&str> = subjects
+        .iter()
+        .filter(|subject| subject.cw.is_none() && !local_authors.contains(&subject.author_id))
+        .map(|subject| subject.id.as_str())
+        .collect();
+    let remote_bodies = super::emojis::body::by_note(conn, &remote_body_ids)
+        .await
+        .map_err(db::internal)?;
+    let excerpts: HashMap<_, NoticeExcerpt> = subjects
+        .iter()
+        .map(|subject| {
+            let excerpt = notice_excerpt(
+                &notification_excerpt(subject.cw.as_deref(), &subject.text),
+                subject.cw.is_some(),
+                local_authors.contains(&subject.author_id),
+                documents.get(&subject.id),
+                &local_icons,
+                remote_bodies.get(&subject.id),
+            );
+            (subject.id.clone(), excerpt)
+        })
         .collect();
 
     Ok(rows
         .into_iter()
         .filter_map(|row| {
             let actor = actors.get(&row.actor_id)?;
-            let note_excerpt = match &row.note_id {
-                Some(id) => Some(note_excerpts.get(id)?),
+            let subject = match &row.note_id {
+                Some(id) => Some(excerpts.get(id)?),
                 None => None,
             };
-            let text = if row.kind == "reaction" {
-                row.detail
+            let is_reaction = row.kind == "reaction";
+            // Reactions keep the emoji token in `text`, as before; the
+            // column links them with a fixed label so the chip never echoes
+            // the token twice.
+            let (text, text_emojis, remote) = if is_reaction {
+                (row.detail, Vec::new(), false)
             } else {
-                note_excerpt.cloned().unwrap_or(row.detail)
+                match subject {
+                    Some(e) => (e.text.clone(), e.emojis.clone(), e.remote),
+                    None => (String::new(), Vec::new(), false),
+                }
             };
             Some(Notification {
+                reaction_icon_url: is_reaction
+                    .then(|| reaction_icon_route(&text, &local_icons, &remote_icons))
+                    .flatten(),
                 id: row.id,
                 kind: row.kind,
-                actor: actor.account(false),
+                actor: actor.clone(),
                 note_id: row.note_id,
+                remote_text_emojis: remote,
+                text_emojis,
                 text,
                 created_at: row.created_at.to_rfc3339(),
                 read: row.read_at.is_some(),
@@ -2182,9 +2350,130 @@ mod tests {
     }
 
     #[test]
+    fn reaction_icons_are_same_origin_routes_only_when_serveable() {
+        let local: HashSet<String> = ["tada".to_owned()].into();
+        let remote: HashMap<String, String> =
+            [(":nyan@remote.example:".to_owned(), "icon-1".to_owned())].into();
+        assert_eq!(
+            reaction_icon_route(":tada:", &local, &remote).as_deref(),
+            Some("/emoji-icons/tada")
+        );
+        assert_eq!(reaction_icon_route(":ghost:", &local, &remote), None);
+        assert_eq!(
+            reaction_icon_route(":nyan@remote.example:", &local, &remote).as_deref(),
+            Some("/remote-emoji-icons/icon-1")
+        );
+        assert_eq!(
+            reaction_icon_route(":gone@remote.example:", &local, &remote),
+            None
+        );
+        assert_eq!(reaction_icon_route("❤️", &local, &remote), None);
+    }
+
+    fn remote_body(
+        names: &[&str],
+        occurrences: Vec<EmojiOccurrence>,
+    ) -> super::super::emojis::body::Resolved {
+        super::super::emojis::body::Resolved {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            html_emojis: occurrences,
+            body: None,
+        }
+    }
+
+    #[test]
+    fn notification_excerpts_render_only_registered_or_tagged_emoji() {
+        let local: HashSet<String> = ["cat".to_owned()].into();
+
+        // Local MFM: a registered name becomes an image at its offset.
+        let document = nyatilake_mfm::parse("고양이 :cat: 안녕 :ghost:");
+        let out = notice_excerpt(
+            "고양이 :cat: 안녕 :ghost:",
+            false,
+            true,
+            Some(&document),
+            &local,
+            None,
+        );
+        assert_eq!(out.text, "고양이 :cat: 안녕 :ghost:");
+        assert_eq!(
+            out.emojis,
+            vec![EmojiOccurrence {
+                start: "고양이 ".len(),
+                name: "cat".into(),
+                image_alt: false
+            }]
+        );
+        assert!(!out.remote);
+
+        // A CW-hidden note never surfaces the body's emoji.
+        let out = notice_excerpt("스포일러", true, true, Some(&document), &local, None);
+        assert_eq!(out.text, "스포일러");
+        assert!(out.emojis.is_empty());
+
+        // Remote MFM: the note's own tag names resolve positions
+        // (`html_emojis` is empty for MFM sources).
+        let document = nyatilake_mfm::parse("hi :nyan: ok :ghost:");
+        let out = notice_excerpt(
+            "hi :nyan: ok :ghost:",
+            false,
+            false,
+            Some(&document),
+            &local,
+            Some(&remote_body(&["nyan"], Vec::new())),
+        );
+        assert_eq!(
+            out.emojis,
+            vec![EmojiOccurrence {
+                start: 3,
+                name: "nyan".into(),
+                image_alt: false
+            }]
+        );
+        assert!(out.remote);
+
+        // Remote HTML: only tagged positions the excerpt fully contains.
+        let out = notice_excerpt(
+            "hi :nyan: ok",
+            false,
+            false,
+            None,
+            &local,
+            Some(&remote_body(
+                &["nyan"],
+                vec![
+                    EmojiOccurrence {
+                        start: 3,
+                        name: "nyan".into(),
+                        image_alt: false,
+                    },
+                    EmojiOccurrence {
+                        start: 500,
+                        name: "gone".into(),
+                        image_alt: false,
+                    },
+                ],
+            )),
+        );
+        assert_eq!(out.emojis.len(), 1);
+        assert_eq!(out.emojis[0].name, "nyan");
+        assert!(out.remote);
+        let out = notice_excerpt(
+            "hi :nyan: ok",
+            false,
+            false,
+            None,
+            &local,
+            Some(&remote_body(&[], Vec::new())),
+        );
+        assert!(out.emojis.is_empty());
+        assert!(!out.remote);
+    }
+
+    #[test]
     fn quote_excerpt_tracks_emoji_at_utf8_offsets_without_replacing_code() {
         let parsed = nyatilake_mfm::parse("고양이 `:cat:` **:cat:** :unknown:");
-        let (text, emojis) = emoji_excerpt(&parsed, &HashSet::from(["cat".into()])).unwrap();
+        let (text, emojis) = emoji_excerpt(&parsed, &HashSet::from(["cat".into()]), 280).unwrap();
         assert_eq!(text, "고양이 :cat: :cat: :unknown:");
         assert_eq!(
             emojis,
@@ -2195,7 +2484,10 @@ mod tests {
             }]
         );
         let parsed = nyatilake_mfm::parse(&format!("{} :cat:", "가".repeat(276)));
-        assert_eq!(emoji_excerpt(&parsed, &HashSet::from(["cat".into()])), None);
+        assert_eq!(
+            emoji_excerpt(&parsed, &HashSet::from(["cat".into()]), 280),
+            None
+        );
     }
 
     #[test]

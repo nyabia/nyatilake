@@ -8,6 +8,7 @@ mod i18n;
 mod legal;
 mod note_navigation;
 mod pages;
+pub(crate) use note_navigation::{local_domain, profile_link};
 mod profile_header;
 mod public_note;
 mod search;

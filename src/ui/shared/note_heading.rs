@@ -1,4 +1,5 @@
-use super::{readable_time, visibility_label, Avatar, DisplayName, Message, Route};
+use super::{readable_time, visibility_label, Avatar, DisplayName, Message};
+use crate::ui::{local_domain, profile_link};
 use crate::{
     models::{Account, NoteSite, Visibility},
     ui::i18n::note_age,
@@ -13,25 +14,8 @@ struct NoteHeaderContext {
     now: Signal<i64>,
 }
 
-fn local_domain() -> String {
-    #[cfg(feature = "server")]
-    {
-        url::Url::parse(&crate::server::config().public_url)
-            .map(|url| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
-            .unwrap_or_default()
-    }
-    #[cfg(all(not(feature = "server"), feature = "web", target_arch = "wasm32"))]
-    {
-        web_sys::window()
-            .and_then(|window| window.location().host().ok())
-            .unwrap_or_default()
-    }
-    #[cfg(not(any(feature = "server", all(feature = "web", target_arch = "wasm32"))))]
-    String::new()
-}
-
 pub(in crate::ui) fn use_note_header_context() {
-    let (local_domain, initial_now) =
+    let (domain, initial_now) =
         use_server_cached(|| (local_domain(), Utc::now().timestamp()));
     let now = use_signal(|| initial_now);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -42,7 +26,10 @@ pub(in crate::ui) fn use_note_header_context() {
             now.set(Utc::now().timestamp());
         }
     });
-    use_context_provider(|| NoteHeaderContext { local_domain, now });
+    use_context_provider(|| NoteHeaderContext {
+        local_domain: domain,
+        now,
+    });
 }
 
 #[component]
@@ -64,14 +51,6 @@ pub(in crate::ui) fn UnavailableRenote(actor: Account) -> Element {
             RenoteAttribution { actor }
             p { class: "renote-unavailable", {Message::NoteRenoteUnavailable.text()} }
         }
-    }
-}
-
-fn profile_link(handle: String) -> Route {
-    if try_use_context::<crate::ui::note_navigation::NotePlacement>().is_some() {
-        Route::AppProfile { username: handle }
-    } else {
-        Route::ProfilePage { username: handle }
     }
 }
 

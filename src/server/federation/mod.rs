@@ -1,5 +1,5 @@
 pub mod actor;
-mod attachment_format;
+pub(in crate::server) mod attachment_format;
 pub mod attachments;
 pub mod context;
 pub mod delivery;

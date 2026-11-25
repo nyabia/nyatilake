@@ -177,13 +177,27 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
         None
     };
 
-    let items = rows
+    let mut items: Vec<FollowRequest> = rows
         .into_iter()
         .map(|(id, user, following)| FollowRequest {
             id,
             account: user.account(following),
         })
         .collect();
+
+    // One batched pass, like the feed: remote avatars through the
+    // viewer-checked proxy routes and display-name custom emojis through the
+    // account name-icon route, so a request never shows a bare letter where
+    // the peer publishes an icon.
+    super::emojis::name::apply(&mut conn, items.iter_mut().map(|item| &mut item.account))
+        .await
+        .map_err(db::internal)?;
+    super::federation::actor::apply_remote_avatars(
+        &mut conn,
+        Some(&user.id),
+        items.iter_mut().map(|item| &mut item.account),
+    )
+    .await;
     Ok(FollowRequestPage { items, next_cursor })
 }
 

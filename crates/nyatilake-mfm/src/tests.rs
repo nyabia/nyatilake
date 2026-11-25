@@ -162,3 +162,17 @@ fn custom_emoji_selection_preserves_literal_spans_and_namespaces() {
     assert!(text.contains(":literal:"));
     assert!(text.contains(":block:"));
 }
+
+#[test]
+fn acct_validation_follows_the_mention_grammar() {
+    for acct in ["user", "user@host", "a.b_c-d@sub.example", "user@host:8181", "user@[::1]:8181"] {
+        assert!(is_valid_acct(acct), "{acct} rejected");
+    }
+    for acct in ["", "@user", "user@", "user@host@", "a@b@c.test", "us er", "user@-bad"] {
+        assert!(!is_valid_acct(acct), "{acct} accepted");
+    }
+    // The validator agrees with the parser: exactly these accts parse as mentions.
+    for acct in ["user", "user@host:8181"] {
+        assert!(matches!(parse(&format!("@{acct}")).nodes[..], [Node::Mention(_)]), "mention grammar disagree: {acct}");
+    }
+}

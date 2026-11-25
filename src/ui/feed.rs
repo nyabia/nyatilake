@@ -142,7 +142,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
             }
             if note.cw.is_none() || reveal() {
                 if let Some(title) = &note.title { strong { "{title}" } }
-                if !note.text.is_empty() || note.html.is_some() { NoteBody { text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(), html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()), html: note.html.clone(), embeds: true } }
+                if !note.text.is_empty() || note.html.is_some() { NoteBody { text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(), html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()), html: note.html.clone(), embeds: true, author_host: note.author.host.clone() } }
                 if let Some(poll) = &note.poll { NotePollView { key: "{note.id}", note_id: note.id.clone(), remote: note.author.host.is_some(), poll: poll.clone() } }
                 if note.text.is_empty() && note.html.is_none() && note.title.is_none() && note.poll.is_none() && !note.has_renote && note.attachments.is_empty() {
                     span { "본문이 없는 글" }
@@ -713,7 +713,7 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
                                     div { class: "notification", key: "{request.id}",
                                         Avatar { account: request.account.clone() }
                                         div { class: "notification-content",
-                                            p { Link { to: Route::AppProfile { username: request.account.handle() }, strong { "{request.account.display_name}" } } " 님이 팔로우를 신청했어요." }
+                                            p { Link { to: Route::AppProfile { username: request.account.handle() }, strong { DisplayName { account: request.account.clone() } } } " 님이 팔로우를 신청했어요." }
                                             small { class: "notification-request-handle", "@{request.account.handle()}" }
                                             div { class: "notification-request-actions",
                                                 button { class: "button button-small", aria_label: format!("@{} 님의 팔로우 신청 승인", request.account.handle()), disabled: reviewing(), onclick: {
@@ -747,15 +747,25 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
                         div { class: "notification-content",
                             p {
                                 if !item.read { span { class: "sr-only", "읽지 않은 알림. " } }
-                                Link { to: Route::AppProfile { username: item.actor.handle() }, strong { "{item.actor.display_name}" } }
-                                if item.kind == "follow" { " 님이 팔로우했어요." }
-                                else if item.kind == "reply" { " 님이 답글을 남겼어요." }
-                                else if item.kind == "mention" { " 님이 멘션했어요." }
-                                else { " 님이 리액션을 남겼어요." }
+                                Link { to: Route::AppProfile { username: item.actor.handle() }, strong { DisplayName { account: item.actor.clone() } } }
+                                {notification_action(&item.kind)}
+                                if item.kind == "reaction" && !item.text.trim().is_empty() {
+                                    " " ReactionLabel { emoji: item.text.clone(), icon_url: item.reaction_icon_url.clone() }
+                                }
                             }
                             if let Some(id) = item.note_id {
-                                NoteLink { id, class: "notification-excerpt",
-                                    if item.text.trim().is_empty() { "글 보기" } else { "{item.text}" }
+                                NoteLink { id: id.clone(), class: "notification-excerpt",
+                                    // A reaction's `text` is the token the chip
+                                    // already shows, so the link gets a fixed label.
+                                    if item.text.trim().is_empty() || item.kind == "reaction" {
+                                        "글 보기"
+                                    } else {
+                                        crate::mfm_view::ExcerptWithEmojis {
+                                            text: item.text,
+                                            emojis: item.text_emojis,
+                                            remote_emoji_note_id: item.remote_text_emojis.then_some(id),
+                                        }
+                                    }
                                 }
                             }
                             time { datetime: "{item.created_at}", "{readable_time(&item.created_at)}" }
@@ -765,5 +775,16 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
                 } else if busy() { Loading {} }
             }
         }
+    }
+}
+
+/// The phrase after the actor's name, by notification kind. An unknown kind
+/// still renders a readable line with the reaction wording.
+fn notification_action(kind: &str) -> &'static str {
+    match kind {
+        "follow" => " 님이 팔로우했어요.",
+        "reply" => " 님이 답글을 남겼어요.",
+        "mention" => " 님이 멘션했어요.",
+        _ => " 님이 리액션을 남겼어요.",
     }
 }

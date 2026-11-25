@@ -2,6 +2,35 @@ use super::Route;
 use crate::models::note_path_id;
 use dioxus::prelude::*;
 
+/// This deployment's host[:port], used to recognize `@user@ourhost` as local.
+pub(crate) fn local_domain() -> String {
+    #[cfg(feature = "server")]
+    {
+        url::Url::parse(&crate::server::config().public_url)
+            .map(|url| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
+            .unwrap_or_default()
+    }
+    #[cfg(all(not(feature = "server"), feature = "web", target_arch = "wasm32"))]
+    {
+        web_sys::window()
+            .and_then(|window| window.location().host().ok())
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(feature = "server", all(feature = "web", target_arch = "wasm32"))))]
+    String::new()
+}
+
+/// Profile route for a handle (bare local username or full `user@host`). Inside the
+/// app this keeps SPA navigation with column placement; public pages route to the
+/// standalone profile.
+pub(crate) fn profile_link(handle: String) -> Route {
+    if try_use_context::<NotePlacement>().is_some() {
+        Route::AppProfile { username: handle }
+    } else {
+        Route::ProfilePage { username: handle }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Column {
     #[default]

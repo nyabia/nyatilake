@@ -37,6 +37,7 @@ pub struct Config {
     pub s3_bucket: Option<String>,
     #[arg(long, env = "S3_PREFIX", default_value = "")]
     pub s3_prefix: String,
+    /// Direct mode requires a browser-reachable HTTPS endpoint (HTTP allowed on loopback).
     #[arg(long, env = "S3_ENDPOINT")]
     pub s3_endpoint: Option<String>,
     #[arg(long, env = "S3_REGION", default_value = "us-east-1")]
@@ -62,8 +63,7 @@ pub struct Config {
     /// Exact loopback origins for isolated federation fixtures only.
     #[arg(long, env = "FEDERATION_TEST_ORIGINS", value_delimiter = ',')]
     pub federation_test_origins: Vec<String>,
-    /// Fetch remote note media through this server (sanitize + cache).
-    /// Off: only safe public direct HTTPS source URLs are shown, never a server fetch.
+    /// Stream sanitized remote media via the app instead of redirecting public reads to S3.
     #[arg(long, env = "REMOTE_MEDIA_PROXY", default_value_t = false)]
     pub remote_media_proxy: bool,
     #[command(subcommand)]

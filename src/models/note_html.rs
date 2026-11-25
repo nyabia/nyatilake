@@ -68,6 +68,47 @@ pub enum HtmlInline {
         url: String,
         children: Vec<HtmlInline>,
     },
+    /// An anchor the emitter declared as an ActivityPub `Mention` tag: the href is an
+    /// opaque destination, so the account is the one the tag declared, never a path
+    /// guess. `acct` is a routable handle (bare username for a local account, full
+    /// `user@host` for a declared remote); `None` keeps the label without a link.
+    Mention {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acct: Option<String>,
+        children: Vec<HtmlInline>,
+    },
+}
+
+/// Normalizes a declared mention name (`@user`, `@user@host`) into the handle our
+/// profile route accepts: bare `user` for this instance, lowercase `user@host`
+/// (optionally `:port`) otherwise. An unqualified name is relative to the note
+/// author's origin, the only instance that can resolve it without a lookup.
+/// Validation uses the MFM mention grammar, so a rendered mention is exactly a
+/// mention MFM would have parsed. `None` rejects malformed or absent
+/// declarations; callers keep the label as text.
+pub fn mention_acct(raw: &str, author_host: Option<&str>, local_domain: &str) -> Option<String> {
+    let name = raw.trim().strip_prefix('@')?;
+    let acct = name.to_ascii_lowercase();
+    if !nyatilake_mfm::is_valid_acct(&acct) {
+        return None;
+    }
+    let local_domain = local_domain.to_ascii_lowercase();
+    // An explicit host (ours or any other) is a complete answer on its own.
+    let (acct, explicit_host) = match acct.split_once('@') {
+        Some((user, host)) if !local_domain.is_empty() && host == local_domain => {
+            (user.to_owned(), true)
+        }
+        Some((_, _)) => (acct, true),
+        None => (acct, false),
+    };
+    if explicit_host || author_host.is_none() {
+        return Some(acct);
+    }
+    let host = author_host?;
+    if host.eq_ignore_ascii_case(&local_domain) {
+        return Some(acct);
+    }
+    Some(format!("{acct}@{}", host.to_ascii_lowercase()))
 }
 
 impl HtmlBody {
@@ -118,6 +159,8 @@ impl HtmlInline {
                 }
                 children
             }
+            // A mention routes inside the app, not to an external destination.
+            Self::Mention { children, .. } => children,
             Self::Bold(children) | Self::Italic(children) | Self::Strike(children) => children,
             Self::Text(_) | Self::Break | Self::Code(_) | Self::Emoji { .. } => return,
         };
@@ -131,9 +174,15 @@ impl HtmlInline {
 impl HtmlBody {
     /// Project retained remote HTML onto the permitted subset. `base` is the note's stored
     /// object URI and resolves relative hrefs; `verified` reports whether a remote `Emoji`
-    /// tag for that name was validated against the note author. `None` means: keep the
-    /// existing plain-text rendering.
-    pub fn parse(html: &str, base: &url::Url, verified: impl Fn(&str) -> bool) -> Option<Self> {
+    /// tag for that name was validated against the note author; `mentions` are the note's
+    /// declared `Mention` tags, whose anchors become [`HtmlInline::Mention`] instead of
+    /// ordinary links. `None` means: keep the existing plain-text rendering.
+    pub fn parse(
+        html: &str,
+        base: &url::Url,
+        verified: impl Fn(&str) -> bool,
+        mentions: &MentionTags,
+    ) -> Option<Self> {
         if html.is_empty() || html.len() > MAX_HTML_BYTES {
             return None;
         }
@@ -141,6 +190,7 @@ impl HtmlBody {
         let mut parser = Projector {
             base,
             verified: &verified,
+            mentions,
             budget: MAX_NODES,
         };
         // Fragment parsing retains a synthetic `html` (or `body`) wrapper around the
@@ -173,7 +223,79 @@ use scraper::Node;
 struct Projector<'a> {
     base: &'a url::Url,
     verified: &'a dyn Fn(&str) -> bool,
+    mentions: &'a MentionTags,
     budget: usize,
+}
+
+/// An anchor whose resolved href is a key here is an emitter-declared mention, not a
+/// reference. The key is opaque: Mastodon puts the target's web URL in both the tag and
+/// the anchor, other implementations use the canonical actor id, and matching the
+/// emitter's own pair needs no path interpretation either way.
+#[cfg(feature = "server")]
+#[derive(Clone, Debug, Default)]
+pub struct MentionTags {
+    entries: std::collections::BTreeMap<String, Option<String>>,
+}
+
+#[cfg(feature = "server")]
+impl MentionTags {
+    /// Read `Mention` members of a note's ActivityPub `tag`: the normalized href
+    /// and the declared `name`, in document order. The href is opaque: Mastodon
+    /// puts the target's web URL in both the tag and the anchor, other
+    /// implementations use the canonical actor id, and matching the emitter's own
+    /// pair needs no path interpretation either way.
+    pub fn declared(tags: &serde_json::Value) -> Vec<(String, Option<String>)> {
+        let tags = tags
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
+        let mut declared = Vec::new();
+        for tag in tags.iter().take(256) {
+            if tag["type"] != "Mention" {
+                continue;
+            }
+            let Some(href) = tag["href"].as_str() else {
+                continue;
+            };
+            if href.len() > MAX_LINK_BYTES || !nyatilake_mfm::is_safe_url(href) {
+                continue;
+            }
+            let Ok(url) = url::Url::parse(href) else {
+                continue;
+            };
+            declared.push((url.into(), tag["name"].as_str().map(str::to_owned)));
+        }
+        declared
+    }
+
+    /// Bind declarations into the projection map. `known` is the batch answer for
+    /// accounts this instance already has (exact href lookups against local data,
+    /// never the network): `Some(handle)` for one account, `None` for no account
+    /// or for an href two accounts claim — the ambiguous case fails closed.
+    /// A known binding outranks an inconsistent declared name; an unknown tag
+    /// routes by its declared name, and an unknown nameless tag stays a label.
+    /// An unqualified name is relative to `author_host`, the author's own origin.
+    pub fn bind(
+        declared: &[(String, Option<String>)],
+        known: &std::collections::BTreeMap<String, Option<String>>,
+        author_host: Option<&str>,
+        local_domain: &str,
+    ) -> Self {
+        let mut entries = std::collections::BTreeMap::new();
+        for (href, name) in declared {
+            let acct = match known.get(href) {
+                Some(resolved) => resolved.clone(),
+                None => name
+                    .as_deref()
+                    .and_then(|name| mention_acct(name, author_host, local_domain)),
+            };
+            entries.entry(href.clone()).or_insert(acct);
+        }
+        Self { entries }
+    }
+
+    fn acct(&self, href: &str) -> Option<&Option<String>> {
+        self.entries.get(href)
+    }
 }
 
 /// Containers whose children survive as blocks, but whose own semantics are not rendered.
@@ -307,8 +429,15 @@ impl Projector<'_> {
                     Some(url) => {
                         let children = self.inlines(child.children(), depth + 1)?;
                         self.spend(1)?;
+                        let node = match self.mentions.acct(&url) {
+                            Some(acct) => HtmlInline::Mention {
+                                acct: acct.clone(),
+                                children,
+                            },
+                            None => HtmlInline::Link { url, children },
+                        };
                         vec![HtmlBlock::Paragraph {
-                            children: vec![HtmlInline::Link { url, children }],
+                            children: vec![node],
                         }]
                     }
                     None => {
@@ -395,10 +524,16 @@ impl Projector<'_> {
                 Some(HtmlInline::Code(text))
             }
             "a" => match self.link(child) {
-                Some(url) => Some(HtmlInline::Link {
-                    url,
-                    children: self.inlines(child.children(), depth + 1)?,
-                }),
+                Some(url) => {
+                    let children = self.inlines(child.children(), depth + 1)?;
+                    match self.mentions.acct(&url) {
+                        Some(acct) => Some(HtmlInline::Mention {
+                            acct: acct.clone(),
+                            children,
+                        }),
+                        None => Some(HtmlInline::Link { url, children }),
+                    }
+                }
                 None => None,
             },
             "img" => self.emoji(child),
@@ -461,9 +596,11 @@ impl Projector<'_> {
 
 #[cfg(feature = "server")]
 fn wrap_paragraph(children: Vec<HtmlInline>) -> Vec<HtmlBlock> {
-    (!children.is_empty())
-        .then(|| vec![HtmlBlock::Paragraph { children }])
-        .unwrap_or_default()
+    if children.is_empty() {
+        Vec::new()
+    } else {
+        vec![HtmlBlock::Paragraph { children }]
+    }
 }
 
 /// A block container seen in inline position flattens to literal text; code keeps its
@@ -521,7 +658,8 @@ fn collect_inline_text(children: &[HtmlInline], output: &mut String) {
             HtmlInline::Bold(children)
             | HtmlInline::Italic(children)
             | HtmlInline::Strike(children)
-            | HtmlInline::Link { children, .. } => collect_inline_text(children, output),
+            | HtmlInline::Link { children, .. }
+            | HtmlInline::Mention { children, .. } => collect_inline_text(children, output),
         }
     }
 }
@@ -535,7 +673,18 @@ mod tests {
     }
 
     fn parse(html: &str) -> Option<HtmlBody> {
-        HtmlBody::parse(html, &base(), |name| name == "cat")
+        HtmlBody::parse(html, &base(), |name| name == "cat", &MentionTags::default())
+    }
+
+    fn parse_with(html: &str, tags: &str) -> Option<HtmlBody> {
+        let value: serde_json::Value = serde_json::from_str(tags).unwrap();
+        let mentions = MentionTags::bind(
+            &MentionTags::declared(&value),
+            &std::collections::BTreeMap::new(),
+            Some("remote.example"),
+            "lake.test",
+        );
+        HtmlBody::parse(html, &base(), |name| name == "cat", &mentions)
     }
 
     #[test]
@@ -697,5 +846,186 @@ mod tests {
         assert!(children
             .iter()
             .all(|child| !matches!(child, HtmlInline::Link { .. })));
+    }
+
+    #[test]
+    fn declared_mention_anchors_become_mentions_and_ordinary_links_stay_links() {
+        let body = parse_with(
+            "<p><span class=\"h-card\"><a href=\"https://other.test/@cat\" class=\"u-url mention\">@<span>cat</span></a></span> \
+             <a href=\"https://plain.test/post\">@cat</a></p>",
+            r#"[{"type":"Mention","href":"https://other.test/@cat","name":"@cat@other.test"}]"#,
+        )
+        .expect("projection");
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        // The tagged anchor is a mention even though its href is an opaque web URL;
+        // the identically-labelled untagged anchor stays an ordinary external link.
+        assert!(children.iter().any(|child| matches!(
+            child,
+            HtmlInline::Mention { acct: Some(acct), .. } if acct == "cat@other.test"
+        )));
+        assert!(children.iter().any(|child| matches!(
+            child,
+            HtmlInline::Link { url, .. } if url == "https://plain.test/post"
+        )));
+        assert_eq!(body.link_urls(), vec!["https://plain.test/post"]);
+    }
+
+    #[test]
+    fn mention_accounts_come_from_the_declaration_not_the_href_path() {
+        let tags = r#"[
+            {"type":"Mention","href":"https://remote.example/users/9a4f","name":"@Friend@LAKE.TEST"},
+            {"type":"Mention","href":"https://remote.example/notes/users/9b7c","name":"@nobody"},
+            {"type":"Mention","href":"https://remote.example/users/9d1e","name":"@broken!!"},
+            {"type":"Mention","href":"https://remote.example/users/9f2a"}
+        ]"#;
+        // The second anchor is a genuine relative href against the note's own
+        // directory, like an emitter's sibling path; the others address the host root.
+        let body = parse_with(
+            "<p><a href=\"/users/9a4f\">@Friend</a> <a href=\"users/9b7c\">@nobody</a> \
+             <a href=\"https://remote.example/users/9d1e\">@broken!!</a> \
+             <a href=\"https://remote.example/users/9f2a\">@gone</a> \
+             <a href=\"https://remote.example/users/9999\">@elsewhere</a></p>",
+            tags,
+        )
+        .expect("projection");
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        let mut mention_accts = children.iter().filter_map(|child| match child {
+            HtmlInline::Mention { acct, .. } => Some(acct.clone()),
+            _ => None,
+        });
+
+        // Qualified with our own host: routed as a local account.
+        assert_eq!(mention_accts.next(), Some(Some("friend".into())));
+
+        // Unqualified: relative to the author's origin.
+        assert_eq!(
+            mention_accts.next(),
+            Some(Some("nobody@remote.example".into()))
+        );
+
+        // Malformed and absent names stay non-links.
+        assert_eq!(mention_accts.next(), Some(None));
+        assert_eq!(mention_accts.next(), Some(None));
+        assert_eq!(mention_accts.next(), None);
+
+        assert!(children.iter().any(|child| matches!(
+            child,
+            HtmlInline::Link { url, .. } if url == "https://remote.example/users/9999"
+        )));
+    }
+
+    #[test]
+    fn known_accounts_route_nameless_tags_and_outrank_declarations() {
+        let mut known: std::collections::BTreeMap<String, Option<String>> =
+            std::collections::BTreeMap::new();
+        known.insert(
+            "https://remote.example/ap/actors/frog".into(),
+            Some("frog".into()),
+        );
+        known.insert("https://remote.example/claims/one".into(), None);
+
+        let tags = serde_json::json!([
+            {"type":"Mention","href":"https://remote.example/ap/actors/frog","name":"@Wrong@wrong.test"},
+            {"type":"Mention","href":"https://remote.example/claims/one","name":"@whoever@other.test"},
+            {"type":"Mention","href":"https://remote.example/unknown","name":"@guest@other.test"},
+            {"type":"Mention","href":"https://remote.example/anonymous"}
+        ]);
+        let mentions = MentionTags::bind(
+            &MentionTags::declared(&tags),
+            &known,
+            Some("remote.example"),
+            "lake.test",
+        );
+
+        let body = HtmlBody::parse(
+            "<p><a href=\"/ap/actors/frog\">@Frog</a> <a href=\"/claims/one\">@whoever</a> \
+             <a href=\"https://remote.example/unknown\">@guest</a> \
+             <a href=\"https://remote.example/anonymous\">@anon</a></p>",
+            &base(),
+            |_| false,
+            &mentions,
+        )
+        .expect("projection");
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+
+        let accts = children
+            .iter()
+            .filter_map(|child| match child {
+                HtmlInline::Mention { acct, .. } => Some(acct.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        // Known binding outranks an inconsistent name; an ambiguous href fails
+        // closed even with a name; an unknown tag routes by name; an unknown
+        // nameless tag stays a label.
+        assert_eq!(
+            accts,
+            vec![
+                Some("frog".into()),
+                None,
+                Some("guest@other.test".into()),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn mention_acct_normalizes_declared_names() {
+        let author = Some("remote.example");
+        assert_eq!(
+            mention_acct("@User", author, "lake.test").as_deref(),
+            Some("user@remote.example")
+        );
+        assert_eq!(
+            mention_acct("@User", None, "lake.test").as_deref(),
+            Some("user")
+        );
+
+        // Our own host is complete too: never re-qualified by the author.
+        assert_eq!(
+            mention_acct("@User@LAKE.TEST", author, "lake.test").as_deref(),
+            Some("user")
+        );
+        assert_eq!(
+            mention_acct("@Cat@remote.example:8481", author, "lake.test").as_deref(),
+            Some("cat@remote.example:8481")
+        );
+
+        // Remote hosts, with ports, route as declared.
+        assert_eq!(
+            mention_acct("@Cat@art.example:8481", author, "lake.test").as_deref(),
+            Some("cat@art.example:8481")
+        );
+        assert_eq!(
+            mention_acct("@user@host", author, "lake.test").as_deref(),
+            Some("user@host"),
+            "dot-less host still routes"
+        );
+        assert_eq!(
+            mention_acct("@user@lake.test", Some("lake.test"), "lake.test").as_deref(),
+            Some("user")
+        );
+
+        // Malformed declarations stay plain labels.
+        assert_eq!(mention_acct("user", author, "lake.test"), None, "missing @");
+        assert_eq!(
+            mention_acct("@user@", author, "lake.test"),
+            None,
+            "trailing @"
+        );
+        assert_eq!(
+            mention_acct("@a@b@c.test", author, "lake.test"),
+            None,
+            "double host"
+        );
+        assert_eq!(mention_acct("@us er", author, "lake.test"), None, "space");
+        assert_eq!(mention_acct("@", author, "lake.test"), None, "bare @");
     }
 }

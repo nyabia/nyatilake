@@ -1,5 +1,6 @@
-use super::{db, network};
+use super::{db, network, policy};
 use crate::models::NoteSite;
+use crate::server::{media, remote_cache};
 use anyhow::{ensure, Context};
 use diesel::{
     prelude::*,
@@ -8,12 +9,13 @@ use diesel::{
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
     extract::Path,
-    http::{header, StatusCode},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use reqwest_middleware::ClientWithMiddleware;
 use serde::Deserialize;
-use std::{collections::HashMap, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, future::Future, time::Duration};
 use url::Url;
 
 pub(crate) async fn labels(
@@ -30,8 +32,8 @@ pub(crate) async fn labels(
         has_icon: bool,
     }
     let rows = diesel::sql_query(
-        "SELECT host, coalesce(name, host) name, icon IS NOT NULL AS has_icon
-        FROM federation_site_profiles WHERE host=ANY($1) AND (name IS NOT NULL OR icon IS NOT NULL)
+        "SELECT host, coalesce(name, host) name, icon IS NOT NULL OR icon_source IS NOT NULL AS has_icon
+        FROM federation_site_profiles WHERE host=ANY($1) AND (name IS NOT NULL OR icon IS NOT NULL OR icon_source IS NOT NULL)
         UNION ALL SELECT '', name, false FROM site_settings WHERE id AND name<>''",
     )
     .bind::<Array<Text>, _>(hosts)
@@ -51,35 +53,114 @@ pub(crate) async fn labels(
         .collect())
 }
 
-pub(crate) async fn icon(Path(host): Path<String>) -> Response {
+async fn fill_response(
+    scope: &str,
+    source: &str,
+    headers: &HeaderMap,
+    fill: impl Future<Output = Result<media::Upload, StatusCode>>,
+) -> Response {
+    match remote_cache::get_or_fill(scope, source, fill).await {
+        Ok(cached) => cached
+            .respond(headers, !crate::server::config().remote_media_proxy)
+            .await
+            .into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
+pub(crate) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Response {
+    if !crate::server::config().federation_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     #[derive(QueryableByName)]
-    struct Icon {
-        #[diesel(sql_type = Binary)]
-        icon: Vec<u8>,
+    struct Row {
+        #[diesel(sql_type = Nullable<Text>)]
+        icon_source: Option<String>,
+        #[diesel(sql_type = Nullable<Binary>)]
+        icon: Option<Vec<u8>>,
     }
     let Ok(mut conn) = db::connection().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match diesel::sql_query(
-        "SELECT icon FROM federation_site_profiles WHERE host=$1 AND icon IS NOT NULL",
+    let row = diesel::sql_query(
+        "SELECT icon_source, icon FROM federation_site_profiles
+         WHERE host=$1 AND (icon_source IS NOT NULL OR icon IS NOT NULL)",
     )
-    .bind::<Text, _>(host)
-    .get_result::<Icon>(&mut conn)
+    .bind::<Text, _>(&host)
+    .get_result::<Row>(&mut conn)
     .await
-    .optional()
-    {
-        Ok(Some(icon)) => (
-            [
-                (header::CONTENT_TYPE, "image/webp"),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            ],
-            icon.icon,
-        )
-            .into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    .optional();
+    let row = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    // A cached copy can outlive a moderation change, so the peer source is
+    // vetted on cache hits as well as on fills.
+    let source = row
+        .icon_source
+        .as_deref()
+        .and_then(|url| Url::parse(url).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"));
+    let vetted = if let Some(url) = &source {
+        policy::allowed(&mut conn, url, false)
+            .await
+            .unwrap_or(false)
+    } else if let Ok(origin) = Url::parse(&format!("https://{host}")) {
+        policy::allowed(&mut conn, &origin, false)
+            .await
+            .unwrap_or(false)
+    } else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    drop(conn);
+    if !vetted {
+        return StatusCode::NOT_FOUND.into_response();
     }
+    match (source, row.icon) {
+        (Some(url), _) => {
+            let source = url.as_str().to_owned();
+            fill_response("site-icons", &source, &headers, fill_icon(url)).await
+        }
+        (None, Some(icon)) => {
+            // Rows written before the icon cache keep serving from a lazy
+            // fill of their exact bytes, keyed per host by content digest so
+            // a replaced row gets a fresh entry.
+            let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(&icon));
+            fill_response(
+                &format!("site-icons/{host}"),
+                &digest,
+                &headers,
+                async move { Ok(media::Upload::webp(icon, None)) },
+            )
+            .await
+        }
+        (None, None) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Download and sanitize one site icon, building the vetted federation
+/// client only once the cache proves a fill is needed.
+async fn fill_icon(url: Url) -> Result<media::Upload, StatusCode> {
+    let client = network::client(&crate::server::config().federation_test_origins)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    fetch_icon(&client, url).await
+}
+
+async fn fetch_icon(client: &ClientWithMiddleware, url: Url) -> Result<media::Upload, StatusCode> {
+    let bytes = read(client, url, SiteResource::Icon)
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    // The icon policy is process_image itself: only a re-encoded still WebP,
+    // so an animated container that would pass through process_upload intact
+    // is refused here.
+    tokio::task::spawn_blocking(move || {
+        media::process_image(&bytes, 64, 32768)
+            .map(|(bytes, w, h)| media::Upload::webp(bytes, Some((w, h))))
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE)
 }
 
 fn peer_url(base: &Url, path: &str) -> Option<Url> {
@@ -287,7 +368,7 @@ fn attributes<'a>(
 async fn discover(
     client: &ClientWithMiddleware,
     base: &Url,
-) -> anyhow::Result<(Option<String>, Option<Vec<u8>>)> {
+) -> anyhow::Result<(Option<String>, Vec<Url>)> {
     let homepage = read(client, base.clone(), SiteResource::Homepage)
         .await
         .ok()
@@ -319,31 +400,11 @@ async fn discover(
         Some(title) => Some(title),
         None => node_name(client, base).await,
     };
-    let mut icon = None;
-    for url in [
-        manifest_icon.as_ref(),
-        homepage
-            .icon
-            .as_ref()
-            .filter(|url| Some(*url) != manifest_icon.as_ref()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let Ok(bytes) = read(client, url.clone(), SiteResource::Icon).await else {
-            continue;
-        };
-        icon = tokio::task::spawn_blocking(move || {
-            crate::server::media::process_image(&bytes, 64, 32768)
-                .ok()
-                .map(|v| v.0)
-        })
-        .await?;
-        if icon.is_some() {
-            break;
-        }
+    let mut candidates = manifest_icon.into_iter().collect::<Vec<_>>();
+    if let Some(url) = homepage.icon.filter(|url| !candidates.contains(url)) {
+        candidates.push(url);
     }
-    Ok((title, icon))
+    Ok((title, candidates))
 }
 
 async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
@@ -373,13 +434,32 @@ async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
             && url.password().is_none(),
         "invalid site host"
     );
-    let (name, icon) = tokio::time::timeout(Duration::from_secs(12), discover(client, &url))
+    let (name, candidates) = tokio::time::timeout(Duration::from_secs(12), discover(client, &url))
         .await
         .context("site metadata timeout")??;
+    // Discovery primes the managed cache with the first advertised icon that
+    // fills, so the first view is a hit and a candidate that cannot fill or
+    // sanitize falls back to the next one.
+    let mut icon = None;
+    for candidate in candidates {
+        let source = candidate.as_str().to_owned();
+        if source.len() > 2048 {
+            continue;
+        }
+        if remote_cache::get_or_fill("site-icons", &source, fill_icon(candidate))
+            .await
+            .is_ok()
+        {
+            icon = Some(source);
+            break;
+        }
+    }
     if name.is_some() || icon.is_some() {
         let mut conn = db::connection().await?;
-        diesel::sql_query("UPDATE federation_site_profiles SET name=coalesce($2,name), icon=coalesce($3,icon), next_attempt=now()+interval '7 days' WHERE host=$1")
-            .bind::<Text,_>(job.host).bind::<Nullable<Text>,_>(name).bind::<Nullable<Binary>,_>(icon).execute(&mut conn).await?;
+        // Recording a fresh source retires any pre-cache bytes: the managed
+        // cache, not PostgreSQL, holds the image from here on.
+        diesel::sql_query("UPDATE federation_site_profiles SET name=coalesce($2,name), icon_source=coalesce($3,icon_source), icon=CASE WHEN $3::text IS NULL THEN icon END, next_attempt=now()+interval '7 days' WHERE host=$1")
+            .bind::<Text,_>(job.host).bind::<Nullable<Text>,_>(name).bind::<Nullable<Text>,_>(icon).execute(&mut conn).await?;
     }
     Ok(true)
 }
@@ -401,6 +481,7 @@ pub(super) async fn worker() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dioxus::server::axum::{http::header, routing::get, Router};
     #[test]
     fn only_same_origin_without_credentials_supplies_site_assets() {
         let base = Url::parse("https://server.example/manifest.json").unwrap();
@@ -420,16 +501,11 @@ mod tests {
     }
     #[tokio::test]
     async fn discovers_site_metadata_from_advertised_paths() {
-        use dioxus::server::axum::{response::Html, routing::get, Router};
+        use dioxus::server::axum::response::Html;
         use std::sync::{Arc, Mutex};
 
         let paths = Arc::new(Mutex::new(Vec::new()));
         let requests = paths.clone();
-        let mut icon = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(8, 8)
-            .write_to(&mut icon, image::ImageFormat::Png)
-            .unwrap();
-        let icon = icon.into_inner();
 
         let app = Router::new()
             .route("/", get(|| async {
@@ -440,9 +516,7 @@ mod tests {
                 ([(header::CONTENT_TYPE, "application/manifest+json")],
                     r#"{"name":"자체 이름","icons":[{"src":"//never-fetch.example/logo.png"}]}"#)
             }))
-            .route("/branding/badge.png", get(move || async move {
-                ([(header::CONTENT_TYPE, "image/png")], icon)
-            }))
+            .route("/branding/badge.png", get(|| async { StatusCode::IM_A_TEAPOT }))
             .fallback(|| async { StatusCode::NOT_FOUND })
             .layer(dioxus::server::axum::middleware::from_fn(
                 move |request: dioxus::server::axum::extract::Request, next: dioxus::server::axum::middleware::Next| {
@@ -456,24 +530,80 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let base = Url::parse(&origin).unwrap();
+        let advertised = base.join("/branding/badge.png").unwrap();
         let client = network::transport_test_client(&[origin]).unwrap();
         let server = tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await });
-        let (title, icon) = discover(&client, &base).await.unwrap();
+        let (title, candidates) = discover(&client, &base).await.unwrap();
         server.abort();
 
         assert_eq!(title.as_deref(), Some("자체 이름"));
-        assert_eq!(
-            image::guess_format(&icon.unwrap()).unwrap(),
-            image::ImageFormat::WebP
-        );
+        assert_eq!(candidates, [advertised]);
+        // Candidate discovery reads metadata only: the icon itself is filled
+        // into the managed cache by the worker or a later view, and the
+        // cross-origin manifest icon was dropped rather than fetched.
         assert_eq!(
             *paths.lock().unwrap(),
-            [
-                "/",
-                "/branding/release-2.webmanifest",
-                "/branding/badge.png"
-            ]
+            ["/", "/branding/release-2.webmanifest"]
         );
+    }
+
+    #[tokio::test]
+    async fn site_icon_fill_re_encodes_stills_and_refuses_animation() {
+        use image::{codecs::gif::GifEncoder, Frame, RgbaImage};
+
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(8, 8)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .unwrap();
+        let still = cursor.into_inner();
+        let mut animated = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut animated);
+            for color in [0, 255] {
+                let frame = RgbaImage::from_pixel(8, 8, image::Rgba([color, 0, 0, 255]));
+                encoder.encode_frame(Frame::new(frame)).unwrap();
+            }
+        }
+
+        let app = Router::new()
+            .route("/still.png", {
+                let body = still;
+                get(move || {
+                    let body = body.clone();
+                    async move { ([(header::CONTENT_TYPE, "image/png")], body) }
+                })
+            })
+            .route("/animated.gif", {
+                let body = animated;
+                get(move || {
+                    let body = body.clone();
+                    async move { ([(header::CONTENT_TYPE, "image/png")], body) }
+                })
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let client = network::transport_test_client(&[origin.clone()]).unwrap();
+        let server = tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await });
+
+        let upload = fetch_icon(&client, Url::parse(&format!("{origin}/still.png")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(upload.mime, "image/webp");
+        assert_eq!(
+            image::guess_format(&upload.bytes).unwrap(),
+            image::ImageFormat::WebP
+        );
+        // process_image is the policy, so an animated container never reaches
+        // the cache even though its type header was an accepted image.
+        assert!(matches!(
+            fetch_icon(
+                &client,
+                Url::parse(&format!("{origin}/animated.gif")).unwrap()
+            )
+            .await,
+            Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        ));
+        server.abort();
     }
 
     #[test]

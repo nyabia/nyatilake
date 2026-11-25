@@ -1,6 +1,9 @@
 //! SSR and live composer preview use the same Rust AST. Dioxus escapes text and
 //! attributes; user input never enters `dangerous_inner_html`.
-use crate::models::{is_emoji_name, EmojiOccurrence, HtmlBlock, HtmlBody, HtmlInline};
+use crate::models::{
+    is_emoji_name, mention_acct, EmojiOccurrence, HtmlBlock, HtmlBody, HtmlInline,
+};
+use crate::ui::{local_domain, profile_link};
 use dioxus::prelude::*;
 use nyatilake_mfm::{is_display_emoji, is_safe_url, parse, Document, Node, STYLES};
 
@@ -15,11 +18,15 @@ pub fn Mfm(
     text: String,
     #[props(default)] body_emojis: Vec<String>,
     remote_emoji_note_id: Option<String>,
+    /// Host of the note author: an unqualified `@user` in a remote note is relative
+    /// to that origin, not to us. `None` renders mentions as a local author wrote them.
+    #[props(default)]
+    author_host: Option<String>,
 ) -> Element {
     let parsed = use_memo(use_reactive(&text, |value| parse(&value)));
     let document = parsed.read().clone();
     rsx! {
-        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref())} }
+        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref(), author_host.as_deref())} }
     }
 }
 
@@ -29,9 +36,10 @@ pub fn MfmParsed(
     document: Document,
     #[props(default)] body_emojis: Vec<String>,
     remote_emoji_note_id: Option<String>,
+    #[props(default)] author_host: Option<String>,
 ) -> Element {
     rsx! {
-        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref())} }
+        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref(), author_host.as_deref())} }
     }
 }
 
@@ -130,6 +138,20 @@ fn render_inline(node: &HtmlInline, remote: Option<&str>) -> Element {
         HtmlInline::Link { url, children } => rsx! { a {
             href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_inlines(children, remote)}
         } },
+        // A declared mention routes to the profile our server resolved from the tag;
+        // without a trustworthy acct it stays a label, never an offsite link.
+        HtmlInline::Mention {
+            acct: Some(acct),
+            children,
+        } => rsx! { Link {
+            to: profile_link(acct.clone()), class: "mfm-mention", {render_inlines(children, remote)}
+        } },
+        HtmlInline::Mention {
+            acct: None,
+            children,
+        } => rsx! { span {
+            class: "mfm-mention", {render_inlines(children, remote)}
+        } },
     }
 }
 
@@ -152,7 +174,7 @@ pub fn MfmPreview(text: String) -> Element {
     });
     let images = matches().unwrap_or_default();
     rsx! {
-        div { class: "mfm", {render_nodes(&parsed.read().nodes, &images, None)} }
+        div { class: "mfm", {render_nodes(&parsed.read().nodes, &images, None, None)} }
     }
 }
 
@@ -198,32 +220,55 @@ fn InlineCustomEmoji(name: String, remote_emoji_note_id: Option<String>) -> Elem
     }
 }
 
-fn render_nodes(nodes: &[Node], images: &[String], remote: Option<&str>) -> Element {
+fn render_nodes(
+    nodes: &[Node],
+    images: &[String],
+    remote: Option<&str>,
+    author: Option<&str>,
+) -> Element {
     rsx! { for (index, node) in nodes.iter().enumerate() {
-        Fragment { key: "{index}", {render_node(node, images, remote)} }
+        Fragment { key: "{index}", {render_node(node, images, remote, author)} }
     } }
 }
 
-fn render_node(node: &Node, images: &[String], remote: Option<&str>) -> Element {
+fn render_node(
+    node: &Node,
+    images: &[String],
+    remote: Option<&str>,
+    author: Option<&str>,
+) -> Element {
     match node {
         Node::UnicodeEmoji(text) if is_display_emoji(text) => {
             rsx! { span { class: "inline-unicode-emoji", "{text}" } }
         }
         Node::Text(text) | Node::Plain(text) | Node::UnicodeEmoji(text) => rsx! { "{text}" },
         Node::Newline => rsx! { br {} },
-        Node::Bold(children) => rsx! { strong { {render_nodes(children, images, remote)} } },
-        Node::Italic(children) => rsx! { em { {render_nodes(children, images, remote)} } },
-        Node::Strike(children) => rsx! { del { {render_nodes(children, images, remote)} } },
-        Node::Small(children) => rsx! { small { {render_nodes(children, images, remote)} } },
+        Node::Bold(children) => {
+            rsx! { strong { {render_nodes(children, images, remote, author)} } }
+        }
+        Node::Italic(children) => rsx! { em { {render_nodes(children, images, remote, author)} } },
+        Node::Strike(children) => rsx! { del { {render_nodes(children, images, remote, author)} } },
+        Node::Small(children) => {
+            rsx! { small { {render_nodes(children, images, remote, author)} } }
+        }
         Node::InlineCode(text) => rsx! { code { "{text}" } },
         Node::CodeBlock { code, language } => rsx! { pre { code {
             "data-language": language.as_deref().unwrap_or(""), "{code}"
         } } },
-        Node::Quote(children) => rsx! { blockquote { {render_nodes(children, images, remote)} } },
-        Node::Center(children) => {
-            rsx! { div { class: "mfm-center", {render_nodes(children, images, remote)} } }
+        Node::Quote(children) => {
+            rsx! { blockquote { {render_nodes(children, images, remote, author)} } }
         }
-        Node::Mention(acct) => rsx! { span { class: "mfm-mention", "{acct}" } },
+        Node::Center(children) => {
+            rsx! { div { class: "mfm-center", {render_nodes(children, images, remote, author)} } }
+        }
+        // Mentions route to our own profile page for local and remote accounts alike;
+        // a malformed acct (or an unresolvable unqualified one) stays plain text.
+        Node::Mention(acct) => match mention_acct(acct, author, &local_domain()) {
+            Some(handle) => {
+                rsx! { Link { to: profile_link(handle), class: "mfm-mention", "{acct}" } }
+            }
+            None => rsx! { span { class: "mfm-mention", "{acct}" } },
+        },
         Node::Hashtag(tag) => rsx! { span { class: "mfm-hashtag", "#{tag}" } },
         Node::CustomEmoji(name) if images.iter().any(|image| image == name) => {
             rsx! { InlineCustomEmoji { key: "{name}", name: name.clone(), remote_emoji_note_id: remote.map(str::to_owned) } }
@@ -236,13 +281,13 @@ fn render_node(node: &Node, images: &[String], remote: Option<&str>) -> Element 
         } },
         Node::Url(url) => rsx! { "{url}" },
         Node::Link { url, children, .. } if is_safe_url(url) => rsx! { a {
-            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_nodes(children, images, remote)}
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_nodes(children, images, remote, author)}
         } },
-        Node::Link { children, .. } => render_nodes(children, images, remote),
+        Node::Link { children, .. } => render_nodes(children, images, remote, author),
         Node::Function { effect, children } => rsx! { span {
             class: effect.class(), style: effect.style(),
             tabindex: if effect.name() == "blur" { Some(0) } else { None },
-            {render_nodes(children, images, remote)}
+            {render_nodes(children, images, remote, author)}
         } },
     }
 }

@@ -1,7 +1,7 @@
 mod html;
 
 use super::super::{auth, config, db, federation, posts};
-use crate::models::{is_emoji_name, EmojiOccurrence, HtmlBlock, HtmlBody};
+use crate::models::{is_emoji_name, EmojiOccurrence, HtmlBlock, HtmlBody, MentionTags};
 use diesel::{
     prelude::*,
     sql_types::{Array, Bool, Jsonb, Nullable, Text},
@@ -20,6 +20,8 @@ use url::Url;
 struct NoteTags {
     #[diesel(sql_type = Text)]
     id: String,
+    #[diesel(sql_type = Text)]
+    visibility: String,
     #[diesel(sql_type = Text)]
     actor_uri: String,
     #[diesel(sql_type = Text)]
@@ -43,7 +45,7 @@ async fn load(
     include_text: bool,
 ) -> QueryResult<Vec<NoteTags>> {
     diesel::sql_query(
-        "SELECT n.id,CASE WHEN $2 OR NOT n.is_mfm THEN n.text ELSE '' END AS text,
+        "SELECT n.id,n.visibility,CASE WHEN $2 OR NOT n.is_mfm THEN n.text ELSE '' END AS text,
          n.is_mfm,CASE WHEN NOT n.is_mfm THEN o.raw_json->>'content' END AS html,
          CASE WHEN NOT n.is_mfm THEN COALESCE(o.raw_json->>'mediaType','text/html') END AS content_type,
          CASE WHEN NOT n.is_mfm THEN o.object_uri END AS object_uri,
@@ -138,8 +140,27 @@ pub(in crate::server) async fn by_note(
     let Ok(local) = Url::parse(&config().public_url) else {
         return Ok(HashMap::new());
     };
-    Ok(load(conn, ids, false)
-        .await?
+    let rows = load(conn, ids, false).await?;
+    let local_host =
+        local[url::Position::BeforeHost..url::Position::AfterPort].to_ascii_lowercase();
+    let origin = format!("{}://{}", local.scheme(), local.authority());
+
+    // One batched known-account lookup for every mention tag on the page.
+    let mut hrefs: Vec<String> = Vec::new();
+    for row in &rows {
+        if let Some(tags) = &row.tags {
+            hrefs.extend(
+                MentionTags::declared(tags)
+                    .into_iter()
+                    .map(|(href, _)| href),
+            );
+        }
+    }
+    hrefs.sort_unstable();
+    hrefs.dedup();
+    let known = known_accounts_by_uri(conn, &hrefs, &origin).await?;
+
+    Ok(rows
         .into_iter()
         .map(|row| {
             let names: HashSet<_> = row
@@ -165,12 +186,30 @@ pub(in crate::server) async fn by_note(
                     } else {
                         html::projection(source, &row.text, |name| names.contains(name))
                     };
+
                     let body = row
                         .object_uri
                         .as_deref()
                         .and_then(|uri| Url::parse(uri).ok())
                         .and_then(|base| {
-                            HtmlBody::parse(source, &base, |name| names.contains(name))
+                            // Mentions bind through the emitter's own tags plus the
+                            // accounts this instance already has; the author's origin
+                            // resolves unqualified declared names.
+                            let author_host = Url::parse(&row.actor_uri).ok().map(|actor| {
+                                actor[url::Position::BeforeHost..url::Position::AfterPort]
+                                    .to_ascii_lowercase()
+                            });
+
+                            let mentions =
+                                row.tags.as_ref().map_or_else(MentionTags::default, |tags| {
+                                    MentionTags::bind(
+                                        &MentionTags::declared(tags),
+                                        &known,
+                                        author_host.as_deref(),
+                                        &local_host,
+                                    )
+                                });
+                            HtmlBody::parse(source, &base, |name| names.contains(name), &mentions)
                         })
                         .map(|mut body| {
                             if let Some(url) = quote_source {
@@ -198,6 +237,128 @@ pub(in crate::server) async fn by_note(
         .collect())
 }
 
+#[derive(QueryableByName)]
+struct MentionBindingRow {
+    #[diesel(sql_type = Text)]
+    href: String,
+    #[diesel(sql_type = Text)]
+    username: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    host: Option<String>,
+}
+
+/// Batch-bind exact mention hrefs to accounts this instance already knows, no
+/// network, all indexed lookups: remote accounts by the stored
+/// `federation_actors.actor_uri` alone (a Person's `url` is unverified and can
+/// name any domain; Mastodon puts that web URL in the tag `name`, which the
+/// declared-name path already covers), local accounts by our own canonical
+/// federation id (`/ap/actors/<id>`) or our own profile route (`/users/<name>`),
+/// recognized only after splitting this instance's origin and prefix off the
+/// href. An href two different accounts claim fails closed: the entry survives
+/// with no acct, so the label renders without a link.
+async fn known_accounts_by_uri(
+    conn: &mut AsyncPgConnection,
+    hrefs: &[String],
+    origin: &str,
+) -> QueryResult<BTreeMap<String, Option<String>>> {
+    let mut rows = Vec::new();
+    if !hrefs.is_empty() {
+        rows.extend(
+            diesel::sql_query(
+                "SELECT f.actor_uri AS href,a.username,a.host \
+                 FROM federation_actors f JOIN accounts a ON a.id=f.account_id \
+                 WHERE f.actor_uri=ANY($1) AND NOT a.is_suspended",
+            )
+            .bind::<Array<Text>, _>(hrefs)
+            .load::<MentionBindingRow>(conn)
+            .await?
+            .into_iter()
+            .map(|row| (row.href, row.username, row.host)),
+        );
+    }
+
+    let mut actor_ids: Vec<String> = Vec::new();
+    let mut usernames: Vec<String> = Vec::new();
+    let suffix = |href: &str, prefix: &str| -> Option<String> {
+        let rest = href.strip_prefix(prefix)?;
+        (!rest.is_empty() && !rest.contains('/') && !rest.contains('%'))
+            .then(|| rest.to_ascii_lowercase())
+    };
+    let id_shape = |rest: &str| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let actor_prefix = format!("{origin}/ap/actors/");
+    let users_prefix = format!("{origin}/users/");
+    for href in hrefs {
+        if let Some(rest) = suffix(href, &actor_prefix).filter(|rest| id_shape(rest)) {
+            actor_ids.push(rest);
+        } else if let Some(rest) =
+            suffix(href, &users_prefix).filter(|rest| nyatilake_mfm::is_valid_acct(rest))
+        {
+            usernames.push(rest);
+        }
+    }
+
+    if !actor_ids.is_empty() {
+        rows.extend(
+            diesel::sql_query(
+                "SELECT $2||'/ap/actors/'||a.id AS href,a.username,NULL::text AS host \
+                 FROM accounts a WHERE a.host IS NULL AND a.id=ANY($1) AND NOT a.is_suspended",
+            )
+            .bind::<Array<Text>, _>(&actor_ids)
+            .bind::<Text, _>(origin)
+            .load::<MentionBindingRow>(conn)
+            .await?
+            .into_iter()
+            .map(|row| (row.href, row.username, row.host)),
+        );
+    }
+    if !usernames.is_empty() {
+        rows.extend(
+            diesel::sql_query(
+                "SELECT $2||'/users/'||a.username AS href,a.username,NULL::text AS host \
+                 FROM accounts a WHERE a.host IS NULL AND a.username=ANY($1) AND NOT a.is_suspended",
+            )
+            .bind::<Array<Text>, _>(&usernames)
+            .bind::<Text, _>(origin)
+            .load::<MentionBindingRow>(conn)
+            .await?
+            .into_iter()
+            .map(|row| (row.href, row.username, row.host)),
+        );
+    }
+    Ok(fold_bindings(rows))
+}
+
+/// One entry per href; a second, different handle for the same href poisons it.
+fn fold_bindings(rows: Vec<(String, String, Option<String>)>) -> BTreeMap<String, Option<String>> {
+    let mut claims: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for (href, username, host) in rows {
+        let acct = match host {
+            Some(host) => format!(
+                "{}@{}",
+                username.to_ascii_lowercase(),
+                host.to_ascii_lowercase()
+            ),
+            None => username.to_ascii_lowercase(),
+        };
+        match claims.get_mut(&href) {
+            Some(slot) => {
+                if slot.as_deref() != Some(acct.as_str()) {
+                    *slot = None;
+                }
+            }
+            None => {
+                claims.insert(href, Some(acct));
+            }
+        }
+    }
+    claims
+}
+
 const NOTE_ICON_CACHE: &str = "private, no-store";
 
 pub async fn icon(Path((id, name)): Path<(String, String)>, headers: HeaderMap) -> Response {
@@ -215,72 +376,95 @@ async fn viewer(headers: &HeaderMap) -> Result<Option<String>, StatusCode> {
         .map(|user| user.id))
 }
 
+// Everything a delivery of one note's emoji must satisfy for one viewer:
+// note viewable, the tag backs this exact occurrence, source host allowed;
+// yields the source URL and the note's visibility class. Used to gate the
+// fill and again to gate delivery, so a flip between the two 404s.
+async fn gate(
+    id: &str,
+    name: &str,
+    viewer: Option<&str>,
+    local: &Url,
+) -> Result<Option<(Url, bool)>, StatusCode> {
+    let mut conn = db::connection()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !posts::can_view_note_with(&mut conn, viewer, id)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Ok(None);
+    }
+    let Some(note) = load(&mut conn, &[id], true)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .pop()
+    else {
+        return Ok(None);
+    };
+    let Some(url) = note.icons(local).remove(name).flatten() else {
+        return Ok(None);
+    };
+    let present = if note.is_mfm {
+        nyatilake_mfm::custom_emoji_names(&nyatilake_mfm::parse(&note.text)).contains(name)
+    } else {
+        note.html.as_deref().is_some_and(|source| {
+            !html::occurrences(source, &note.text, |token| token == name).is_empty()
+        })
+    };
+    if !present {
+        return Ok(None);
+    }
+    let restricted = matches!(note.visibility.as_str(), "followers" | "specified");
+    if !federation::policy::allowed(&mut conn, &url, false)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Ok(None);
+    }
+    Ok(Some((url, restricted)))
+}
+
 async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response, StatusCode> {
     if !config().federation_enabled || uuid::Uuid::parse_str(id).is_err() || !is_emoji_name(name) {
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let current_viewer = viewer(headers).await?;
+    let initial = viewer(headers).await?;
     let local = Url::parse(&config().public_url).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-
-    let url = {
-        let mut conn = db::connection()
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if !posts::can_view_note_with(&mut conn, current_viewer.as_deref(), id)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        {
-            return Err(StatusCode::NOT_FOUND);
-        }
-
-        let note = load(&mut conn, &[id], true)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .pop()
-            .ok_or(StatusCode::NOT_FOUND)?;
-        let url = note
-            .icons(&local)
-            .remove(name)
-            .flatten()
-            .ok_or(StatusCode::NOT_FOUND)?;
-
-        let present = if note.is_mfm {
-            nyatilake_mfm::custom_emoji_names(&nyatilake_mfm::parse(&note.text)).contains(name)
-        } else {
-            note.html.as_deref().is_some_and(|source| {
-                !html::occurrences(source, &note.text, |token| token == name).is_empty()
-            })
-        };
-
-        if !present {
-            return Err(StatusCode::NOT_FOUND);
-        }
-
-        if !federation::policy::allowed(&mut conn, &url, false)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        {
-            return Err(StatusCode::NOT_FOUND);
-        }
-        url
+    let Some((url, restricted)) = gate(id, name, initial.as_deref(), &local).await? else {
+        return Err(StatusCode::NOT_FOUND);
     };
-
-    let response = super::fetch_remote_icon(url.as_str(), NOTE_ICON_CACHE).await?;
-    let current_viewer = viewer(headers).await?;
-    let mut conn = db::connection()
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    if !posts::can_view_note_with(&mut conn, current_viewer.as_deref(), id)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        || !federation::policy::allowed(&mut conn, &url, false)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    {
+    // With the proxy off a restricted note's icon is unavailable.
+    if restricted && !config().remote_media_proxy {
         return Err(StatusCode::NOT_FOUND);
     }
-    Ok(response)
+    // Restricted copies are isolated per viewer, public ones shared.
+    let scope = if restricted {
+        format!("note/{id}/{}", initial.as_deref().unwrap_or("anon"))
+    } else {
+        format!("note/{id}")
+    };
+    let cached = super::super::remote_cache::get_or_fill(
+        &scope,
+        url.as_str(),
+        super::fetch_remote_icon(url.clone()),
+    )
+    .await?;
+    // Deliver only on an identical view: same viewer, same visibility
+    // class, same source URL.
+    let current = gate(id, name, initial.as_deref(), &local).await?;
+    let after = viewer(headers).await?;
+    let deliverable = after == initial
+        && matches!(&current,
+            Some((current_url, current_restricted))
+                if *current_restricted == restricted && current_url == &url);
+    if !deliverable {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    cached
+        .respond(headers, !restricted && !config().remote_media_proxy)
+        .await
 }
 
 #[cfg(test)]
@@ -314,6 +498,7 @@ mod tests {
         let tags = NoteTags {
             actor_uri: actor.to_string(),
             id: String::new(),
+            visibility: "public".to_owned(),
             text: String::new(),
             is_mfm: true,
             html: None,
@@ -328,5 +513,35 @@ mod tests {
             ])),
         };
         assert_eq!(tags.icons(&local).remove("cat"), Some(None));
+    }
+
+    #[test]
+    fn mention_bindings_route_one_account_and_fail_closed_on_conflicts() {
+        let remote = |href: &str, name: &str, host: &str| {
+            (href.to_owned(), name.to_owned(), Some(host.to_owned()))
+        };
+        let local = |href: &str, name: &str| (href.to_owned(), name.to_owned(), None);
+        let claims = fold_bindings(vec![
+            remote("https://peer.example/ap/actor/1", "Cat", "PEER.EXAMPLE"),
+            local("https://lake.test/ap/actors/abc", "Frog"),
+            local("https://lake.test/users/frog", "Frog"),
+            remote("https://clash.test/a", "One", "one.test"),
+            remote("https://clash.test/a", "Two", "two.test"),
+        ]);
+        assert_eq!(
+            claims.get("https://peer.example/ap/actor/1"),
+            Some(&Some("cat@peer.example".to_owned()))
+        );
+        assert_eq!(
+            claims.get("https://lake.test/ap/actors/abc"),
+            Some(&Some("frog".to_owned()))
+        );
+        assert_eq!(
+            claims.get("https://lake.test/users/frog"),
+            Some(&Some("frog".to_owned()))
+        );
+        // Two accounts claim one href: the entry stays, the acct does not.
+        assert_eq!(claims.get("https://clash.test/a"), Some(&None));
+        assert_eq!(claims.get("https://absent.test/"), None);
     }
 }
