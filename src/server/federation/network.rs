@@ -27,7 +27,7 @@ fn forbidden() -> io::Error {
 
 // Conservatively reject IANA special-purpose ranges, including tunneling and
 // translation ranges. Restrict IPv6 to the global unicast block before exclusions.
-fn public_unicast(ip: IpAddr) -> bool {
+pub(super) fn public_unicast(ip: IpAddr) -> bool {
     static DENY: OnceLock<Vec<IpNet>> = OnceLock::new();
     static V6_GLOBAL: OnceLock<IpNet> = OnceLock::new();
     let denied = DENY.get_or_init(|| {

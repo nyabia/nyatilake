@@ -13,6 +13,7 @@ mod public_note;
 mod search;
 mod settings;
 mod shared;
+mod youtube;
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 use crate::api;

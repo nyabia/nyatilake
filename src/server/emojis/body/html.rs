@@ -109,14 +109,25 @@ pub(super) fn occurrences(
     text: &str,
     allowed: impl Fn(&str) -> bool,
 ) -> Vec<EmojiOccurrence> {
+    projection(html, text, allowed).0
+}
+
+/// Emoji occurrences plus the link a rejected quote appended after the
+/// html2text-rendered body, when the retained text carries exactly that one-line
+/// trailing suffix.
+pub(super) fn projection(
+    html: &str,
+    text: &str,
+    allowed: impl Fn(&str) -> bool,
+) -> (Vec<EmojiOccurrence>, Option<String>) {
     if html.len() > NOTE_HTML_BYTE_LIMIT || !text.contains(':') {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let cfg = html2text::config::with_decorator(Decorator(PlainDecorator::new()))
         .do_decorate()
         .link_footnotes(true);
     let Ok(lines) = cfg.lines_from_read(html.as_bytes(), NOTE_HTML_WIDTH) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let mut output = String::new();
     let mut matches = Vec::new();
@@ -139,14 +150,19 @@ pub(super) fn occurrences(
 
     let plain = output.trim_end();
     // A rejected quote may have appended a link to the original plain text.
-    if text != plain
-        && !text
-            .strip_prefix(plain)
-            .is_some_and(|tail| tail.starts_with("\n\n"))
+    let quote_source = if text == plain {
+        None
+    } else if let Some(tail) = text
+        .strip_prefix(plain)
+        .filter(|tail| tail.starts_with("\n\n"))
     {
-        return Vec::new();
-    }
-    matches
+        let url = &tail["\n\n".len()..];
+        (!url.is_empty() && !url.contains('\n') && nyatilake_mfm::is_safe_url(url))
+            .then(|| url.to_owned())
+    } else {
+        return (Vec::new(), None);
+    };
+    (matches, quote_source)
 }
 
 fn collect(
@@ -223,5 +239,36 @@ mod tests {
             text.get(entries[0].start..entries[0].start + 5),
             Some(":cat:")
         );
+    }
+
+    #[test]
+    fn reports_only_an_appended_single_line_quote_source() {
+        let html = "<p>hello</p>";
+        let plain = html2text::from_read(html.as_bytes(), NOTE_HTML_WIDTH).unwrap();
+        let plain = plain.trim_end();
+        assert_eq!(projection(html, plain, |_| false).1, None);
+        let quoted = format!("{plain}\n\nhttps://remote.example/notes/1");
+        assert_eq!(
+            projection(html, &quoted, |_| false).1.as_deref(),
+            Some("https://remote.example/notes/1")
+        );
+        assert!(projection(html, &format!("{quoted}\nmore"), |_| false)
+            .1
+            .is_none());
+        assert!(
+            projection(html, &format!("{plain}\n\njavascript:alert(1)"), |_| false)
+                .1
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn keeps_emoji_matches_and_the_quote_source_together() {
+        let html = "<p>hi :cat:</p>";
+        let plain = html2text::from_read(html.as_bytes(), NOTE_HTML_WIDTH).unwrap();
+        let text = format!("{}\n\nhttps://remote.example/notes/1", plain.trim_end());
+        let (matches, source) = projection(html, &text, |name| name == "cat");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(source.as_deref(), Some("https://remote.example/notes/1"));
     }
 }

@@ -77,6 +77,10 @@ note-action-remove = 글 삭제
 note-renoted = 리노트
 note-renote-unavailable = 원문을 볼 수 없습니다.
 
+youtube-embed-play = 유튜브 영상 재생
+youtube-embed-title = 유튜브 영상
+youtube-embed-load-hint = 버튼을 누르면 YouTube(youtube-nocookie.com) 플레이어를 불러옵니다.
+
 bookmarks = 북마크
 bookmarks-empty = 저장한 글이 없습니다
 bookmarks-hint = 글 아래의 북마크 버튼을 누르면 여기에 모입니다.

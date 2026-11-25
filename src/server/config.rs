@@ -62,6 +62,10 @@ pub struct Config {
     /// Exact loopback origins for isolated federation fixtures only.
     #[arg(long, env = "FEDERATION_TEST_ORIGINS", value_delimiter = ',')]
     pub federation_test_origins: Vec<String>,
+    /// Fetch remote note media through this server (sanitize + cache).
+    /// Off: only safe public direct HTTPS source URLs are shown, never a server fetch.
+    #[arg(long, env = "REMOTE_MEDIA_PROXY", default_value_t = false)]
+    pub remote_media_proxy: bool,
     #[command(subcommand)]
     pub command: Option<Command>,
 }

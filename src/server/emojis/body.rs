@@ -1,7 +1,7 @@
 mod html;
 
 use super::super::{auth, config, db, federation, posts};
-use crate::models::{is_emoji_name, EmojiOccurrence};
+use crate::models::{is_emoji_name, EmojiOccurrence, HtmlBlock, HtmlBody};
 use diesel::{
     prelude::*,
     sql_types::{Array, Bool, Jsonb, Nullable, Text},
@@ -28,6 +28,11 @@ struct NoteTags {
     is_mfm: bool,
     #[diesel(sql_type = Nullable<Text>)]
     html: Option<String>,
+    /// Declared media type of the display `content`; ActivityPub defaults it to HTML.
+    #[diesel(sql_type = Nullable<Text>)]
+    content_type: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    object_uri: Option<String>,
     #[diesel(sql_type = Nullable<Jsonb>)]
     tags: Option<Value>,
 }
@@ -40,12 +45,13 @@ async fn load(
     diesel::sql_query(
         "SELECT n.id,CASE WHEN $2 OR NOT n.is_mfm THEN n.text ELSE '' END AS text,
          n.is_mfm,CASE WHEN NOT n.is_mfm THEN o.raw_json->>'content' END AS html,
+         CASE WHEN NOT n.is_mfm THEN COALESCE(o.raw_json->>'mediaType','text/html') END AS content_type,
+         CASE WHEN NOT n.is_mfm THEN o.object_uri END AS object_uri,
          f.actor_uri,o.raw_json->'tag' AS tags FROM notes n
          JOIN federation_objects o ON o.note_id=n.id AND o.actor_id=n.author_id
          JOIN federation_actors f ON f.account_id=n.author_id
          JOIN accounts a ON a.id=n.author_id
-         WHERE n.id=ANY($1) AND n.deleted_at IS NULL AND a.host IS NOT NULL
-         AND o.raw_json ? 'tag'",
+         WHERE n.id=ANY($1) AND n.deleted_at IS NULL AND a.host IS NOT NULL",
     )
     .bind::<Array<Text>, _>(ids)
     .bind::<Bool, _>(include_text)
@@ -58,28 +64,37 @@ impl NoteTags {
         let Ok(actor) = Url::parse(&self.actor_uri) else {
             return BTreeMap::new();
         };
-        let Some(tags) = &self.tags else {
-            return BTreeMap::new();
-        };
-        let tags = tags
-            .as_array()
-            .map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
-        let mut icons = BTreeMap::new();
-        for tag in tags.iter().take(256) {
-            let Some((name, url)) = note_emoji(tag, &actor, local) else {
-                continue;
-            };
-            icons
-                .entry(name.to_owned())
-                .and_modify(|previous: &mut Option<Url>| {
-                    if previous.as_ref() != Some(&url) {
-                        *previous = None;
-                    }
-                })
-                .or_insert(Some(url));
-        }
-        icons
+        self.tags
+            .as_ref()
+            .map_or_else(BTreeMap::new, |tags| accepted_icons(tags, &actor, local))
     }
+}
+
+/// Remote `Emoji` tags of one emitter, keyed by shortcode. A name mapped to
+/// `None` carries two tags with different icons, so it renders as plain text.
+pub(super) fn accepted_icons(
+    tags: &Value,
+    actor: &Url,
+    local: &Url,
+) -> BTreeMap<String, Option<Url>> {
+    let tags = tags
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
+    let mut icons = BTreeMap::new();
+    for tag in tags.iter().take(256) {
+        let Some((name, url)) = note_emoji(tag, actor, local) else {
+            continue;
+        };
+        icons
+            .entry(name.to_owned())
+            .and_modify(|previous: &mut Option<Url>| {
+                if previous.as_ref() != Some(&url) {
+                    *previous = None;
+                }
+            })
+            .or_insert(Some(url));
+    }
+    icons
 }
 
 fn tag_url(value: &Value) -> Option<Url> {
@@ -109,6 +124,8 @@ fn note_emoji<'a>(tag: &'a Value, actor: &Url, local: &Url) -> Option<(&'a str, 
 pub(in crate::server) struct Resolved {
     pub names: HashSet<String>,
     pub html_emojis: Vec<EmojiOccurrence>,
+    /// Typed remote HTML for a visible note body; `None` keeps the plain-text rendering.
+    pub body: Option<HtmlBody>,
 }
 
 pub(in crate::server) async fn by_note(
@@ -130,15 +147,53 @@ pub(in crate::server) async fn by_note(
                 .into_iter()
                 .filter_map(|(name, url)| url.map(|_| name))
                 .collect();
-            let html_emojis = if names.is_empty() {
-                Vec::new()
-            } else {
-                row.html
-                    .as_deref()
-                    .map(|source| html::occurrences(source, &row.text, |name| names.contains(name)))
-                    .unwrap_or_default()
+            let (html_emojis, body) = match &row.html {
+                Some(source)
+                    if row.content_type.as_deref().is_some_and(|kind| {
+                        kind.split(';')
+                            .next()
+                            .unwrap_or_default()
+                            .trim()
+                            .eq_ignore_ascii_case("text/html")
+                    }) && row.object_uri.is_some() =>
+                {
+                    let plausible_source = row.text.rsplit_once("\n\n").is_some_and(|(_, tail)| {
+                        !tail.is_empty() && !tail.contains('\n') && nyatilake_mfm::is_safe_url(tail)
+                    });
+                    let (html_emojis, quote_source) = if names.is_empty() && !plausible_source {
+                        (Vec::new(), None)
+                    } else {
+                        html::projection(source, &row.text, |name| names.contains(name))
+                    };
+                    let body = row
+                        .object_uri
+                        .as_deref()
+                        .and_then(|uri| Url::parse(uri).ok())
+                        .and_then(|base| {
+                            HtmlBody::parse(source, &base, |name| names.contains(name))
+                        })
+                        .map(|mut body| {
+                            if let Some(url) = quote_source {
+                                body.blocks.push(HtmlBlock::Source { url });
+                            }
+                            body
+                        });
+                    (html_emojis, body)
+                }
+                Some(source) => (
+                    html::occurrences(source, &row.text, |name| names.contains(name)),
+                    None,
+                ),
+                None => (Vec::new(), None),
             };
-            (row.id, Resolved { names, html_emojis })
+            (
+                row.id,
+                Resolved {
+                    names,
+                    html_emojis,
+                    body,
+                },
+            )
         })
         .collect())
 }
@@ -262,6 +317,8 @@ mod tests {
             text: String::new(),
             is_mfm: true,
             html: None,
+            content_type: None,
+            object_uri: None,
             tags: Some(json!([
                 good,
                 emoji(

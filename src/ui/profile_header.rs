@@ -1,5 +1,5 @@
 use super::{
-    shared::{Avatar, ErrorNotice},
+    shared::{Avatar, DisplayName, ErrorNotice},
     AppState, Route,
 };
 use crate::{
@@ -41,10 +41,10 @@ pub(super) fn ProfileHeader(
     let account = user;
     rsx! {
         section { class: "profile-card",
-            div { class: "profile-cover", if let Some(src)=account.banner_url.clone(){img {class:"profile-banner-image",src,alt:""}}else{WavesHorizontal {}} }
+            div { class: "profile-cover", if let Some(src)=account.banner_url.clone(){img {class:"profile-banner-image",src,alt:"",referrerpolicy:"no-referrer"}}else{WavesHorizontal {}} }
             div { class: "profile-details",
                 div { class: "profile-top", Avatar { account: account.clone(), large: true } }
-                h1 { "{account.display_name}" } p { class: "profile-username", "@{account.handle()}" }
+                h1 { DisplayName { account: account.clone() } } p { class: "profile-username", "@{account.handle()}" }
                 if !account.bio.is_empty() { div { class: "profile-bio", if account.host.is_some() { "{account.bio}" } else { Mfm { text: account.bio } } } }
                 if let Some(me) = (state.account)() {
                     if me.id == account.id { Link { to: Route::Settings { section: super::SettingsSection::Profile }, class: "button profile-edit", "프로필 수정" } }

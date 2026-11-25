@@ -17,6 +17,7 @@ use dioxus::{
 };
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -35,6 +36,38 @@ static FETCHES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::
 static WAITERS: Semaphore = Semaphore::const_new(32);
 static IN_FLIGHT: [Mutex<()>; 64] = [const { Mutex::const_new(()) }; 64];
 
+/// Public HTTPS media URL a browser may contact directly while the proxy is
+/// off. Shared by remote attachment projection and remote profile imagery.
+///
+/// Rejects raw whitespace, control characters, and backslashes before a
+/// single parse, then requires https, empty userinfo, and a host naming a
+/// public internet origin: IP literals must be public unicast; a DNS trailing
+/// dot is kept in the serialized URL but trimmed for these checks, and
+/// domain names are not resolved, so off mode performs no DNS and no
+/// server-side fetch. The returned parsed form is what callers must display
+/// so the browser sees exactly the checked URL.
+pub(in crate::server) fn direct_https_url(source: &str) -> Option<Url> {
+    if source.chars().any(|c| c.is_control() || c.is_whitespace()) || source.contains('\\') {
+        return None;
+    }
+    let url = Url::parse(source).ok().filter(|url| {
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+    })?;
+    match url.host()? {
+        url::Host::Ipv4(host) => super::network::public_unicast(IpAddr::V4(host)).then_some(url),
+        url::Host::Ipv6(host) => super::network::public_unicast(IpAddr::V6(host)).then_some(url),
+        url::Host::Domain(host) => {
+            let host = host.trim_end_matches('.');
+            let internal = host == "localhost"
+                || host.ends_with(".localhost")
+                || host.ends_with(".local")
+                || host.ends_with(".internal")
+                || !host.contains('.');
+            (!internal).then_some(url)
+        }
+    }
+}
+
 #[derive(QueryableByName)]
 struct Preview {
     #[diesel(sql_type=Text)]
@@ -46,7 +79,13 @@ struct Preview {
     #[diesel(sql_type=Bool)]
     sensitive: bool,
     #[diesel(sql_type=Text)]
-    mime: String,
+    declared_mime: String,
+    #[diesel(sql_type=Nullable<Text>)]
+    cached_mime: Option<String>,
+    #[diesel(sql_type=Text)]
+    source_url: String,
+    #[diesel(sql_type=Bool)]
+    restricted: bool,
 }
 
 pub async fn append(
@@ -57,8 +96,10 @@ pub async fn append(
     if ids.is_empty() {
         return Ok(());
     }
+    let proxy = config().remote_media_proxy;
     let rows = diesel::sql_query(
-        "SELECT r.id,r.note_id,r.alt,coalesce(r.cached_mime,r.declared_mime) AS mime,(remote_image_sensitive(o.raw_json,r.position) OR r.imported_sensitive IS TRUE) AS sensitive
+        "SELECT r.id,r.note_id,r.alt,r.declared_mime,r.cached_mime,(remote_image_sensitive(o.raw_json,r.position) OR r.imported_sensitive IS TRUE) AS sensitive,
+         r.source_url,n.visibility IN ('followers','specified') AS restricted
          FROM remote_attachments r JOIN notes n ON n.id=r.note_id
          JOIN federation_objects o ON o.note_id=n.id
          WHERE r.note_id=ANY($1) AND r.source_url IS NOT NULL ORDER BY r.note_id,r.position",
@@ -67,16 +108,52 @@ pub async fn append(
     .load::<Preview>(conn)
     .await
     .map_err(db::internal)?;
+    let mut hosted: HashMap<String, bool> = HashMap::new();
     for row in rows {
+        // With the proxy off no remote bytes are served from this instance,
+        // so only a public note may show the peer's own URL. A restricted
+        // note's URL may be a recipient-bound proof and is never
+        // redistributed: the row keeps the route URL as an inaccessible
+        // placeholder and renders as unavailable.
+        let mut unavailable = !config().federation_enabled;
+        let mut url = format!("/remote-media/{}", row.id);
+        if !proxy {
+            match direct_https_url(&row.source_url).filter(|_| !row.restricted) {
+                Some(candidate) => {
+                    let host =
+                        candidate[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
+                    let allowed = match hosted.get(&host) {
+                        Some(allowed) => *allowed,
+                        None => {
+                            let allowed = super::policy::allowed(conn, &candidate, false)
+                                .await
+                                .map_err(db::internal)?;
+                            hosted.insert(host, allowed);
+                            allowed
+                        }
+                    };
+                    if allowed {
+                        url = candidate.as_str().to_owned();
+                    } else {
+                        unavailable = true;
+                    }
+                }
+                None => unavailable = true,
+            }
+        }
+        let mime = match &row.cached_mime {
+            Some(cached) if proxy => cached,
+            _ => &row.declared_mime,
+        };
         notes.entry(row.note_id).or_default().push(Attachment {
-            url: format!("/remote-media/{}", row.id),
+            url,
             id: row.id,
-            mime_type: super::attachment_format::normalized(&row.mime).to_owned(),
+            mime_type: super::attachment_format::normalized(mime).to_owned(),
             sensitive: row.sensitive,
             size_bytes: None,
             width: None,
             height: None,
-            unavailable: !config().federation_enabled,
+            unavailable,
             alt: row.alt,
         });
     }
@@ -281,6 +358,11 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Respons
     if !config().federation_enabled {
         return Err(StatusCode::NOT_FOUND);
     }
+    if !config().remote_media_proxy {
+        // Off: this route serves no remote bytes at all, previously cached
+        // copies included; projections no longer point here.
+        return Err(StatusCode::NOT_FOUND);
+    }
     let uuid = Uuid::parse_str(&id).map_err(|_| StatusCode::NOT_FOUND)?;
     let (source, _) = readable(&id, &headers).await?;
     let key = format!("remote-attachments/{id}.webp");
@@ -385,6 +467,61 @@ pub async fn cleanup() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_media_urls_stay_public_https() {
+        for url in [
+            "https://cdn.peer.example/a.png",
+            "https://peer.example:8443/a.webp?sig=opaque",
+            "https://93.184.216.34/a.jpg",
+            "https://[2606:2800:220:1:248:1893:25c8:1946]/a.jpg",
+            "https://cdn.peer.example/a.png#frag",
+        ] {
+            assert!(direct_https_url(url).is_some(), "{url}");
+        }
+        // The projected href is the parsed form, exactly what was checked.
+        assert_eq!(
+            direct_https_url("https://cdn.peer.example/a.png?token=abc")
+                .unwrap()
+                .as_str(),
+            "https://cdn.peer.example/a.png?token=abc"
+        );
+        // A DNS trailing dot survives serialization; only the deny
+        // comparison normalizes it.
+        assert_eq!(
+            direct_https_url("https://peer.example./a.png")
+                .unwrap()
+                .as_str(),
+            "https://peer.example./a.png"
+        );
+        for url in [
+            "http://cdn.peer.example/a.png",
+            "https://user:pass@peer.example/a.png",
+            "https://token@peer.example/a.png",
+            "https://cdn.peer.example/a b.png",
+            "https://cdn.peer.example/a\\b.png",
+            "https://cdn peer.example/a.png",
+            "https://localhost/a.png",
+            "https://localhost./a.png",
+            "https://api.internal/a.png",
+            "https://intranet./a.png",
+            "https://host.local/a.png",
+            "https://host.localhost/a.png",
+            "https://127.0.0.1/a.png",
+            "https://10.0.0.5/a.png",
+            "https://172.16.0.9/a.png",
+            "https://169.254.1.1/a.png",
+            "https://100.64.0.1/a.png",
+            "https://0.0.0.0/a.png",
+            "https://240.0.0.1/a.png",
+            "https://[::1]/a.png",
+            "https://[fc00::1]/a.png",
+            "https://[fe80::1]/a.png",
+            "https://[::ffff:127.0.0.1]/a.png",
+        ] {
+            assert!(direct_https_url(url).is_none(), "{url}");
+        }
+    }
 
     #[tokio::test]
     async fn attachment_signature_stays_on_the_actor_origin() {

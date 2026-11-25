@@ -1,6 +1,8 @@
 mod mentions;
+mod note_html;
 mod note_id;
 pub use mentions::mention_handles;
+pub use note_html::{HtmlBlock, HtmlBody, HtmlInline};
 pub use note_id::{note_db_id, note_path_id};
 
 use serde::{Deserialize, Serialize};
@@ -78,6 +80,15 @@ pub enum PolicyKind {
     Privacy,
 }
 
+/// One `:shortcode:` a display name may render as an image, with the URL the
+/// client should load: a local icon route, the account's own remote icon route,
+/// or the peer's direct HTTPS URL when this instance does not proxy media.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameEmoji {
+    pub name: String,
+    pub url: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     #[serde(default)]
@@ -91,6 +102,10 @@ pub struct Account {
     #[serde(default)]
     pub is_bot: bool,
     pub display_name: String,
+    /// Shortcodes the display name may show as emoji images. The string in
+    /// `display_name` stays the accessible title/label text either way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub name_emojis: Vec<NameEmoji>,
     pub bio: String,
     pub is_admin: bool,
     pub following: bool,
@@ -249,6 +264,10 @@ pub struct Note {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub html_emojis: Vec<EmojiOccurrence>,
     pub text: String,
+    /// Typed projection of retained remote HTML, served only for visible hydrated
+    /// notes. `None` renders `text` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<HtmlBody>,
     pub cw: Option<String>,
     pub visibility: Visibility,
     pub created_at: String,
@@ -407,6 +426,26 @@ pub struct EmojiPage {
 
 pub fn is_emoji_name(name: &str) -> bool {
     (1..=100).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Visits `:shortcode:` tokens in a plain string by byte offset. Display names
+/// use the same name rules as note bodies but never full MFM markup.
+pub fn visit_emoji_shortcodes<'a>(text: &'a str, mut visit: impl FnMut(usize, &'a str)) {
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    while let Some(offset) = bytes[cursor..].iter().position(|byte| *byte == b':') {
+        let start = cursor + offset;
+        let Some(end) = bytes[start + 1..].iter().position(|byte| *byte == b':') else {
+            break;
+        };
+        let name = &text[start + 1..start + 1 + end];
+        if is_emoji_name(name) {
+            visit(start, name);
+            cursor = start + end + 2;
+        } else {
+            cursor = start + 1;
+        }
+    }
 }
 
 pub fn local_emoji_name(reaction: &str) -> Option<&str> {

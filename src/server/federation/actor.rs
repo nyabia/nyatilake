@@ -1,11 +1,18 @@
-use super::{db, identity, public_key};
+use super::super::{auth, config};
+use super::{db, identity, instance, network, policy, public_key};
 use anyhow::{anyhow, ensure};
 use diesel::{
     prelude::*,
     sql_types::{Jsonb, Nullable, Text},
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use dioxus::server::axum::{
+    extract::Path,
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
@@ -31,6 +38,12 @@ pub struct Person {
     pub endpoints: Option<Endpoints>,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub summary: Option<serde_json::Value>,
+    #[serde(default)]
+    pub icon: Option<serde_json::Value>,
+    #[serde(default)]
+    pub image: Option<serde_json::Value>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,7 +170,7 @@ pub(crate) async fn store_person_in(
         .and_then(|e| e.shared_inbox.as_ref())
         .map(Url::to_string);
     let username = person.preferred_username.clone();
-    let display = person.name.clone().unwrap_or_else(|| username.clone());
+    let (display, bio) = verified_profile(&person);
     #[derive(QueryableByName)]
     struct Id {
         #[diesel(sql_type=Text)]
@@ -183,6 +196,16 @@ pub(crate) async fn store_person_in(
     diesel::sql_query("INSERT INTO federation_actors (account_id, actor_uri, inbox_uri, shared_inbox_uri, public_key_id, public_key, followers_uri, raw_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (account_id) DO UPDATE SET inbox_uri=EXCLUDED.inbox_uri, shared_inbox_uri=EXCLUDED.shared_inbox_uri, public_key_id=EXCLUDED.public_key_id, public_key=EXCLUDED.public_key, followers_uri=EXCLUDED.followers_uri, raw_json=EXCLUDED.raw_json, fetched_at=now() WHERE federation_actors.actor_uri=EXCLUDED.actor_uri")
                 .bind::<Text,_>(&id).bind::<Text,_>(&uri).bind::<Text,_>(&inbox).bind::<Nullable<Text>,_>(&shared)
                 .bind::<Text,_>(&person.public_key.id).bind::<Text,_>(&person.public_key.public_key_pem).bind::<Nullable<Text>,_>(&followers).bind::<Jsonb,_>(&raw).execute(conn).await?;
+    // Refresh verified display fields on existing remote actors only;
+    // local identities keep their own name and profile text.
+    diesel::sql_query(
+        "UPDATE accounts SET display_name=$2, bio=$3 WHERE id=$1 AND host IS NOT NULL",
+    )
+    .bind::<Text, _>(&id)
+    .bind::<Text, _>(&display)
+    .bind::<Text, _>(&bio)
+    .execute(conn)
+    .await?;
     diesel::sql_query("INSERT INTO federation_site_profiles (host) VALUES ($1)
         ON CONFLICT (host) DO UPDATE SET pending=true
         WHERE NOT federation_site_profiles.pending AND federation_site_profiles.next_attempt <= now()")
@@ -205,6 +228,395 @@ pub async fn store_person(
             store_person_in(conn, raw, &expected).await
         })
         .await
+}
+
+/// Mirrored display fields from a verified remote Person. The caps match the
+/// local profile form so a refreshed actor cannot exceed what the UI accepts.
+fn verified_profile(person: &Person) -> (String, String) {
+    let display = person
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&person.preferred_username)
+        .chars()
+        .take(50)
+        .collect();
+    // A malformed (non-string) summary must not reject an otherwise valid
+    // actor document; it simply stores no profile text.
+    let bio = person
+        .summary
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .map(profile_bio)
+        .unwrap_or_default()
+        .chars()
+        .take(500)
+        .collect();
+    (display, bio)
+}
+
+// Remote summaries are ActivityPub HTML, but profile text displays escaped,
+// so store the plain text the reader should see; never hand remote HTML to
+// MFM. Literal plain text stays verbatim; anything markup-shaped goes
+// through the shared note projector.
+fn profile_bio(summary: &str) -> String {
+    let trimmed = summary.trim();
+    if !trimmed.contains('<') && !trimmed.contains('&') {
+        return trimmed.to_owned();
+    }
+    if trimmed.len() > super::receive::NOTE_HTML_BYTE_LIMIT {
+        return String::new();
+    }
+    // plain_no_decorate, not config::plain: the latter still emits **bold**
+    // annotations and link footnotes.
+    html2text::config::plain_no_decorate()
+        .string_from_read(trimmed.as_bytes(), super::receive::NOTE_HTML_WIDTH)
+        .map(|text| text.trim().to_owned())
+        .unwrap_or_default()
+}
+
+const PROFILE_IMAGE_MIMES: [&str; 5] = [
+    "image/apng",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+];
+const PROFILE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Avatar and banner taken from a stored remote Person.
+/// An explicit media type must be a supported raster, and the URL must pass
+/// the shared direct-HTTPS predicate, so neither SVG scripts nor HTML can
+/// reach the profile UI through these fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RemoteProfileImages {
+    pub avatar: Option<Url>,
+    pub banner: Option<Url>,
+}
+
+fn image_on_fixture_origin(url: &Url, fixture_origins: &[String]) -> bool {
+    fixture_origins.iter().any(|fixture| {
+        Url::parse(fixture).ok().is_some_and(|origin| {
+            origin.scheme() == url.scheme() && origin.origin() == url.origin()
+        })
+    })
+}
+
+fn validated_image(value: Option<&serde_json::Value>, fixture_origins: &[String]) -> Option<Url> {
+    let value = value?;
+    let candidates: &[serde_json::Value] = match value {
+        serde_json::Value::Object(_) => std::slice::from_ref(value),
+        serde_json::Value::Array(items) => items,
+        _ => return None,
+    };
+    candidates
+        .iter()
+        .filter_map(|item| {
+            item.as_object()
+                .and_then(|object| validated_image_object(object, fixture_origins))
+        })
+        .next()
+}
+
+fn validated_image_object(
+    object: &serde_json::Map<String, serde_json::Value>,
+    fixture_origins: &[String],
+) -> Option<Url> {
+    let is_image = match object.get("type") {
+        None => true,
+        Some(serde_json::Value::String(kind)) => kind == "Image",
+        Some(serde_json::Value::Array(kinds)) => {
+            kinds.iter().any(|kind| kind.as_str() == Some("Image"))
+        }
+        Some(_) => false,
+    };
+    if !is_image {
+        return None;
+    }
+    // Pinned Misskey actors omit mediaType; an omitted declaration defers to
+    // the byte checks at proxy time instead of rejecting the slot outright.
+    if let Some(media) = object.get("mediaType").and_then(|value| value.as_str()) {
+        let mime = media
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !PROFILE_IMAGE_MIMES.contains(&mime.as_str()) {
+            return None;
+        }
+    }
+    let raw = object.get("url")?.as_str()?;
+    if raw.len() > 2048 {
+        return None;
+    }
+    // The shared attachment predicate owns the address rules; project its
+    // canonical URL, never the raw source string.
+    if let Some(safe) = super::attachments::direct_https_url(raw) {
+        return Some(safe);
+    }
+    let url = Url::parse(raw).ok()?;
+    image_on_fixture_origin(&url, fixture_origins).then_some(url)
+}
+
+fn profile_images_from(
+    icon: Option<&serde_json::Value>,
+    image: Option<&serde_json::Value>,
+) -> RemoteProfileImages {
+    // Loopback fixtures are only fetchable through the local proxy.
+    let empty: Vec<String> = Vec::new();
+    let fixtures: &[String] = if config().remote_media_proxy {
+        &config().federation_test_origins
+    } else {
+        &empty
+    };
+    RemoteProfileImages {
+        avatar: validated_image(icon, fixtures),
+        banner: validated_image(image, fixtures),
+    }
+}
+
+impl RemoteProfileImages {
+    /// URLs fit for client display: the same-origin account path when the
+    /// media proxy is enabled, otherwise the validated direct URL itself.
+    fn display_urls(&self, account_id: &str) -> (Option<String>, Option<String>) {
+        let show = |slot: &str, url: Option<&Url>| {
+            let url = url?;
+            Some(if config().remote_media_proxy {
+                format!("/profile-media/{account_id}/{slot}")
+            } else {
+                url.to_string()
+            })
+        };
+        (
+            show("avatar", self.avatar.as_ref()),
+            show("banner", self.banner.as_ref()),
+        )
+    }
+}
+
+#[derive(QueryableByName)]
+struct AssetRow {
+    #[diesel(sql_type = Text)]
+    actor_uri: String,
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    icon: Option<serde_json::Value>,
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    image: Option<serde_json::Value>,
+    #[diesel(sql_type = Nullable<Text>)]
+    summary: Option<String>,
+}
+
+// Remote actors only; mirrors the profile page rules for suspended accounts,
+// blocked domains, guest modes and mutual blocks. Shared by the profile
+// hydration hook and the proxy route so both enforce the same visibility.
+// The summary projection backfills profiles stored before bio hydration; it
+// never overrides a stored bio and costs no extra query or fetch.
+const PROFILE_ASSET_SQL: &str = "SELECT f.actor_uri, f.raw_json->'icon' AS icon, f.raw_json->'image' AS image, \
+    CASE WHEN a.bio='' AND jsonb_typeof(f.raw_json->'summary')='string' \
+         THEN f.raw_json->>'summary' END AS summary \
+    FROM federation_actors f JOIN accounts a ON a.id=f.account_id \
+    WHERE f.account_id=$1 AND a.host IS NOT NULL AND NOT a.is_suspended \
+    AND NOT federation_has_rule(a.host,'blocked') \
+    AND ($2::text IS NOT NULL OR NOT EXISTS(SELECT FROM site_settings WHERE guest_content IN ('none','local'))) \
+    AND ($2::text IS NULL OR NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id))))";
+
+async fn asset_row(
+    conn: &mut AsyncPgConnection,
+    account_id: &str,
+    viewer: Option<&str>,
+) -> Option<(String, RemoteProfileImages, Option<String>)> {
+    let row = diesel::sql_query(PROFILE_ASSET_SQL)
+        .bind::<Text, _>(account_id)
+        .bind::<Nullable<Text>, _>(viewer)
+        .get_result::<AssetRow>(conn)
+        .await
+        .ok()?;
+    Some((
+        row.actor_uri,
+        profile_images_from(row.icon.as_ref(), row.image.as_ref()),
+        row.summary,
+    ))
+}
+
+/// Adds display avatar/banner, and for pre-hydration actors a projected plain
+/// summary, to an already-visible remote account model. One lookup; local
+/// accounts and actors without validated images keep their stored profile.
+pub(crate) async fn apply_remote_assets(
+    conn: &mut AsyncPgConnection,
+    viewer: Option<&str>,
+    account: &mut crate::models::Account,
+) {
+    if account.host.is_none() {
+        return;
+    }
+    if let Some((_, images, summary)) = asset_row(conn, &account.id, viewer).await {
+        let (avatar, banner) = images.display_urls(&account.id);
+        account.avatar_url = avatar;
+        account.banner_url = banner;
+        if account.bio.is_empty() {
+            if let Some(summary) = summary {
+                account.bio = profile_bio(&summary).chars().take(500).collect();
+            }
+        }
+    }
+}
+
+static PROFILE_FETCHES: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+
+async fn fetch_profile_image(
+    url: &Url,
+    actor_uri: &str,
+    declared: &'static str,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<super::super::media::Upload, StatusCode> {
+    let client = network::client(&config().federation_test_origins)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut headers = HeaderMap::new();
+    // Same-origin signing only: images off the actor origin stay unsigned GETs.
+    if Url::parse(actor_uri).is_ok_and(|actor| actor.origin() == url.origin()) {
+        headers = instance::InstanceActor::get()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .sign_get(url)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if let Some(signature) = headers.get_mut("signature") {
+            signature.set_sensitive(true);
+        }
+    }
+    let reply = client
+        .get(url.clone())
+        .headers(headers)
+        .header(
+            header::ACCEPT,
+            "image/apng,image/gif,image/jpeg,image/png,image/webp",
+        )
+        .send()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if reply.status() != StatusCode::OK
+        || reply
+            .content_length()
+            .is_some_and(|len| len == 0 || len > PROFILE_IMAGE_BYTES as u64)
+    {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    let http = reply
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let mut reply = reply;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| StatusCode::BAD_GATEWAY)? {
+        if bytes.len().saturating_add(chunk.len()) > PROFILE_IMAGE_BYTES {
+            return Err(StatusCode::BAD_GATEWAY);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    // The shared attachment validator decides the real type from magic bytes;
+    // a declared SVG or HTML head never passes its raster allowlist. The
+    // owned permit lives inside the blocking task, mirroring the attachment
+    // path, so a cancelled request cannot exceed the fetch budget.
+    let (upload, _permit) = tokio::task::spawn_blocking(move || {
+        (
+            super::attachment_format::validate(
+                bytes,
+                declared,
+                &http,
+                config().media_max_dimension,
+                PROFILE_IMAGE_BYTES,
+            ),
+            permit,
+        )
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    upload
+}
+
+/// Same-origin local path for one remote account's proxyed profile image.
+pub async fn profile_media(
+    Path((account, slot)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let denied = StatusCode::NOT_FOUND.into_response();
+    if !config().federation_enabled
+        || !config().remote_media_proxy
+        || !matches!(slot.as_str(), "avatar" | "banner")
+        || !account
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        || account.len() > 64
+    {
+        return denied;
+    }
+    let viewer = match auth::current_user_from_headers(&headers).await {
+        Ok(user) => user.map(|user| user.id),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let Ok(mut conn) = db::connection().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some((actor_uri, images, _)) = asset_row(&mut conn, &account, viewer.as_deref()).await
+    else {
+        return denied;
+    };
+    let Some(url) = (match slot.as_str() {
+        "avatar" => images.avatar,
+        _ => images.banner,
+    }) else {
+        return denied;
+    };
+    if !policy::allowed(&mut conn, &url, false)
+        .await
+        .unwrap_or(false)
+    {
+        return denied;
+    }
+    drop(conn);
+    let Ok(Ok(permit)) = tokio::time::timeout(
+        Duration::from_secs(12),
+        PROFILE_FETCHES.clone().acquire_owned(),
+    )
+    .await
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    // Any explicit declaration was filtered at validation time; the shared
+    // validator below still decides from the actual bytes.
+    match fetch_profile_image(&url, &actor_uri, "image/*", permit).await {
+        // The shared media streamer owns nosniff, sandbox CSP, no-store and
+        // range handling; no-store also bounds stale assets after a profile
+        // permission change.
+        Ok(upload) => {
+            let size = upload.bytes.len() as u64;
+            match super::super::media::stream_body(
+                super::super::media::MediaBody::Bytes(dioxus::server::axum::body::Bytes::from(
+                    upload.bytes,
+                )),
+                upload.mime,
+                size,
+                &headers,
+            )
+            .await
+            {
+                Ok(response) => response,
+                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
+        Err(status) => status.into_response(),
+    }
 }
 
 pub(super) struct LocalSigningKey {
@@ -322,5 +734,128 @@ pub async fn resolve_remote_actor_as(
     .get_result::<bool>(&mut conn)
     .await
     .map_err(db::internal)?;
-    Ok(row.account(following))
+    let mut account = row.account(following);
+    apply_remote_assets(&mut conn, Some(&user.id), &mut account).await;
+    Ok(account)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn person(extra: serde_json::Value) -> Person {
+        let mut document = json!({
+            "id": "https://remote.example/a",
+            "type": "Person",
+            "preferredUsername": "n",
+            "inbox": "https://remote.example/inbox",
+            "publicKey": {
+                "id": "https://remote.example/a#k",
+                "owner": "https://remote.example/a",
+                "publicKeyPem": "pem"
+            }
+        });
+        let fields = document.as_object_mut().expect("fixture object");
+        for (key, value) in extra.as_object().expect("fixture overrides") {
+            fields.insert(key.clone(), value.clone());
+        }
+        serde_json::from_value(document).expect("person fixture")
+    }
+
+    fn image(url: &str) -> serde_json::Value {
+        json!({"type": "Image", "mediaType": "image/png", "url": url})
+    }
+
+    #[test]
+    fn only_raster_https_images_are_profile_assets() {
+        for mime in ["image/svg+xml", "text/html", "application/octet-stream"] {
+            let value = json!({"type": "Image", "mediaType": mime, "url": "https://cdn.example/i"});
+            assert!(validated_image(Some(&value), &[]).is_none(), "{mime}");
+        }
+        assert!(validated_image(Some(&image("http://cdn.example/i")), &[]).is_none());
+        // An omitted media type declaration is allowed; the proxy path still
+        // verifies the served bytes.
+        assert!(validated_image(
+            Some(&json!({"type": "Image", "url": "https://cdn.example/i"})),
+            &[]
+        )
+        .is_some());
+        // Objects without a supported raster declaration still project when
+        // a type marker is present; only an explicit wrong type rejects.
+        assert!(validated_image(
+            Some(
+                &json!({"type": "Link", "mediaType": "image/png", "url": "https://cdn.example/i"})
+            ),
+            &[]
+        )
+        .is_none());
+        assert_eq!(
+            validated_image(
+                Some(&json!({"type": "Image", "mediaType": "image/webp; charset=binary", "url": "https://cdn.example/i"})),
+                &[]
+            )
+            .expect("webp with parameters")
+            .as_str(),
+            "https://cdn.example/i"
+        );
+        // Misskey-style icon without even a type marker still projects.
+        assert!(validated_image(
+            Some(&json!({"url": "https://cdn.example/i", "sensitive": false, "name": null})),
+            &[]
+        )
+        .is_some());
+        let declared = json!([
+            {"type": "PropertyValue", "name": "avatar", "value": "https://cdn.example/i.png"},
+            {"type": "Image", "mediaType": "image/jpeg", "url": "https://cdn.example/i"}
+        ]);
+        assert!(validated_image(Some(&declared), &[]).is_some());
+        assert!(validated_image(
+            Some(&image(&format!("https://cdn.example/{}", "i".repeat(2049)))),
+            &[]
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn fixture_origins_may_serve_plain_http_images() {
+        let fixtures = vec!["http://localhost:8099".to_owned()];
+        assert!(validated_image(Some(&image("http://localhost:8099/i.png")), &fixtures).is_some());
+        assert!(validated_image(Some(&image("http://localhost:7070/i.png")), &fixtures).is_none());
+    }
+
+    #[test]
+    fn refreshed_profile_fields_stay_within_local_limits() {
+        let blank = person(json!({"name": "  ", "summary": "x".repeat(600)}));
+        let (display, bio) = verified_profile(&blank);
+        assert_eq!(display, "n");
+        assert_eq!(bio.chars().count(), 500);
+
+        let named = person(json!({"name": "Ｎａｍｅ".repeat(20), "summary": "<p>plain 요약</p>"}));
+        let (display, bio) = verified_profile(&named);
+        assert_eq!(display.chars().count(), 50);
+        assert_eq!(bio, "plain 요약");
+
+        // Regression: ActivityPub markup and entities must not survive as
+        // literal text and decorators must not leak; a plain summary stays
+        // verbatim.
+        let markup = person(json!({
+            "summary": "<p>text &amp; tags <b>gone</b></p><script>alert(1)</script>",
+        }));
+        assert_eq!(verified_profile(&markup).1, "text & tags gone");
+        let bare = person(json!({"summary": "Tom and Jerry"}));
+        assert_eq!(verified_profile(&bare).1, "Tom and Jerry");
+
+        // A non-string summary still deserializes the actor and stores no
+        // profile text instead of rejecting the document.
+        let malformed = person(json!({"summary": {"status": "not text"}}));
+        assert_eq!(verified_profile(&malformed).1, "");
+        let numeric = person(json!({"summary": 42}));
+        assert_eq!(verified_profile(&numeric).1, "");
+
+        let silent = person(json!({}));
+        let (display, bio) = verified_profile(&silent);
+        assert_eq!(display, "n");
+        assert_eq!(bio, "");
+    }
 }

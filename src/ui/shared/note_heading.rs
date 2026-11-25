@@ -1,4 +1,4 @@
-use super::{readable_time, visibility_label, Avatar, Message, Route};
+use super::{readable_time, visibility_label, Avatar, DisplayName, Message, Route};
 use crate::{
     models::{Account, NoteSite, Visibility},
     ui::i18n::note_age,
@@ -51,7 +51,7 @@ pub(in crate::ui) fn RenoteAttribution(actor: Account) -> Element {
     rsx! {
         div { class: "renote-attribution",
             span { aria_hidden: true, Repeat2 {} }
-            Link { to: profile, title: "@{actor.handle()}", "{actor.display_name}" }
+            Link { to: profile, title: "@{actor.handle()}", DisplayName { account: actor.clone() } }
             span { {Message::NoteRenoted.text()} }
         }
     }
@@ -125,7 +125,7 @@ pub(in crate::ui) fn NoteHeading(
             }
             div { class: "note-author",
                 Link { to: profile.clone(), title: full_handle.clone(),
-                    strong { "{author.display_name}" }
+                    strong { DisplayName { account: author.clone() } }
                 }
             }
             div { class: "note-meta",

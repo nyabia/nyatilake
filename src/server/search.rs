@@ -174,10 +174,14 @@ async fn with_relationships(
         .map_err(db::internal)?
         .into_iter()
         .collect();
-    Ok(rows
+    let mut accounts: Vec<Account> = rows
         .iter()
         .map(|row| row.account(following.contains(&row.id)))
-        .collect())
+        .collect();
+    super::emojis::name::apply(conn, accounts.iter_mut())
+        .await
+        .map_err(db::internal)?;
+    Ok(accounts)
 }
 
 pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnError> {

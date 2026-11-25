@@ -114,7 +114,7 @@ fn SearchForm() -> Element {
                     for account in page.read().accounts.iter() {
                         Link {key:"{account.id}", to:Route::AppProfile{username:account.handle()}, class:"search-account",
                             Avatar {account:account.clone()}
-                            div { class:"search-account-name", strong {"{account.display_name}"} small {"@{account.handle()}"} }
+                            div { class:"search-account-name", strong {DisplayName { account: account.clone() }} small {"@{account.handle()}"} }
                             span { class:"search-account-arrow", aria_hidden:"true", ChevronRight {} }
                         }
                     }

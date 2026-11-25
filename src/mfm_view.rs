@@ -1,8 +1,8 @@
 //! SSR and live composer preview use the same Rust AST. Dioxus escapes text and
 //! attributes; user input never enters `dangerous_inner_html`.
-use crate::models::{is_emoji_name, EmojiOccurrence};
+use crate::models::{is_emoji_name, EmojiOccurrence, HtmlBlock, HtmlBody, HtmlInline};
 use dioxus::prelude::*;
-use nyatilake_mfm::{is_display_emoji, is_safe_url, parse, Node, STYLES};
+use nyatilake_mfm::{is_display_emoji, is_safe_url, parse, Document, Node, STYLES};
 
 /// Mount once at the application root, not once for every note.
 #[component]
@@ -17,8 +17,119 @@ pub fn Mfm(
     remote_emoji_note_id: Option<String>,
 ) -> Element {
     let parsed = use_memo(use_reactive(&text, |value| parse(&value)));
+    let document = parsed.read().clone();
     rsx! {
-        div { class: "mfm", {render_nodes(&parsed.read().nodes, &body_emojis, remote_emoji_note_id.as_deref())} }
+        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref())} }
+    }
+}
+
+/// Renders an already parsed document, so one parse can also feed link collection.
+#[component]
+pub fn MfmParsed(
+    document: Document,
+    #[props(default)] body_emojis: Vec<String>,
+    remote_emoji_note_id: Option<String>,
+) -> Element {
+    rsx! {
+        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref())} }
+    }
+}
+
+/// Destinations the rendered document presents as links, in order, without
+/// duplicates. Silent links, code and plain text are excluded: they are not shown
+/// as destinations.
+pub fn document_links(document: &Document) -> Vec<String> {
+    let mut urls = Vec::new();
+    collect_document_links(&document.nodes, &mut urls);
+    urls
+}
+
+fn collect_document_links(nodes: &[Node], urls: &mut Vec<String>) {
+    for node in nodes {
+        match node {
+            Node::Link {
+                url,
+                children,
+                silent,
+            } => {
+                if !silent && is_safe_url(url) && !urls.iter().any(|seen| seen == url) {
+                    urls.push(url.clone());
+                }
+                collect_document_links(children, urls);
+            }
+            Node::Url(url) => {
+                if is_safe_url(url) && !urls.iter().any(|seen| seen == url) {
+                    urls.push(url.clone());
+                }
+            }
+            Node::Bold(children)
+            | Node::Italic(children)
+            | Node::Strike(children)
+            | Node::Small(children)
+            | Node::Quote(children)
+            | Node::Center(children) => collect_document_links(children, urls),
+            Node::Function { children, .. } => collect_document_links(children, urls),
+            _ => {}
+        }
+    }
+}
+
+/// Typed projection of a remote HTML body. No original markup reaches the page,
+/// so text escapes naturally and only permitted nodes render.
+#[component]
+pub fn HtmlBodyView(body: HtmlBody, remote_emoji_note_id: Option<String>) -> Element {
+    rsx! {
+        div { class: "mfm html-body", {render_blocks(&body.blocks, remote_emoji_note_id.as_deref())} }
+    }
+}
+
+fn render_blocks(blocks: &[HtmlBlock], remote: Option<&str>) -> Element {
+    rsx! { for (index, block) in blocks.iter().enumerate() {
+        Fragment { key: "{index}", {render_block(block, remote)} }
+    } }
+}
+
+fn render_block(block: &HtmlBlock, remote: Option<&str>) -> Element {
+    match block {
+        HtmlBlock::Paragraph { children } => rsx! { p { {render_inlines(children, remote)} } },
+        HtmlBlock::Quote { children } => rsx! { blockquote { {render_blocks(children, remote)} } },
+        HtmlBlock::List { ordered, items } => {
+            let rows = rsx! { for (index, item) in items.iter().enumerate() {
+                li { key: "{index}", {render_blocks(item, remote)} }
+            } };
+            if *ordered {
+                rsx! { ol { {rows} } }
+            } else {
+                rsx! { ul { {rows} } }
+            }
+        }
+        HtmlBlock::Code { text } => rsx! { pre { code { "{text}" } } },
+        HtmlBlock::Source { url } => rsx! { p { class: "note-source-link", a {
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", "{url}"
+        } } },
+    }
+}
+
+fn render_inlines(children: &[HtmlInline], remote: Option<&str>) -> Element {
+    rsx! { for (index, child) in children.iter().enumerate() {
+        Fragment { key: "{index}", {render_inline(child, remote)} }
+    } }
+}
+
+fn render_inline(node: &HtmlInline, remote: Option<&str>) -> Element {
+    match node {
+        HtmlInline::Text(text) => rsx! { "{text}" },
+        HtmlInline::Break => rsx! { br {} },
+        HtmlInline::Bold(children) => rsx! { strong { {render_inlines(children, remote)} } },
+        HtmlInline::Italic(children) => rsx! { em { {render_inlines(children, remote)} } },
+        HtmlInline::Strike(children) => rsx! { del { {render_inlines(children, remote)} } },
+        HtmlInline::Code(text) => rsx! { code { "{text}" } },
+        HtmlInline::Emoji { name } => rsx! { InlineCustomEmoji {
+            key: "{name}", name: name.clone(), remote_emoji_note_id: remote.map(str::to_owned)
+        } },
+        HtmlInline::Link { url, children } => rsx! { a {
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_inlines(children, remote)}
+        } },
     }
 }
 

@@ -79,12 +79,20 @@ pub fn launch() {
             .route("/identicon/{account}", get(profile_images::identicon))
             .route("/site-icons/{host}", get(federation::site_profile::icon))
             .route("/remote-media/{id}", get(federation::attachments::serve))
+            .route(
+                "/profile-media/{account}/{slot}",
+                get(federation::actor::profile_media),
+            )
             .route("/emoji-icons/{name}", get(emojis::icon))
             .route("/emoji/{name}", get(emojis::legacy_icon))
             .route("/remote-emoji-icons/{id}", get(emojis::remote_icon))
             .route(
                 "/remote-note-emoji-icons/{id}/{name}",
                 get(emojis::body::icon),
+            )
+            .route(
+                "/remote-name-emoji-icons/{account}/{name}",
+                get(emojis::name::icon),
             );
 
         let router = if config().federation_enabled {

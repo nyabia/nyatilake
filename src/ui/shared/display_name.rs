@@ -1,0 +1,55 @@
+//! Display names stay plain text with one exception: a `:shortcode:` the
+//! server accepted for this account. Dioxus escapes every part, so a name is
+//! never HTML, and a missing or broken icon falls back to the shortcode text.
+use crate::models::{visit_emoji_shortcodes, Account, NameEmoji};
+use dioxus::prelude::*;
+
+#[component]
+pub(in crate::ui) fn DisplayName(account: Account) -> Element {
+    let Account {
+        display_name: name,
+        name_emojis,
+        ..
+    } = account;
+    if name_emojis.is_empty() || !name.contains(':') {
+        return rsx! { "{name}" };
+    }
+    let mut parts = Vec::new();
+    let mut rendered = 0;
+    visit_emoji_shortcodes(&name, |start, code| {
+        let end = start + code.len() + 2;
+        let Some(emoji) = name_emojis.iter().find(|emoji| emoji.name == code) else {
+            return;
+        };
+        if start < rendered || !name.is_char_boundary(end) {
+            return;
+        }
+        let before = name[rendered..start].to_owned();
+        parts.push(rsx! { "{before}" NameEmojiImage { emoji: emoji.clone() } });
+        rendered = end;
+    });
+    let rest = &name[rendered..];
+    parts.push(rsx! { "{rest}" });
+    rsx! { {parts.into_iter()} }
+}
+
+#[component]
+fn NameEmojiImage(emoji: NameEmoji) -> Element {
+    let shortcode = format!(":{}:", emoji.name);
+    // A remembered address rather than a flag, so a replaced icon is tried
+    // again instead of sticking at the plain shortcode.
+    let mut broken = use_signal(|| None::<String>);
+    let failed = broken.cloned();
+    if failed.as_deref() == Some(emoji.url.as_str()) {
+        return rsx! { span { class: "mfm-custom-emoji", "{shortcode}" } };
+    }
+    let onerror = {
+        let url = emoji.url.clone();
+        move |_| broken.set(Some(url.clone()))
+    };
+    rsx! {
+        img { class: "inline-custom-emoji", src: emoji.url, alt: "{shortcode}",
+            title: "{shortcode}", loading: "lazy", decoding: "async",
+            referrerpolicy: "no-referrer", onerror }
+    }
+}

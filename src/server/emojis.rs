@@ -1,4 +1,5 @@
 pub(super) mod body;
+pub(super) mod name;
 
 use super::{auth, db, media, schema::custom_emojis};
 use crate::models::{is_emoji_name, EmojiPage};

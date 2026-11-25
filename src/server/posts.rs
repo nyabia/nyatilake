@@ -481,7 +481,7 @@ pub(super) async fn hydrate(
         .map(String::as_str)
         .chain(
             rows.iter()
-                .filter(|row| !row.is_mfm && row.text.contains(':'))
+                .filter(|row| !row.is_mfm)
                 .map(|row| row.id.as_str()),
         )
         .chain(
@@ -673,6 +673,9 @@ pub(super) async fn hydrate(
                 author: author.account(following.contains(&author.id)),
 
                 text: row.text,
+                html: remote_body_icons
+                    .get(&row.id)
+                    .and_then(|body| body.body.clone()),
                 is_mfm: row.is_mfm,
                 body_emojis: body_emoji_names
                     .remove(&row.id)
@@ -697,6 +700,12 @@ pub(super) async fn hydrate(
             })
         })
         .collect::<Result<Vec<_>, ServerFnError>>()?;
+
+    // One batched lookup for the name emoji of every author on this page;
+    // renote targets clone from here, so they carry the same entries.
+    super::emojis::name::apply(conn, hydrated.iter_mut().map(|note| &mut note.author))
+        .await
+        .map_err(db::internal)?;
 
     for (index, target) in renote_targets.into_iter().enumerate() {
         if let Some(target) = target {
@@ -1095,6 +1104,13 @@ pub async fn profile_as(
         }
         None => None,
     };
+    let mut profile_user = user.account(relationship.as_ref().is_some_and(|r| r.following));
+    // Remote actors render avatar/banner straight from their stored Person;
+    // one lookup here, never per feed author.
+    super::federation::actor::apply_remote_assets(&mut conn, viewer, &mut profile_user).await;
+    super::emojis::name::apply(&mut conn, std::iter::once(&mut profile_user))
+        .await
+        .map_err(db::internal)?;
     let notes = page(
         &mut conn,
         visible_notes(viewer).filter(notes::author_id.eq(user.id.clone())),
@@ -1104,7 +1120,7 @@ pub async fn profile_as(
     .await?;
 
     Ok(ProfileView {
-        user: user.account(relationship.as_ref().is_some_and(|r| r.following)),
+        user: profile_user,
         relationship,
         notes,
     })

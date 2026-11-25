@@ -191,6 +191,7 @@ impl UserRow {
             host: self.host.clone(),
             is_bot: self.is_bot,
             display_name: self.display_name.clone(),
+            name_emojis: Vec::new(),
             bio: self.bio.clone(),
             is_admin: self.is_admin,
             following,

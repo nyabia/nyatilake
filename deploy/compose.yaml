@@ -19,6 +19,7 @@ services:
       S3_ACCESS_KEY_ID: nyatilake-app
       S3_SECRET_ACCESS_KEY: ${RIVER_S3_APP_PASSWORD:?Set a hex storage password}
       FEDERATION_ENABLED: ${RIVER_FEDERATION_ENABLED:-false}
+      REMOTE_MEDIA_PROXY: ${RIVER_REMOTE_MEDIA_PROXY:-false}
       RUST_LOG: "${RIVER_LOG:-info,dioxus_fullstack::payloads::files=warn}"
     depends_on:
       postgres:

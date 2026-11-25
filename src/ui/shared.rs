@@ -5,9 +5,11 @@ use dioxus::prelude::*;
 use lucide_dioxus::*;
 
 mod disclosure;
+mod display_name;
 mod emoji_picker;
 mod note_heading;
 pub use disclosure::Disclosure;
+pub(super) use display_name::DisplayName;
 pub(super) use emoji_picker::{
     mount_composer_popover, popover_open, ComposerEmojiPicker, EmojiCatalog, EmojiCatalogCache,
 };
@@ -41,21 +43,61 @@ pub fn NoteBody(
     body_emojis: Vec<String>,
     html_emojis: Vec<EmojiOccurrence>,
     remote_emoji_note_id: Option<String>,
+    #[props(default)] html: Option<HtmlBody>,
+    #[props(default)] embeds: bool,
 ) -> Element {
-    if is_mfm {
-        rsx! { div { class: "note-body", crate::mfm_view::Mfm { text, body_emojis, remote_emoji_note_id } } }
-    } else if let Some((body, link)) = text
-        .rsplit_once("\n\n")
-        .filter(|(_, url)| nyatilake_mfm::is_safe_url(url))
-    {
-        rsx! { div { class: "note-body", style: "white-space: pre-wrap",
-            crate::mfm_view::ExcerptWithEmojis { text: body.to_owned(), emojis: html_emojis, remote_emoji_note_id }
-            "\n\n" a { href: link, rel: "nofollow noopener noreferrer", "{link}" }
-        } }
+    // One parse feeds both the rendering and the link destinations below.
+    let parsed = use_memo(use_reactive(
+        &(text.clone(), is_mfm),
+        |(text, mfm): (String, bool)| mfm.then(|| nyatilake_mfm::parse(&text)),
+    ));
+    let urls = if embeds {
+        match (&html, is_mfm) {
+            (Some(body), _) => body.link_urls(),
+            (None, true) => parsed
+                .read()
+                .as_ref()
+                .map(crate::mfm_view::document_links)
+                .unwrap_or_default(),
+            (None, false) => Vec::new(),
+        }
     } else {
-        rsx! { div { class: "note-body", style: "white-space: pre-wrap",
+        Vec::new()
+    };
+    let body = match (html, is_mfm) {
+        (Some(body), _) => rsx! {
+            div { class: "note-body",
+                crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id }
+            }
+        },
+        (None, true) => {
+            let document = parsed.read().clone().unwrap_or_default();
+            rsx! {
+                div { class: "note-body",
+                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id }
+                }
+            }
+        }
+        (None, false)
+            if text
+                .rsplit_once("\n\n")
+                .is_some_and(|(_, url)| nyatilake_mfm::is_safe_url(url)) =>
+        {
+            let (plain, link) = text.rsplit_once("\n\n").unwrap_or_default();
+            rsx! { div { class: "note-body", style: "white-space: pre-wrap",
+                crate::mfm_view::ExcerptWithEmojis { text: plain.to_owned(), emojis: html_emojis, remote_emoji_note_id }
+                "\n\n" a { href: link, rel: "nofollow noopener noreferrer", "{link}" }
+            } }
+        }
+        (None, false) => rsx! { div { class: "note-body", style: "white-space: pre-wrap",
             crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id }
-        } }
+        } },
+    };
+    rsx! {
+        {body}
+        if embeds && !urls.is_empty() {
+            super::youtube::YoutubeEmbeds { urls }
+        }
     }
 }
 
@@ -284,7 +326,7 @@ pub fn Avatar(account: Account, #[props(default = false)] large: bool) -> Elemen
         .bytes()
         .fold(0_usize, |n, b| n + b as usize)
         % 5;
-    rsx! { span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", aria_hidden: "true", if let Some(src)=account.avatar_url {img {class:"profile-avatar-image",src,alt:"",loading:"lazy"}} else {"{initial}"} } }
+    rsx! { span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", aria_hidden: "true", if let Some(src)=account.avatar_url {img {class:"profile-avatar-image",src,alt:"",loading:"lazy",referrerpolicy:"no-referrer"}} else {"{initial}"} } }
 }
 
 pub fn use_site_info() -> Signal<Option<Result<SiteInfo, ServerFnError>>> {
@@ -566,7 +608,7 @@ pub fn NoteAttachment(attachment: crate::models::Attachment) -> Element {
                     span { if attachment.alt.is_empty() { "첨부를 볼 수 없습니다." } else { "{attachment.alt} · 첨부를 볼 수 없습니다." } }
                 } else if attachment.mime_type.starts_with("image/") {
                     a { href:"{attachment.url}", target:"_blank", rel:"noopener noreferrer", class:"attachment-link",
-                        img { src:"{attachment.url}", alt:"{attachment.alt}", width:attachment.width, height:attachment.height, loading:"lazy", decoding:"async" }
+                        img { src:"{attachment.url}", alt:"{attachment.alt}", width:attachment.width, height:attachment.height, loading:"lazy", decoding:"async", referrerpolicy:"no-referrer" }
                     }
                 } else {
                     if attachment.mime_type.starts_with("video/") {
@@ -574,7 +616,7 @@ pub fn NoteAttachment(attachment: crate::models::Attachment) -> Element {
                     } else if attachment.mime_type.starts_with("audio/") {
                         audio { src:"{attachment.url}", controls:true, preload:"none", aria_label:"첨부 오디오" }
                     }
-                    a { href:"{attachment.url}", download:"", class:"text-button", if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" } }
+                    a { href:"{attachment.url}", download:"", rel:"noopener noreferrer", class:"text-button", if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" } }
                 }
             }
         }

@@ -17,6 +17,7 @@ docker build -t "$image" .
     echo 'RIVER_PUBLIC_URL=https://social.example'
     echo 'RIVER_PORT=8080'
     echo 'RIVER_FEDERATION_ENABLED=false'
+    echo 'RIVER_REMOTE_MEDIA_PROXY=false'
     for name in DB_ROOT_PASSWORD DB_PASSWORD S3_ROOT_PASSWORD S3_APP_PASSWORD; do
       echo "RIVER_${name}=$(openssl rand -hex 32)"
     done
@@ -47,6 +48,7 @@ unset NYATILAKE_ACCOUNT_PASSWORD
 1. 서버 소개에서 로그인한 뒤 `/admin`에서 이름·소개를 저장한다. 가입은 처음에 닫혀 있다. ‘누구나 이 서버에 계정 만들기 허용’을 켜고 저장한다.
 2. 별도 브라우저의 서버 소개에서 ‘계정 만들기’로 일반 회원을 만든다. 사진 한 장을 첨부해 공개 글을 쓰고 다른 브라우저에서 글과 사진을 확인한다. 관리자가 가입을 다시 닫으면 홈에서 가입 버튼이 사라지고 기존 회원은 계속 로그인할 수 있다. 소수만 받을 때는 공개 가입을 닫아 둔 채 ‘서버 관리 → 초대 링크’에서 사용 한도를 정해 발급한다. 초대 주소는 발급 직후 복사한다. 같은 화면에서 사용 횟수를 확인하거나 링크를 폐기할 수 있다. 가입한 회원은 ‘서버 관리 → 회원 목록’에서 찾는다.
 3. 실제 원격 서버와 시험할 때 `.env.river`에 `RIVER_FEDERATION_ENABLED=true`를 저장하고 `dc up -d --wait`를 실행한다. 공개 HTTPS에서 새로 쓴 글로 팔로우·글·답글을 양쪽 계정에서 확인한다. 피어가 실제로 읽는 WebFinger·actor·inbox도 같은 도메인으로 프록시해야 한다. [격리된 제품별 검증 범위](federation-testing.md)
+4. 원격 미디어는 `RIVER_REMOTE_MEDIA_PROXY`로 서버의 취급을 고른다. 기본(`false`)에서는 서버가 원격 첨부와 원격 계정의 프로필 사진·배너 바이트를 가져오지도 내보내지도 않으며, 원격 첨부 경로는 이전에 정화 사본이 남아 있었는지와 무관하게 404로 응답한다. 공개·홈 글의 첨부와 프로필 이미지는 검증된 원격 공개 HTTPS 주소를 그대로 보여주며 브라우저가 직접 요청하므로 열람자의 IP 주소가 상대 서버에 보인다. 이미지는 referrer 없이 요청하므로 페이지 출처는 노출되지 않는다. 팔로워·지정 수신자 글의 첨부는 주소에 수신 자격이 담길 수 있어 열람 정보를 더 노출하지 않도록 사용 불가 자리 표시로 남고, 그 글의 첨부까지 보여 주려면 프록시를 켜는 쪽을 선택한다. `true`로 바꾸고 `dc up -d --wait`를 실행하면 서버가 원격 바이트를 가져와 형식·크기를 검증한 뒤 정적 램스터는 축소·재인코딩(WebP)하여 표시하고, 검증된 움직이는 이미지와 영상·음성은 원본대로 내보낸다. 이미 적용되던 열람 권한 확인과 공개·홈 글의 개수·용량 상한 캐시 그대로이며, 프로필 사진·배너는 서버 쪽 객체 저장 없이 요청마다 전달한다. 로컬 첨부 업로드와 비공개 글 첨부 배달(`/ap/media`), 기존 미디어 주소, 기존 본문·리액션 이모지와 사이트 아이콘 경로는 이 선택과 무관하다. [대기열·재시도·이미지 장애 해석](queue-monitoring.md)
 
 ## 로그와 업데이트
 
