@@ -13,6 +13,7 @@ use std::fmt;
 mod extensions;
 
 pub const MAX_DOCUMENT_BYTES: usize = 200 * 1024;
+const ACTIVITYSTREAMS_CONTEXT: &str = "https://www.w3.org/ns/activitystreams";
 const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 10_000;
 
@@ -107,17 +108,25 @@ pub fn parse(body: &[u8]) -> anyhow::Result<Value> {
     Ok(value)
 }
 
-fn check_context(context: &Value) -> anyhow::Result<()> {
-    if let Value::Array(items) = context {
-        ensure!(items.len() <= 8, "too many context entries");
-        for item in items {
-            extensions::check_entry(item)?;
-        }
-        return Ok(());
+fn check_context(context: &Value, require_activitystreams: bool) -> anyhow::Result<()> {
+    let entries = match context {
+        Value::Array(entries) => entries.as_slice(),
+        entry => std::slice::from_ref(entry),
+    };
+    if require_activitystreams {
+        ensure!(
+            entries
+                .iter()
+                .any(|entry| entry.as_str() == Some(ACTIVITYSTREAMS_CONTEXT)),
+            "missing ActivityStreams context"
+        );
     }
-    extensions::check_entry(context)
+    for entry in entries {
+        extensions::check_entry(entry)?;
+    }
+    Ok(())
 }
-fn inspect(value: &Value, depth: usize, nodes: &mut usize) -> anyhow::Result<()> {
+fn inspect(value: &Value, depth: usize, nodes: &mut usize, in_context: bool) -> anyhow::Result<()> {
     ensure!(depth <= MAX_DEPTH, "JSON nesting limit exceeded");
     *nodes += 1;
     ensure!(*nodes <= MAX_NODES, "JSON node limit exceeded");
@@ -129,17 +138,22 @@ fn inspect(value: &Value, depth: usize, nodes: &mut usize) -> anyhow::Result<()>
                     // trusted context. Fixed definitions and inert
                     // extension definitions are permitted at every depth;
                     // resets and arbitrary scopes remain invalid.
-                    "@context" => check_context(value)?,
+                    "@context" if !in_context => {
+                        inspect(value, depth + 1, nodes, true)?;
+                        check_context(value, depth == 0)?;
+                    }
                     // A keyword ignored here could change an embedded raw
                     // object's meaning when a peer interprets JSON-LD.
-                    key if key.starts_with('@') => bail!("unsupported JSON-LD directive"),
-                    _ => inspect(value, depth + 1, nodes)?,
+                    key if !in_context && key.starts_with('@') => {
+                        bail!("unsupported JSON-LD directive")
+                    }
+                    _ => inspect(value, depth + 1, nodes, in_context)?,
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                inspect(item, depth + 1, nodes)?;
+                inspect(item, depth + 1, nodes, in_context)?;
             }
         }
         _ => {}
@@ -151,19 +165,12 @@ pub fn validate(value: &Value) -> anyhow::Result<()> {
     let root = value
         .as_object()
         .ok_or_else(|| anyhow::anyhow!("expected JSON object"))?;
-    let context = root
-        .get("@context")
-        .ok_or_else(|| anyhow::anyhow!("missing ActivityStreams context"))?;
-    let has_as = context.as_str() == Some("https://www.w3.org/ns/activitystreams")
-        || context.as_array().is_some_and(|entries| {
-            entries.len() <= 8
-                && entries
-                    .iter()
-                    .any(|entry| entry.as_str() == Some("https://www.w3.org/ns/activitystreams"))
-        });
-    ensure!(has_as, "missing ActivityStreams context");
+    ensure!(
+        root.contains_key("@context"),
+        "missing ActivityStreams context"
+    );
     let mut count = 0;
-    inspect(value, 0, &mut count)
+    inspect(value, 0, &mut count, false)
 }
 
 #[cfg(test)]
@@ -172,6 +179,28 @@ mod extension_tests;
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn accepts_long_context_arrays_at_root_and_in_embedded_objects() {
+        let context = vec![ACTIVITYSTREAMS_CONTEXT; 9];
+        for document in [
+            json!({"@context": context}),
+            json!({"@context": ACTIVITYSTREAMS_CONTEXT, "object": {"@context": context}}),
+        ] {
+            validate(&document).unwrap();
+        }
+    }
+
+    #[test]
+    fn counts_context_entries_against_the_document_node_budget() {
+        let context = vec![ACTIVITYSTREAMS_CONTEXT; MAX_NODES - 2];
+        validate(&json!({"@context": context})).unwrap();
+        let document = json!({"@context": context, "type": "Note"});
+        assert_eq!(
+            validate(&document).unwrap_err().to_string(),
+            "JSON node limit exceeded"
+        );
+    }
+
     #[test]
     fn accepts_context_terms_sent_by_mastodon_and_gotosocial() {
         for (vocabulary, definitions) in [
