@@ -20,6 +20,7 @@ pub mod schema;
 pub mod search;
 pub mod settings;
 pub mod site;
+pub(crate) mod sql;
 
 use clap::Parser;
 use config::{Command, Config, Role};

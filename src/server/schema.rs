@@ -113,6 +113,8 @@ diesel::table! {
     }
 }
 diesel::joinable!(sessions -> accounts (account_id));
+diesel::joinable!(federation_follows -> accounts (follower_id));
+diesel::joinable!(follows -> accounts (follower_id));
 diesel::table! {
     note_mentions (note_id, account_id) {
         note_id -> Text,
@@ -295,6 +297,92 @@ diesel::table! {
 }
 
 diesel::table! {
+    misskey_media_files (old_id) {
+        old_id -> Text,
+        old_owner -> Nullable<Text>,
+        owner_id -> Nullable<Text>,
+        original_url -> Nullable<Text>,
+        source_uri -> Nullable<Text>,
+        source_url -> Nullable<Text>,
+        object_key -> Nullable<Text>,
+        thumbnail_url -> Nullable<Text>,
+        thumbnail_key -> Nullable<Text>,
+        webpublic_url -> Nullable<Text>,
+        webpublic_key -> Nullable<Text>,
+        media_type -> Nullable<Text>,
+        size_bytes -> Nullable<BigInt>,
+        md5 -> Nullable<Text>,
+        alt -> Nullable<Text>,
+        sensitive -> Nullable<Bool>,
+        linked -> Nullable<Bool>,
+        stored_internal -> Nullable<Bool>,
+    }
+}
+
+diesel::table! {
+    misskey_note_attachments (note_id, position) {
+        note_id -> Text,
+        position -> Int4,
+        file_id -> Text,
+        media_id -> Text,
+        restore_started -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    misskey_emoji_assets (old_id) {
+        old_id -> Text,
+        name -> Text,
+        host -> Nullable<Text>,
+        original_url -> Text,
+        public_url -> Nullable<Text>,
+        source_uri -> Nullable<Text>,
+        file_id -> Nullable<Text>,
+        media_type -> Nullable<Text>,
+        width -> Nullable<Int4>,
+        height -> Nullable<Int4>,
+        category -> Nullable<Text>,
+        aliases -> Array<Text>,
+        license -> Nullable<Text>,
+        local_only -> Bool,
+        sensitive -> Bool,
+        allowed_roles -> Array<Text>,
+        restore_started -> Nullable<Timestamptz>,
+        updated_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    misskey_public_emojis (name) {
+        name -> Text,
+        icon_url -> Text,
+        mime -> Text,
+        license -> Nullable<Text>,
+        updated_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    misskey_profile_assets (account_id, kind) {
+        account_id -> Text,
+        kind -> Text,
+        file_id -> Text,
+        media_id -> Text,
+        source_url -> Nullable<Text>,
+        replaced -> Bool,
+        restore_started -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    federation_media_grants (note_id, account_id) {
+        note_id -> Text,
+        account_id -> Text,
+        secret -> Bytea,
+    }
+}
+
+diesel::table! {
     federation_actors (account_id) {
         account_id -> Text,
         actor_uri -> Text,
@@ -391,6 +479,27 @@ diesel::table! {
         received_at -> Timestamptz,
     }
 }
+diesel::table! {
+    federation_reactions (note_id, actor_id) {
+        note_id -> Text,
+        actor_id -> Text,
+        activity_uri -> Text,
+    }
+}
+diesel::table! {
+    federation_pending_replies (note_id) {
+        note_id -> Text,
+        parent_uri -> Text,
+    }
+}
+diesel::table! {
+    federation_local_reactions (note_id, account_id) {
+        note_id -> Text,
+        account_id -> Text,
+        activity_uri -> Text,
+        emoji -> Text,
+    }
+}
 
 diesel::table! {
     federation_object_recipients (note_id, account_id) {
@@ -478,3 +587,17 @@ diesel::allow_tables_to_appear_in_same_query!(custom_emojis, emoji_object_cleanu
 diesel::allow_tables_to_appear_in_same_query!(custom_emojis, remote_cache);
 diesel::allow_tables_to_appear_in_same_query!(account_follow_policies, federation_actors);
 diesel::allow_tables_to_appear_in_same_query!(remote_reaction_emojis, custom_emojis);
+diesel::allow_tables_to_appear_in_same_query!(custom_emojis, misskey_emoji_assets);
+diesel::allow_tables_to_appear_in_same_query!(custom_emojis, misskey_public_emojis);
+diesel::allow_tables_to_appear_in_same_query!(custom_emojis, misskey_profile_assets);
+diesel::allow_tables_to_appear_in_same_query!(misskey_public_emojis, misskey_emoji_assets);
+diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, misskey_note_attachments);
+diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, misskey_emoji_assets);
+diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, misskey_profile_assets);
+diesel::allow_tables_to_appear_in_same_query!(media, misskey_note_attachments);
+diesel::allow_tables_to_appear_in_same_query!(media, misskey_profile_assets);
+diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, accounts);
+diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, notes);
+diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, media);
+diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, federation_object_recipients);
+diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, federation_actors);
