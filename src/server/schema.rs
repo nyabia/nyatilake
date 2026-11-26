@@ -15,6 +15,7 @@ diesel::table! {
         media_quota_unlimited -> Bool,
         avatar_media_id -> Nullable<Text>,
         banner_media_id -> Nullable<Text>,
+        is_cat -> Bool,
     }
 }
 diesel::table! {
@@ -166,8 +167,30 @@ diesel::table! {
         default_media_quota_bytes -> Nullable<BigInt>,
         guest_content -> Text,
         federation_mode -> Text,
+        display_timezone -> Text,
     }
 }
+diesel::table! {
+    federation_domain_rules (rule, host) {
+        rule -> Text,
+        host -> Text,
+    }
+}
+diesel::table! {
+    federation_suspensions (host) {
+        host -> Text,
+        reason -> Text,
+    }
+}
+diesel::table! {
+    account_appearance (account_id) {
+        account_id -> Text,
+        theme -> Text,
+        accent_color -> Nullable<Text>,
+        font_size -> Text,
+    }
+}
+diesel::joinable!(account_appearance -> accounts (account_id));
 diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, notes);
 diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, accounts);
 diesel::table! {
@@ -187,6 +210,7 @@ diesel::joinable!(reactions -> notes (note_id));
 diesel::joinable!(notifications -> notes (note_id));
 diesel::allow_tables_to_appear_in_same_query!(
     accounts,
+    account_appearance,
     bookmarks,
     sessions,
     follows,
@@ -215,7 +239,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     note_polls,
     note_poll_votes,
     poll_deadlines,
-    remote_cache
+    remote_cache,
+    federation_domain_rules,
+    federation_suspensions
 );
 
 diesel::table! {
@@ -225,6 +251,12 @@ diesel::table! {
         archive_override -> Bool,
         storage_key -> Nullable<Text>,
         category -> Nullable<Text>,
+        license -> Nullable<Text>,
+        aliases -> Array<Text>,
+        sensitive -> Bool,
+        local_only -> Bool,
+        allowed_roles -> Array<Text>,
+        updated_at -> Timestamptz,
     }
 }
 
@@ -365,6 +397,16 @@ diesel::table! {
         note_id -> Text,
         account_id -> Text,
         inbox_uri -> Text,
+    }
+}
+
+diesel::table! {
+    note_revisions (note_id, revision) {
+        note_id -> Text,
+        revision -> Int4,
+        revised_at -> Timestamptz,
+        body -> Text,
+        cw -> Nullable<Text>,
     }
 }
 
