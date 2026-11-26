@@ -39,6 +39,8 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY LICENSE PLUGIN-EXCEPTION.md ./
+COPY plugins/iscat/README.md ./plugins/iscat/README.md
+COPY plugins/nyatidraw/LICENSE-MIT plugins/nyatidraw/LICENSE-APACHE plugins/nyatidraw/README.md ./plugins/nyatidraw/
 COPY --from=build /src/target/dx/nyatilake/release/web/server ./server
 COPY --from=build /src/target/dx/nyatilake/release/web/public/ ./public/
 

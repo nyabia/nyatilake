@@ -22,9 +22,9 @@ BEGIN
     END IF;
 END $$;
 
-INSERT INTO accounts(id, username, host, display_name, bio, password_hash, created_at, is_suspended, is_bot)
+INSERT INTO accounts(id, username, host, display_name, bio, password_hash, created_at, is_suspended, is_bot, is_cat)
 SELECT m.id, u."usernameLower", u.host, COALESCE(u.name, u.username), COALESCE(p.description, ''),
-       '!', pg_temp.mk_created(u.id), u."isSuspended" OR u."isDeleted" OR u."movedToUri" IS NOT NULL, u."isBot"
+       '!', pg_temp.mk_created(u.id), u."isSuspended" OR u."isDeleted" OR u."movedToUri" IS NOT NULL, u."isBot", u."isCat"
 FROM mk."user" u
 JOIN mk_user_map m ON m.old = u.id
 LEFT JOIN mk.user_profile p ON p."userId" = u.id;

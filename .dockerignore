@@ -5,6 +5,8 @@
 !assets/**
 !crates/
 !crates/**
+!plugins/
+!plugins/**
 !locales/
 !locales/**
 !migrations/
