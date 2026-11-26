@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "nyatidraw",
+  "name": "NyatiDraw",
+  "description": "그림을 그려 PNG 첨부로 추가",
+  "icon": "pencil",
+  "adapter": "adapter.js",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/nyabia/nyatidraw",
+  "editor": "https://nyabia.github.io/nyatidraw/draw/",
+  "config": {
+    "canvas": {
+      "width": 1200,
+      "height": 800
+    }
+  },
+  "sdk": {
+    "file": "nyatidraw.js",
+    "version": "v0.1.0-alpha.24",
+    "license": "MIT OR Apache-2.0",
+    "sha256": "4c5befbda823feb002079c1a5e799a515351a3fe62aba8f9ac9e88ae25012575"
+  }
+}
