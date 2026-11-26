@@ -1,0 +1,12 @@
+[package]
+name = "nyatilake-iscat"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Misskey-compatible cat speech and avatar decoration for NyatiLake"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+guest = []

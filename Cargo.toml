@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nyatilake-lints", "crates/nyatilake-mfm"]
+members = ["crates/nyatilake-lints", "crates/nyatilake-mfm", "plugins/iscat"]
 resolver = "2"
 
 [package]
@@ -15,10 +15,12 @@ negotiator = { version = "0.1", optional = true }
 dioxus = { version = "=0.7.10", features = ["router", "fullstack"] }
 wasm-splitter = { version = "=0.7.10", optional = true }
 dioxus-primitives = { git = "https://github.com/DioxusLabs/dioxus-components", rev = "9a758255ea26e2b20c8cecf4c1c946feb9e71da7" }
-web-sys = { version = "0.3", features = ["Clipboard", "Selection", "File", "HtmlDocument", "HtmlInputElement", "Navigator", "HtmlTextAreaElement", "ToggleEvent", "Url"], optional = true }
+web-sys = { version = "0.3", features = ["Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomRect", "DragEvent", "Element", "EventTarget", "File", "FileList", "FilePropertyBag", "FileReader", "HtmlDocument", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "Navigator", "Node", "Selection", "Storage", "ToggleEvent", "Url", "VisualViewport", "Window"], optional = true }
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
-lucide-dioxus = { version = "=3.63.0", features = ["account", "arrows", "layout", "notifications", "communication", "files", "social", "text", "navigation", "security", "emoji", "multimedia", "home", "mail"] }
+lucide-dioxus = { version = "=3.63.0", features = ["account", "accessibility", "arrows", "layout", "notifications", "communication", "files", "social", "text", "navigation", "security", "emoji", "multimedia", "home", "mail", "weather"] }
 nyatilake-mfm = { path = "crates/nyatilake-mfm" }
+nyatilake-iscat = { path = "plugins/iscat" }
+wasmtime = { version = "=51.0.0", default-features = false, features = ["cranelift", "runtime", "std", "anyhow"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "v7", "js"] }
@@ -37,6 +39,7 @@ signature = { version = "3", optional = true }
 data-encoding = { version = "2", optional = true }
 cookie = { version = "0.18", optional = true }
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 diesel = { version = "2.3", features = ["postgres", "chrono", "serde_json"], optional = true }
 diesel-async = { version = "=0.9.2", features = ["postgres", "deadpool"], optional = true }
 diesel_migrations = { version = "2.3", features = ["postgres"], optional = true }
@@ -59,11 +62,21 @@ reqwest-middleware = { version = "0.3", optional = true }
 async-trait = { version = "0.1", optional = true }
 ipnet = { version = "2", optional = true }
 fluent-bundle = "0.16"
+unicode-segmentation = "1.12"
 
 [features]
 default = ["web"]
-web = ["dioxus/web", "dioxus-primitives/web", "dep:gloo-timers", "dep:wasm-splitter", "dep:web-sys"]
-server = ["dep:http-range-header", "dep:negotiator", "dioxus/server", "dep:anyhow", "dep:argon2", "dep:bcrypt", "dep:totp-rs", "dep:sha2", "dep:subtle", "dep:rsa", "dep:hmac", "dep:md-5", "dep:signature", "dep:data-encoding", "dep:cookie", "dep:diesel", "dep:diesel-async", "dep:diesel_migrations", "dep:clap", "dep:dotenvy", "dep:opendal", "dep:async-nats", "dep:tokio", "dep:async-stream", "dep:image", "dep:http-signature-normalization", "dep:http-signature-normalization-http", "dep:base64", "dep:html2text", "dep:reqwest", "dep:reqwest-middleware", "dep:async-trait", "dep:ipnet", "dep:scraper", "dep:ego-tree"]
+web = ["dioxus/web", "dioxus-primitives/web", "dep:gloo-timers", "dep:wasm-splitter", "dep:web-sys", "dep:base64"]
+server = [
+    "dioxus/server", "dep:anyhow", "dep:argon2", "dep:async-nats", "dep:async-stream",
+    "dep:async-trait", "dep:base64", "dep:bcrypt", "dep:clap", "dep:cookie",
+    "dep:data-encoding", "dep:diesel", "dep:diesel-async", "dep:diesel_migrations",
+    "dep:dotenvy", "dep:ego-tree", "dep:hmac", "dep:html2text", "dep:http-range-header",
+    "dep:http-signature-normalization", "dep:http-signature-normalization-http", "dep:image",
+    "dep:ipnet", "dep:md-5", "dep:negotiator", "dep:opendal", "dep:reqwest",
+    "dep:reqwest-middleware", "dep:rsa", "dep:scraper", "dep:sha2", "dep:signature",
+    "dep:subtle", "dep:tokio", "dep:totp-rs", "dep:wasmtime",
+]
 
 [profile.dev]
 debug = 0
