@@ -398,14 +398,19 @@ fn redirect_to_object(url: url::Url) -> Response {
 }
 
 async fn public_note_media(note: &str) -> Result<bool, ServerFnError> {
-    #[derive(QueryableByName)]
-    struct Answer {
-        #[diesel(sql_type=diesel::sql_types::Bool)]
-        allowed: bool,
-    }
     let mut conn = db::connection().await?;
-    Ok(diesel::sql_query("SELECT EXISTS(SELECT FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL AND a.host IS NULL AND NOT a.is_suspended AND n.visibility IN ('public','home')) AS allowed")
-        .bind::<diesel::sql_types::Text,_>(note).get_result::<Answer>(&mut conn).await.map_err(db::internal)?.allowed)
+    diesel::select(diesel::dsl::exists(
+        notes::table
+            .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
+            .filter(notes::id.eq(note))
+            .filter(notes::deleted_at.is_null())
+            .filter(accounts::host.is_null())
+            .filter(accounts::is_suspended.eq(false))
+            .filter(notes::visibility.eq_any(["public", "home"])),
+    ))
+    .get_result::<bool>(&mut conn)
+    .await
+    .map_err(db::internal)
 }
 
 pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Response {

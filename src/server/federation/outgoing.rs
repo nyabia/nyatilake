@@ -1,4 +1,5 @@
 //! Immutable delivery intents inserted in the same transaction as local actions.
+use super::super::schema::{accounts, federation_follows};
 use super::super::{auth, db};
 use super::{identity, origin};
 use diesel::{
@@ -21,11 +22,6 @@ struct Remote {
 struct Inbox {
     #[diesel(sql_type=Text)]
     inbox: String,
-}
-#[derive(QueryableByName)]
-struct Follow {
-    #[diesel(sql_type=Text)]
-    follow_uri: String,
 }
 #[derive(QueryableByName)]
 struct Count {
@@ -109,17 +105,13 @@ pub async fn enqueue_follow(
             .optional()
             .map_err(internal)?;
     let Some(remote) = remote else {
-        #[derive(QueryableByName)]
-        struct LocalCheck {
-            #[diesel(sql_type=Nullable<Text>)]
-            host: Option<String>,
-        }
-        let target = diesel::sql_query("SELECT host FROM accounts WHERE id=$1")
-            .bind::<Text, _>(followee_id)
-            .get_result::<LocalCheck>(conn)
+        let target = accounts::table
+            .filter(accounts::id.eq(followee_id))
+            .select(accounts::host)
+            .first::<Option<String>>(conn)
             .await
             .map_err(internal)?;
-        if target.host.is_some() {
+        if target.is_some() {
             return Err(auth::error(
                 409,
                 "원격 계정의 연합 정보를 찾을 수 없습니다.",
@@ -131,8 +123,15 @@ pub async fn enqueue_follow(
     if !super::super::config().federation_enabled {
         return Err(auth::error(503, "연합이 비활성화되어 있습니다."));
     }
-    let existing=diesel::sql_query("SELECT follow_uri FROM federation_follows WHERE follower_id=$1 AND followee_id=$2 FOR UPDATE")
-        .bind::<Text,_>(follower_id).bind::<Text,_>(followee_id).get_result::<Follow>(conn).await.optional().map_err(internal)?;
+    let existing = federation_follows::table
+        .filter(federation_follows::follower_id.eq(follower_id))
+        .filter(federation_follows::followee_id.eq(followee_id))
+        .select(federation_follows::follow_uri.assume_not_null())
+        .for_update()
+        .first::<String>(conn)
+        .await
+        .optional()
+        .map_err(internal)?;
     let actor = identity::actor(conn, follower_id)
         .await
         .map_err(internal)?
@@ -145,20 +144,30 @@ pub async fn enqueue_follow(
         }
         let follow_id = format!("{}/ap/activities/{}", origin(), Uuid::now_v7());
         let payload = json!({"@context":"https://www.w3.org/ns/activitystreams","id":follow_id,"type":"Follow","actor":actor,"object":remote.actor_uri});
-        diesel::sql_query("INSERT INTO federation_follows(follower_id,followee_id,follow_uri,state) VALUES($1,$2,$3,'pending')")
-            .bind::<Text,_>(follower_id).bind::<Text,_>(followee_id).bind::<Text,_>(&follow_id).execute(conn).await.map_err(internal)?;
+        diesel::insert_into(federation_follows::table)
+            .values((
+                federation_follows::follower_id.eq(follower_id),
+                federation_follows::followee_id.eq(followee_id),
+                federation_follows::follow_uri.eq(Some(follow_id.as_str())),
+                federation_follows::state.eq("pending"),
+            ))
+            .execute(conn)
+            .await
+            .map_err(internal)?;
         delivery(conn, &follow_id, follower_id, &remote.inbox_uri, payload).await?;
     } else if let Some(existing) = existing {
         let undo_id = format!("{}/ap/activities/{}", origin(), Uuid::now_v7());
         let payload = json!({"@context":"https://www.w3.org/ns/activitystreams","id":undo_id,"type":"Undo","actor":actor,
-            "object":{"id":existing.follow_uri,"type":"Follow","actor":actor,"object":remote.actor_uri}});
+            "object":{"id":existing,"type":"Follow","actor":actor,"object":remote.actor_uri}});
         delivery(conn, &undo_id, follower_id, &remote.inbox_uri, payload).await?;
-        diesel::sql_query("DELETE FROM federation_follows WHERE follower_id=$1 AND followee_id=$2")
-            .bind::<Text, _>(follower_id)
-            .bind::<Text, _>(followee_id)
-            .execute(conn)
-            .await
-            .map_err(internal)?;
+        diesel::delete(
+            federation_follows::table
+                .filter(federation_follows::follower_id.eq(follower_id))
+                .filter(federation_follows::followee_id.eq(followee_id)),
+        )
+        .execute(conn)
+        .await
+        .map_err(internal)?;
     }
     Ok(changed)
 }

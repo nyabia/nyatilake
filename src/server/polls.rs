@@ -1,4 +1,4 @@
-use super::{auth, db, federation::outgoing, posts};
+use super::{auth, db, federation::outgoing, posts, schema::{note_poll_votes, poll_deadlines}};
 use crate::models::PollDraft;
 use chrono::{DateTime, Utc};
 use diesel::{
@@ -95,20 +95,15 @@ pub(super) async fn vote(
         _ => return Err(auth::error(400, "유효한 선택지를 지정해 주세요.")),
     };
 
-    #[derive(QueryableByName)]
-    struct Previous {
-        #[diesel(sql_type=Integer)]
-        choice: i32,
-    }
-    let previous =
-        diesel::sql_query("SELECT choice FROM note_poll_votes WHERE note_id=$1 AND account_id=$2")
-            .bind::<Text, _>(id)
-            .bind::<Text, _>(voter)
-            .load::<Previous>(conn)
-            .await
-            .map_err(db::internal)?;
+    let previous = note_poll_votes::table
+        .filter(note_poll_votes::note_id.eq(id))
+        .filter(note_poll_votes::account_id.eq(voter))
+        .select(note_poll_votes::choice)
+        .load::<i32>(conn)
+        .await
+        .map_err(db::internal)?;
 
-    if previous.iter().any(|v| v.choice == idx) {
+    if previous.contains(&idx) {
         return Ok(());
     }
     if p.expires_at.is_some_and(|t| t <= Utc::now()) {
@@ -132,16 +127,16 @@ pub(super) async fn vote(
 
     let vote_id = uuid::Uuid::now_v7().to_string();
     posts::ensure_outbox_budget(conn).await?;
-    diesel::sql_query(
-        "INSERT INTO note_poll_votes(source_id,note_id,account_id,choice) VALUES($1,$2,$3,$4)",
-    )
-    .bind::<Text, _>(&vote_id)
-    .bind::<Text, _>(id)
-    .bind::<Text, _>(voter)
-    .bind::<Integer, _>(idx)
-    .execute(conn)
-    .await
-    .map_err(db::internal)?;
+    diesel::insert_into(note_poll_votes::table)
+        .values((
+            note_poll_votes::source_id.eq(&vote_id),
+            note_poll_votes::note_id.eq(id),
+            note_poll_votes::account_id.eq(voter),
+            note_poll_votes::choice.eq(idx),
+        ))
+        .execute(conn)
+        .await
+        .map_err(db::internal)?;
     if p.local {
         diesel::sql_query("UPDATE note_polls SET votes[$2+1]=votes[$2+1]+1 WHERE note_id=$1")
             .bind::<Text, _>(id)
@@ -176,7 +171,7 @@ pub(super) async fn expire() -> Result<(), ServerFnError> {
             posts::ensure_outbox_budget(conn).await?;
             changed(conn,&item.id).await?;
             if item.local {outgoing::enqueue_question_update(conn,&item.id).await?;}
-            diesel::sql_query("DELETE FROM poll_deadlines WHERE note_id=$1").bind::<Text,_>(&item.id).execute(conn).await.map_err(db::internal)?;
+            diesel::delete(poll_deadlines::table.find(&item.id)).execute(conn).await.map_err(db::internal)?;
         }
         Ok(())
     }).await.map_err(|e|e.0)

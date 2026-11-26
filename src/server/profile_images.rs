@@ -1,6 +1,6 @@
 use super::{
     auth, db, media, posts,
-    schema::{accounts, media as files},
+    schema::{accounts, blocks, media as files, site_settings},
 };
 use crate::models::{Account, ProfileImage};
 use diesel::{
@@ -22,16 +22,36 @@ pub(super) fn unclaimed() -> diesel::expression::SqlLiteral<Bool> {
 }
 
 pub(super) async fn visible(id: &str, viewer: Option<&str>) -> Result<bool, ServerFnError> {
-    #[derive(QueryableByName)]
-    struct Answer {
-        #[diesel(sql_type=Bool)]
-        allowed: bool,
-    }
     let mut conn = db::connection().await?;
-    Ok(diesel::sql_query("SELECT EXISTS(SELECT FROM accounts a WHERE (a.avatar_media_id=$1 OR a.banner_media_id=$1)
-        AND a.host IS NULL AND NOT a.is_suspended AND ($2::text IS NOT NULL OR NOT EXISTS(SELECT FROM site_settings WHERE guest_content='none'))
-        AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id)))) AS allowed")
-        .bind::<Text,_>(id).bind::<Nullable<Text>,_>(viewer).get_result::<Answer>(&mut conn).await.map_err(db::internal)?.allowed)
+    let allowed = if let Some(viewer) = viewer {
+        diesel::select(diesel::dsl::exists(
+            accounts::table
+                .filter(accounts::avatar_media_id.eq(id).or(accounts::banner_media_id.eq(id)))
+                .filter(accounts::host.is_null())
+                .filter(accounts::is_suspended.eq(false))
+                .filter(diesel::dsl::not(diesel::dsl::exists(
+                    blocks::table.filter(
+                        blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(viewer))
+                            .or(blocks::blocker_id.eq(viewer).and(blocks::blocked_id.eq(accounts::id))),
+                    ),
+                ))),
+        ))
+        .get_result::<bool>(&mut conn)
+        .await
+    } else {
+        diesel::select(diesel::dsl::exists(
+            accounts::table
+                .filter(accounts::avatar_media_id.eq(id).or(accounts::banner_media_id.eq(id)))
+                .filter(accounts::host.is_null())
+                .filter(accounts::is_suspended.eq(false))
+                .filter(diesel::dsl::not(diesel::dsl::exists(
+                    site_settings::table.filter(site_settings::guest_content.eq("none")),
+                ))),
+        ))
+        .get_result::<bool>(&mut conn)
+        .await
+    };
+    allowed.map_err(db::internal)
 }
 
 pub(super) async fn assign(

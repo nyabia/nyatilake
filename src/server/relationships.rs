@@ -1,6 +1,9 @@
 use super::{
     auth, db, posts,
-    schema::{accounts, blocks, federation_follows as requests_table, follows, mutes},
+    schema::{
+        account_follow_policies, accounts, blocks, federation_follows as requests_table, follows,
+        mutes,
+    },
 };
 use crate::models::{FollowRequest, FollowRequestPage, Relationship};
 use diesel::{dsl::exists, prelude::*};
@@ -88,10 +91,10 @@ pub async fn set_as(
                     follows::follower_id.eq(&current.id).and(follows::followee_id.eq(&target))
                         .or(follows::follower_id.eq(&target).and(follows::followee_id.eq(&current.id))),
                 )).execute(conn).await.map_err(db::internal)?;
-                diesel::sql_query("DELETE FROM federation_follows WHERE (follower_id=$1 AND followee_id=$2) OR (follower_id=$2 AND followee_id=$1)")
-                    .bind::<diesel::sql_types::Text,_>(&current.id)
-                    .bind::<diesel::sql_types::Text,_>(&target)
-                    .execute(conn).await.map_err(db::internal)?;
+                diesel::delete(requests_table::table.filter(
+                    requests_table::follower_id.eq(&current.id).and(requests_table::followee_id.eq(&target))
+                        .or(requests_table::follower_id.eq(&target).and(requests_table::followee_id.eq(&current.id))),
+                )).execute(conn).await.map_err(db::internal)?;
             } else {
                 diesel::delete(blocks::table.find((&current.id, &target))).execute(conn).await.map_err(db::internal)?;
             }
@@ -126,8 +129,16 @@ pub async fn set_locked(locked: bool) -> Result<bool, ServerFnError> {
     (*conn).transaction::<_, db::TransactionError, _>(async |conn| {
         accounts::table.find(&user.id).for_update().select(accounts::id).first::<String>(conn).await.map_err(db::internal)?;
         posts::ensure_outbox_budget(conn).await?;
-        diesel::sql_query("INSERT INTO account_follow_policies(account_id,approval_required,public_followers) VALUES($1,$2,true) ON CONFLICT(account_id) DO UPDATE SET approval_required=EXCLUDED.approval_required")
-            .bind::<diesel::sql_types::Text,_>(&user.id).bind::<diesel::sql_types::Bool,_>(locked).execute(conn).await.map_err(db::internal)?;
+        diesel::insert_into(account_follow_policies::table)
+            .values((
+                account_follow_policies::account_id.eq(&user.id),
+                account_follow_policies::approval_required.eq(locked),
+                account_follow_policies::public_followers.eq(true),
+            ))
+            .on_conflict(account_follow_policies::account_id)
+            .do_update()
+            .set(account_follow_policies::approval_required.eq(diesel::upsert::excluded(account_follow_policies::approval_required)))
+            .execute(conn).await.map_err(db::internal)?;
         posts::emit_event(conn,"settings.updated",&user.id,1,serde_json::json!({"account_id":user.id})).await?;
         Ok(locked)
     }).await.map_err(|e| e.0)

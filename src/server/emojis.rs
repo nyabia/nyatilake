@@ -1,7 +1,10 @@
 pub(super) mod body;
 pub(super) mod name;
 
-use super::{auth, db, media, schema::custom_emojis};
+use super::{
+    auth, db, media,
+    schema::{custom_emojis, emoji_object_cleanup},
+};
 use crate::models::{is_emoji_name, EmojiPage};
 use diesel::{
     dsl::exists,
@@ -188,15 +191,15 @@ async fn install(
 ) -> Result<(), ServerFnError> {
     let key = format!("emojis/originals/{}", uuid::Uuid::new_v4());
     let mut conn = db::connection().await?;
-    diesel::sql_query("INSERT INTO emoji_object_cleanup(storage_key) VALUES($1)")
-        .bind::<Text, _>(&key)
+    diesel::insert_into(emoji_object_cleanup::table)
+        .values(emoji_object_cleanup::storage_key.eq(&key))
         .execute(&mut conn)
         .await
         .map_err(db::internal)?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
         // On rollback the reservation survives, so the worker can remove an interrupted write.
-        let claimed = diesel::sql_query("DELETE FROM emoji_object_cleanup WHERE storage_key=$1")
-            .bind::<Text,_>(&key).execute(conn).await?;
+        let claimed = diesel::delete(emoji_object_cleanup::table.find(&key))
+            .execute(conn).await?;
         if claimed != 1 {
             return Err(auth::error(503, "이모지 등록을 다시 시도해 주세요.").into());
         }

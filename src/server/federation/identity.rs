@@ -1,4 +1,5 @@
 use super::origin;
+use crate::server::schema::{accounts, federation_local_keys, federation_objects, notes};
 use diesel::{
     prelude::*,
     sql_types::{Array, Nullable, Text},
@@ -19,19 +20,20 @@ pub(super) struct ActorId {
 }
 
 pub(super) async fn actor(conn: &mut AsyncPgConnection, id: &str) -> QueryResult<ActorId> {
-    #[derive(QueryableByName)]
-    struct Imported {
-        #[diesel(sql_type=Text)]
-        misskey_id: String,
-        #[diesel(sql_type=Text)]
-        misskey_key_suffix: String,
-    }
-    let imported = diesel::sql_query("SELECT misskey_id, misskey_key_suffix FROM federation_local_keys WHERE account_id=$1 AND misskey_id IS NOT NULL")
-        .bind::<Text,_>(id).get_result::<Imported>(conn).await.optional()?;
+    let imported = federation_local_keys::table
+        .filter(federation_local_keys::account_id.eq(id))
+        .filter(federation_local_keys::misskey_id.is_not_null())
+        .select((
+            federation_local_keys::misskey_id.assume_not_null(),
+            federation_local_keys::misskey_key_suffix.assume_not_null(),
+        ))
+        .first::<(String, String)>(conn)
+        .await
+        .optional()?;
     let (uri, suffix) = match imported {
-        Some(key) => (
-            format!("{}/users/{}", origin(), key.misskey_id),
-            key.misskey_key_suffix,
+        Some((misskey_id, misskey_key_suffix)) => (
+            format!("{}/users/{}", origin(), misskey_id),
+            misskey_key_suffix,
         ),
         None => (
             format!("{}/ap/actors/{id}", origin()),
@@ -117,18 +119,13 @@ pub(in crate::server) async fn source_urls(
 }
 
 pub(super) async fn object_uri(conn: &mut AsyncPgConnection, id: &str) -> QueryResult<String> {
-    #[derive(QueryableByName)]
-    struct Object {
-        #[diesel(sql_type=Nullable<Text>)]
-        object_uri: Option<String>,
-        #[diesel(sql_type=Nullable<Text>)]
-        misskey_id: Option<String>,
-    }
-    let row = diesel::sql_query("SELECT o.object_uri, n.misskey_id FROM notes n LEFT JOIN federation_objects o ON o.note_id=n.id WHERE n.id=$1")
-        .bind::<Text,_>(id).get_result::<Object>(conn).await?;
-    Ok(row
-        .object_uri
-        .unwrap_or_else(|| note_uri(id, row.misskey_id.as_deref())))
+    let (object_uri, misskey_id) = notes::table
+        .left_join(federation_objects::table.on(federation_objects::note_id.eq(notes::id)))
+        .filter(notes::id.eq(id))
+        .select((federation_objects::object_uri.nullable(), notes::misskey_id))
+        .first::<(Option<String>, Option<String>)>(conn)
+        .await?;
+    Ok(object_uri.unwrap_or_else(|| note_uri(id, misskey_id.as_deref())))
 }
 
 pub(super) fn path_id<'a>(uri: &'a str, origin: &str, path: &str) -> Option<&'a str> {
@@ -146,35 +143,52 @@ pub(super) async fn resolve_note(
 ) -> QueryResult<Option<String>> {
     let origin = origin();
     let row = if let Some(id) = path_id(uri, &origin, "/ap/notes/") {
-        diesel::sql_query("SELECT n.id FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.misskey_id IS NULL AND a.host IS NULL")
-            .bind::<Text,_>(id).get_result::<Id>(conn).await.optional()?
+        notes::table
+            .inner_join(accounts::table)
+            .filter(notes::id.eq(id))
+            .filter(notes::misskey_id.is_null())
+            .filter(accounts::host.is_null())
+            .select(notes::id)
+            .first::<String>(conn)
+            .await
+            .optional()?
     } else if let Some(id) = path_id(uri, &origin, "/notes/") {
-        diesel::sql_query("SELECT n.id FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.misskey_id=$1 AND a.host IS NULL")
-            .bind::<Text,_>(id).get_result::<Id>(conn).await.optional()?
+        notes::table
+            .inner_join(accounts::table)
+            .filter(notes::misskey_id.eq(Some(id)))
+            .filter(accounts::host.is_null())
+            .select(notes::id)
+            .first::<String>(conn)
+            .await
+            .optional()?
     } else {
-        diesel::sql_query("SELECT note_id AS id FROM federation_objects WHERE object_uri=$1")
-            .bind::<Text, _>(uri)
-            .get_result::<Id>(conn)
+        federation_objects::table
+            .filter(federation_objects::object_uri.eq(uri))
+            .select(federation_objects::note_id)
+            .first::<String>(conn)
             .await
             .optional()?
     };
-    Ok(row.map(|r| r.id))
+    Ok(row)
 }
 
 pub(super) async fn imported_user(
     conn: &mut AsyncPgConnection,
     id: &str,
 ) -> QueryResult<Option<(String, String)>> {
-    #[derive(QueryableByName)]
-    struct User {
-        #[diesel(sql_type=Text)]
-        id: String,
-        #[diesel(sql_type=Text)]
-        username: String,
-    }
-    let row=diesel::sql_query("SELECT a.id, a.username FROM accounts a JOIN federation_local_keys k ON k.account_id=a.id WHERE k.misskey_id=$1 AND a.host IS NULL AND NOT a.is_suspended")
-        .bind::<Text,_>(id).get_result::<User>(conn).await.optional()?;
-    Ok(row.map(|u| (u.id, u.username)))
+    let row = accounts::table
+        .inner_join(
+            federation_local_keys::table
+                .on(federation_local_keys::account_id.eq(accounts::id)),
+        )
+        .filter(federation_local_keys::misskey_id.eq(Some(id)))
+        .filter(accounts::host.is_null())
+        .filter(accounts::is_suspended.eq(false))
+        .select((accounts::id, accounts::username))
+        .first::<(String, String)>(conn)
+        .await
+        .optional()?;
+    Ok(row)
 }
 
 #[cfg(test)]

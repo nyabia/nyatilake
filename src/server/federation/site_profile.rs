@@ -1,10 +1,11 @@
 use super::{db, network, policy};
 use crate::models::NoteSite;
+use crate::server::schema::federation_site_profiles;
 use crate::server::{media, remote_cache};
 use anyhow::{ensure, Context};
 use diesel::{
     prelude::*,
-    sql_types::{Array, Binary, Bool, Nullable, Text},
+    sql_types::{Array, Bool, Nullable, Text},
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -72,24 +73,23 @@ pub(crate) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Respon
     if !crate::server::config().federation_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    #[derive(QueryableByName)]
-    struct Row {
-        #[diesel(sql_type = Nullable<Text>)]
-        icon_source: Option<String>,
-        #[diesel(sql_type = Nullable<Binary>)]
-        icon: Option<Vec<u8>>,
-    }
     let Ok(mut conn) = db::connection().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let row = diesel::sql_query(
-        "SELECT icon_source, icon FROM federation_site_profiles
-         WHERE host=$1 AND (icon_source IS NOT NULL OR icon IS NOT NULL)",
-    )
-    .bind::<Text, _>(&host)
-    .get_result::<Row>(&mut conn)
-    .await
-    .optional();
+    let row = federation_site_profiles::table
+        .filter(federation_site_profiles::host.eq(&host))
+        .filter(
+            federation_site_profiles::icon_source
+                .is_not_null()
+                .or(federation_site_profiles::icon.is_not_null()),
+        )
+        .select((
+            federation_site_profiles::icon_source,
+            federation_site_profiles::icon,
+        ))
+        .first::<(Option<String>, Option<Vec<u8>>)>(&mut conn)
+        .await
+        .optional();
     let row = match row {
         Ok(Some(row)) => row,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -98,7 +98,7 @@ pub(crate) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Respon
     // A cached copy can outlive a moderation change, so the peer source is
     // vetted on cache hits as well as on fills.
     let source = row
-        .icon_source
+        .0
         .as_deref()
         .and_then(|url| Url::parse(url).ok())
         .filter(|url| matches!(url.scheme(), "http" | "https"));
@@ -117,7 +117,7 @@ pub(crate) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Respon
     if !vetted {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match (source, row.icon) {
+    match (source, row.1) {
         (Some(url), _) => {
             let source = url.as_str().to_owned();
             fill_response("site-icons", &source, &headers, fill_icon(url)).await

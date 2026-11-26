@@ -1,9 +1,13 @@
 use super::super::{auth, config};
+use super::super::schema::{
+    accounts, federation_actors, federation_local_keys, federation_site_profiles,
+};
 use super::{db, identity, instance, network, policy, public_key};
 use anyhow::{anyhow, ensure};
 use diesel::{
     prelude::*,
     sql_types::{Array, Bool, Jsonb, Nullable, Text},
+    upsert::excluded,
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -171,45 +175,84 @@ pub(crate) async fn store_person_in(
         .map(Url::to_string);
     let username = person.preferred_username.clone();
     let (display, bio) = verified_profile(&person);
-    #[derive(QueryableByName)]
-    struct Id {
-        #[diesel(sql_type=Text)]
-        account_id: String,
-    }
-
     lock_person(conn, &uri).await?;
-    let existing = diesel::sql_query(
-        "SELECT account_id FROM federation_actors WHERE actor_uri = $1 FOR UPDATE",
-    )
-    .bind::<Text, _>(&uri)
-    .get_result::<Id>(conn)
-    .await
-    .optional()?;
+    let existing = federation_actors::table
+        .filter(federation_actors::actor_uri.eq(&uri))
+        .select(federation_actors::account_id)
+        .for_update()
+        .first::<String>(conn)
+        .await
+        .optional()?;
     let id = if let Some(existing) = existing {
-        existing.account_id
+        existing
     } else {
         let id = Uuid::now_v7().to_string();
-        diesel::sql_query("INSERT INTO accounts (id, username, host, display_name, password_hash) VALUES ($1, $2, $3, $4, '!')")
-                    .bind::<Text,_>(&id).bind::<Text,_>(&username).bind::<Text,_>(&host).bind::<Text,_>(&display).execute(conn).await?;
+        diesel::insert_into(accounts::table)
+            .values((
+                accounts::id.eq(&id),
+                accounts::username.eq(username.as_str()),
+                accounts::host.eq(Some(host.as_str())),
+                accounts::display_name.eq(display.as_str()),
+                accounts::password_hash.eq("!"),
+            ))
+            .execute(conn)
+            .await?;
         id
     };
-    diesel::sql_query("INSERT INTO federation_actors (account_id, actor_uri, inbox_uri, shared_inbox_uri, public_key_id, public_key, followers_uri, raw_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (account_id) DO UPDATE SET inbox_uri=EXCLUDED.inbox_uri, shared_inbox_uri=EXCLUDED.shared_inbox_uri, public_key_id=EXCLUDED.public_key_id, public_key=EXCLUDED.public_key, followers_uri=EXCLUDED.followers_uri, raw_json=EXCLUDED.raw_json, fetched_at=now() WHERE federation_actors.actor_uri=EXCLUDED.actor_uri")
-                .bind::<Text,_>(&id).bind::<Text,_>(&uri).bind::<Text,_>(&inbox).bind::<Nullable<Text>,_>(&shared)
-                .bind::<Text,_>(&person.public_key.id).bind::<Text,_>(&person.public_key.public_key_pem).bind::<Nullable<Text>,_>(&followers).bind::<Jsonb,_>(&raw).execute(conn).await?;
-    // Refresh verified display fields on existing remote actors only;
-    // local identities keep their own name and profile text.
-    diesel::sql_query(
-        "UPDATE accounts SET display_name=$2, bio=$3 WHERE id=$1 AND host IS NOT NULL",
+    let upsert = diesel::insert_into(federation_actors::table)
+        .values((
+            federation_actors::account_id.eq(&id),
+            federation_actors::actor_uri.eq(&uri),
+            federation_actors::inbox_uri.eq(&inbox),
+            federation_actors::shared_inbox_uri.eq(shared.as_deref()),
+            federation_actors::public_key_id.eq(Some(person.public_key.id.as_str())),
+            federation_actors::public_key.eq(Some(person.public_key.public_key_pem.as_str())),
+            federation_actors::followers_uri.eq(followers.as_deref()),
+            federation_actors::raw_json.eq(&raw),
+        ))
+        .on_conflict(federation_actors::account_id)
+        .do_update()
+        .set((
+            federation_actors::inbox_uri.eq(excluded(federation_actors::inbox_uri)),
+            federation_actors::shared_inbox_uri.eq(excluded(federation_actors::shared_inbox_uri)),
+            federation_actors::public_key_id.eq(excluded(federation_actors::public_key_id)),
+            federation_actors::public_key.eq(excluded(federation_actors::public_key)),
+            federation_actors::followers_uri.eq(excluded(federation_actors::followers_uri)),
+            federation_actors::raw_json.eq(excluded(federation_actors::raw_json)),
+            federation_actors::fetched_at.eq(diesel::dsl::now),
+        ));
+    diesel::query_dsl::methods::FilterDsl::filter(
+        upsert,
+        federation_actors::actor_uri.eq(excluded(federation_actors::actor_uri)),
     )
-    .bind::<Text, _>(&id)
-    .bind::<Text, _>(&display)
-    .bind::<Text, _>(&bio)
     .execute(conn)
     .await?;
-    diesel::sql_query("INSERT INTO federation_site_profiles (host) VALUES ($1)
-        ON CONFLICT (host) DO UPDATE SET pending=true
-        WHERE NOT federation_site_profiles.pending AND federation_site_profiles.next_attempt <= now()")
-        .bind::<Text, _>(&host).execute(conn).await?;
+    // Refresh verified display fields on existing remote actors only;
+    // local identities keep their own name and profile text.
+    diesel::update(
+        accounts::table
+            .filter(accounts::id.eq(&id))
+            .filter(accounts::host.is_not_null()),
+    )
+    .set((
+        accounts::display_name.eq(display.as_str()),
+        accounts::bio.eq(bio.as_str()),
+    ))
+    .execute(conn)
+    .await?;
+    let upsert = diesel::insert_into(federation_site_profiles::table)
+        .values(federation_site_profiles::host.eq(&host))
+        .on_conflict(federation_site_profiles::host)
+        .do_update()
+        .set(federation_site_profiles::pending.eq(true));
+    diesel::query_dsl::methods::FilterDsl::filter(
+        upsert,
+        federation_site_profiles::pending
+            .eq(false)
+            .and(federation_site_profiles::next_attempt.le(diesel::dsl::now)),
+    )
+    .execute(conn)
+    .await?;
     find_remote_with(conn, &person.id)
         .await?
         .ok_or_else(|| anyhow!("actor was not saved"))
@@ -696,21 +739,23 @@ pub(super) struct LocalSigningKey {
 }
 
 pub(super) async fn local_signing_key(account_id: &str) -> anyhow::Result<LocalSigningKey> {
-    #[derive(QueryableByName)]
-    struct LocalRow {
-        #[diesel(sql_type=Text)]
-        private_key: String,
-    }
     public_key(account_id)
         .await
         .map_err(|e| anyhow!("actor key unavailable: {e}"))?;
     let mut conn = db::connection().await.map_err(|e| anyhow!(e.to_string()))?;
-    let row = diesel::sql_query("SELECT k.private_key FROM accounts a JOIN federation_local_keys k ON k.account_id=a.id WHERE a.id=$1 AND a.host IS NULL")
-        .bind::<Text,_>(account_id).get_result::<LocalRow>(&mut conn).await?;
+    let private_key = accounts::table
+        .inner_join(
+            federation_local_keys::table.on(federation_local_keys::account_id.eq(accounts::id)),
+        )
+        .filter(accounts::id.eq(account_id))
+        .filter(accounts::host.is_null())
+        .select(federation_local_keys::private_key)
+        .first::<String>(&mut conn)
+        .await?;
     let address = identity::actor(&mut conn, account_id).await?;
     Ok(LocalSigningKey {
         id: address.key,
-        private_pem: row.private_key,
+        private_pem: private_key,
     })
 }
 

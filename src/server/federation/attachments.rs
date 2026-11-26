@@ -3,6 +3,7 @@ use super::{
     actor::local_signing_key, attachment_format, instance::InstanceActor, network, signature,
 };
 use crate::models::Attachment;
+use crate::server::schema::remote_attachments;
 use diesel::{
     prelude::*,
     sql_types::{Array, Bool, Text},
@@ -362,7 +363,17 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Respons
 
 pub async fn cleanup() -> anyhow::Result<()> {
     let mut conn = db::connection().await?;
-    diesel::sql_query("DELETE FROM remote_attachments WHERE id IN (SELECT id FROM remote_attachments WHERE source_url IS NULL AND cache_reserved_at IS NULL LIMIT 50)").execute(&mut conn).await?;
+    let doomed = remote_attachments::table
+        .select(remote_attachments::id)
+        .filter(remote_attachments::source_url.is_null())
+        .filter(remote_attachments::cache_reserved_at.is_null())
+        .limit(50)
+        .into_boxed();
+    diesel::delete(
+        remote_attachments::table.filter(remote_attachments::id.eq_any(doomed)),
+    )
+    .execute(&mut conn)
+    .await?;
     // Drain the per-attachment proxy objects the old inline cache wrote,
     // including orphans whose rows are already gone, capped per run.
     let listing = tokio::time::timeout(
@@ -391,10 +402,20 @@ pub async fn cleanup() -> anyhow::Result<()> {
         // Legacy rows stopped being cache authorities the moment the shared
         // remote cache took over; once no old object survives, erase their
         // reservations and bookkeeping so nothing half-written resurfaces.
-        diesel::sql_query(
-            "UPDATE remote_attachments SET cache_reserved_at=NULL, cache_bytes=0, cached_mime=NULL
-             WHERE cache_reserved_at IS NOT NULL OR cached_mime IS NOT NULL OR cache_bytes <> 0",
+        diesel::update(
+            remote_attachments::table.filter(
+                remote_attachments::cache_reserved_at
+                    .is_not_null()
+                    .or(remote_attachments::cached_mime.is_not_null())
+                    .or(remote_attachments::cache_bytes.ne(0_i64)),
+            ),
         )
+        .set((
+            remote_attachments::cache_reserved_at
+                .eq(None::<chrono::DateTime<chrono::Utc>>),
+            remote_attachments::cache_bytes.eq(0_i64),
+            remote_attachments::cached_mime.eq(None::<String>),
+        ))
         .execute(&mut conn)
         .await?;
     }

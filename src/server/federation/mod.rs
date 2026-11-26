@@ -23,9 +23,12 @@ mod reference;
 pub mod signature;
 pub(crate) mod site_profile;
 
-use super::{db, schema::accounts};
+use super::{
+    db,
+    schema::{accounts, federation_local_keys},
+};
 
-use diesel::{prelude::*, sql_types::Text};
+use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use dioxus::server::axum::{
     extract::{Path, Query},
@@ -37,12 +40,6 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::OnceLock;
 use tokio::sync::Semaphore;
-
-#[derive(QueryableByName)]
-struct PublicKey {
-    #[diesel(sql_type = Text)]
-    public_key: String,
-}
 
 // RSA generation is CPU intensive. A public actor lookup must not start an
 // unbounded number of key-generation tasks.
@@ -60,16 +57,17 @@ async fn public_key_in(
     account_id: &str,
 ) -> Result<String, StatusCode> {
     let lookup = || {
-        diesel::sql_query("SELECT public_key FROM federation_local_keys WHERE account_id = $1")
-            .bind::<Text, _>(account_id.to_owned())
+        federation_local_keys::table
+            .filter(federation_local_keys::account_id.eq(account_id))
+            .select(federation_local_keys::public_key)
     };
-    if let Some(row) = lookup()
-        .get_result::<PublicKey>(conn)
+    if let Some(public_key) = lookup()
+        .first::<String>(conn)
         .await
         .optional()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     {
-        return Ok(row.public_key);
+        return Ok(public_key);
     }
 
     let _permit = KEY_GENERATION
@@ -77,25 +75,32 @@ async fn public_key_in(
         .try_acquire()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     // Recheck after acquiring the permit; another request may have inserted it.
-    if let Some(row) = lookup()
-        .get_result::<PublicKey>(conn)
+    if let Some(public_key) = lookup()
+        .first::<String>(conn)
         .await
         .optional()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     {
-        return Ok(row.public_key);
+        return Ok(public_key);
     }
     let pair = instance::KeyPair::generate()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    diesel::sql_query("INSERT INTO federation_local_keys (account_id, public_key, private_key) VALUES ($1, $2, $3) ON CONFLICT (account_id) DO NOTHING")
-        .bind::<Text, _>(account_id).bind::<Text, _>(&pair.public_key).bind::<Text, _>(&pair.private_key)
-        .execute(conn).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let row = lookup()
-        .get_result::<PublicKey>(conn)
+    diesel::insert_into(federation_local_keys::table)
+        .values((
+            federation_local_keys::account_id.eq(account_id),
+            federation_local_keys::public_key.eq(pair.public_key.as_str()),
+            federation_local_keys::private_key.eq(pair.private_key.as_str()),
+        ))
+        .on_conflict(federation_local_keys::account_id)
+        .do_nothing()
+        .execute(conn)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(row.public_key)
+    lookup()
+        .first::<String>(conn)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 pub(super) fn origin() -> String {
@@ -121,9 +126,8 @@ async fn person(
     id: &str,
 ) -> Result<serde_json::Value, StatusCode> {
     let user = accounts::table
-        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
-            "host IS NULL AND NOT is_suspended",
-        ))
+        .filter(accounts::host.is_null())
+        .filter(accounts::is_suspended.eq(false))
         .find(id)
         .select((accounts::username, accounts::display_name, accounts::bio))
         .first::<(String, String, String)>(conn)
@@ -224,9 +228,8 @@ pub async fn webfinger(Query(query): Query<WebfingerQuery>) -> Response {
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let id = accounts::table
-            .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
-                "host IS NULL AND NOT is_suspended",
-            ))
+            .filter(accounts::host.is_null())
+            .filter(accounts::is_suspended.eq(false))
             .filter(accounts::username.eq(&username))
             .select(accounts::id)
             .first::<String>(&mut conn)

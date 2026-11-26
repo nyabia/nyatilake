@@ -1,6 +1,6 @@
-use super::super::db;
+use super::super::{db, schema::federation_instance_key};
 use anyhow::Result;
-use diesel::{prelude::*, sql_types::Text};
+use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use dioxus::server::axum::{
     http::{header, HeaderMap, Method, StatusCode, Uri},
@@ -14,11 +14,8 @@ use url::Url;
 
 pub(super) const USERNAME: &str = "nyatilake.instance";
 
-#[derive(QueryableByName)]
 pub(super) struct KeyPair {
-    #[diesel(sql_type = Text)]
     pub(super) public_key: String,
-    #[diesel(sql_type = Text)]
     pub(super) private_key: String,
 }
 
@@ -50,15 +47,35 @@ impl InstanceActor {
         static ACTOR: OnceCell<InstanceActor> = OnceCell::const_new();
         ACTOR.get_or_try_init(|| async {
             let mut conn = db::connection().await.map_err(|_| super::inbox::Retryable)?;
-            let lookup = || diesel::sql_query("SELECT public_key, private_key FROM federation_instance_key WHERE singleton");
-            let keys = match lookup().get_result(&mut conn).await.optional()? {
-                Some(keys) => keys,
+            let lookup = || {
+                federation_instance_key::table
+                    .filter(federation_instance_key::singleton.eq(true))
+                    .select((
+                        federation_instance_key::public_key,
+                        federation_instance_key::private_key,
+                    ))
+            };
+            let keys = match lookup().first::<(String, String)>(&mut conn).await.optional()? {
+                Some((public_key, private_key)) => KeyPair {
+                    public_key,
+                    private_key,
+                },
                 None => {
                     let keys = KeyPair::generate().await?;
-                    diesel::sql_query("INSERT INTO federation_instance_key(public_key,private_key) VALUES ($1,$2) ON CONFLICT DO NOTHING")
-                        .bind::<Text,_>(keys.public_key).bind::<Text,_>(keys.private_key)
-                        .execute(&mut conn).await?;
-                    lookup().get_result(&mut conn).await?
+                    diesel::insert_into(federation_instance_key::table)
+                        .values((
+                            federation_instance_key::public_key.eq(&keys.public_key),
+                            federation_instance_key::private_key.eq(&keys.private_key),
+                        ))
+                        .on_conflict_do_nothing()
+                        .execute(&mut conn)
+                        .await?;
+                    let (public_key, private_key) =
+                        lookup().first::<(String, String)>(&mut conn).await?;
+                    KeyPair {
+                        public_key,
+                        private_key,
+                    }
                 }
             };
             Ok(Self { key_id: format!("{}#main-key", uri()), keys })

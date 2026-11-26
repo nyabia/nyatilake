@@ -10,10 +10,13 @@
 //! a due cleanup marker rather than an orphan, and the existing drain does
 //! the rest.
 
-use super::{db, media};
+use super::{
+    db, media,
+    schema::{emoji_object_cleanup, remote_cache},
+};
 use diesel::{
     prelude::*,
-    sql_types::{BigInt, Bool, Text},
+    sql_types::{BigInt, Text},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -211,15 +214,11 @@ fn object_key(visibility: Visibility, id: &str) -> String {
     format!("{prefix}{id}/{}", Uuid::new_v4().simple())
 }
 
-#[derive(QueryableByName)]
+#[derive(Queryable)]
 struct EntryRow {
-    #[diesel(sql_type = Text)]
     storage_key: String,
-    #[diesel(sql_type = Text)]
     mime: String,
-    #[diesel(sql_type = BigInt)]
     size_bytes: i64,
-    #[diesel(sql_type = Bool)]
     fresh: bool,
 }
 
@@ -237,15 +236,20 @@ async fn load(id: &str) -> Result<Option<EntryRow>, StatusCode> {
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    diesel::sql_query(
-        "SELECT storage_key,mime,size_bytes,now()<refresh_after AS fresh
-         FROM remote_cache WHERE id=$1",
-    )
-    .bind::<Text, _>(id)
-    .get_result::<EntryRow>(&mut conn)
-    .await
-    .optional()
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    remote_cache::table
+        .find(id)
+        .select((
+            remote_cache::storage_key,
+            remote_cache::mime,
+            remote_cache::size_bytes,
+            diesel::dsl::now
+                .into_sql::<diesel::sql_types::Timestamptz>()
+                .lt(remote_cache::refresh_after),
+        ))
+        .first::<EntryRow>(&mut conn)
+        .await
+        .optional()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
 /// Register a key for reclaim before writing it, so a write that never
@@ -327,8 +331,7 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
         .execute(conn)
         .await?;
 
-        diesel::sql_query("DELETE FROM emoji_object_cleanup WHERE storage_key=$1")
-            .bind::<Text, _>(key)
+        diesel::delete(emoji_object_cleanup::table.find(key))
             .execute(conn)
             .await?;
         Ok(())
@@ -339,6 +342,7 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diesel::sql_types::Bool;
 
     #[test]
     fn identity_binds_visibility_scope_and_source() {

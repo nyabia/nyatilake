@@ -1,4 +1,7 @@
-use super::{auth, db, schema::misskey_note_recipients as recipients};
+use super::{
+    auth, db,
+    schema::{misskey_note_recipients as recipients, notes},
+};
 use diesel::{
     prelude::*,
     sql_types::{Array, Bool, Text},
@@ -19,13 +22,16 @@ pub(super) async fn participants(
     conn: &mut AsyncPgConnection,
     parent: &str,
 ) -> QueryResult<Vec<String>> {
-    #[derive(QueryableByName)]
-    struct Member {
-        #[diesel(sql_type=Text)]
-        id: String,
-    }
-    Ok(diesel::sql_query("SELECT author_id AS id FROM notes WHERE id=$1 UNION SELECT account_id FROM misskey_note_recipients WHERE note_id=$1")
-        .bind::<Text,_>(parent).load::<Member>(conn).await?.into_iter().map(|m|m.id).collect())
+    notes::table
+        .filter(notes::id.eq(parent))
+        .select(notes::author_id)
+        .union(
+            recipients::table
+                .filter(recipients::note_id.eq(parent))
+                .select(recipients::account_id),
+        )
+        .load::<String>(conn)
+        .await
 }
 
 pub(super) fn normalize_handles(handles: &mut Vec<String>) {

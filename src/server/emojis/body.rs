@@ -1,6 +1,6 @@
 mod html;
 
-use super::super::{auth, config, db, federation, posts};
+use super::super::{auth, config, db, federation, posts, schema::{accounts, federation_actors}};
 use crate::models::{is_emoji_name, EmojiOccurrence, HtmlBlock, HtmlBody, MentionTags};
 use diesel::{
     prelude::*,
@@ -264,16 +264,13 @@ async fn known_accounts_by_uri(
     let mut rows = Vec::new();
     if !hrefs.is_empty() {
         rows.extend(
-            diesel::sql_query(
-                "SELECT f.actor_uri AS href,a.username,a.host \
-                 FROM federation_actors f JOIN accounts a ON a.id=f.account_id \
-                 WHERE f.actor_uri=ANY($1) AND NOT a.is_suspended",
-            )
-            .bind::<Array<Text>, _>(hrefs)
-            .load::<MentionBindingRow>(conn)
-            .await?
-            .into_iter()
-            .map(|row| (row.href, row.username, row.host)),
+            federation_actors::table
+                .inner_join(accounts::table.on(accounts::id.eq(federation_actors::account_id)))
+                .filter(federation_actors::actor_uri.eq_any(hrefs))
+                .filter(accounts::is_suspended.eq(false))
+                .select((federation_actors::actor_uri, accounts::username, accounts::host))
+                .load::<(String, String, Option<String>)>(conn)
+                .await?,
         );
     }
 

@@ -164,6 +164,8 @@ diesel::table! {
         terms -> Text,
         privacy -> Text,
         default_media_quota_bytes -> Nullable<BigInt>,
+        guest_content -> Text,
+        federation_mode -> Text,
     }
 }
 diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, notes);
@@ -198,13 +200,29 @@ diesel::allow_tables_to_appear_in_same_query!(
     note_mentions,
     blocks,
     mutes,
-    renote_mutes
+    renote_mutes,
+    account_authenticators,
+    emoji_object_cleanup,
+    federation_actors,
+    federation_local_keys,
+    federation_objects,
+    federation_instance_key,
+    federation_site_profiles,
+    remote_attachments,
+    federation_deliveries,
+    federation_receipts,
+    federation_object_recipients,
+    note_polls,
+    note_poll_votes,
+    poll_deadlines,
+    remote_cache
 );
 
 diesel::table! {
     custom_emojis (name) {
         name -> Text,
         mime_type -> Text,
+        archive_override -> Bool,
         storage_key -> Nullable<Text>,
         category -> Nullable<Text>,
     }
@@ -228,3 +246,193 @@ diesel::table! {
         created_at -> Timestamptz,
     }
 }
+
+diesel::table! {
+    account_authenticators (account_id) {
+        account_id -> Text,
+        secret -> Text,
+        last_step -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    emoji_object_cleanup (storage_key) {
+        storage_key -> Text,
+        remove_after -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    federation_actors (account_id) {
+        account_id -> Text,
+        actor_uri -> Text,
+        inbox_uri -> Text,
+        shared_inbox_uri -> Nullable<Text>,
+        public_key_id -> Nullable<Text>,
+        public_key -> Nullable<Text>,
+        fetched_at -> Timestamptz,
+        raw_json -> Jsonb,
+        followers_uri -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    federation_local_keys (account_id) {
+        account_id -> Text,
+        public_key -> Text,
+        private_key -> Text,
+        created_at -> Timestamptz,
+        misskey_id -> Nullable<Text>,
+        misskey_key_suffix -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    federation_objects (object_uri) {
+        object_uri -> Text,
+        note_id -> Text,
+        actor_id -> Text,
+        raw_json -> Jsonb,
+        reference_only -> Bool,
+    }
+}
+
+diesel::table! {
+    federation_instance_key (singleton) {
+        singleton -> Bool,
+        private_key -> Text,
+        public_key -> Text,
+    }
+}
+
+diesel::table! {
+    federation_site_profiles (host) {
+        host -> Text,
+        name -> Nullable<Text>,
+        icon -> Nullable<Bytea>,
+        pending -> Bool,
+        next_attempt -> Timestamptz,
+        icon_source -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    remote_attachments (id) {
+        id -> Text,
+        note_id -> Text,
+        position -> Int2,
+        source_url -> Nullable<Text>,
+        alt -> Text,
+        cache_reserved_at -> Nullable<Timestamptz>,
+        declared_mime -> Text,
+        cached_mime -> Nullable<Text>,
+        cache_bytes -> BigInt,
+        imported_sensitive -> Nullable<Bool>,
+    }
+}
+
+diesel::table! {
+    federation_deliveries (id) {
+        id -> Text,
+        sequence -> BigInt,
+        activity_uri -> Text,
+        actor_id -> Text,
+        inbox_uri -> Text,
+        activity -> Jsonb,
+        attempt_count -> Int4,
+        next_attempt_at -> Timestamptz,
+        leased_until -> Nullable<Timestamptz>,
+        delivered_at -> Nullable<Timestamptz>,
+        failed_at -> Nullable<Timestamptz>,
+        last_error -> Nullable<Text>,
+        dispatch_generation -> BigInt,
+        dispatch_until -> Nullable<Timestamptz>,
+        public_shared -> Bool,
+    }
+}
+
+diesel::table! {
+    federation_receipts (activity_uri) {
+        activity_uri -> Text,
+        actor_id -> Text,
+        digest -> Text,
+        received_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    federation_object_recipients (note_id, account_id) {
+        note_id -> Text,
+        account_id -> Text,
+        inbox_uri -> Text,
+    }
+}
+
+diesel::table! {
+    note_polls (note_id) {
+        note_id -> Text,
+        choices -> Array<Text>,
+        votes -> Array<Int4>,
+        multiple -> Bool,
+        expires_at -> Nullable<Timestamptz>,
+        remote_updated_at -> Nullable<Timestamptz>,
+        totals_hidden -> Bool,
+    }
+}
+
+diesel::table! {
+    note_poll_votes (source_id) {
+        source_id -> Text,
+        note_id -> Text,
+        account_id -> Text,
+        choice -> Int4,
+    }
+}
+
+diesel::table! {
+    poll_deadlines (note_id) {
+        note_id -> Text,
+        expires_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    remote_cache (id) {
+        id -> Text,
+        storage_key -> Text,
+        mime -> Text,
+        size_bytes -> BigInt,
+        stored_at -> Timestamptz,
+        refresh_after -> Timestamptz,
+    }
+}
+
+diesel::joinable!(account_authenticators -> accounts (account_id));
+diesel::joinable!(federation_actors -> accounts (account_id));
+diesel::joinable!(federation_local_keys -> accounts (account_id));
+diesel::joinable!(federation_objects -> accounts (actor_id));
+diesel::joinable!(federation_objects -> notes (note_id));
+diesel::joinable!(federation_receipts -> accounts (actor_id));
+diesel::joinable!(federation_deliveries -> accounts (actor_id));
+diesel::joinable!(federation_object_recipients -> accounts (account_id));
+diesel::joinable!(federation_object_recipients -> notes (note_id));
+diesel::joinable!(remote_attachments -> notes (note_id));
+diesel::joinable!(note_polls -> notes (note_id));
+diesel::joinable!(note_poll_votes -> accounts (account_id));
+diesel::joinable!(note_poll_votes -> note_polls (note_id));
+diesel::joinable!(poll_deadlines -> note_polls (note_id));
+diesel::joinable!(federation_objects -> federation_actors (actor_id));
+diesel::joinable!(federation_receipts -> federation_actors (actor_id));
+diesel::joinable!(federation_deliveries -> federation_actors (actor_id));
+diesel::joinable!(federation_object_recipients -> federation_actors (account_id));
+diesel::joinable!(note_poll_votes -> federation_actors (account_id));
+
+diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, federation_actors);
+diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, federation_objects);
+diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, federation_object_recipients);
+diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, note_polls);
+diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, note_poll_votes);
+diesel::allow_tables_to_appear_in_same_query!(custom_emojis, emoji_object_cleanup);
+diesel::allow_tables_to_appear_in_same_query!(custom_emojis, remote_cache);
+diesel::allow_tables_to_appear_in_same_query!(account_follow_policies, federation_actors);
+diesel::allow_tables_to_appear_in_same_query!(remote_reaction_emojis, custom_emojis);

@@ -1,7 +1,8 @@
 use super::{db, identity, origin};
+use crate::server::schema::{accounts, follows, notes};
 use diesel::{
     prelude::*,
-    sql_types::{BigInt, Bool, Nullable, Text, Timestamptz},
+    sql_types::{Bool, Nullable, Text, Timestamptz},
 };
 use diesel_async::RunQueryDsl;
 use dioxus::server::axum::{
@@ -55,11 +56,6 @@ struct Attachment {
     alt: String,
     #[diesel(sql_type=Text)]
     storage_key: String,
-}
-#[derive(QueryableByName)]
-struct Count {
-    #[diesel(sql_type=BigInt)]
-    count: i64,
 }
 async fn public_object_uri(
     conn: &mut diesel_async::AsyncPgConnection,
@@ -151,9 +147,12 @@ async fn local_exists(
     conn: &mut diesel_async::AsyncPgConnection,
     id: &str,
 ) -> Result<(), StatusCode> {
-    diesel::sql_query("SELECT id FROM accounts WHERE id=$1 AND host IS NULL AND NOT is_suspended")
-        .bind::<Text, _>(id)
-        .get_result::<identity::Id>(conn)
+    accounts::table
+        .filter(accounts::id.eq(id))
+        .filter(accounts::host.is_null())
+        .filter(accounts::is_suspended.eq(false))
+        .select(accounts::id)
+        .first::<String>(conn)
         .await
         .optional()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -168,7 +167,12 @@ pub async fn followers(Path(id): Path<String>) -> Response {
         let hidden = diesel::select(diesel::dsl::exists(policy::table.find(&id).filter(policy::public_followers.eq(false))))
             .get_result::<bool>(&mut conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
         if hidden { return Err(StatusCode::NOT_FOUND); }
-        let count=diesel::sql_query("SELECT count(*) AS count FROM follows WHERE followee_id=$1").bind::<Text,_>(&id).get_result::<Count>(&mut conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.count;
+        let count = follows::table
+            .filter(follows::followee_id.eq(&id))
+            .select(diesel::dsl::count_star())
+            .first::<i64>(&mut conn)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok::<_,StatusCode>(json!({"@context":"https://www.w3.org/ns/activitystreams","id":format!("{}/followers",identity::actor(&mut conn, &id).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.uri),"type":"Collection","totalItems":count}))
     }.await;
     match result {
@@ -182,18 +186,38 @@ pub async fn outbox(Path(id): Path<String>, Query(page): Query<Page>) -> Respons
         local_exists(&mut conn,&id).await?;
         let url=format!("{}/outbox",identity::actor(&mut conn, &id).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.uri);
         if page.page!=Some(true) {
-            let count=diesel::sql_query("SELECT count(*) AS count FROM notes WHERE author_id=$1 AND visibility='public' AND deleted_at IS NULL").bind::<Text,_>(&id).get_result::<Count>(&mut conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.count;
+            let count = notes::table
+                .filter(notes::author_id.eq(&id))
+                .filter(notes::visibility.eq("public"))
+                .filter(notes::deleted_at.is_null())
+                .select(diesel::dsl::count_star())
+                .first::<i64>(&mut conn)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             return Ok(json!({"@context":"https://www.w3.org/ns/activitystreams","id":url,"type":"OrderedCollection","totalItems":count,"first":format!("{url}?page=true")}));
         }
         if page.before.as_ref().is_some_and(|v|v.len()>64) {return Err(StatusCode::BAD_REQUEST)}
-        #[derive(QueryableByName)]
+        #[derive(Queryable)]
         struct OutboxNote {
-            #[diesel(sql_type=Text)] id: String,
-            #[diesel(sql_type=Nullable<Text>)] misskey_id: Option<String>,
-            #[diesel(sql_type=Bool)] pure_renote: bool,
+            id: String,
+            misskey_id: Option<String>,
+            pure_renote: bool,
         }
-        let mut ids=diesel::sql_query("SELECT id, misskey_id, pure_renote FROM notes WHERE author_id=$1 AND visibility='public' AND deleted_at IS NULL AND ($2 IS NULL OR id<$2) ORDER BY id DESC LIMIT 21")
-            .bind::<Text,_>(&id).bind::<Nullable<Text>,_>(&page.before).load::<OutboxNote>(&mut conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut query = notes::table
+            .filter(notes::author_id.eq(&id))
+            .filter(notes::visibility.eq("public"))
+            .filter(notes::deleted_at.is_null())
+            .select((notes::id, notes::misskey_id, notes::pure_renote))
+            .order(notes::id.desc())
+            .limit(21)
+            .into_boxed();
+        if let Some(before) = &page.before {
+            query = query.filter(notes::id.lt(before.as_str()));
+        }
+        let mut ids = query
+            .load::<OutboxNote>(&mut conn)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let has_more=ids.len()>20; ids.truncate(20);
         let next=if has_more {ids.last().map(|v|format!("{url}?page=true&before={}",v.id))} else {None};
         let items:Vec<_>=ids.iter().map(|v|identity::activity_uri(&v.id, v.misskey_id.as_deref(), v.pure_renote)).collect();

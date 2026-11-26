@@ -1,4 +1,5 @@
 use super::{actor::FederatedActor, identity, receive};
+use crate::server::schema::note_polls;
 use crate::server::{polls, posts};
 use anyhow::{ensure, Context};
 use chrono::{DateTime, Utc};
@@ -86,9 +87,19 @@ pub(super) async fn create(
     obj: &Value,
 ) -> anyhow::Result<()> {
     let p = parse(obj)?;
-    diesel::sql_query("INSERT INTO note_polls(note_id,choices,votes,multiple,expires_at,remote_updated_at,totals_hidden) VALUES($1,$2,$3,$4,$5,$6,$7)")
-        .bind::<Text,_>(id).bind::<Array<Text>,_>(p.choices).bind::<Array<Integer>,_>(p.votes).bind::<Bool,_>(p.multiple)
-        .bind::<Nullable<Timestamptz>,_>(p.end).bind::<Nullable<Timestamptz>,_>(obj.get("updated").map(time).transpose()?).bind::<Bool,_>(p.hidden).execute(conn).await?;
+    let updated = obj.get("updated").map(time).transpose()?;
+    diesel::insert_into(note_polls::table)
+        .values((
+            note_polls::note_id.eq(id),
+            note_polls::choices.eq(p.choices),
+            note_polls::votes.eq(p.votes),
+            note_polls::multiple.eq(p.multiple),
+            note_polls::expires_at.eq(p.end),
+            note_polls::remote_updated_at.eq(updated),
+            note_polls::totals_hidden.eq(p.hidden),
+        ))
+        .execute(conn)
+        .await?;
     Ok(())
 }
 

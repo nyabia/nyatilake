@@ -7,8 +7,8 @@ use super::{
     db::{self, MediaRow, NoteRow, TransactionError, UserRow},
     emojis,
     schema::{
-        accounts, blocks, follows, media, mutes, note_mentions, notes, notifications as notices,
-        outbox, reactions, remote_reaction_emojis, renote_mutes,
+        accounts, blocks, follows, media, misskey_note_recipients, mutes, note_mentions, notes,
+        notifications as notices, outbox, reactions, remote_reaction_emojis, renote_mutes,
     },
 };
 use crate::models::*;
@@ -85,9 +85,12 @@ fn visible_to(
                 notes::visibility.eq_any(["public","home"])
                     .or(notes::author_id.eq(viewer.clone()))
                     .or(notes::visibility.eq_any(["followers","specified"]).and(
-                        diesel::dsl::sql::<diesel::sql_types::Bool>(
-                            "EXISTS(SELECT FROM misskey_note_recipients mr WHERE mr.note_id=notes.id AND mr.account_id=",
-                        ).bind::<diesel::sql_types::Text,_>(viewer.clone()).sql(")")))
+                        exists(
+                            misskey_note_recipients::table.filter(
+                                misskey_note_recipients::note_id.eq(notes::id)
+                                    .and(misskey_note_recipients::account_id.eq(viewer.clone())),
+                            ),
+                        )))
                     .or(notes::visibility.eq("followers").and(notes::audience_id.eq(viewer.clone())
                         .or(notes::audience_id.eq_any(follows::table
                             .filter(follows::follower_id.eq(viewer)).select(follows::followee_id))))),
@@ -588,17 +591,18 @@ pub(super) async fn hydrate(
             .map_err(db::internal)?
             .into_iter()
             .collect();
-        use diesel::sql_types::{Array, Text};
-        #[derive(QueryableByName)]
-        struct ActiveShare {
-            #[diesel(sql_type=Text)]
-            target: String,
-            #[diesel(sql_type=Text)]
-            id: String,
-        }
-        let own = diesel::sql_query("SELECT DISTINCT ON (renote_of) renote_of AS target,id FROM notes WHERE author_id=$1 AND renote_of=ANY($2) AND pure_renote AND deleted_at IS NULL ORDER BY renote_of,id DESC")
-            .bind::<Text,_>(viewer).bind::<Array<Text>,_>(&ids).load::<ActiveShare>(conn).await.map_err(db::internal)?;
-        my_renotes.extend(own.into_iter().map(|share| (share.target, share.id)));
+        let own = notes::table
+            .filter(notes::author_id.eq(viewer))
+            .filter(notes::renote_of.eq_any(&ids))
+            .filter(notes::pure_renote)
+            .filter(notes::deleted_at.is_null())
+            .select((notes::renote_of.assume_not_null(), notes::id))
+            .distinct_on(notes::renote_of)
+            .order((notes::renote_of, notes::id.desc()))
+            .load::<(String, String)>(conn)
+            .await
+            .map_err(db::internal)?;
+        my_renotes.extend(own);
     }
 
     let reply_counts: Vec<(Option<String>, i64)> = notes::table
@@ -853,7 +857,7 @@ pub(super) fn personal_notes(viewer: &str) -> notes::BoxedQuery<'static, Pg> {
 fn local_notes(viewer: &str, ceiling: Option<&str>) -> notes::BoxedQuery<'static, Pg> {
     let mut query = personal_notes(viewer)
         .filter(notes::local_author)
-        .filter(notes::visibility.eq(diesel::dsl::sql::<diesel::sql_types::Text>("'public'")));
+        .filter(notes::visibility.eq("public"));
     if let Some(ceiling) = ceiling {
         query = query.filter(notes::id.le(ceiling.to_owned()));
     }

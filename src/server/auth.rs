@@ -1,6 +1,6 @@
 use super::{
     db::{self, UserRow},
-    schema::{accounts, sessions},
+    schema::{account_authenticators, accounts, sessions},
 };
 use crate::models::Account;
 use argon2::{
@@ -270,21 +270,18 @@ pub async fn login(
             return Err(invalid_login().into());
         }
 
-        #[derive(QueryableByName)]
-        struct Authenticator {
-            #[diesel(sql_type = diesel::sql_types::Text)]
-            secret: String,
-        }
-        let factor = diesel::sql_query("SELECT secret FROM account_authenticators WHERE account_id=$1 FOR UPDATE")
-            .bind::<diesel::sql_types::Text,_>(&user.id)
-            .get_result::<Authenticator>(conn).await.optional()?;
+        let factor = account_authenticators::table
+            .find(&user.id)
+            .select(account_authenticators::secret)
+            .for_update()
+            .first::<String>(conn).await.optional()?;
         if let Some(factor) = factor {
             let step = code.as_deref().and_then(|value| authenticator_step(
-                &factor.secret, value, Utc::now().timestamp() as u64,
+                &factor, value, Utc::now().timestamp() as u64,
             )).ok_or_else(invalid_login)?;
-            let accepted = diesel::sql_query("UPDATE account_authenticators SET last_step=$2 WHERE account_id=$1 AND (last_step IS NULL OR last_step < $2)")
-                .bind::<diesel::sql_types::Text,_>(&user.id)
-                .bind::<diesel::sql_types::BigInt,_>(step)
+            let accepted = diesel::update(account_authenticators::table.find(&user.id))
+                .set(account_authenticators::last_step.eq(step))
+                .filter(account_authenticators::last_step.is_null().or(account_authenticators::last_step.lt(step)))
                 .execute(conn).await?;
             if accepted == 0 { return Err(invalid_login().into()); }
         }

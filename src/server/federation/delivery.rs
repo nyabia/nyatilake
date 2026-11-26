@@ -1,6 +1,7 @@
 //! PostgreSQL durable handoff/results with dedicated JetStream execution.
 //! Tokens and execution leases recover crashes without retaining DB locks over HTTP.
 use super::{actor, db, network, signature};
+use crate::server::schema::federation_deliveries;
 use anyhow::{anyhow, Context};
 use async_nats::jetstream::{self, consumer::PullConsumer};
 use diesel::{
@@ -283,12 +284,45 @@ async fn execute(
     let mut conn = db::connection().await.map_err(err)?;
     match result {
         Ok(status) if status.is_success() => {
-            diesel::sql_query("UPDATE federation_deliveries SET delivered_at=now(),leased_until=NULL,dispatch_until=NULL,last_error=NULL WHERE id=$1 AND attempt_count=$2 AND dispatch_generation=$3")
-                .bind::<Text,_>(&job.id).bind::<Int4,_>(job.attempt_count).bind::<BigInt,_>(job.generation).execute(&mut conn).await?;
+            diesel::update(
+                federation_deliveries::table
+                    .filter(federation_deliveries::id.eq(&job.id))
+                    .filter(federation_deliveries::attempt_count.eq(job.attempt_count))
+                    .filter(
+                        federation_deliveries::dispatch_generation.eq(job.generation),
+                    ),
+            )
+            .set((
+                federation_deliveries::delivered_at.eq(diesel::dsl::now),
+                federation_deliveries::leased_until
+                    .eq(None::<chrono::DateTime<chrono::Utc>>),
+                federation_deliveries::dispatch_until
+                    .eq(None::<chrono::DateTime<chrono::Utc>>),
+                federation_deliveries::last_error.eq(None::<String>),
+            ))
+            .execute(&mut conn)
+            .await?;
         }
         Ok(status) if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) => {
-            diesel::sql_query("UPDATE federation_deliveries SET failed_at=now(),leased_until=NULL,dispatch_until=NULL,last_error=$4 WHERE id=$1 AND attempt_count=$2 AND dispatch_generation=$3")
-                .bind::<Text,_>(&job.id).bind::<Int4,_>(job.attempt_count).bind::<BigInt,_>(job.generation).bind::<Text,_>(format!("HTTP {}",status.as_u16())).execute(&mut conn).await?;
+            diesel::update(
+                federation_deliveries::table
+                    .filter(federation_deliveries::id.eq(&job.id))
+                    .filter(federation_deliveries::attempt_count.eq(job.attempt_count))
+                    .filter(
+                        federation_deliveries::dispatch_generation.eq(job.generation),
+                    ),
+            )
+            .set((
+                federation_deliveries::failed_at.eq(diesel::dsl::now),
+                federation_deliveries::leased_until
+                    .eq(None::<chrono::DateTime<chrono::Utc>>),
+                federation_deliveries::dispatch_until
+                    .eq(None::<chrono::DateTime<chrono::Utc>>),
+                federation_deliveries::last_error
+                    .eq(Some(format!("HTTP {}", status.as_u16()))),
+            ))
+            .execute(&mut conn)
+            .await?;
         }
         other => {
             let terminal = job.attempt_count >= 16;
@@ -336,8 +370,20 @@ async fn deliver(
 
 async fn finish_cancelled(job: &Job) -> anyhow::Result<()> {
     let mut conn = db::connection().await.map_err(|e| anyhow!(e.to_string()))?;
-    diesel::sql_query("UPDATE federation_deliveries SET failed_at=now(),leased_until=NULL,dispatch_until=NULL,last_error='recipient no longer permitted' WHERE id=$1 AND attempt_count=$2 AND dispatch_generation=$3")
-        .bind::<Text,_>(&job.id).bind::<Int4,_>(job.attempt_count).bind::<BigInt,_>(job.generation).execute(&mut conn).await?;
+    diesel::update(
+        federation_deliveries::table
+            .filter(federation_deliveries::id.eq(&job.id))
+            .filter(federation_deliveries::attempt_count.eq(job.attempt_count))
+            .filter(federation_deliveries::dispatch_generation.eq(job.generation)),
+    )
+    .set((
+        federation_deliveries::failed_at.eq(diesel::dsl::now),
+        federation_deliveries::leased_until.eq(None::<chrono::DateTime<chrono::Utc>>),
+        federation_deliveries::dispatch_until.eq(None::<chrono::DateTime<chrono::Utc>>),
+        federation_deliveries::last_error.eq(Some("recipient no longer permitted")),
+    ))
+    .execute(&mut conn)
+    .await?;
     Ok(())
 }
 async fn permitted(job: &Job) -> anyhow::Result<bool> {
