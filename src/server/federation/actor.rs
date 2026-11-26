@@ -131,10 +131,7 @@ pub fn verify_person(person: &Person, expected: &Url) -> anyhow::Result<()> {
     Ok(())
 }
 pub(super) async fn lock_person(conn: &mut AsyncPgConnection, uri: &str) -> anyhow::Result<()> {
-    diesel::sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 48112057))")
-        .bind::<Text, _>(uri)
-        .execute(conn)
-        .await?;
+    db::advisory_name_lock(conn, uri, 48112057).await?;
     Ok(())
 }
 pub(crate) async fn store_person_in(

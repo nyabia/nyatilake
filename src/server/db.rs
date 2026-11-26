@@ -1,3 +1,6 @@
+mod locks;
+pub(crate) use locks::{advisory_lock, advisory_name_lock};
+
 use super::schema::*;
 use chrono::{DateTime, Utc};
 use diesel::{Connection, PgConnection, Queryable, Selectable};
@@ -45,17 +48,13 @@ pub async fn migrate(
         let mut conn = PgConnection::establish(&database_url).map_err(internal)?;
         // The session lock is released when this dedicated migration connection closes.
         diesel::RunQueryDsl::execute(
-            diesel::sql_query("SELECT pg_advisory_lock($1)")
-                .bind::<diesel::sql_types::BigInt, _>(0x4e59_4154_494c_414b_i64),
+            diesel::select(locks::pg_advisory_lock(0x4e59_4154_494c_414b_i64)),
             &mut conn,
         )
         .map_err(internal)?;
         if let Some(quota) = initial_quota {
             diesel::RunQueryDsl::execute(
-                diesel::sql_query(
-                    "SELECT set_config('nyatilake.initial_media_quota_bytes', $1, false)",
-                )
-                .bind::<diesel::sql_types::Text, _>(quota.to_string()),
+                diesel::select(locks::set_config("nyatilake.initial_media_quota_bytes", quota.to_string(), false)),
                 &mut conn,
             )
             .map_err(internal)?;

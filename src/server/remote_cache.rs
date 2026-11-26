@@ -15,8 +15,9 @@ use super::{
     schema::{emoji_object_cleanup, remote_cache},
 };
 use diesel::{
+    dsl::{now, IntervalDsl},
     prelude::*,
-    sql_types::{BigInt, Text},
+    sql_types::{BigInt, Text, Timestamptz},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -182,6 +183,7 @@ pub(in crate::server) async fn get_or_fill(
 /// Retire entries past their horizon into the cleanup outbox.
 pub(in crate::server) async fn cleanup() -> anyhow::Result<()> {
     let mut conn = db::connection().await?;
+    #[expect(clippy::disallowed_methods, reason = "Transfer a bounded DELETE RETURNING batch into the reclaim outbox atomically")]
     diesel::sql_query(
         "WITH gone AS (
              DELETE FROM remote_cache
@@ -262,16 +264,19 @@ async fn stage(key: &str) -> Result<(), StatusCode> {
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    diesel::sql_query(
-        "INSERT INTO emoji_object_cleanup(storage_key, remove_after)
-         VALUES ($1, now()+interval '1 hour')
-         ON CONFLICT (storage_key) DO UPDATE SET remove_after=now()+interval '1 hour'",
-    )
-    .bind::<Text, _>(key)
-    .execute(&mut conn)
-    .await
-    .map(|_| ())
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    let due = now.into_sql::<Timestamptz>() + 1.hour();
+    diesel::insert_into(emoji_object_cleanup::table)
+        .values((
+            emoji_object_cleanup::storage_key.eq(key),
+            emoji_object_cleanup::remove_after.eq(due),
+        ))
+        .on_conflict(emoji_object_cleanup::storage_key)
+        .do_update()
+        .set(emoji_object_cleanup::remove_after.eq(due))
+        .execute(&mut conn)
+        .await
+        .map(|_| ())
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
 /// Point the row at the new version under a cluster-wide lock: the previous
@@ -280,20 +285,21 @@ async fn stage(key: &str) -> Result<(), StatusCode> {
 async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()> {
     let mut conn = db::connection().await?;
     conn.transaction::<_, anyhow::Error, _>(async |conn| {
-        diesel::sql_query("SELECT pg_advisory_xact_lock($1)")
-            .bind::<BigInt, _>(QUOTA_LOCK)
+        db::advisory_lock(conn, QUOTA_LOCK).await?;
+
+        let due = now.into_sql::<Timestamptz>() + 1.hour();
+        remote_cache::table
+            .find(id)
+            .select((remote_cache::storage_key, due))
+            .insert_into(emoji_object_cleanup::table)
+            .into_columns((emoji_object_cleanup::storage_key, emoji_object_cleanup::remove_after))
+            .on_conflict(emoji_object_cleanup::storage_key)
+            .do_update()
+            .set(emoji_object_cleanup::remove_after.eq(due))
             .execute(conn)
             .await?;
 
-        diesel::sql_query(
-            "INSERT INTO emoji_object_cleanup(storage_key, remove_after)
-             SELECT storage_key, now()+interval '1 hour' FROM remote_cache WHERE id=$1
-             ON CONFLICT (storage_key) DO UPDATE SET remove_after=now()+interval '1 hour'",
-        )
-        .bind::<Text, _>(id)
-        .execute(conn)
-        .await?;
-
+        #[expect(clippy::disallowed_methods, reason = "The ranked byte/count window and DELETE RETURNING feed one atomic reclaim statement")]
         diesel::sql_query(
             "WITH gone AS (
                  DELETE FROM remote_cache WHERE id IN (
@@ -318,22 +324,22 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
         .execute(conn)
         .await?;
 
-        diesel::sql_query(
-            "INSERT INTO remote_cache (id,storage_key,mime,size_bytes,refresh_after)
-             VALUES ($1,$2,$3,$4, now()+interval '7 days')
-             ON CONFLICT (id) DO UPDATE SET
-                 storage_key=EXCLUDED.storage_key,
-                 mime=EXCLUDED.mime,
-                 size_bytes=EXCLUDED.size_bytes,
-                 stored_at=now(),
-                 refresh_after=now()+interval '7 days'",
-        )
-        .bind::<Text, _>(id)
-        .bind::<Text, _>(key)
-        .bind::<Text, _>(mime)
-        .bind::<BigInt, _>(size)
-        .execute(conn)
-        .await?;
+        let stamp = now.into_sql::<Timestamptz>();
+        let fresh = stamp + 7.days();
+        let version = (
+            remote_cache::storage_key.eq(key),
+            remote_cache::mime.eq(mime),
+            remote_cache::size_bytes.eq(size),
+            remote_cache::stored_at.eq(stamp),
+            remote_cache::refresh_after.eq(fresh),
+        );
+        diesel::insert_into(remote_cache::table)
+            .values((remote_cache::id.eq(id), version))
+            .on_conflict(remote_cache::id)
+            .do_update()
+            .set(version)
+            .execute(conn)
+            .await?;
 
         diesel::delete(emoji_object_cleanup::table.find(key))
             .execute(conn)
@@ -346,7 +352,7 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diesel::sql_types::Bool;
+    use diesel::dsl::exists;
 
     #[test]
     fn identity_binds_visibility_scope_and_source() {
@@ -406,21 +412,11 @@ mod tests {
         async { Err(StatusCode::BAD_GATEWAY) }
     }
 
-    #[derive(QueryableByName)]
-    struct Hit {
-        #[diesel(sql_type = Bool)]
-        hit: bool,
-    }
-
     async fn outboxed(conn: &mut diesel_async::AsyncPgConnection, key: &str) -> bool {
-        diesel::sql_query(
-            "SELECT EXISTS(SELECT FROM emoji_object_cleanup WHERE storage_key=$1) AS hit",
-        )
-        .bind::<Text, _>(key)
-        .get_result::<Hit>(conn)
-        .await
-        .unwrap()
-        .hit
+        diesel::select(exists(emoji_object_cleanup::table.find(key)))
+            .get_result(conn)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -477,7 +473,10 @@ mod tests {
             "private, no-cache"
         );
         let mut conditional = HeaderMap::new();
-        conditional.insert(header::IF_NONE_MATCH, proxied.headers()[header::ETAG].clone());
+        conditional.insert(
+            header::IF_NONE_MATCH,
+            proxied.headers()[header::ETAG].clone(),
+        );
         let reused = entry.respond(&conditional, false).await.unwrap();
         assert_eq!(reused.status(), StatusCode::NOT_MODIFIED);
 
@@ -537,16 +536,14 @@ mod tests {
         // Three days old, still inside the seven-day horizon: the stored
         // object is reused and a fill is not even attempted.
         for id in ids {
-            diesel::sql_query(
-                "UPDATE remote_cache
-                 SET stored_at=now()-interval '3 days',
-                     refresh_after=refresh_after-interval '3 days'
-                 WHERE id=$1",
-            )
-            .bind::<Text, _>(id)
-            .execute(&mut conn)
-            .await
-            .unwrap();
+            diesel::update(remote_cache::table.find(id))
+                .set((
+                    remote_cache::stored_at.eq(now.into_sql::<Timestamptz>() - 3.days()),
+                    remote_cache::refresh_after.eq(remote_cache::refresh_after - 3.days()),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
         }
         let reused = get_or_fill("profile/1", &source, Visibility::Public, poisoned())
             .await
@@ -556,36 +553,32 @@ mod tests {
         // Past the horizon: both cohorts retire to the outbox and the drain
         // deletes their objects, leaving the local key alone.
         for key in [&entry.key, &restricted.key] {
-            diesel::sql_query(
-                "UPDATE remote_cache
-                 SET stored_at=stored_at-interval '5 days',
-                     refresh_after=refresh_after-interval '5 days'
-                 WHERE storage_key=$1",
-            )
-            .bind::<Text, _>(key)
-            .execute(&mut conn)
-            .await
-            .unwrap();
+            diesel::update(remote_cache::table.filter(remote_cache::storage_key.eq(key)))
+                .set((
+                    remote_cache::stored_at.eq(remote_cache::stored_at - 5.days()),
+                    remote_cache::refresh_after.eq(remote_cache::refresh_after - 5.days()),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
         }
         cleanup().await.unwrap();
         for key in [&entry.key, &restricted.key] {
             assert!(outboxed(&mut conn, key).await, "{key}");
-            diesel::sql_query(
-                "UPDATE emoji_object_cleanup SET remove_after=now()-interval '1 minute'
-                 WHERE storage_key=$1",
-            )
-            .bind::<Text, _>(key)
-            .execute(&mut conn)
+            diesel::update(emoji_object_cleanup::table.find(key))
+                .set(
+                    emoji_object_cleanup::remove_after
+                        .eq(now.into_sql::<Timestamptz>() - 1.minute()),
+                )
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            let still_there = diesel::select(exists(
+                remote_cache::table.filter(remote_cache::storage_key.eq(key)),
+            ))
+            .get_result::<bool>(&mut conn)
             .await
             .unwrap();
-            let still_there = diesel::sql_query(
-                "SELECT EXISTS(SELECT FROM remote_cache WHERE storage_key=$1) AS hit",
-            )
-            .bind::<Text, _>(key)
-            .get_result::<Hit>(&mut conn)
-            .await
-            .unwrap()
-            .hit;
             assert!(!still_there, "{key} row survived expiry");
         }
         assert!(!outboxed(&mut conn, &keep).await);
