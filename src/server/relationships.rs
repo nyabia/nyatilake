@@ -1,9 +1,10 @@
 use super::{
     auth, db, posts,
     schema::{
-        account_follow_policies, accounts, blocks, federation_follows as requests_table, follows,
-        mutes,
+        account_follow_policies, accounts, blocks, federation_actors,
+        federation_follows as requests_table, follows, mutes,
     },
+    sql::federation_has_rule,
 };
 use crate::models::{FollowRequest, FollowRequestPage, Relationship};
 use diesel::{dsl::exists, prelude::*};
@@ -45,13 +46,24 @@ pub async fn relationship(
     .get_result(conn)
     .await
     .map_err(db::internal)?;
-    #[derive(QueryableByName)]
-    struct Lock {
-        #[diesel(sql_type=diesel::sql_types::Bool)]
-        locked: bool,
-    }
-    let target_locked = diesel::sql_query("SELECT EXISTS(SELECT FROM account_follow_policies WHERE account_id=$1 AND approval_required) OR EXISTS(SELECT FROM federation_actors WHERE account_id=$1 AND raw_json->'manuallyApprovesFollowers'='true'::jsonb) AS locked")
-        .bind::<diesel::sql_types::Text,_>(target).get_result::<Lock>(conn).await.map_err(db::internal)?.locked;
+    let actor_locked = diesel::select(diesel::dsl::exists(
+        federation_actors::table
+            .filter(federation_actors::account_id.eq(target))
+            .filter(federation_actors::raw_json.retrieve_as_object("manuallyApprovesFollowers")
+                .eq(serde_json::Value::Bool(true))),
+    ))
+    .get_result::<bool>(conn)
+    .await
+    .map_err(db::internal)?;
+    let policy_locked = diesel::select(exists(
+        account_follow_policies::table
+            .find(target)
+            .filter(account_follow_policies::approval_required),
+    ))
+    .get_result::<bool>(conn)
+    .await
+    .map_err(db::internal)?;
+    let target_locked = actor_locked || policy_locked;
     Ok(Relationship {
         follow_pending,
         target_locked,
@@ -153,9 +165,7 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
         .filter(requests_table::followee_id.eq(&user.id))
         .filter(requests_table::state.eq("pending"))
         .filter(accounts::is_suspended.eq(false))
-        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
-            "NOT federation_has_rule(accounts.host,'blocked')",
-        ))
+        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
         .into_boxed();
 
     if let Some(cursor) = before {
@@ -259,9 +269,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
                 .select((
                     accounts::host,
                     accounts::is_suspended,
-                    diesel::dsl::sql::<diesel::sql_types::Bool>(
-                        "federation_has_rule(accounts.host,'blocked')",
-                    ),
+                    federation_has_rule(accounts::host, "blocked"),
                 ))
                 .first::<(Option<String>, bool, bool)>(conn)
                 .await

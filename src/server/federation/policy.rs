@@ -1,15 +1,9 @@
-use diesel::{
-    prelude::*,
-    sql_types::{Bool, Text},
-};
+use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use url::{Position, Url};
 
-#[derive(QueryableByName)]
-struct Decision {
-    #[diesel(sql_type=Bool)]
-    matched: bool,
-}
+use super::super::schema::federation_suspensions;
+use super::super::sql::{federation_contact_allowed, federation_has_rule, lower, rtrim};
 
 pub(in crate::server) async fn allowed(
     conn: &mut AsyncPgConnection,
@@ -17,25 +11,16 @@ pub(in crate::server) async fn allowed(
     delivery: bool,
 ) -> QueryResult<bool> {
     let host = &url[Position::BeforeHost..Position::AfterPort];
-    Ok(
-        diesel::sql_query("SELECT federation_contact_allowed($1, $2) AS matched")
-            .bind::<Text, _>(host)
-            .bind::<Bool, _>(delivery)
-            .get_result::<Decision>(conn)
-            .await?
-            .matched,
-    )
+    diesel::select(federation_contact_allowed(host, delivery))
+        .get_result(conn)
+        .await
 }
 
 pub(super) async fn silenced(conn: &mut AsyncPgConnection, url: &Url) -> QueryResult<bool> {
     let host = &url[Position::BeforeHost..Position::AfterPort];
-    Ok(
-        diesel::sql_query("SELECT federation_has_rule($1, 'silenced') AS matched")
-            .bind::<Text, _>(host)
-            .get_result::<Decision>(conn)
-            .await?
-            .matched,
-    )
+    diesel::select(federation_has_rule(host, "silenced"))
+        .get_result(conn)
+        .await
 }
 
 pub(super) async fn resume_responsive_peer(
@@ -43,6 +28,11 @@ pub(super) async fn resume_responsive_peer(
     url: &Url,
 ) -> QueryResult<usize> {
     let host = &url[Position::BeforeHost..Position::AfterPort];
-    diesel::sql_query("DELETE FROM federation_suspensions WHERE host=lower(rtrim($1,'.')) AND reason='autoSuspendedForNotResponding'")
-        .bind::<Text, _>(host).execute(conn).await
+    diesel::delete(
+        federation_suspensions::table
+            .filter(federation_suspensions::host.eq(lower(rtrim(host, "."))))
+            .filter(federation_suspensions::reason.eq("autoSuspendedForNotResponding")),
+    )
+    .execute(conn)
+    .await
 }

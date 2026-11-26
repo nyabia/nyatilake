@@ -1,9 +1,7 @@
 use super::{db, identity, origin};
-use crate::server::schema::{accounts, follows, notes};
-use diesel::{
-    prelude::*,
-    sql_types::{Bool, Nullable, Text, Timestamptz},
-};
+use crate::server::schema::{accounts, follows, media, misskey_note_attachments, notes};
+use crate::server::sql::federation_has_rule;
+use diesel::{dsl::not, prelude::*};
 use diesel_async::RunQueryDsl;
 use dioxus::server::axum::{
     extract::{Path, Query},
@@ -21,40 +19,25 @@ pub(super) fn response(value: Value) -> Response {
     )
         .into_response()
 }
-#[derive(QueryableByName)]
+#[derive(Queryable)]
 struct Note {
-    #[diesel(sql_type=Nullable<Text>)]
     renote_of: Option<String>,
-    #[diesel(sql_type=Bool)]
     pure_renote: bool,
-    #[diesel(sql_type=Nullable<Text>)]
     misskey_id: Option<String>,
-    #[diesel(sql_type=Text)]
     author_id: String,
-    #[diesel(sql_type=Text)]
     text: String,
-    #[diesel(sql_type=Bool)]
     is_mfm: bool,
-    #[diesel(sql_type=Nullable<Text>)]
     cw: Option<String>,
-    #[diesel(sql_type=Text)]
     visibility: String,
-    #[diesel(sql_type=Nullable<Text>)]
     reply_to: Option<String>,
-    #[diesel(sql_type=Timestamptz)]
     created_at: chrono::DateTime<chrono::Utc>,
 }
-#[derive(QueryableByName)]
+#[derive(Queryable)]
 struct Attachment {
-    #[diesel(sql_type=diesel::sql_types::Bool)]
     sensitive: bool,
-    #[diesel(sql_type=Text)]
     id: String,
-    #[diesel(sql_type=Text)]
     mime_type: String,
-    #[diesel(sql_type=Text)]
     alt: String,
-    #[diesel(sql_type=Text)]
     storage_key: String,
 }
 async fn public_object_uri(
@@ -72,9 +55,7 @@ async fn public_object_uri(
             .filter(notes::visibility.eq_any(["public", "home"]))
             .filter(notes::deleted_at.is_null())
             .filter(accounts::is_suspended.eq(false))
-            .filter(diesel::dsl::sql::<Bool>(
-                "NOT federation_has_rule(accounts.host,'blocked')",
-            )),
+            .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked"))),
     ))
     .get_result::<bool>(conn)
     .await
@@ -89,17 +70,36 @@ async fn public_object_uri(
 }
 
 async fn local_note(conn: &mut diesel_async::AsyncPgConnection, id: &str) -> Result<Note, StatusCode> {
-    diesel::sql_query("SELECT n.renote_of,n.pure_renote,n.misskey_id,n.author_id,n.text,n.is_mfm,n.cw,n.visibility,n.reply_to,n.created_at FROM notes n JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL AND n.visibility IN ('public','home') AND a.host IS NULL AND NOT a.is_suspended")
-        .bind::<Text,_>(id).get_result(conn).await.optional()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)
+    notes::table
+        .inner_join(accounts::table)
+        .filter(notes::id.eq(id))
+        .filter(notes::deleted_at.is_null())
+        .filter(notes::visibility.eq_any(["public", "home"]))
+        .filter(accounts::host.is_null())
+        .filter(not(accounts::is_suspended))
+        .select((
+            notes::renote_of, notes::pure_renote, notes::misskey_id, notes::author_id, notes::text,
+            notes::is_mfm, notes::cw, notes::visibility, notes::reply_to, notes::created_at,
+        ))
+        .get_result(conn)
+        .await
+        .optional()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)
 }
 
 pub async fn note(Path(id): Path<String>) -> Response {
     let result=async {
         let mut conn=db::connection().await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
         let n=local_note(&mut conn, &id).await?;
-        let attachments=diesel::sql_query("SELECT m.id,m.mime_type,m.alt,m.sensitive,m.storage_key FROM media m LEFT JOIN misskey_note_attachments a ON a.media_id=m.id WHERE m.note_id=$1 ORDER BY a.position NULLS LAST,m.id")
-            .bind::<Text,_>(&id).load::<Attachment>(&mut conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+        let attachments = media::table
+            .left_join(misskey_note_attachments::table.on(misskey_note_attachments::media_id.eq(media::id)))
+            .filter(media::note_id.eq(&id))
+            .order((misskey_note_attachments::position.nullable().asc().nulls_last(), media::id))
+            .select((media::sensitive, media::id, media::mime_type, media::alt, media::storage_key))
+            .load::<Attachment>(&mut conn)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let sensitive=attachments.iter().any(|a|a.sensitive);
         let attachments:Vec<_>=attachments.into_iter().map(|a|Ok(json!({"type":"Document","mediaType":a.mime_type,"url":super::ap_media_url(&a.id,&a.storage_key).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?,"name":a.alt,"sensitive":a.sensitive}))).collect::<Result<Vec<_>,StatusCode>>()?;
         let reply=public_object_uri(&mut conn, n.reply_to.as_deref()).await?;
@@ -114,6 +114,9 @@ pub async fn note(Path(id): Path<String>) -> Response {
             "to":to,"cc":cc,"summary":n.cw.map(|s|if n.is_mfm { nyatilake_mfm::to_html(&nyatilake_mfm::parse(&s)) } else { super::outgoing::html_text(&s) }),
             "inReplyTo":reply,"attachment":attachments,"sensitive":sensitive});
         super::note_content::set(&mut object, &n.text, document.as_ref());
+        if let Some((_, at)) = crate::server::posts::revisions::latest(&mut conn, &id).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
+            object["updated"] = json!(at.to_rfc3339());
+        }
         {
             let mut history=crate::server::note_history::read(&mut conn,std::slice::from_ref(&id),None)
                 .await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;

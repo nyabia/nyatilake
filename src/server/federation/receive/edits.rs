@@ -1,0 +1,132 @@
+#[cfg(test)]
+mod tests;
+
+use super::{addressed, audience, note_body, text_from_html, FederatedActor};
+use crate::server::{
+    db::NoteRow,
+    posts::revisions,
+    schema::{federation_objects as objects, notes},
+};
+use anyhow::{ensure, Context};
+use chrono::{DateTime, Utc};
+use diesel::prelude::*;
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use serde_json::Value;
+
+const CONTENT_FIELDS: [&str; 6] = [
+    "content",
+    "mediaType",
+    "source",
+    "_misskey_content",
+    "summary",
+    "tag",
+];
+
+fn addresses(value: &Value) -> anyhow::Result<Vec<String>> {
+    let mut all = addressed(value, "to")?;
+    all.extend(addressed(value, "cc")?);
+    Ok(all)
+}
+
+pub(super) async fn update(
+    conn: &mut AsyncPgConnection,
+    actor: &FederatedActor,
+    activity: &Value,
+) -> anyhow::Result<()> {
+    let object = &activity["object"];
+    ensure!(
+        object["attributedTo"] == actor.uri.as_str(),
+        "note edit author mismatch"
+    );
+    let uri = object["id"].as_str().context("missing note id")?;
+    ensure!(
+        url::Url::parse(uri)?.origin() == actor.uri.origin(),
+        "note edit origin mismatch"
+    );
+    let Some(at) = object["updated"].as_str() else {
+        return Ok(());
+    };
+    let at = DateTime::parse_from_rfc3339(at)?.with_timezone(&Utc);
+    let binding = objects::table
+        .find(uri)
+        .filter(objects::actor_id.eq(&actor.account_id));
+    let Some((id, mut raw)) = binding
+        .select((objects::note_id, objects::raw_json))
+        .for_update()
+        .first::<(String, Value)>(conn)
+        .await
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let Some(note) = notes::table
+        .find(&id)
+        .filter(notes::author_id.eq(&actor.account_id))
+        .filter(notes::deleted_at.is_null())
+        .for_update()
+        .select(NoteRow::as_select())
+        .first::<NoteRow>(conn)
+        .await
+        .optional()?
+    else {
+        return Ok(());
+    };
+    if raw["type"] != object["type"] || object["content"].as_str().is_none() {
+        return Ok(());
+    }
+
+    let stamp = raw["updated"]
+        .as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&Utc))
+        .unwrap_or(note.created_at);
+    if at <= stamp {
+        return Ok(());
+    }
+    let public = |vis: &str| matches!(vis, "public" | "home");
+    let required = addresses(&raw)?;
+    for envelope in [object, activity] {
+        let visibility = audience(envelope, actor.followers.as_ref())?;
+        if public(&note.visibility) && !public(visibility) {
+            return Ok(());
+        }
+        if !public(&note.visibility) {
+            if note.visibility != visibility {
+                return Ok(());
+            }
+            let delivered = addresses(envelope)?;
+            if required.iter().any(|uri| !delivered.contains(uri)) {
+                return Ok(());
+            }
+        }
+    }
+    let (body, is_mfm) = note_body(object.as_object().context("invalid note edit")?)?;
+    let cw = object["summary"].as_str().map(text_from_html).transpose()?;
+    ensure!(
+        body.chars().count() <= 5000 && cw.as_deref().is_none_or(|s| s.chars().count() <= 200),
+        "edited note too long"
+    );
+    if CONTENT_FIELDS
+        .iter()
+        .any(|&key| object.get(key) != raw.get(key))
+    {
+        let prior = revisions::latest(conn, &id).await?.map_or(0, |(n, _)| n);
+        revisions::replace_locked(conn, &note, prior, at, &body, cw.as_deref(), is_mfm)
+            .await
+            .map_err(|_| anyhow::anyhow!(super::super::inbox::Retryable))?;
+        let fields = raw.as_object_mut().context("invalid stored note")?;
+        for key in CONTENT_FIELDS {
+            if let Some(value) = object.get(key) {
+                fields.insert(key.to_owned(), value.clone());
+            } else {
+                fields.remove(key);
+            }
+        }
+    }
+    raw["updated"] = object["updated"].clone();
+    diesel::update(objects::table.find(uri))
+        .set(objects::raw_json.eq(raw))
+        .execute(conn)
+        .await?;
+    Ok(())
+}

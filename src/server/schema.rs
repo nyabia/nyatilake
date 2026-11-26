@@ -319,6 +319,26 @@ diesel::table! {
     }
 }
 
+// Read-only restoration candidates exposed by the legacy UNION view.
+diesel::table! {
+    misskey_media_restore_targets (kind, target_id) {
+        kind -> Text,
+        target_id -> Text,
+        old_id -> Text,
+        object_key -> Text,
+        media_type -> Text,
+        size_bytes -> BigInt,
+        md5 -> Text,
+        note_id -> Nullable<Text>,
+        owner_id -> Nullable<Text>,
+        alt -> Text,
+        shortcode -> Nullable<Text>,
+    }
+}
+
+diesel::joinable!(misskey_media_restore_targets -> misskey_media_files (old_id));
+diesel::allow_tables_to_appear_in_same_query!(misskey_media_restore_targets, misskey_media_files);
+
 diesel::table! {
     misskey_note_attachments (note_id, position) {
         note_id -> Text,
@@ -483,7 +503,7 @@ diesel::table! {
     federation_reactions (note_id, actor_id) {
         note_id -> Text,
         actor_id -> Text,
-        activity_uri -> Text,
+        activity_uri -> Nullable<Text>,
     }
 }
 diesel::table! {
