@@ -1,6 +1,6 @@
 # NyatiLake
 
-NyatiLake는 Misskey 인스턴스를 기존 주소에서 교체할 수 있도록 설계한 연합 마이크로블로깅 서버다. Dioxus Fullstack과 서버·WASM 공통 MFM 라이브러리를 사용한다. 라이선스는 [AGPL-3.0-only](LICENSE)다. 아직 태그 릴리스는 없다.
+NyatiLake는 Misskey 인스턴스를 기존 주소에서 교체할 수 있도록 설계한 연합 마이크로블로깅 서버다. Dioxus Fullstack과 서버·WASM 공통 MFM 라이브러리를 사용한다. 호스트는 [AGPL-3.0-only](LICENSE)이며 독립 플러그인에는 [공개 인터페이스에 한한 §7 추가 권한](PLUGIN-EXCEPTION.md)이 있다. 아직 태그 릴리스는 없다.
 
 ## 현재 구현
 

@@ -38,7 +38,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY LICENSE ./LICENSE
+COPY LICENSE PLUGIN-EXCEPTION.md ./
 COPY --from=build /src/target/dx/nyatilake/release/web/server ./server
 COPY --from=build /src/target/dx/nyatilake/release/web/public/ ./public/
 

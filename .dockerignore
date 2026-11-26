@@ -15,6 +15,7 @@
 !Cargo.lock
 !Dioxus.toml
 !LICENSE
+!PLUGIN-EXCEPTION.md
 !build.rs
 !index.html
 !tailwind.css
