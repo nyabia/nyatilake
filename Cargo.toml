@@ -78,6 +78,9 @@ server = [
     "dep:subtle", "dep:tokio", "dep:totp-rs", "dep:wasmtime",
 ]
 
+[lints.clippy]
+disallowed_methods = "deny"
+
 [profile.dev]
 debug = 0
 

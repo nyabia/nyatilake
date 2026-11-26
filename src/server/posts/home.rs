@@ -8,7 +8,7 @@ use diesel::{
     result::QueryResult,
     sql_types::Text,
 };
-use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use diesel_async::{AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection};
 
 const GLOBAL_WINDOW: i64 = 1024;
 const SOURCE_WINDOW: i64 = 128;
@@ -65,6 +65,7 @@ impl<Q> Query for OlderHomeIds<Q> {
 }
 
 impl<Q: QueryFragment<Pg>> QueryFragment<Pg> for OlderHomeIds<Q> {
+    // The bounded per-author LATERAL plan embeds the typed eligibility query; viewer and limits are bound.
     fn walk_ast<'b>(&'b self, mut out: AstPass<'_, 'b, Pg>) -> QueryResult<()> {
         out.push_sql("WITH eligible AS NOT MATERIALIZED (");
         self.eligible.walk_ast(out.reborrow())?;
@@ -168,9 +169,8 @@ async fn fill_older(
     );
 
     if let Some(before) = tail.filter(|_| rows.len() < (PAGE_SIZE + 1) as usize) {
-        diesel::sql_query("SET LOCAL jit = off")
-            .execute(conn)
-            .await?;
+        #[expect(clippy::disallowed_methods, reason = "SET LOCAL only changes this transaction's planner; this utility statement has no parameters")]
+        conn.batch_execute("SET LOCAL jit = off").await?;
         let ids = OlderHomeIds {
             eligible: home_notes(viewer)
                 .filter(notes::id.lt(before))

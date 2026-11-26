@@ -1,3 +1,8 @@
+disallowed-methods = [
+  { path = "diesel::sql_query", reason = "Raw SQL bypasses Diesel's typed query builder. Use the DSL; for genuinely complex SQL, put #[expect(clippy::disallowed_methods, reason = \"...\")] on the narrowest function or statement." },
+  { path = "diesel::dsl::sql", reason = "Raw SQL fragments bypass Diesel's typed query builder. Use typed expressions; for genuinely complex fragments, put #[expect(clippy::disallowed_methods, reason = \"...\")] on the narrowest function or statement." },
+  { path = "diesel_async::SimpleAsyncConnection::batch_execute", reason = "Batch SQL is untyped and accepts no bound parameters. Prefer the DSL; reserve it for reviewed static utility commands." },
+]
 await-holding-invalid-types = [
   "generational_box::GenerationalRef",
   { path = "generational_box::GenerationalRef", reason = "Reads should not be held over an await point. This will cause any writes to fail while the await is pending since the read borrow is still active." },

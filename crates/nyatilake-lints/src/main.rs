@@ -4,6 +4,10 @@
 //!   함수 본문에서 주석 전용 줄은 없던 줄로 치고, 빈 줄 없이 연속 30줄이 있으면
 //!   경고한다. 3줄 넘는 rsx 트리는 Markup의 숨구멍으로 빈 줄처럼 리셋한다.
 //!   경고는 차단하지 않는다(exit 0). 지시문·면제 없음.
+//!
+//! raw SQL은 Clippy `disallowed_methods`가 막는다(clippy.toml 참고). 복잡한
+//! 질의는 가장 좁은 함수/문장에 `#[expect(clippy::disallowed_methods, reason=...)]`로
+//! 이유를 남긴다.
 
 use std::fs;
 use std::path::Path;
@@ -174,3 +178,4 @@ fn main() -> ExitCode {
     println!("nyatilake-lints: {total} warnings ({RULE}, {RUN_LIMIT}줄)");
     ExitCode::SUCCESS
 }
+
