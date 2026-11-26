@@ -12,7 +12,7 @@ pub(super) fn normalized(mime: &str) -> &str {
     }
 }
 
-pub(super) fn accept(declared: &str) -> &'static str {
+pub(in crate::server) fn accept(declared: &str) -> &'static str {
     let mime = normalized(declared);
     if mime.starts_with("audio/") {
         "audio/ogg,audio/opus,audio/mpeg,audio/mp3,application/ogg"

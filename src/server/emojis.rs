@@ -446,13 +446,7 @@ fn icon_cache(etag: Option<&str>) -> &'static str {
 
 fn not_modified(headers: &HeaderMap, etag: Option<&str>) -> Option<Response> {
     let etag = etag?;
-    headers
-        .get_all(header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == etag)
+    media::revalidate::matches(headers, etag)
         .then(|| {
             (
                 StatusCode::NOT_MODIFIED,
@@ -840,12 +834,12 @@ pub async fn remote_icon(
 // the bytes handed to a browser are a re-encoded (or fully decoded and
 // bounded, for animation) copy — never raw sniffed bytes or peer metadata.
 pub(super) async fn fetch_remote_icon(url: Url) -> Result<media::Upload, StatusCode> {
+    use super::federation::network::media::{download, ICON_BYTES};
     use std::sync::{Arc, LazyLock};
     use tokio::sync::Semaphore;
 
     static REQUESTS: Semaphore = Semaphore::const_new(32);
     static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
-    const LIMIT: usize = 2 * 1024 * 1024;
 
     let _request = REQUESTS
         .try_acquire()
@@ -859,53 +853,18 @@ pub(super) async fn fetch_remote_icon(url: Url) -> Result<media::Upload, StatusC
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
 
-    let client = super::federation::network::client(&super::config().federation_test_origins)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-
-    let mut response = client
-        .get(url)
-        .header(
-            header::ACCEPT,
-            "image/apng,image/gif,image/jpeg,image/png,image/webp",
-        )
-        .send()
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    if !response.status().is_success()
-        || response
-            .content_length()
-            .is_some_and(|size| size == 0 || size > LIMIT as u64)
-    {
-        return Err(StatusCode::BAD_GATEWAY);
-    }
-
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?
-    {
-        if bytes.len().saturating_add(chunk.len()) > LIMIT {
-            return Err(StatusCode::BAD_GATEWAY);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-
-    let http = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+    let (bytes, http) = download(
+        url,
+        HeaderMap::new(),
+        super::federation::attachment_format::accept("image/*"),
+        ICON_BYTES,
+    )
+    .await?;
 
     let max_dimension = super::config().media_max_dimension;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        sanitize_emoji(bytes, &http, max_dimension, LIMIT)
+        sanitize_emoji(bytes, &http, max_dimension, ICON_BYTES)
     })
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?

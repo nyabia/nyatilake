@@ -1,3 +1,5 @@
+pub(super) mod revalidate;
+
 use super::{
     auth,
     db::{self, MediaRow, UserRow},
@@ -431,12 +433,13 @@ async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnEr
             .await
             .map_err(db::internal)?
     };
+    let mut profile = false;
+    let viewer_id = viewer.as_ref().map(|user| user.id.as_str());
     let allowed = match &row.note_id {
-        Some(note) => posts::can_view_note(viewer.as_ref().map(|u| u.id.as_str()), note).await?,
+        Some(note) => posts::can_view_note(viewer_id, note).await?,
         None => {
-            viewer.as_ref().is_some_and(|u| u.id == row.owner_id)
-                || super::profile_images::visible(&row.id, viewer.as_ref().map(|u| u.id.as_str()))
-                    .await?
+            profile = super::profile_images::visible(&row.id, viewer_id).await?;
+            profile || viewer_id == Some(row.owner_id.as_str())
         }
     };
     if !allowed {
@@ -445,12 +448,16 @@ async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnEr
     if super::config().uses_public_media() {
         let public_scope = match &row.note_id {
             Some(note) => public_note_media(note).await?,
-            None => super::profile_images::visible(&row.id, None).await?,
+            None if viewer_id.is_none() => profile,
+            None => profile && super::profile_images::visible(&row.id, None).await?,
         };
         if public_scope {
             let url = public_object_url(&row.storage_key).map_err(db::internal)?;
             return Ok(redirect_to_object(url));
         }
+    }
+    if profile {
+        return revalidate::stored(&row.storage_key, &row.mime_type, row.size_bytes as u64, &headers).await;
     }
     stream(&row, &headers).await
 }

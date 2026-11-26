@@ -26,6 +26,8 @@ raw JSON 없이도 본문·식별자·관계·공개 범위·삭제 상태 등 �
 
 원격 미디어는 로컬 파일과 같은 버킷의 `remote-cache/`에 보관한다. [GoToSocial](https://docs.gotosocial.org/en/stable/admin/media_caching/)은 원격 캐시에 기본 7일을 적용하고, 글에 붙은 로컬 파일은 제외한다. [Mastodon의 정리 코드](https://github.com/mastodon/mastodon/blob/main/app/lib/vacuum/media_attachments_vacuum.rb)도 원격 캐시의 보존 기간과 미첨부 파일의 1일 정리를 구분한다. NyatiLake는 저장 시점부터 7일을 적용해 매일 같은 원본을 다시 받지 않는다. 기존 용량·개수 상한에 먼저 닿으면 일찍 회수할 수 있다. 관리자 설정이나 별도 cron은 필요하지 않다.
 
+로컬 계정의 업로드 한도와 다른 서버가 배포한 파일의 수신 한도는 분리한다. [GoToSocial 기본값](https://docs.gotosocial.org/en/latest/configuration/media/)은 원격 첨부 40 MiB, 원격 이모지 100 KiB다. [Mastodon의 커스텀 이모지](https://github.com/mastodon/mastodon/blob/main/app/models/custom_emoji.rb)는 256 KiB 미만이고 [Misskey의 기본 역할](https://github.com/misskey-dev/misskey/blob/develop/packages/backend/src/core/RoleService.ts)은 파일당 30 MiB다. 역할 업로드 한도가 곧 원격 이모지 한도라는 뜻은 아니다. 격리된 이관 덤프에서 파일 크기와 대조된 로컬 이모지 118개의 최댓값은 490,142바이트였다. 대조된 원격 이모지 103개 중 3개는 2 MiB를 넘었고 최댓값은 4,802,245바이트였다. 나머지 원격 이모지의 실제 크기는 이 집계로 알 수 없다. 이에 따라 파일을 내려받는 상한은 첨부 40 MiB, 이모지·프로필 사진 12 MiB로 하되, 픽셀·프레임·동시 디코딩 예산은 늘리지 않는다.
+
 구조: [저장소와 보존](../architecture.md#storage).
 코드: [연합 스키마](../../migrations/2026-11-13-000004_federation/up.sql),
 [수신](../../src/server/federation/receive.rs), [작업 정리](../../src/server/federation/delivery.rs).

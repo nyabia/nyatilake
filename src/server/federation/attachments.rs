@@ -13,7 +13,7 @@ use dioxus::{
     prelude::ServerFnError,
     server::axum::{
         extract::Path,
-        http::{header, HeaderMap, Method, StatusCode},
+        http::{HeaderMap, Method, StatusCode},
         response::Response,
     },
 };
@@ -27,13 +27,6 @@ use std::{
 use tokio::sync::Semaphore;
 use url::Url;
 
-fn byte_limit(mime: &str) -> usize {
-    if mime.starts_with("image/") {
-        4 * 1024 * 1024
-    } else {
-        (config().upload_limit_bytes as usize).min(16 * 1024 * 1024)
-    }
-}
 static FETCHES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 static WAITERS: Semaphore = Semaphore::const_new(32);
 
@@ -222,53 +215,17 @@ async fn signing_headers(
 }
 
 async fn download(source: &Source, viewer: Option<&str>) -> Result<(Vec<u8>, String), StatusCode> {
-    let limit = byte_limit(&source.declared_mime);
     let url = Url::parse(&source.source_url).map_err(|_| StatusCode::BAD_GATEWAY)?;
     let actor = Url::parse(&source.actor_uri).map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let client = network::client(&config().federation_test_origins)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let headers = signing_headers(&url, &actor, source.restricted, viewer).await?;
 
-    let request = client.get(url).headers(headers).header(
-        header::ACCEPT,
+    network::media::download(
+        url,
+        headers,
         attachment_format::accept(&source.declared_mime),
-    );
-    let mut reply = request.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
-    if source.restricted && matches!(reply.status().as_u16(), 401 | 403 | 404 | 410) {
-        return Err(StatusCode::NOT_FOUND);
-    }
-
-    let expected = reply.content_length();
-    let mime = reply
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-
-    if reply.status() != StatusCode::OK
-        || reply
-            .content_length()
-            .is_some_and(|len| len > limit as u64 || len == 0)
-    {
-        return Err(StatusCode::BAD_GATEWAY);
-    }
-
-    let mut bytes = Vec::new();
-    while let Some(chunk) = reply.chunk().await.map_err(|_| StatusCode::BAD_GATEWAY)? {
-        if bytes.len().saturating_add(chunk.len()) > limit {
-            return Err(StatusCode::BAD_GATEWAY);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    if bytes.is_empty() || expected.is_some_and(|n| n != bytes.len() as u64) {
-        return Err(StatusCode::BAD_GATEWAY);
-    }
-    Ok((bytes, mime))
+        network::media::ATTACHMENT_BYTES,
+    )
+    .await
 }
 
 /// Fetches the peer's bytes and puts them through the shared sanitizer, so
@@ -290,7 +247,7 @@ async fn fetch(source: Source, viewer: Option<&str>) -> Result<media::Upload, St
             &declared,
             &http,
             config().media_max_dimension,
-            byte_limit(&declared),
+            network::media::ATTACHMENT_BYTES,
         )
     })
     .await

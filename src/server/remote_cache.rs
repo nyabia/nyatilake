@@ -30,7 +30,6 @@ use uuid::Uuid;
 
 const MAX_OBJECTS: i64 = 128;
 const MAX_BYTES: i64 = 512 * 1024 * 1024;
-const MAX_OBJECT_BYTES: i64 = 16 * 1024 * 1024;
 const QUOTA_LOCK: i64 = 0x4e59_4341_4348_4501;
 
 static WAITERS: Semaphore = Semaphore::const_new(32);
@@ -81,6 +80,11 @@ impl Cached {
                 ],
             )
                 .into_response());
+        }
+        if self.key.starts_with(PUBLIC_PREFIX) && self.mime.starts_with("image/") {
+            return media::revalidate::stored(&self.key, &self.mime, self.size, headers)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
         }
         media::stream_body(&self.key, &self.mime, self.size, headers)
             .await
@@ -135,7 +139,7 @@ pub(in crate::server) async fn get_or_fill(
     let upload = fill.await?;
     let mime = upload.mime.to_owned();
     let size = upload.bytes.len() as i64;
-    if size == 0 || size > MAX_OBJECT_BYTES {
+    if size == 0 || size > super::federation::network::media::ATTACHMENT_BYTES as i64 {
         return Err(if size == 0 {
             StatusCode::BAD_GATEWAY
         } else {
@@ -464,15 +468,18 @@ mod tests {
             expected
         );
 
-        // Proxy mode: app-streamed, no-store on the checked route.
         let proxied = entry.respond(&HeaderMap::new(), false).await.unwrap();
         assert_eq!(proxied.status(), StatusCode::OK);
         assert_eq!(proxied.headers()[header::CONTENT_TYPE], "image/webp");
         assert_eq!(proxied.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         assert_eq!(
             proxied.headers()[header::CACHE_CONTROL],
-            "private, no-store"
+            "private, no-cache"
         );
+        let mut conditional = HeaderMap::new();
+        conditional.insert(header::IF_NONE_MATCH, proxied.headers()[header::ETAG].clone());
+        let reused = entry.respond(&conditional, false).await.unwrap();
+        assert_eq!(reused.status(), StatusCode::NOT_MODIFIED);
 
         // Direct mode: query-free plain link, identical across calls.
         let first = entry.respond(&HeaderMap::new(), true).await.unwrap();

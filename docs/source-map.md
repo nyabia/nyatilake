@@ -40,6 +40,7 @@
 | 본문 아래 유튜브 재생 블록은 어디서 다루나? | [youtube.rs](../src/ui/youtube.rs)의 `YoutubeEmbeds`가 본문 링크에서 영상 ID를 고르고 눌르기 전에는 아무것도 요청하지 않는 재생 덮개를 본문 아래에 둔다. 링크 자체는 그대로 두므로 본문 렌더러와 따로 본다. |
 | 표시 이름의 이모지는 어디서 정해지나? | [emojis/name.rs](../src/server/emojis/name.rs)의 `for_accounts`·`apply`가 `Account.name_emojis`에 승인된 이름과 로컬 경로를 싣는다. [DisplayName](../src/ui/shared/display_name.rs)은 일치하는 조각만 이미지로 바꾸고, 찾지 못했거나 로드에 실패하면 shortcode를 남긴다. |
 | 원격 이미지가 보이지 않을 때 어디서 확인하나? | [글 첨부](../src/server/federation/attachments.rs), [프로필](../src/server/federation/actor.rs), [이모지](../src/server/emojis.rs), [사이트 아이콘](../src/server/federation/site_profile.rs)에서 출처와 열람 조건을 확인한다. [remote_cache.rs](../src/server/remote_cache.rs)의 `get_or_fill`이 사본을 저장한다. [media.rs](../src/server/media.rs)의 `public_object_url`은 로컬 미디어와 원격 캐시에 같은 공개 기본 URL을 적용한다. [운영 가이드](queue-monitoring.md) |
+| 원격 미디어가 CDN으로 리다이렉트되거나 같은 사진이 매번 전송되나? | [미디어 GET](../src/server/federation/network/media.rs)의 `download`가 이동·바이트·시간을 제한한다. [조건부 응답](../src/server/media/revalidate.rs)의 `stored`는 현재 읽기 권한을 확인한 뒤 객체 버전을 비교해 S3를 읽기 전에 304를 반환한다. |
 
 ## 기존 Misskey 데이터로 확인할 때
 

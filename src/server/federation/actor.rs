@@ -12,7 +12,7 @@ use diesel::{
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
     extract::Path,
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -326,7 +326,6 @@ const PROFILE_IMAGE_MIMES: [&str; 5] = [
     "image/png",
     "image/webp",
 ];
-const PROFILE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Avatar and banner taken from a stored remote Person.
 /// An explicit media type must be a supported raster, and the URL must pass
@@ -570,8 +569,6 @@ async fn fetch_profile_image(
     declared: &'static str,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<super::super::media::Upload, StatusCode> {
-    let client = network::client(&config().federation_test_origins)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let mut headers = HeaderMap::new();
     // Same-origin signing only: images off the actor origin stay unsigned GETs.
     if Url::parse(actor_uri).is_ok_and(|actor| actor.origin() == url.origin()) {
@@ -584,44 +581,13 @@ async fn fetch_profile_image(
             signature.set_sensitive(true);
         }
     }
-    let reply = client
-        .get(url.clone())
-        .headers(headers)
-        .header(
-            header::ACCEPT,
-            "image/apng,image/gif,image/jpeg,image/png,image/webp",
-        )
-        .send()
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    if reply.status() != StatusCode::OK
-        || reply
-            .content_length()
-            .is_some_and(|len| len == 0 || len > PROFILE_IMAGE_BYTES as u64)
-    {
-        return Err(StatusCode::BAD_GATEWAY);
-    }
-    let http = reply
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let mut reply = reply;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = reply.chunk().await.map_err(|_| StatusCode::BAD_GATEWAY)? {
-        if bytes.len().saturating_add(chunk.len()) > PROFILE_IMAGE_BYTES {
-            return Err(StatusCode::BAD_GATEWAY);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    if bytes.is_empty() {
-        return Err(StatusCode::BAD_GATEWAY);
-    }
+    let (bytes, http) = network::media::download(
+        url.clone(),
+        headers,
+        super::attachment_format::accept(declared),
+        network::media::ICON_BYTES,
+    )
+    .await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         super::attachment_format::sanitize_image(
@@ -629,7 +595,7 @@ async fn fetch_profile_image(
             declared,
             &http,
             config().media_max_dimension,
-            PROFILE_IMAGE_BYTES,
+            network::media::ICON_BYTES,
         )
     })
     .await

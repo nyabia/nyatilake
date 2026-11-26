@@ -1,6 +1,8 @@
 //! Network boundary for remote ActivityPub requests.
 //! The resolver returns the vetted addresses to the connector itself, avoiding
 //! the check-then-resolve race. Fixture exceptions are exact loopback origins.
+pub(in crate::server) mod media;
+
 use async_trait::async_trait;
 use dioxus::server::axum::http::Extensions;
 use ipnet::IpNet;
