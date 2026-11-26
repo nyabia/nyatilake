@@ -1,10 +1,18 @@
 use super::{identity, origin};
-use crate::server::{db, media, posts};
+use crate::server::{
+    db, media, posts,
+    schema::{
+        accounts, blocks, federation_actors, federation_media_grants as grants,
+        federation_object_recipients as recipients, follows, misskey_note_recipients, notes,
+    },
+    sql::federation_contact_allowed,
+};
 use anyhow::{ensure, Context};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use diesel::{
+    dsl::{exists, not},
     prelude::*,
-    sql_types::{Binary, Text},
+    upsert::excluded,
 };
 use diesel_async::RunQueryDsl;
 use dioxus::server::axum::{
@@ -17,11 +25,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::Sha256;
 
-#[derive(QueryableByName)]
+#[derive(Queryable)]
 struct Grant {
-    #[diesel(sql_type=Text)]
     account_id: String,
-    #[diesel(sql_type=Binary)]
     secret: Vec<u8>,
 }
 
@@ -65,18 +71,48 @@ pub(super) async fn address(activity: &mut Value, author: &str, inbox: &str) -> 
     )
     .await?
     .context("unknown note")?;
-    let grant=diesel::sql_query("INSERT INTO federation_media_grants(note_id,account_id)
-        SELECT r.note_id,r.account_id FROM federation_object_recipients r JOIN notes n ON n.id=r.note_id
-        JOIN federation_actors f ON f.account_id=r.account_id AND f.inbox_uri=r.inbox_uri
-        JOIN accounts a ON a.id=r.account_id
-        WHERE n.id=$1 AND n.author_id=$2 AND n.deleted_at IS NULL AND n.visibility IN ('followers','specified')
-          AND r.inbox_uri=$3 AND NOT a.is_suspended AND federation_contact_allowed(a.host,true)
-          AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id)))
-          AND (EXISTS(SELECT FROM misskey_note_recipients g WHERE g.note_id=n.id AND g.account_id=a.id)
-            OR n.visibility='followers' AND EXISTS(SELECT FROM follows WHERE follower_id=a.id AND followee_id=n.audience_id))
-        ORDER BY r.account_id LIMIT 1
-        ON CONFLICT(note_id,account_id) DO UPDATE SET note_id=EXCLUDED.note_id RETURNING account_id,secret")
-        .bind::<Text,_>(&note).bind::<Text,_>(author).bind::<Text,_>(inbox).get_result::<Grant>(&mut conn).await?;
+    let blocked = blocks::table
+        .filter(
+            blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(author))
+                .or(blocks::blocker_id.eq(author).and(blocks::blocked_id.eq(accounts::id))),
+        )
+        .select(blocks::blocker_id);
+    let specified = misskey_note_recipients::table
+        .filter(misskey_note_recipients::note_id.eq(notes::id))
+        .filter(misskey_note_recipients::account_id.eq(accounts::id))
+        .select(misskey_note_recipients::account_id);
+    let follower = follows::table
+        .filter(follows::follower_id.eq(accounts::id))
+        .filter(follows::followee_id.eq(notes::audience_id))
+        .select(follows::follower_id);
+    let eligible = recipients::table
+        .inner_join(notes::table)
+        .inner_join(federation_actors::table.on(
+            federation_actors::account_id.eq(recipients::account_id)
+                .and(federation_actors::inbox_uri.eq(recipients::inbox_uri)),
+        ))
+        .inner_join(accounts::table.on(accounts::id.eq(recipients::account_id)))
+        .filter(notes::id.eq(&note))
+        .filter(notes::author_id.eq(author))
+        .filter(notes::deleted_at.is_null())
+        .filter(notes::visibility.eq_any(["followers", "specified"]))
+        .filter(recipients::inbox_uri.eq(inbox))
+        .filter(not(accounts::is_suspended))
+        .filter(federation_contact_allowed(accounts::host, true))
+        .filter(not(exists(blocked)))
+        .filter(exists(specified).or(notes::visibility.eq("followers").and(exists(follower))))
+        .order(recipients::account_id)
+        .limit(1)
+        .select((recipients::note_id, recipients::account_id));
+    let grant = diesel::insert_into(grants::table)
+        .values(eligible)
+        .into_columns((grants::note_id, grants::account_id))
+        .on_conflict((grants::note_id, grants::account_id))
+        .do_update()
+        .set(grants::note_id.eq(excluded(grants::note_id)))
+        .returning((grants::account_id, grants::secret))
+        .get_result::<Grant>(&mut conn)
+        .await?;
 
     let base = origin();
     for file in object["attachment"]
@@ -135,14 +171,27 @@ async fn read(id: &str, access: &Access, headers: &HeaderMap) -> anyhow::Result<
     let mut conn = db::connection()
         .await
         .map_err(|_| anyhow::anyhow!("database unavailable"))?;
-    let grant=diesel::sql_query("SELECT g.secret,g.account_id FROM media m JOIN notes n ON n.id=m.note_id
-        JOIN federation_media_grants g ON g.note_id=n.id
-        JOIN federation_object_recipients r ON r.note_id=g.note_id AND r.account_id=g.account_id
-        JOIN accounts a ON a.id=g.account_id
-        JOIN federation_actors f ON f.account_id=a.id AND f.inbox_uri=r.inbox_uri
-        WHERE m.id=$1 AND g.account_id=$2 AND n.deleted_at IS NULL AND n.visibility IN ('followers','specified')
-          AND NOT a.is_suspended AND federation_contact_allowed(a.host,true) AND m.owner_id=n.author_id")
-        .bind::<Text,_>(id).bind::<Text,_>(&access.recipient).get_result::<Grant>(&mut conn).await?;
+    let grant = files::table
+        .inner_join(notes::table)
+        .inner_join(grants::table.on(grants::note_id.eq(notes::id)))
+        .inner_join(recipients::table.on(
+            recipients::note_id.eq(grants::note_id).and(recipients::account_id.eq(grants::account_id)),
+        ))
+        .inner_join(accounts::table.on(accounts::id.eq(grants::account_id)))
+        .inner_join(federation_actors::table.on(
+            federation_actors::account_id.eq(accounts::id)
+                .and(federation_actors::inbox_uri.eq(recipients::inbox_uri)),
+        ))
+        .filter(files::id.eq(id))
+        .filter(grants::account_id.eq(&access.recipient))
+        .filter(notes::deleted_at.is_null())
+        .filter(notes::visibility.eq_any(["followers", "specified"]))
+        .filter(not(accounts::is_suspended))
+        .filter(federation_contact_allowed(accounts::host, true))
+        .filter(files::owner_id.eq(notes::author_id))
+        .select((grants::account_id, grants::secret))
+        .get_result::<Grant>(&mut conn)
+        .await?;
 
     grant
         .verify_proof(id, &proof)
@@ -183,5 +232,72 @@ mod tests {
         assert_eq!(proof, recipient.proof("first").unwrap());
         assert_ne!(proof, recipient.proof("second").unwrap());
         assert_ne!(proof, other.proof("first").unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable NYATILAKE_TEST_DATABASE_URL"]
+    async fn private_grants_are_issued_only_for_the_authorized_inbox() {
+        use clap::Parser;
+        use diesel_async::SimpleAsyncConnection;
+
+        crate::server::CONFIG
+            .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(url.clone(), None).await.unwrap();
+        db::init_pool(&url, 2).await.unwrap();
+        let mut conn = db::connection().await.unwrap();
+        // `address` uses its own connection, so the fixture rows must be committed.
+        conn.batch_execute(
+            "INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES
+                ('grant_sender','grant_sender','Sender','!',NULL),
+                ('grant_reader','grant_reader','Reader','!','peer.example'),
+                ('grant_outside','grant_outside','Outside','!','peer.example');
+             INSERT INTO federation_actors(account_id,actor_uri,inbox_uri,public_key_id,public_key,raw_json)
+                VALUES ('grant_reader','https://peer.example/reader','https://peer.example/reader/inbox','unused','unused','{}'),
+                       ('grant_outside','https://peer.example/outside','https://peer.example/outside/inbox','unused','unused','{}');
+             INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,local_author)
+                VALUES ('grant_note','grant_sender','grant_sender','','specified','grant_note',true);
+             INSERT INTO misskey_note_recipients(note_id,account_id) VALUES ('grant_note','grant_reader');
+             INSERT INTO federation_object_recipients(note_id,account_id,inbox_uri) VALUES
+                ('grant_note','grant_reader','https://peer.example/reader/inbox'),
+                ('grant_note','grant_outside','https://peer.example/outside/inbox');",
+        )
+        .await
+        .unwrap();
+
+        let base = origin();
+        let activity = serde_json::json!({"type":"Create","object":{
+            "id":format!("{base}/ap/notes/grant_note"),
+            "attachment":[{"url":format!("{base}/media/grant_file")}]
+        }});
+        let grants = grants::table.filter(grants::note_id.eq("grant_note"));
+        let mut wrong = activity.clone();
+        let err = address(&mut wrong, "grant_sender", "https://peer.example/outside/inbox")
+            .await
+            .unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(diesel::result::Error::NotFound)));
+        assert_eq!(wrong, activity);
+        assert_eq!(grants.count().get_result::<i64>(&mut conn).await.unwrap(), 0);
+
+        let mut authorized = activity.clone();
+        address(&mut authorized, "grant_sender", "https://peer.example/reader/inbox")
+            .await
+            .unwrap();
+        let link = url::Url::parse(authorized["object"]["attachment"][0]["url"].as_str().unwrap()).unwrap();
+        assert_eq!(link.path(), "/ap/media/grant_file");
+        let stored = grants.select((grants::account_id, grants::secret))
+            .get_result::<Grant>(&mut conn).await.unwrap();
+        assert_eq!(stored.account_id, "grant_reader");
+        let params = link.query_pairs().collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(params["recipient"], "grant_reader");
+        let proof = URL_SAFE_NO_PAD.decode(params["proof"].as_bytes()).unwrap();
+        stored.verify_proof("grant_file", &proof).unwrap();
+
+        let mut retry = activity;
+        address(&mut retry, "grant_sender", "https://peer.example/reader/inbox")
+            .await
+            .unwrap();
+        assert_eq!(retry, authorized);
+        assert_eq!(grants.count().get_result::<i64>(&mut conn).await.unwrap(), 1);
     }
 }

@@ -1,5 +1,7 @@
 use super::{db, identity, origin};
+use crate::server::{schema::{accounts, notes}, sql::federation_has_rule};
 use diesel::{
+    dsl::not,
     prelude::*,
     sql_types::{Bool, Text},
 };
@@ -35,7 +37,8 @@ pub(crate) async fn target(
     id: &str,
     author: &str,
 ) -> QueryResult<Option<Target>> {
-    diesel::sql_query("SELECT n.author_id AS author, a.host IS NULL AS local, n.allow_quotes,
+    #[expect(clippy::disallowed_methods, reason = "Diesel emits FOR SHARE without OF; only the note may be locked, not its author or nullable object join")]
+    let target = diesel::sql_query("SELECT n.author_id AS author, a.host IS NULL AS local, n.allow_quotes,
         COALESCE(o.object_uri, $3 || '/notes/' || COALESCE(n.misskey_id,$4)) AS link
         FROM notes n JOIN accounts a ON a.id=n.author_id LEFT JOIN federation_objects o ON o.note_id=n.id
         WHERE n.id=$1 AND (a.host IS NULL OR o.object_uri IS NOT NULL) AND n.deleted_at IS NULL
@@ -44,7 +47,8 @@ pub(crate) async fn target(
             (b.blocker_id=$2 AND b.blocked_id=a.id) OR (b.blocker_id=a.id AND b.blocked_id=$2))
         FOR SHARE OF n")
         .bind::<Text,_>(id).bind::<Text,_>(author).bind::<Text,_>(origin()).bind::<Text,_>(crate::models::note_path_id(id))
-        .get_result(conn).await.optional()
+        .get_result(conn).await.optional()?;
+    Ok(target)
 }
 
 pub(crate) fn append_link(text: &mut String, uri: &str) {
@@ -146,31 +150,30 @@ pub(super) async fn decorate(
     Ok(())
 }
 
-#[derive(QueryableByName)]
-struct Quote {
-    #[diesel(sql_type = Text)]
-    author_id: String,
-    #[diesel(sql_type = Text)]
-    renote_of: String,
-}
-
 async fn read_authorization(conn: &mut AsyncPgConnection, id: &str) -> QueryResult<Option<Value>> {
-    let quote = diesel::sql_query(
-        "SELECT n.author_id,n.renote_of FROM notes n JOIN accounts a ON a.id=n.author_id
-         WHERE n.id=$1 AND n.renote_of IS NOT NULL AND NOT n.pure_renote AND n.deleted_at IS NULL
-         AND n.visibility IN ('public','home') AND NOT a.is_suspended AND NOT federation_has_rule(a.host,'blocked')"
-    )
-    .bind::<Text,_>(id).get_result::<Quote>(conn).await.optional()?;
-    let Some(quote) = quote else { return Ok(None) };
-    let Some(grant) = target(conn, &quote.renote_of, &quote.author_id)
+    let quote = notes::table
+        .inner_join(accounts::table)
+        .filter(notes::id.eq(id))
+        .filter(notes::renote_of.is_not_null())
+        .filter(not(notes::pure_renote))
+        .filter(notes::deleted_at.is_null())
+        .filter(notes::visibility.eq_any(["public", "home"]))
+        .filter(not(accounts::is_suspended))
+        .filter(not(federation_has_rule(accounts::host, "blocked")))
+        .select((notes::author_id, notes::renote_of.assume_not_null()))
+        .get_result::<(String, String)>(conn)
+        .await
+        .optional()?;
+    let Some((author, original_id)) = quote else { return Ok(None) };
+    let Some(grant) = target(conn, &original_id, &author)
         .await?
-        .filter(|original| original.local && original.permits(&quote.author_id))
+        .filter(|original| original.local && original.permits(&author))
     else {
         return Ok(None);
     };
     let actor = identity::actor(conn, &grant.author).await?;
     let object = identity::object_uri(conn, id).await?;
-    let original = identity::object_uri(conn, &quote.renote_of).await?;
+    let original = identity::object_uri(conn, &original_id).await?;
     Ok(Some(json!({
         "@context": ["https://www.w3.org/ns/activitystreams", {
             "gts": "https://gotosocial.org/ns#",

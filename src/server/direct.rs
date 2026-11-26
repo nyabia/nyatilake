@@ -1,20 +1,23 @@
 use super::{
     auth, db,
-    schema::{misskey_note_recipients as recipients, notes},
+    schema::{
+        accounts, blocks, federation_actors, federation_local_keys,
+        misskey_note_recipients as recipients, notes,
+    },
+    sql::{federation_contact_allowed, federation_has_rule},
 };
 use diesel::{
+    dsl::{exists, not},
     prelude::*,
-    sql_types::{Array, Bool, Text},
+    sql_types::Bool,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 use std::collections::BTreeSet;
 
-#[derive(QueryableByName)]
+#[derive(Queryable)]
 pub(super) struct Account {
-    #[diesel(sql_type=Text)]
     pub id: String,
-    #[diesel(sql_type=Bool)]
     pub local: bool,
 }
 
@@ -82,14 +85,10 @@ pub(super) async fn resolve_handles(
             continue;
         }
 
-        let allowed = diesel::select(
-            diesel::dsl::sql::<Bool>("federation_contact_allowed(")
-                .bind::<Text, _>(host)
-                .sql(",true)"),
-        )
-        .get_result::<bool>(&mut conn)
-        .await
-        .map_err(db::internal)?;
+        let allowed = diesel::select(federation_contact_allowed(host, true))
+            .get_result::<bool>(&mut conn)
+            .await
+            .map_err(db::internal)?;
         drop(conn);
         if !allowed {
             return Err(auth::error(403, "지정한 수신자에게 보낼 수 없습니다."));
@@ -134,12 +133,27 @@ pub(super) async fn select(
             .collect()
     } else {
         let handles: Vec<_> = selected.into_iter().collect();
-        let rows=diesel::sql_query("SELECT a.id,a.host IS NULL AS local FROM unnest($1::text[]) h JOIN accounts a ON a.username=split_part(h,'@',1) AND (a.host IS NULL AND h=a.username OR h=a.username||'@'||a.host) WHERE NOT a.is_suspended AND a.id<>$2 AND (a.host IS NULL OR federation_contact_allowed(a.host,true))")
-            .bind::<Array<Text>,_>(&handles).bind::<Text,_>(author).load::<Account>(conn).await.map_err(db::internal)?;
+        let usernames = handles.iter().map(|handle| {
+            handle.split_once('@').map_or(handle.as_str(), |(username, _)| username)
+        });
+        let remote_handle = accounts::username.concat("@").nullable().concat(accounts::host);
+        let rows = accounts::table
+            .filter(accounts::username.eq_any(usernames))
+            .filter(
+                accounts::host.is_null().and(accounts::username.eq_any(&handles))
+                    .or(accounts::host.is_not_null().and(remote_handle.eq_any(&handles))),
+            )
+            .filter(not(accounts::is_suspended))
+            .filter(accounts::id.ne(author))
+            .filter(accounts::host.is_null().or(federation_contact_allowed(accounts::host, true)))
+            .select(accounts::id)
+            .load::<String>(conn)
+            .await
+            .map_err(db::internal)?;
         if rows.len() != handles.len() {
             return Err(auth::error(400, "지정한 수신자에게 보낼 수 없습니다."));
         }
-        rows.into_iter().map(|a| a.id).collect::<Vec<_>>()
+        rows
     };
 
     if ids.is_empty() || ids.len() > 32 {
@@ -156,20 +170,36 @@ pub(super) async fn select(
         ));
     }
 
-    #[derive(QueryableByName)]
-    struct Eligible {
-        #[diesel(sql_type=Bool)]
-        allowed: bool,
-    }
-    let check=diesel::sql_query("SELECT NOT EXISTS(SELECT FROM accounts a WHERE a.id=ANY($1) AND
-        (a.is_suspended OR a.host IS NOT NULL AND (NOT $3 OR NOT federation_contact_allowed(a.host,true))
-         OR EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id))))) AS allowed")
-        .bind::<Array<Text>,_>(&ids).bind::<Text,_>(author).bind::<Bool,_>(super::config().federation_enabled)
-        .get_result::<Eligible>(conn).await.map_err(db::internal)?;
-    if !check.allowed {
+    let reject_remote = (!super::config().federation_enabled).into_sql::<Bool>()
+        .or(not(federation_contact_allowed(accounts::host, true)));
+    let ineligible = accounts::table
+        .filter(accounts::id.eq_any(&ids))
+        .filter(
+            accounts::is_suspended
+                .or(accounts::host.is_not_null().and(reject_remote))
+                .or(blocked_by_either(author)),
+        )
+        .select(accounts::id);
+    let denied = diesel::select(exists(ineligible))
+        .get_result::<bool>(conn)
+        .await
+        .map_err(db::internal)?;
+    if denied {
         return Err(auth::error(403, "지정한 수신자에게 보낼 수 없습니다."));
     }
     Ok(ids)
+}
+
+#[diesel::dsl::auto_type]
+fn blocked_by_either<'a>(author: &'a str) -> _ {
+    exists(
+        blocks::table
+            .filter(
+                blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(author))
+                    .or(blocks::blocker_id.eq(author).and(blocks::blocked_id.eq(accounts::id))),
+            )
+            .select(blocks::blocker_id),
+    )
 }
 
 pub(super) async fn addressed_accounts(
@@ -178,14 +208,35 @@ pub(super) async fn addressed_accounts(
     author: &str,
 ) -> QueryResult<Vec<Account>> {
     let base = super::federation::origin();
-    diesel::sql_query("WITH addressed AS (
-        SELECT f.account_id AS id FROM federation_actors f WHERE f.actor_uri=ANY($1)
-        UNION SELECT a.id FROM unnest($1::text[]) u JOIN accounts a ON a.id=substr(u,length($3)+12) AND u=$3||'/ap/actors/'||a.id
-            WHERE a.host IS NULL AND NOT EXISTS(SELECT FROM federation_local_keys k WHERE k.account_id=a.id AND k.misskey_id IS NOT NULL)
-        UNION SELECT k.account_id FROM unnest($1::text[]) u JOIN federation_local_keys k ON k.misskey_id=substr(u,length($3)+8) AND u=$3||'/users/'||k.misskey_id)
-        SELECT a.id,a.host IS NULL AS local FROM addressed JOIN accounts a USING(id)
-        WHERE a.id<>$2 AND NOT a.is_suspended AND NOT federation_has_rule(a.host,'blocked') AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id)))")
-        .bind::<Array<Text>,_>(addresses).bind::<Text,_>(author).bind::<Text,_>(&base).load(conn).await
+    let local_ids = addresses.iter().filter_map(|uri| uri.strip_prefix(&base)?.strip_prefix("/ap/actors/"));
+    let imported_ids = addresses.iter().filter_map(|uri| uri.strip_prefix(&base)?.strip_prefix("/users/"));
+    let local = diesel::alias!(accounts as addressed_local);
+    let local_id = local.field(accounts::id);
+    let imported = federation_local_keys::table
+        .filter(federation_local_keys::account_id.eq(local_id))
+        .filter(federation_local_keys::misskey_id.is_not_null())
+        .select(federation_local_keys::account_id);
+    let native_accounts = local
+        .filter(local_id.eq_any(local_ids))
+        .filter(local.field(accounts::host).is_null())
+        .filter(not(exists(imported)))
+        .select(local_id);
+    let legacy_accounts = federation_local_keys::table
+        .filter(federation_local_keys::misskey_id.eq_any(imported_ids))
+        .select(federation_local_keys::account_id);
+    let remote_accounts = federation_actors::table
+        .filter(federation_actors::actor_uri.eq_any(addresses))
+        .select(federation_actors::account_id);
+
+    accounts::table
+        .filter(accounts::id.eq_any(remote_accounts.union_all(native_accounts).union_all(legacy_accounts)))
+        .filter(accounts::id.ne(author))
+        .filter(not(accounts::is_suspended))
+        .filter(not(federation_has_rule(accounts::host, "blocked")))
+        .filter(not(blocked_by_either(author)))
+        .select((accounts::id, accounts::host.is_null()))
+        .load(conn)
+        .await
 }
 
 pub(super) async fn store(
@@ -203,4 +254,77 @@ pub(super) async fn store(
         .execute(conn)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use diesel_async::{AsyncConnection, SimpleAsyncConnection};
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn recipient_batches_respect_parent_and_block_boundaries() {
+        crate::server::CONFIG.get_or_init(|| {
+            crate::server::config::Config::parse_from(["test", "--federation-enabled"])
+        });
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(url.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        conn.batch_execute(
+            "INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES
+                ('direct_sender','sender','Sender','!',NULL),
+                ('direct_native','native','Native','!',NULL),
+                ('direct_import','legacy','Imported','!',NULL),
+                ('direct_peer','peer','Peer','!','peer.example');
+             INSERT INTO federation_local_keys(account_id,public_key,private_key,misskey_id,misskey_key_suffix)
+                VALUES ('direct_import','unused','unused','legacy-id','#main-key');
+             INSERT INTO federation_actors(account_id,actor_uri,inbox_uri,public_key_id,public_key,raw_json)
+                VALUES ('direct_peer','https://peer.example/u/peer','https://peer.example/inbox','unused','unused','{}');
+             INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,local_author)
+                VALUES ('direct_parent','direct_sender','direct_sender','','specified','direct_parent',true);
+             INSERT INTO misskey_note_recipients(note_id,account_id) VALUES
+                ('direct_parent','direct_native'), ('direct_parent','direct_peer');",
+        )
+        .await
+        .unwrap();
+
+        let origin = crate::server::federation::origin();
+        let addresses = [
+            format!("{origin}/ap/actors/direct_native"),
+            format!("{origin}/users/legacy-id"),
+            "https://peer.example/u/peer".into(),
+        ];
+        let addressed = addressed_accounts(&mut conn, &addresses, "direct_sender").await.unwrap();
+        assert_eq!(
+            addressed.iter().map(|a| (a.id.as_str(), a.local)).collect::<BTreeSet<_>>(),
+            BTreeSet::from([("direct_native", true), ("direct_import", true), ("direct_peer", false)]),
+        );
+        let handles = ["@NATIVE".into(), "peer@peer.example".into()];
+        let mut selected = select(&mut conn, "direct_sender", &handles, Some("direct_parent"))
+            .await
+            .unwrap();
+        selected.sort_unstable();
+        assert_eq!(selected, ["direct_native", "direct_peer"]);
+        let err = select(&mut conn, "direct_sender", &["legacy".into()], Some("direct_parent"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ServerFnError::ServerError { code: 403, .. }));
+
+        diesel::insert_into(blocks::table)
+            .values((blocks::blocker_id.eq("direct_peer"), blocks::blocked_id.eq("direct_sender")))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let err = select(&mut conn, "direct_sender", &handles, Some("direct_parent"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ServerFnError::ServerError { code: 403, .. }));
+        let addressed = addressed_accounts(&mut conn, &addresses, "direct_sender").await.unwrap();
+        assert_eq!(
+            addressed.iter().map(|a| a.id.as_str()).collect::<BTreeSet<_>>(),
+            BTreeSet::from(["direct_native", "direct_import"]),
+        );
+    }
 }

@@ -1,6 +1,8 @@
 use super::{actor::FederatedActor, identity, receive};
-use crate::server::schema::note_polls;
-use crate::server::{polls, posts};
+use crate::server::{
+    polls, posts,
+    schema::{accounts, federation_local_keys, federation_objects, misskey_note_recipients, note_polls, notes},
+};
 use anyhow::{ensure, Context};
 use chrono::{DateTime, Utc};
 use diesel::{
@@ -9,6 +11,8 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
+
+diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, federation_local_keys);
 
 struct Question {
     choices: Vec<String>,
@@ -123,8 +127,17 @@ pub(super) async fn update(
     }
 
     if vis == "specified" {
-        let recipients=diesel::sql_query("SELECT a.id FROM federation_objects f JOIN misskey_note_recipients r ON r.note_id=f.note_id JOIN accounts a ON a.id=r.account_id WHERE f.actor_id=$1 AND f.object_uri=$2 AND a.host IS NULL")
-            .bind::<Text,_>(&actor.account_id).bind::<Text,_>(uri).load::<identity::Id>(conn).await?;
+        let recipients = federation_objects::table
+            .inner_join(misskey_note_recipients::table.on(misskey_note_recipients::note_id.eq(federation_objects::note_id)))
+            .inner_join(accounts::table.on(accounts::id.eq(misskey_note_recipients::account_id)))
+            .left_join(federation_local_keys::table.on(federation_local_keys::account_id.eq(accounts::id)))
+            .filter(federation_objects::actor_id.eq(&actor.account_id))
+            .filter(federation_objects::object_uri.eq(uri))
+            .filter(accounts::host.is_null())
+            .select((accounts::id, federation_local_keys::misskey_id.nullable()))
+            .limit(33)
+            .load::<(String, Option<String>)>(conn)
+            .await?;
         if recipients.is_empty() || recipients.len() > 32 {
             return Ok(());
         }
@@ -138,8 +151,13 @@ pub(super) async fn update(
             receive::addressed(activity, "cc")?,
         ]
         .concat();
-        for recipient in recipients {
-            let local = identity::actor(conn, &recipient.id).await?.uri;
+        let origin = super::origin();
+        for (id, misskey_id) in recipients {
+            // Match identity::actor's native and imported routes in one batch.
+            let local = match misskey_id {
+                Some(old) => format!("{origin}/users/{old}"),
+                None => format!("{origin}/ap/actors/{id}"),
+            };
             if !object_to.contains(&local)
                 || (envelope == "specified" && !activity_to.contains(&local))
             {
@@ -155,6 +173,7 @@ pub(super) async fn update(
         .map(time)
         .transpose()?;
 
+    #[expect(clippy::disallowed_methods, reason = "the conditional update zips old and incoming vote arrays with multi-argument UNNEST and rebuilds them in the same guarded write")]
     let changed=diesel::sql_query(
         "UPDATE note_polls p SET
             totals_hidden=$9,
@@ -203,11 +222,19 @@ pub(super) async fn receive_vote(
     let Some(id) = identity::resolve_note(conn, parent).await? else {
         return Ok(false);
     };
-    let owner=diesel::sql_query("SELECT n.author_id AS id FROM note_polls p JOIN notes n ON n.id=p.note_id JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND a.host IS NULL").bind::<Text,_>(&id).get_result::<identity::Id>(conn).await.optional()?;
+    let owner = note_polls::table
+        .inner_join(notes::table)
+        .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
+        .filter(notes::id.eq(&id))
+        .filter(accounts::host.is_null())
+        .select(notes::author_id)
+        .get_result::<String>(conn)
+        .await
+        .optional()?;
     let Some(owner) = owner else {
         return Ok(false);
     };
-    let owner = identity::actor(conn, &owner.id).await?.uri;
+    let owner = identity::actor(conn, &owner).await?.uri;
 
     for envelope in [activity, obj] {
         ensure!(

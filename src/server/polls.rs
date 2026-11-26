@@ -1,4 +1,7 @@
-use super::{auth, db, federation::outgoing, posts, schema::{note_poll_votes, poll_deadlines}};
+use super::{
+    auth, db, federation::outgoing, posts,
+    schema::{note_poll_votes, note_polls, poll_deadlines},
+};
 use crate::models::PollDraft;
 use chrono::{DateTime, Utc};
 use diesel::{
@@ -10,8 +13,9 @@ use dioxus::prelude::ServerFnError;
 use serde_json::json;
 use std::collections::HashSet;
 
+const MAX_CHOICES: usize = 10;
 pub(super) fn validate(poll: &PollDraft) -> Result<(), ServerFnError> {
-    if !(2..=10).contains(&poll.choices.len())
+    if !(2..=MAX_CHOICES).contains(&poll.choices.len())
         || poll
             .choices
             .iter()
@@ -40,9 +44,18 @@ pub(super) async fn create(
     let end = poll
         .expires_in_seconds
         .map(|s| Utc::now() + chrono::Duration::seconds(s));
-    diesel::sql_query("INSERT INTO note_polls(note_id,choices,votes,multiple,expires_at) VALUES($1,$2,array_fill(0,ARRAY[cardinality($2)]),$3,$4)")
-        .bind::<Text,_>(id).bind::<Array<Text>,_>(&poll.choices).bind::<Bool,_>(poll.multiple)
-        .bind::<Nullable<Timestamptz>,_>(end).execute(conn).await.map_err(db::internal)?;
+    let votes = &[0; MAX_CHOICES][..poll.choices.len()];
+    diesel::insert_into(note_polls::table)
+        .values((
+            note_polls::note_id.eq(id),
+            note_polls::choices.eq(&poll.choices),
+            note_polls::votes.eq(votes),
+            note_polls::multiple.eq(poll.multiple),
+            note_polls::expires_at.eq(end),
+        ))
+        .execute(conn)
+        .await
+        .map_err(db::internal)?;
     Ok(())
 }
 
@@ -70,6 +83,7 @@ pub(super) async fn vote(
     }
 
     let missing = || auth::error(404, "투표를 찾을 수 없습니다.");
+    #[expect(clippy::disallowed_methods, reason = "Diesel cannot restrict FOR UPDATE to notes and polls without locking the joined account")]
     let p=diesel::sql_query("SELECT p.choices,p.multiple,p.expires_at,a.host IS NULL local FROM notes n JOIN note_polls p ON p.note_id=n.id JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL FOR UPDATE OF n,p")
         .bind::<Text,_>(id).get_result::<Poll>(conn).await.optional().map_err(db::internal)?.ok_or_else(missing)?;
     if !posts::can_view_note_with(conn, Some(voter), id).await? {
@@ -138,8 +152,9 @@ pub(super) async fn vote(
         .await
         .map_err(db::internal)?;
     if p.local {
-        diesel::sql_query("UPDATE note_polls SET votes[$2+1]=votes[$2+1]+1 WHERE note_id=$1")
-            .bind::<Text, _>(id)
+        #[expect(clippy::disallowed_methods, reason = "Diesel changesets cannot assign to a single array subscript")]
+        let increment = diesel::sql_query("UPDATE note_polls SET votes[$2+1]=votes[$2+1]+1 WHERE note_id=$1");
+        increment.bind::<Text, _>(id)
             .bind::<Integer, _>(idx)
             .execute(conn)
             .await
@@ -165,6 +180,7 @@ pub(super) async fn expire() -> Result<(), ServerFnError> {
     }
     let mut conn = db::connection().await?;
     (*conn).transaction::<(),db::TransactionError,_>(async |conn|{
+        #[expect(clippy::disallowed_methods, reason = "the FOR UPDATE OF notes and deadlines lock must skip locked pairs without locking the joined account")]
         let due=diesel::sql_query("SELECT d.note_id id,a.host IS NULL local FROM poll_deadlines d JOIN notes n ON n.id=d.note_id JOIN accounts a ON a.id=n.author_id WHERE d.expires_at<=clock_timestamp() ORDER BY d.expires_at LIMIT 16 FOR UPDATE OF n,d SKIP LOCKED")
             .load::<Due>(conn).await.map_err(db::internal)?;
         for item in due{
@@ -183,5 +199,68 @@ pub(super) fn render(object: &mut serde_json::Value, poll: crate::models::NotePo
     object[if poll.multiple { "anyOf" } else { "oneOf" }] = json!(choices);
     if let Some(end) = poll.expires_at {
         object[if poll.closed { "closed" } else { "endTime" }] = json!(end);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use diesel_async::SimpleAsyncConnection;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn poll_votes_tally_once_and_reject_a_second_choice() {
+        crate::server::CONFIG
+            .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(url.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        conn.batch_execute(
+            "INSERT INTO accounts(id,username,display_name,password_hash) VALUES
+                ('poll_owner','poll_owner','Author','!'), ('poll_voter','poll_voter','Voter','!');
+             INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,local_author)
+                VALUES ('poll_note','poll_owner','poll_owner','','public','poll_note',true);",
+        )
+        .await
+        .unwrap();
+
+        let draft = PollDraft {
+            choices: ["one", "two", "three"].map(str::to_owned).into(),
+            multiple: false,
+            expires_in_seconds: None,
+        };
+        create(&mut conn, "poll_note", &draft).await.unwrap();
+        let poll = note_polls::table.find("poll_note");
+        let stored = poll
+            .select((note_polls::choices, note_polls::votes))
+            .get_result::<(Vec<String>, Vec<i32>)>(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(stored, (draft.choices, vec![0, 0, 0]));
+
+        for _ in 0..2 {
+            vote(&mut conn, "poll_note", "poll_voter", Choice::Index(1))
+                .await
+                .unwrap();
+        }
+        let err = vote(&mut conn, "poll_note", "poll_voter", Choice::Index(0))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ServerFnError::ServerError { code: 409, .. }));
+        assert_eq!(
+            poll.select(note_polls::votes).get_result::<Vec<i32>>(&mut conn).await.unwrap(),
+            [0, 1, 0],
+        );
+        assert_eq!(
+            note_poll_votes::table
+                .filter(note_poll_votes::note_id.eq("poll_note"))
+                .select(note_poll_votes::choice)
+                .load::<i32>(&mut conn)
+                .await
+                .unwrap(),
+            [1],
+        );
     }
 }
