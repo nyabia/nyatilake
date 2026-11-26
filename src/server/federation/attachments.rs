@@ -3,11 +3,8 @@ use super::{
     actor::local_signing_key, attachment_format, instance::InstanceActor, network, signature,
 };
 use crate::models::Attachment;
-use crate::server::schema::remote_attachments;
-use diesel::{
-    prelude::*,
-    sql_types::{Array, Bool, Text},
-};
+use crate::server::schema::{federation_actors, federation_objects, notes as note_rows, remote_attachments};
+use diesel::{prelude::*, sql_types::{Jsonb, SmallInt}};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::{
     prelude::ServerFnError,
@@ -64,19 +61,17 @@ pub(in crate::server) fn direct_https_url(source: &str) -> Option<Url> {
     }
 }
 
-#[derive(QueryableByName)]
+diesel::define_sql_function! {
+    fn remote_image_sensitive(object: Jsonb, position: SmallInt) -> diesel::sql_types::Bool;
+}
+
+#[derive(Queryable)]
 struct Preview {
-    #[diesel(sql_type=Text)]
     id: String,
-    #[diesel(sql_type=Text)]
     note_id: String,
-    #[diesel(sql_type=Text)]
     alt: String,
-    #[diesel(sql_type=Bool)]
     sensitive: bool,
-    #[diesel(sql_type=Text)]
     declared_mime: String,
-    #[diesel(sql_type=Bool)]
     restricted: bool,
 }
 
@@ -88,17 +83,26 @@ pub async fn append(
     if ids.is_empty() {
         return Ok(());
     }
-    let rows = diesel::sql_query(
-        "SELECT r.id,r.note_id,r.alt,r.declared_mime,(remote_image_sensitive(o.raw_json,r.position) OR r.imported_sensitive IS TRUE) AS sensitive,
-         n.visibility IN ('followers','specified') AS restricted
-         FROM remote_attachments r JOIN notes n ON n.id=r.note_id
-         JOIN federation_objects o ON o.note_id=n.id
-         WHERE r.note_id=ANY($1) AND r.source_url IS NOT NULL ORDER BY r.note_id,r.position",
-    )
-    .bind::<Array<Text>, _>(ids)
-    .load::<Preview>(conn)
-    .await
-    .map_err(db::internal)?;
+    use remote_attachments as r;
+
+    let rows = r::table
+        .inner_join(note_rows::table)
+        .inner_join(federation_objects::table.on(federation_objects::note_id.eq(note_rows::id)))
+        .filter(r::note_id.eq_any(ids))
+        .filter(r::source_url.is_not_null())
+        .order((r::note_id, r::position))
+        .select((
+            r::id,
+            r::note_id,
+            r::alt,
+            remote_image_sensitive(federation_objects::raw_json, r::position)
+                .or(r::imported_sensitive.is_not_distinct_from(true)),
+            r::declared_mime,
+            note_rows::visibility.eq_any(["followers", "specified"]),
+        ))
+        .load::<Preview>(conn)
+        .await
+        .map_err(db::internal)?;
     // Every mode projects only our own checked route; the peer address stays
     // server-side. With the proxy off a restricted note's peer URL may carry
     // recipient-bound proof and is never fetched at all, so its attachment
@@ -121,17 +125,12 @@ pub async fn append(
     Ok(())
 }
 
-#[derive(Clone, QueryableByName)]
+#[derive(Clone, Queryable)]
 struct Source {
-    #[diesel(sql_type=Text)]
     note_id: String,
-    #[diesel(sql_type=Text)]
     source_url: String,
-    #[diesel(sql_type=Text)]
     actor_uri: String,
-    #[diesel(sql_type=Text)]
     declared_mime: String,
-    #[diesel(sql_type=Bool)]
     restricted: bool,
 }
 
@@ -143,19 +142,26 @@ async fn readable(id: &str, headers: &HeaderMap) -> Result<(Source, Option<Strin
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let source = diesel::sql_query(
-        "SELECT r.note_id,r.source_url,f.actor_uri,r.declared_mime,
-         n.visibility IN ('followers','specified') AS restricted
-         FROM remote_attachments r JOIN notes n ON n.id=r.note_id
-         JOIN federation_actors f ON f.account_id=n.author_id
-         WHERE r.id=$1 AND r.source_url IS NOT NULL AND n.deleted_at IS NULL",
-    )
-    .bind::<Text, _>(id)
-    .get_result::<Source>(&mut conn)
-    .await
-    .optional()
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    .ok_or(StatusCode::NOT_FOUND)?;
+    use remote_attachments as r;
+
+    let source = r::table
+        .inner_join(note_rows::table)
+        .inner_join(federation_actors::table.on(federation_actors::account_id.eq(note_rows::author_id)))
+        .filter(r::id.eq(id))
+        .filter(r::source_url.is_not_null())
+        .filter(note_rows::deleted_at.is_null())
+        .select((
+            r::note_id,
+            r::source_url.assume_not_null(),
+            federation_actors::actor_uri,
+            r::declared_mime,
+            note_rows::visibility.eq_any(["followers", "specified"]),
+        ))
+        .get_result::<Source>(&mut conn)
+        .await
+        .optional()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::NOT_FOUND)?;
 
     if !posts::can_view_note_with(&mut conn, viewer.as_deref(), &source.note_id)
         .await

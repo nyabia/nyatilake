@@ -2,7 +2,8 @@ use super::origin;
 use crate::server::schema::{accounts, federation_local_keys, federation_objects, notes};
 use diesel::{
     prelude::*,
-    sql_types::{Array, Nullable, Text},
+    dsl::{case_when, jsonb_typeof},
+    sql_types::Text,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use std::collections::HashMap;
@@ -84,31 +85,36 @@ pub(in crate::server) async fn source_urls(
     conn: &mut AsyncPgConnection,
     ids: &[&str],
 ) -> QueryResult<HashMap<String, String>> {
-    #[derive(QueryableByName)]
+    #[derive(Queryable)]
     struct Source {
-        #[diesel(sql_type=Text)]
         note_id: String,
-        #[diesel(sql_type=Text)]
         host: String,
-        #[diesel(sql_type=Text)]
         object_uri: String,
-        #[diesel(sql_type=Nullable<Text>)]
         web_url: Option<String>,
     }
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
 
-    let rows = diesel::sql_query(
-        "SELECT f.note_id, a.host, f.object_uri,
-            CASE WHEN jsonb_typeof(f.raw_json->'url')='string' THEN f.raw_json->>'url'
-                 ELSE f.raw_json #>> '{url,href}' END AS web_url
-         FROM federation_objects f JOIN accounts a ON a.id=f.actor_id
-         WHERE f.note_id=ANY($1) AND a.host IS NOT NULL",
+    let raw = federation_objects::raw_json;
+    let web_url = case_when(
+        jsonb_typeof(raw.retrieve_as_object("url")).eq("string"),
+        raw.retrieve_as_text("url"),
     )
-    .bind::<Array<Text>, _>(ids)
-    .load::<Source>(conn)
-    .await?;
+    .otherwise(raw.retrieve_by_path_as_text(&["url", "href"][..]))
+    .nullable();
+    let rows = federation_objects::table
+        .inner_join(accounts::table.on(accounts::id.eq(federation_objects::actor_id)))
+        .filter(federation_objects::note_id.eq_any(ids))
+        .filter(accounts::host.is_not_null())
+        .select((
+            federation_objects::note_id,
+            accounts::host.assume_not_null(),
+            federation_objects::object_uri,
+            web_url,
+        ))
+        .load::<Source>(conn)
+        .await?;
     Ok(rows
         .into_iter()
         .filter_map(|row| {

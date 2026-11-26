@@ -1,6 +1,7 @@
 use super::{
     actor, fetch::FetchBudget, identity, instance::InstanceActor, origin, receive::audience,
 };
+use crate::server::schema::federation_pending_replies;
 use anyhow::{ensure, Context};
 use diesel::{
     prelude::*,
@@ -167,7 +168,8 @@ pub(super) async fn lock_objects(
         .flatten()
         .filter(|s| s.len() <= 2048 && !s.starts_with(&local))
         .collect::<Vec<_>>();
-    diesel::sql_query(
+    #[expect(clippy::disallowed_methods, reason = "lock only missing distinct URIs in PostgreSQL sort order, from one bound set and one snapshot")]
+    let _locked = diesel::sql_query(
         "SELECT pg_advisory_xact_lock(hashtextextended(uri,48112058)) FROM (
         SELECT DISTINCT uri FROM unnest($1::text[]) AS refs(uri)
         WHERE NOT EXISTS (SELECT FROM federation_objects o WHERE o.object_uri=refs.uri)
@@ -208,7 +210,8 @@ pub(super) async fn attach_waiting(
         parents.extend(reference.object["id"].as_str());
     }
     if !parents.is_empty() {
-        diesel::sql_query("INSERT INTO outbox(id,event_type,object_id,object_version,payload)
+        #[expect(clippy::disallowed_methods, reason = "LATERAL calls a set-returning mutator per matched parent and inserts its exact returned child versions into outbox in one statement")]
+        let _inserted = diesel::sql_query("INSERT INTO outbox(id,event_type,object_id,object_version,payload)
             SELECT uuidv7()::text,'note.updated',attached.id,attached.version,jsonb_build_object('note_id',attached.id)
             FROM federation_objects o CROSS JOIN LATERAL attach_public_federation_replies(o.object_uri,o.note_id) attached
             WHERE o.object_uri=ANY($1)")
@@ -222,8 +225,18 @@ pub(super) async fn waiting(
     child: &str,
     parent_uri: &str,
 ) -> anyhow::Result<()> {
-    diesel::sql_query("INSERT INTO federation_pending_replies(note_id,parent_uri) VALUES($1,$2) ON CONFLICT(note_id) DO UPDATE SET parent_uri=excluded.parent_uri")
-        .bind::<Text,_>(child).bind::<Text,_>(parent_uri).execute(conn).await?;
+    diesel::insert_into(federation_pending_replies::table)
+        .values((
+            federation_pending_replies::note_id.eq(child),
+            federation_pending_replies::parent_uri.eq(parent_uri),
+        ))
+        .on_conflict(federation_pending_replies::note_id)
+        .do_update()
+        .set(federation_pending_replies::parent_uri.eq(diesel::upsert::excluded(
+            federation_pending_replies::parent_uri,
+        )))
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -261,7 +274,7 @@ mod database_tests {
     use super::{attach_waiting, mark_delivered, Fetched, Resolution};
     use crate::server::{
         db,
-        schema::{notes, outbox},
+        schema::{accounts, blocks, federation_pending_replies, notes, outbox},
     };
     use diesel::prelude::*;
     use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection};
@@ -274,24 +287,106 @@ mod database_tests {
         db::migrate(database.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
-        conn.batch_execute("
-            INSERT INTO accounts(id,username,display_name,password_hash,host)
-            SELECT name,name,name,'!','town.example' FROM unnest(ARRAY['writer','responder','blocked']) name;
-            INSERT INTO blocks(blocker_id,blocked_id) VALUES ('writer','blocked');
-            INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id) VALUES
-                ('one','writer','writer','','public','one'), ('two','writer','writer','','followers','two'),
-                ('reply','responder','responder','','public','reply'), ('private-reply','responder','responder','','public','private-reply'),
-                ('blocked-reply','blocked','blocked','','public','blocked-reply'), ('ancestor','responder','responder','','public','ancestor');
-            UPDATE notes SET reply_to='ancestor' WHERE id='one';
-            UPDATE notes SET reference_only=true WHERE id='reply';
-            INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,pure_renote,renote_of)
-            VALUES('share','responder','responder','','public','share',true,'reply');
-            INSERT INTO federation_objects(object_uri,note_id,actor_id,raw_json)
-            SELECT 'https://town.example/notes/'||id,id,author_id,'{}'::jsonb FROM notes WHERE id IN ('one','two','reply');
-            INSERT INTO federation_pending_replies(note_id,parent_uri) VALUES
-                ('reply','https://town.example/notes/one'),('ancestor','https://town.example/notes/one'),
-                ('blocked-reply','https://town.example/notes/one'),('private-reply','https://town.example/notes/two');
-        ").await.unwrap();
+        diesel::insert_into(accounts::table)
+            .values(
+                ["writer", "responder", "blocked"]
+                    .iter()
+                    .map(|name| {
+                        (
+                            accounts::id.eq(*name),
+                            accounts::username.eq(*name),
+                            accounts::display_name.eq(*name),
+                            accounts::password_hash.eq("!"),
+                            accounts::host.eq(Some("town.example".to_owned())),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(blocks::table)
+            .values((blocks::blocker_id.eq("writer"), blocks::blocked_id.eq("blocked")))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(notes::table)
+            .values(
+                [
+                    ("one", "writer", "public", "one"),
+                    ("two", "writer", "followers", "two"),
+                    ("reply", "responder", "public", "reply"),
+                    ("private-reply", "responder", "public", "private-reply"),
+                    ("blocked-reply", "blocked", "public", "blocked-reply"),
+                    ("ancestor", "responder", "public", "ancestor"),
+                ]
+                .iter()
+                .map(|(id, author, visibility, request)| {
+                    (
+                        notes::id.eq(*id),
+                        notes::author_id.eq(*author),
+                        notes::audience_id.eq(*author),
+                        notes::text.eq(""),
+                        notes::visibility.eq(*visibility),
+                        notes::request_id.eq(*request),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::update(notes::table.find("one"))
+            .set(notes::reply_to.eq("ancestor"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::update(notes::table.find("reply"))
+            .set(notes::reference_only.eq(true))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(notes::table)
+            .values((
+                notes::id.eq("share"),
+                notes::author_id.eq("responder"),
+                notes::audience_id.eq("responder"),
+                notes::text.eq(""),
+                notes::visibility.eq("public"),
+                notes::request_id.eq("share"),
+                notes::pure_renote.eq(true),
+                notes::renote_of.eq("reply"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        // One row per fixture note; the object URI is derived from the note id.
+        #[expect(clippy::disallowed_methods, reason = "one static fixture: derives object URIs from existing note rows")]
+        conn
+            .batch_execute(
+                "INSERT INTO federation_objects(object_uri,note_id,actor_id,raw_json)
+                 SELECT 'https://town.example/notes/'||id,id,author_id,'{}'::jsonb FROM notes WHERE id IN ('one','two','reply');",
+            )
+            .await
+            .unwrap();
+        diesel::insert_into(federation_pending_replies::table)
+            .values([
+                ("reply", "https://town.example/notes/one"),
+                ("ancestor", "https://town.example/notes/one"),
+                ("blocked-reply", "https://town.example/notes/one"),
+                ("private-reply", "https://town.example/notes/two"),
+            ]
+            .iter()
+            .map(|(note, parent)| {
+                (
+                    federation_pending_replies::note_id.eq(*note),
+                    federation_pending_replies::parent_uri.eq(*parent),
+                )
+            })
+            .collect::<Vec<_>>())
+            .execute(&mut conn)
+            .await
+            .unwrap();
         mark_delivered(&mut conn, "reply", "public").await.unwrap();
 
         let parent = Fetched {

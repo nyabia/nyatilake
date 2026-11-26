@@ -399,17 +399,15 @@ mod tests {
         }
     }
 
-    fn fill(png: Vec<u8>) -> impl Future<Output = Result<media::Upload, StatusCode>> {
-        async move {
-            tokio::task::spawn_blocking(move || media::process_upload(png, 2560, 12 << 20))
-                .await
-                .map_err(|_| StatusCode::BAD_GATEWAY)?
-                .map_err(|_| StatusCode::BAD_GATEWAY)
-        }
+    async fn fill(png: Vec<u8>) -> Result<media::Upload, StatusCode> {
+        tokio::task::spawn_blocking(move || media::process_upload(png, 2560, 12 << 20))
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?
+            .map_err(|_| StatusCode::BAD_GATEWAY)
     }
 
-    fn poisoned() -> impl Future<Output = Result<media::Upload, StatusCode>> {
-        async { Err(StatusCode::BAD_GATEWAY) }
+    async fn poisoned() -> Result<media::Upload, StatusCode> {
+        Err(StatusCode::BAD_GATEWAY)
     }
 
     async fn outboxed(conn: &mut diesel_async::AsyncPgConnection, key: &str) -> bool {

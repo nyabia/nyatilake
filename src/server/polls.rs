@@ -205,8 +205,8 @@ pub(super) fn render(object: &mut serde_json::Value, poll: crate::models::NotePo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::schema::{accounts, notes};
     use clap::Parser;
-    use diesel_async::SimpleAsyncConnection;
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
@@ -217,14 +217,37 @@ mod tests {
         db::migrate(url.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
-        conn.batch_execute(
-            "INSERT INTO accounts(id,username,display_name,password_hash) VALUES
-                ('poll_owner','poll_owner','Author','!'), ('poll_voter','poll_voter','Voter','!');
-             INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,local_author)
-                VALUES ('poll_note','poll_owner','poll_owner','','public','poll_note',true);",
-        )
-        .await
-        .unwrap();
+        diesel::insert_into(accounts::table)
+            .values([
+                (
+                    accounts::id.eq("poll_owner"),
+                    accounts::username.eq("poll_owner"),
+                    accounts::display_name.eq("Author"),
+                    accounts::password_hash.eq("!"),
+                ),
+                (
+                    accounts::id.eq("poll_voter"),
+                    accounts::username.eq("poll_voter"),
+                    accounts::display_name.eq("Voter"),
+                    accounts::password_hash.eq("!"),
+                ),
+            ])
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(notes::table)
+            .values((
+                notes::id.eq("poll_note"),
+                notes::author_id.eq("poll_owner"),
+                notes::audience_id.eq("poll_owner"),
+                notes::text.eq(""),
+                notes::visibility.eq("public"),
+                notes::request_id.eq("poll_note"),
+                notes::local_author.eq(true),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
 
         let draft = PollDraft {
             choices: ["one", "two", "three"].map(str::to_owned).into(),

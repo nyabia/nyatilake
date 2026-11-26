@@ -238,7 +238,6 @@ mod tests {
     #[ignore = "requires a disposable NYATILAKE_TEST_DATABASE_URL"]
     async fn private_grants_are_issued_only_for_the_authorized_inbox() {
         use clap::Parser;
-        use diesel_async::SimpleAsyncConnection;
 
         crate::server::CONFIG
             .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
@@ -247,23 +246,92 @@ mod tests {
         db::init_pool(&url, 2).await.unwrap();
         let mut conn = db::connection().await.unwrap();
         // `address` uses its own connection, so the fixture rows must be committed.
-        conn.batch_execute(
-            "INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES
-                ('grant_sender','grant_sender','Sender','!',NULL),
-                ('grant_reader','grant_reader','Reader','!','peer.example'),
-                ('grant_outside','grant_outside','Outside','!','peer.example');
-             INSERT INTO federation_actors(account_id,actor_uri,inbox_uri,public_key_id,public_key,raw_json)
-                VALUES ('grant_reader','https://peer.example/reader','https://peer.example/reader/inbox','unused','unused','{}'),
-                       ('grant_outside','https://peer.example/outside','https://peer.example/outside/inbox','unused','unused','{}');
-             INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,local_author)
-                VALUES ('grant_note','grant_sender','grant_sender','','specified','grant_note',true);
-             INSERT INTO misskey_note_recipients(note_id,account_id) VALUES ('grant_note','grant_reader');
-             INSERT INTO federation_object_recipients(note_id,account_id,inbox_uri) VALUES
-                ('grant_note','grant_reader','https://peer.example/reader/inbox'),
-                ('grant_note','grant_outside','https://peer.example/outside/inbox');",
-        )
-        .await
-        .unwrap();
+        diesel::insert_into(accounts::table)
+            .values([
+                (
+                    accounts::id.eq("grant_sender"),
+                    accounts::username.eq("grant_sender"),
+                    accounts::display_name.eq("Sender"),
+                    accounts::password_hash.eq("!"),
+                    accounts::host.eq(Option::<String>::None),
+                ),
+                (
+                    accounts::id.eq("grant_reader"),
+                    accounts::username.eq("grant_reader"),
+                    accounts::display_name.eq("Reader"),
+                    accounts::password_hash.eq("!"),
+                    accounts::host.eq(Some("peer.example".to_owned())),
+                ),
+                (
+                    accounts::id.eq("grant_outside"),
+                    accounts::username.eq("grant_outside"),
+                    accounts::display_name.eq("Outside"),
+                    accounts::password_hash.eq("!"),
+                    accounts::host.eq(Some("peer.example".to_owned())),
+                ),
+            ])
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        diesel::insert_into(federation_actors::table)
+            .values([
+                (
+                    federation_actors::account_id.eq("grant_reader"),
+                    federation_actors::actor_uri.eq("https://peer.example/reader"),
+                    federation_actors::inbox_uri.eq("https://peer.example/reader/inbox"),
+                    federation_actors::public_key_id.eq("unused"),
+                    federation_actors::public_key.eq("unused"),
+                    federation_actors::raw_json.eq(serde_json::json!({})),
+                ),
+                (
+                    federation_actors::account_id.eq("grant_outside"),
+                    federation_actors::actor_uri.eq("https://peer.example/outside"),
+                    federation_actors::inbox_uri.eq("https://peer.example/outside/inbox"),
+                    federation_actors::public_key_id.eq("unused"),
+                    federation_actors::public_key.eq("unused"),
+                    federation_actors::raw_json.eq(serde_json::json!({})),
+                ),
+            ])
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        diesel::insert_into(notes::table)
+            .values((
+                notes::id.eq("grant_note"),
+                notes::author_id.eq("grant_sender"),
+                notes::audience_id.eq("grant_sender"),
+                notes::text.eq(""),
+                notes::visibility.eq("specified"),
+                notes::request_id.eq("grant_note"),
+                notes::local_author.eq(true),
+            ))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        diesel::insert_into(misskey_note_recipients::table)
+            .values((
+                misskey_note_recipients::note_id.eq("grant_note"),
+                misskey_note_recipients::account_id.eq("grant_reader"),
+            ))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        diesel::insert_into(recipients::table)
+            .values([
+                (
+                    recipients::note_id.eq("grant_note"),
+                    recipients::account_id.eq("grant_reader"),
+                    recipients::inbox_uri.eq("https://peer.example/reader/inbox"),
+                ),
+                (
+                    recipients::note_id.eq("grant_note"),
+                    recipients::account_id.eq("grant_outside"),
+                    recipients::inbox_uri.eq("https://peer.example/outside/inbox"),
+                ),
+            ])
+            .execute(&mut *conn)
+            .await
+            .unwrap();
 
         let base = origin();
         let activity = serde_json::json!({"type":"Create","object":{

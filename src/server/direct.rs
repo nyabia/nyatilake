@@ -272,6 +272,7 @@ mod tests {
         db::migrate(url.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
+        #[expect(clippy::disallowed_methods, reason = "one static fixture row set for the recipient matrix")]
         conn.batch_execute(
             "INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES
                 ('direct_sender','sender','Sender','!',NULL),

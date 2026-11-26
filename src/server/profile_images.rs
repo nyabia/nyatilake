@@ -1,9 +1,11 @@
 use super::{
     auth, db, media, posts,
-    schema::{accounts, blocks, media as files, site_settings},
+    schema::{accounts, blocks, media as files, misskey_profile_assets, site_settings},
 };
 use crate::models::{Account, ProfileImage};
 use diesel::{
+    dsl::{exists, not},
+    pg::Pg,
     prelude::*,
     sql_types::{Bool, Nullable, Text},
 };
@@ -17,8 +19,16 @@ use dioxus::{
     },
 };
 
-pub(super) fn unclaimed() -> diesel::expression::SqlLiteral<Bool> {
-    diesel::dsl::sql("NOT EXISTS(SELECT FROM accounts a WHERE a.avatar_media_id=media.id OR a.banner_media_id=media.id)")
+diesel::allow_tables_to_appear_in_same_query!(accounts, misskey_profile_assets);
+
+pub(super) fn unclaimed() -> Box<dyn BoxableExpression<files::table, Pg, SqlType = Bool>> {
+    Box::new(diesel::dsl::not(diesel::dsl::exists(
+        accounts::table.filter(
+            accounts::avatar_media_id
+                .eq(files::id.nullable())
+                .or(accounts::banner_media_id.eq(files::id.nullable())),
+        ),
+    )))
 }
 
 pub(super) async fn visible(id: &str, viewer: Option<&str>) -> Result<bool, ServerFnError> {
@@ -60,15 +70,11 @@ pub(super) async fn assign(
     slot: ProfileImage,
     id: Option<&str>,
 ) -> QueryResult<usize> {
-    let query = match slot {
-        ProfileImage::Avatar => "UPDATE accounts SET avatar_media_id=$1 WHERE id=$2",
-        ProfileImage::Banner => "UPDATE accounts SET banner_media_id=$1 WHERE id=$2",
-    };
-    diesel::sql_query(query)
-        .bind::<Nullable<Text>, _>(id)
-        .bind::<Text, _>(owner)
-        .execute(conn)
-        .await
+    let account = diesel::update(accounts::table.find(owner));
+    match slot {
+        ProfileImage::Avatar => account.set(accounts::avatar_media_id.eq(id)).execute(conn).await,
+        ProfileImage::Banner => account.set(accounts::banner_media_id.eq(id)).execute(conn).await,
+    }
 }
 
 pub(crate) async fn set(
@@ -127,14 +133,13 @@ pub(crate) async fn set(
                 }
             }
 
-            diesel::sql_query(
-                "UPDATE misskey_profile_assets SET replaced=true WHERE account_id=$1 AND kind=$2",
-            )
-            .bind::<Text, _>(&actor.id)
-            .bind::<Text, _>(kind)
-            .execute(conn)
-            .await
-            .map_err(db::internal)?;
+            diesel::update(misskey_profile_assets::table)
+                .filter(misskey_profile_assets::account_id.eq(&actor.id))
+                .filter(misskey_profile_assets::kind.eq(kind))
+                .set(misskey_profile_assets::replaced.eq(true))
+                .execute(conn)
+                .await
+                .map_err(db::internal)?;
 
             assign(conn, &actor.id, slot, media_id.as_deref())
                 .await
@@ -251,21 +256,37 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
 
-    #[derive(QueryableByName)]
+    #[derive(Queryable)]
     struct Avatar {
-        #[diesel(sql_type=Nullable<Text>)]
         id: Option<String>,
-        #[diesel(sql_type=Bool)]
         pending: bool,
     }
 
-    let result=diesel::sql_query("SELECT a.avatar_media_id id,EXISTS(SELECT FROM misskey_profile_assets p
-            WHERE p.account_id=a.id AND p.kind='avatar' AND NOT p.replaced) AS pending
-        FROM accounts a WHERE a.host IS NULL AND NOT a.is_suspended AND a.username=$1
-          AND ($2::text IS NOT NULL OR NOT EXISTS(SELECT FROM site_settings WHERE guest_content='none'))
-          AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id)))")
-        .bind::<Text,_>(username.to_ascii_lowercase()).bind::<Nullable<Text>,_>(viewer.as_ref().map(|u|u.id.as_str()))
-        .get_result::<Avatar>(&mut conn).await.optional();
+    let pending = misskey_profile_assets::table
+        .filter(misskey_profile_assets::account_id.eq(accounts::id))
+        .filter(misskey_profile_assets::kind.eq("avatar"))
+        .filter(not(misskey_profile_assets::replaced))
+        .select(misskey_profile_assets::account_id);
+    let guest_denied = site_settings::table
+        .filter(site_settings::guest_content.eq("none"))
+        .select(site_settings::id);
+    let viewer = viewer.as_ref().map(|user| user.id.as_str()).into_sql::<Nullable<Text>>();
+    let blocked = blocks::table
+        .filter(
+            blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.nullable().eq(viewer))
+                .or(blocks::blocker_id.nullable().eq(viewer).and(blocks::blocked_id.eq(accounts::id))),
+        )
+        .select(blocks::blocker_id);
+    let result = accounts::table
+        .filter(accounts::host.is_null())
+        .filter(not(accounts::is_suspended))
+        .filter(accounts::username.eq(username.to_ascii_lowercase()))
+        .filter(viewer.is_not_null().or(not(exists(guest_denied))))
+        .filter(not(exists(blocked)))
+        .select((accounts::avatar_media_id, exists(pending)))
+        .get_result::<Avatar>(&mut conn)
+        .await
+        .optional();
     drop(conn);
 
     match result {

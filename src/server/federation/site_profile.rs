@@ -1,11 +1,15 @@
 use super::{db, network, policy};
 use crate::models::NoteSite;
-use crate::server::schema::federation_site_profiles;
-use crate::server::{media, remote_cache};
+use crate::server::{
+    media, remote_cache,
+    schema::{federation_site_profiles, site_settings},
+    sql::coalesce_text,
+};
 use anyhow::{ensure, Context};
 use diesel::{
+    dsl::{case_when, now, IntervalDsl},
     prelude::*,
-    sql_types::{Array, Bool, Nullable, Text},
+    sql_types::{Bool, Nullable, Text, Timestamptz},
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -23,23 +27,24 @@ pub(crate) async fn labels(
     conn: &mut AsyncPgConnection,
     hosts: &[&str],
 ) -> QueryResult<HashMap<String, NoteSite>> {
-    #[derive(QueryableByName)]
+    use federation_site_profiles as site;
+
+    #[derive(Queryable)]
     struct Label {
-        #[diesel(sql_type = Text)]
         host: String,
-        #[diesel(sql_type = Text)]
         name: String,
-        #[diesel(sql_type = Bool)]
         has_icon: bool,
     }
-    let rows = diesel::sql_query(
-        "SELECT host, coalesce(name, host) name, icon IS NOT NULL OR icon_source IS NOT NULL AS has_icon
-        FROM federation_site_profiles WHERE host=ANY($1) AND (name IS NOT NULL OR icon IS NOT NULL OR icon_source IS NOT NULL)
-        UNION ALL SELECT '', name, false FROM site_settings WHERE id AND name<>''",
-    )
-    .bind::<Array<Text>, _>(hosts)
-    .load::<Label>(conn)
-    .await?;
+    let has_icon = site::icon.is_not_null().or(site::icon_source.is_not_null());
+    let peers = site::table
+        .filter(site::host.eq_any(hosts))
+        .filter(site::name.is_not_null().or(has_icon))
+        .select((site::host, coalesce_text(site::name, site::host), has_icon));
+    let local = site_settings::table
+        .filter(site_settings::id)
+        .filter(site_settings::name.ne(""))
+        .select(("".into_sql::<Text>(), site_settings::name, false.into_sql::<Bool>()));
+    let rows = peers.union_all(local).load::<Label>(conn).await?;
     Ok(rows
         .into_iter()
         .map(|r| {
@@ -408,27 +413,44 @@ async fn discover(
 }
 
 async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
-    #[derive(QueryableByName)]
-    struct Job {
-        #[diesel(sql_type=Text)]
-        host: String,
+    use federation_site_profiles as site;
+
+    diesel::define_sql_function! {
+        #[sql_name = "coalesce"]
+        fn keep_site_text(discovered: Nullable<Text>, previous: Nullable<Text>) -> Nullable<diesel::sql_types::Text>;
     }
+
     let mut conn = db::connection().await?;
-    let job=diesel::sql_query("UPDATE federation_site_profiles SET pending=false, next_attempt=now()+interval '1 day'
-        WHERE host=(SELECT host FROM federation_site_profiles WHERE pending AND next_attempt<=now() ORDER BY next_attempt LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING host")
-        .get_result::<Job>(&mut conn).await.optional()?;
+    let candidate = diesel::alias!(site as site_candidate);
+    let due = candidate
+        .filter(candidate.field(site::pending))
+        .filter(candidate.field(site::next_attempt).le(now))
+        .order(candidate.field(site::next_attempt))
+        .limit(1)
+        .for_update()
+        .skip_locked()
+        .select(candidate.field(site::host));
+    let job = diesel::update(site::table.filter(site::host.eq_any(due)))
+        .set((
+            site::pending.eq(false),
+            site::next_attempt.eq(now.into_sql::<Timestamptz>() + 1.days()),
+        ))
+        .returning(site::host)
+        .get_result::<String>(&mut conn)
+        .await
+        .optional()?;
     drop(conn);
 
-    let Some(job) = job else { return Ok(false) };
+    let Some(host) = job else { return Ok(false) };
     let fixtures = &crate::server::config().federation_test_origins;
-    let base = if fixtures.contains(&format!("http://{}", job.host)) {
-        format!("http://{}", job.host)
+    let base = if fixtures.contains(&format!("http://{host}")) {
+        format!("http://{host}")
     } else {
-        format!("https://{}", job.host)
+        format!("https://{host}")
     };
     let url = Url::parse(&base)?;
     ensure!(
-        url.authority().eq_ignore_ascii_case(&job.host)
+        url.authority().eq_ignore_ascii_case(&host)
             && url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none(),
@@ -463,8 +485,16 @@ async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
         let mut conn = db::connection().await?;
         // Recording a fresh source retires any pre-cache bytes: the managed
         // cache, not PostgreSQL, holds the image from here on.
-        diesel::sql_query("UPDATE federation_site_profiles SET name=coalesce($2,name), icon_source=coalesce($3,icon_source), icon=CASE WHEN $3::text IS NULL THEN icon END, next_attempt=now()+interval '7 days' WHERE host=$1")
-            .bind::<Text,_>(job.host).bind::<Nullable<Text>,_>(name).bind::<Nullable<Text>,_>(icon).execute(&mut conn).await?;
+        let keep_bytes = icon.is_none().into_sql::<Bool>();
+        diesel::update(site::table.find(&host))
+            .set((
+                site::name.eq(keep_site_text(name, site::name)),
+                site::icon_source.eq(keep_site_text(icon, site::icon_source)),
+                site::icon.eq(case_when(keep_bytes, site::icon)),
+                site::next_attempt.eq(now.into_sql::<Timestamptz>() + 7.days()),
+            ))
+            .execute(&mut conn)
+            .await?;
     }
     Ok(true)
 }
@@ -587,7 +617,7 @@ mod tests {
             });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let client = network::transport_test_client(&[origin.clone()]).unwrap();
+        let client = network::transport_test_client(std::slice::from_ref(&origin)).unwrap();
         let server = tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await });
 
         let upload = fetch_icon(&client, Url::parse(&format!("{origin}/still.png")).unwrap())

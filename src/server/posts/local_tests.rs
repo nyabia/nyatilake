@@ -1,5 +1,5 @@
 use super::*;
-use diesel_async::SimpleAsyncConnection;
+use crate::server::schema::{accounts, blocks, follows, misskey_note_recipients, mutes, reactions};
 
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
@@ -8,23 +8,115 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     db::migrate(url.clone(), None).await.unwrap();
     let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
     conn.begin_test_transaction().await.unwrap();
-    conn.batch_execute(
-        "INSERT INTO accounts(id,username,display_name,password_hash) VALUES
-            ('boost_reader','boost_reader','Reader','!'), ('boost_author','boost_author','Author','!'),
-            ('boost_sharer','boost_sharer','Sharer','!');
-         INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,reply_to,renote_of,pure_renote) VALUES
-            ('boost_parent','boost_author','boost_author','Parent','public','p',NULL,NULL,false),
-            ('boost_original','boost_author','boost_author','Original','public','o','boost_parent','boost_parent',false),
-            ('boost_activity','boost_sharer','boost_sharer','','public','a',NULL,'boost_original',true),
-            ('boost_reply','boost_reader','boost_reader','Reply','public','r','boost_original',NULL,false),
-            ('boost_child','boost_reader','boost_reader','Older reply','public','c','boost_original',NULL,false);
-         INSERT INTO reactions(note_id,account_id,emoji) VALUES ('boost_original','boost_reader','👍');
-         INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id)
-         SELECT 'boost_extra_' || lpad(n::text, 2, '0'),'boost_author','boost_author','','public','extra_' || n
-         FROM generate_series(1,20) n;",
-    )
-    .await
-    .unwrap();
+    diesel::insert_into(accounts::table)
+        .values(
+            [
+                ("boost_reader", "Reader"),
+                ("boost_author", "Author"),
+                ("boost_sharer", "Sharer"),
+            ]
+            .iter()
+            .map(|(id, name)| {
+                (
+                    accounts::id.eq(*id),
+                    accounts::username.eq(*id),
+                    accounts::display_name.eq(*name),
+                    accounts::password_hash.eq("!"),
+                )
+            })
+            .collect::<Vec<_>>(),
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(notes::table)
+        .values([
+            (
+                notes::id.eq("boost_parent"),
+                notes::author_id.eq("boost_author"),
+                notes::audience_id.eq("boost_author"),
+                notes::text.eq("Parent"),
+                notes::visibility.eq("public"),
+                notes::request_id.eq("p"),
+                notes::reply_to.eq(Option::<String>::None),
+                notes::renote_of.eq(Option::<String>::None),
+                notes::pure_renote.eq(false),
+            ),
+            (
+                notes::id.eq("boost_original"),
+                notes::author_id.eq("boost_author"),
+                notes::audience_id.eq("boost_author"),
+                notes::text.eq("Original"),
+                notes::visibility.eq("public"),
+                notes::request_id.eq("o"),
+                notes::reply_to.eq(Some("boost_parent".to_owned())),
+                notes::renote_of.eq(Some("boost_parent".to_owned())),
+                notes::pure_renote.eq(false),
+            ),
+            (
+                notes::id.eq("boost_activity"),
+                notes::author_id.eq("boost_sharer"),
+                notes::audience_id.eq("boost_sharer"),
+                notes::text.eq(""),
+                notes::visibility.eq("public"),
+                notes::request_id.eq("a"),
+                notes::reply_to.eq(Option::<String>::None),
+                notes::renote_of.eq(Some("boost_original".to_owned())),
+                notes::pure_renote.eq(true),
+            ),
+            (
+                notes::id.eq("boost_reply"),
+                notes::author_id.eq("boost_reader"),
+                notes::audience_id.eq("boost_reader"),
+                notes::text.eq("Reply"),
+                notes::visibility.eq("public"),
+                notes::request_id.eq("r"),
+                notes::reply_to.eq(Some("boost_original".to_owned())),
+                notes::renote_of.eq(Option::<String>::None),
+                notes::pure_renote.eq(false),
+            ),
+            (
+                notes::id.eq("boost_child"),
+                notes::author_id.eq("boost_reader"),
+                notes::audience_id.eq("boost_reader"),
+                notes::text.eq("Older reply"),
+                notes::visibility.eq("public"),
+                notes::request_id.eq("c"),
+                notes::reply_to.eq(Some("boost_original".to_owned())),
+                notes::renote_of.eq(Option::<String>::None),
+                notes::pure_renote.eq(false),
+            ),
+        ])
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(reactions::table)
+        .values((
+            reactions::note_id.eq("boost_original"),
+            reactions::account_id.eq("boost_reader"),
+            reactions::emoji.eq("👍"),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(notes::table)
+        .values(
+            (1..=20)
+                .map(|n| {
+                    (
+                        notes::id.eq(format!("boost_extra_{n:02}")),
+                        notes::author_id.eq("boost_author"),
+                        notes::audience_id.eq("boost_author"),
+                        notes::text.eq(""),
+                        notes::visibility.eq("public"),
+                        notes::request_id.eq(format!("extra_{n}")),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
     let viewer = Some("boost_reader");
     let listed = page(
@@ -85,34 +177,68 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     assert_eq!(older.items.len(), 1);
     assert_eq!(older.items[0].id, "boost_child");
 
-    for (hide, restore) in [
-        (
-            "INSERT INTO mutes(muter_id,muted_id) VALUES ('boost_reader','boost_author')",
-            "DELETE FROM mutes WHERE muter_id='boost_reader'",
-        ),
-        (
-            "INSERT INTO blocks(blocker_id,blocked_id) VALUES ('boost_sharer','boost_author')",
-            "DELETE FROM blocks WHERE blocker_id='boost_sharer'",
-        ),
-        (
-            "UPDATE notes SET visibility='followers' WHERE id='boost_original'",
-            "UPDATE notes SET visibility='public' WHERE id='boost_original'",
-        ),
-        (
-            "UPDATE notes SET deleted_at=now() WHERE id='boost_original'",
-            "UPDATE notes SET deleted_at=NULL WHERE id='boost_original'",
-        ),
-    ] {
-        conn.batch_execute(hide).await.unwrap();
-        let thread = read_thread(&mut conn, "boost_activity", viewer)
-            .await
-            .unwrap();
-        assert!(thread.note.renote_target.is_none(), "{hide}");
-        assert!(thread.note.renote.is_none(), "{hide}");
-        assert!(thread.parent.is_none(), "{hide}");
-        assert!(thread.replies.items.is_empty(), "{hide}");
-        conn.batch_execute(restore).await.unwrap();
+    // Each toggle hides the original for the viewer; every restore returns it.
+    async fn assert_original_hidden(conn: &mut AsyncPgConnection, viewer: Option<&str>, case: &str) {
+        let thread = read_thread(conn, "boost_activity", viewer).await.unwrap();
+        assert!(thread.note.renote_target.is_none(), "{case}");
+        assert!(thread.note.renote.is_none(), "{case}");
+        assert!(thread.parent.is_none(), "{case}");
+        assert!(thread.replies.items.is_empty(), "{case}");
     }
+
+    diesel::insert_into(mutes::table)
+        .values((mutes::muter_id.eq("boost_reader"), mutes::muted_id.eq("boost_author")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_original_hidden(&mut conn, viewer, "mute").await;
+    diesel::delete(
+        mutes::table
+            .filter(mutes::muter_id.eq("boost_reader"))
+            .filter(mutes::muted_id.eq("boost_author")),
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    diesel::insert_into(blocks::table)
+        .values((blocks::blocker_id.eq("boost_sharer"), blocks::blocked_id.eq("boost_author")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_original_hidden(&mut conn, viewer, "block").await;
+    diesel::delete(
+        blocks::table
+            .filter(blocks::blocker_id.eq("boost_sharer"))
+            .filter(blocks::blocked_id.eq("boost_author")),
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    diesel::update(notes::table.find("boost_original"))
+        .set(notes::visibility.eq("followers"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_original_hidden(&mut conn, viewer, "followers").await;
+    diesel::update(notes::table.find("boost_original"))
+        .set(notes::visibility.eq("public"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+    diesel::update(notes::table.find("boost_original"))
+        .set(notes::deleted_at.eq(diesel::dsl::now))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_original_hidden(&mut conn, viewer, "deleted").await;
+    diesel::update(notes::table.find("boost_original"))
+        .set(notes::deleted_at.eq(Option::<chrono::DateTime<chrono::Utc>>::None))
+        .execute(&mut conn)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -124,15 +250,46 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
     db::migrate(url.clone(), None).await.unwrap();
     let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
     conn.begin_test_transaction().await.unwrap();
-    conn.batch_execute(
-        "INSERT INTO accounts(id,username,display_name,password_hash) VALUES
-            ('rn_sharer','rn_sharer','Sharer','!'), ('rn_author','rn_author','Author','!');
-         INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id) VALUES
-            ('rn_home','rn_author','rn_author','Home original','home','rh'),
-            ('rn_public','rn_author','rn_author','Public','public','rp');",
-    )
-    .await
-    .unwrap();
+    diesel::insert_into(accounts::table)
+        .values([
+            (
+                accounts::id.eq("rn_sharer"),
+                accounts::username.eq("rn_sharer"),
+                accounts::display_name.eq("Sharer"),
+                accounts::password_hash.eq("!"),
+            ),
+            (
+                accounts::id.eq("rn_author"),
+                accounts::username.eq("rn_author"),
+                accounts::display_name.eq("Author"),
+                accounts::password_hash.eq("!"),
+            ),
+        ])
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(notes::table)
+        .values([
+            (
+                notes::id.eq("rn_home"),
+                notes::author_id.eq("rn_author"),
+                notes::audience_id.eq("rn_author"),
+                notes::text.eq("Home original"),
+                notes::visibility.eq("home"),
+                notes::request_id.eq("rh"),
+            ),
+            (
+                notes::id.eq("rn_public"),
+                notes::author_id.eq("rn_author"),
+                notes::audience_id.eq("rn_author"),
+                notes::text.eq("Public"),
+                notes::visibility.eq("public"),
+                notes::request_id.eq("rp"),
+            ),
+        ])
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
     async fn stored_visibility(conn: &mut AsyncPgConnection, id: &str) -> String {
         notes::table
@@ -213,29 +370,112 @@ async fn social_timeline_merges_home_and_local_with_one_cursor() {
     db::migrate(url.clone(), None).await.unwrap();
     let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
     conn.begin_test_transaction().await.unwrap();
-    conn.batch_execute(
-        "INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES
-            ('reader','reader','Reader','!',NULL), ('nearby','nearby','Nearby','!',NULL),
-            ('remote','remote','Remote','!','peer.example'), ('stranger','stranger','Stranger','!','peer.example'),
-            ('muted','muted','Muted','!',NULL), ('blocked','blocked','Blocked','!',NULL);
-         INSERT INTO follows(follower_id,followee_id,with_replies) VALUES ('reader','remote',false);
-         INSERT INTO mutes(muter_id,muted_id) VALUES ('reader','muted');
-         INSERT INTO blocks(blocker_id,blocked_id) VALUES ('blocked','reader');
-         INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id)
-         SELECT id,author,author,'',CASE n WHEN 30 THEN 'followers' WHEN 21 THEN 'specified' ELSE 'public' END,id
-         FROM generate_series(1,30) n
-         CROSS JOIN LATERAL (SELECT 'social_' || lpad(n::text,2,'0') id,
-             CASE WHEN n=21 THEN 'stranger' WHEN n % 3=0 THEN 'remote'
-                  WHEN n % 3=1 THEN 'nearby' ELSE 'reader' END author) a;
-         INSERT INTO misskey_note_recipients(account_id,note_id) VALUES ('reader','social_21');
-         INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id) VALUES
-            ('social_31','remote','remote','','public','31'),
-            ('social_32','stranger','stranger','','public','32'),
-            ('social_33','muted','muted','','public','33'),
-            ('social_34','blocked','blocked','','public','34'),
-            ('social_35','nearby','nearby','','specified','35');
-         UPDATE notes SET reply_to='social_32' WHERE id IN ('social_31','social_28');",
+    diesel::insert_into(accounts::table)
+        .values([
+            ("reader", "Reader", None),
+            ("nearby", "Nearby", None),
+            ("remote", "Remote", Some("peer.example")),
+            ("stranger", "Stranger", Some("peer.example")),
+            ("muted", "Muted", None),
+            ("blocked", "Blocked", None),
+        ]
+        .iter()
+        .map(|(id, name, host)| {
+            (
+                accounts::id.eq(*id),
+                accounts::username.eq(*id),
+                accounts::display_name.eq(*name),
+                accounts::password_hash.eq("!"),
+                accounts::host.eq(host.map(str::to_owned)),
+            )
+        })
+        .collect::<Vec<_>>())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(follows::table)
+        .values((
+            follows::follower_id.eq("reader"),
+            follows::followee_id.eq("remote"),
+            follows::with_replies.eq(false),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(mutes::table)
+        .values((mutes::muter_id.eq("reader"), mutes::muted_id.eq("muted")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(blocks::table)
+        .values((blocks::blocker_id.eq("blocked"), blocks::blocked_id.eq("reader")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(notes::table)
+        .values(
+            (1..=30)
+                .map(|n| {
+                    let author = match n {
+                        21 => "stranger",
+                        n if n % 3 == 0 => "remote",
+                        n if n % 3 == 1 => "nearby",
+                        _ => "reader",
+                    };
+                    (
+                        notes::id.eq(format!("social_{n:02}")),
+                        notes::author_id.eq(author),
+                        notes::audience_id.eq(author),
+                        notes::text.eq(""),
+                        notes::visibility.eq(match n {
+                            30 => "followers",
+                            21 => "specified",
+                            _ => "public",
+                        }),
+                        notes::request_id.eq(format!("social_{n:02}")),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(misskey_note_recipients::table)
+        .values((
+            misskey_note_recipients::account_id.eq("reader"),
+            misskey_note_recipients::note_id.eq("social_21"),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(notes::table)
+        .values([
+            ("social_31", "remote", "public"),
+            ("social_32", "stranger", "public"),
+            ("social_33", "muted", "public"),
+            ("social_34", "blocked", "public"),
+            ("social_35", "nearby", "specified"),
+        ]
+        .iter()
+        .map(|(id, author, visibility)| {
+            (
+                notes::id.eq(*id),
+                notes::author_id.eq(*author),
+                notes::audience_id.eq(*author),
+                notes::text.eq(""),
+                notes::visibility.eq(*visibility),
+                notes::request_id.eq(id.trim_start_matches("social_")),
+            )
+        })
+        .collect::<Vec<_>>())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::update(
+        notes::table.filter(notes::id.eq_any(["social_31", "social_28"])),
     )
+    .set(notes::reply_to.eq("social_32"))
+    .execute(&mut conn)
     .await
     .unwrap();
 
@@ -285,19 +525,53 @@ async fn local_timeline_tracks_author_origin() {
     db::migrate(url.clone(), None).await.unwrap();
     let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
     conn.begin_test_transaction().await.unwrap();
-    conn.batch_execute(
-        "INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES
-            ('origin_local','origin_local','Local','!',NULL),
-            ('origin_peer','origin_peer','Peer','!','peer.example');
-         INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id) VALUES
-            ('origin_a','origin_local','origin_local','','public','a'),
-            ('origin_b','origin_peer','origin_peer','','public','b'),
-            ('origin_c','origin_peer','origin_peer','','followers','c'),
-            ('origin_d','origin_peer','origin_peer','','public','d');
-         UPDATE notes SET deleted_at=now() WHERE id='origin_d';",
-    )
-    .await
-    .unwrap();
+    diesel::insert_into(accounts::table)
+        .values([
+            (
+                accounts::id.eq("origin_local"),
+                accounts::username.eq("origin_local"),
+                accounts::display_name.eq("Local"),
+                accounts::password_hash.eq("!"),
+                accounts::host.eq(Option::<String>::None),
+            ),
+            (
+                accounts::id.eq("origin_peer"),
+                accounts::username.eq("origin_peer"),
+                accounts::display_name.eq("Peer"),
+                accounts::password_hash.eq("!"),
+                accounts::host.eq(Some("peer.example".to_owned())),
+            ),
+        ])
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(notes::table)
+        .values([
+            ("origin_a", "origin_local", "public", "a"),
+            ("origin_b", "origin_peer", "public", "b"),
+            ("origin_c", "origin_peer", "followers", "c"),
+            ("origin_d", "origin_peer", "public", "d"),
+        ]
+        .iter()
+        .map(|(id, author, visibility, request)| {
+            (
+                notes::id.eq(*id),
+                notes::author_id.eq(*author),
+                notes::audience_id.eq(*author),
+                notes::text.eq(""),
+                notes::visibility.eq(*visibility),
+                notes::request_id.eq(*request),
+            )
+        })
+        .collect::<Vec<_>>())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::update(notes::table.find("origin_d"))
+        .set(notes::deleted_at.eq(diesel::dsl::now))
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
     let local_ids = || {
         notes::table
@@ -313,17 +587,23 @@ async fn local_timeline_tracks_author_origin() {
         ["origin_a"]
     );
 
-    conn.batch_execute(
-        "UPDATE accounts SET host='elsewhere.example' WHERE id='origin_local';
-         UPDATE accounts SET host=NULL WHERE id='origin_peer';",
-    )
-    .await
-    .unwrap();
+    diesel::update(accounts::table.find("origin_local"))
+        .set(accounts::host.eq(Some("elsewhere.example".to_owned())))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::update(accounts::table.find("origin_peer"))
+        .set(accounts::host.eq(Option::<String>::None))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(
         local_ids().load::<String>(&mut conn).await.unwrap(),
         ["origin_b"]
     );
-    conn.batch_execute("UPDATE notes SET author_id='origin_peer' WHERE id='origin_a'")
+    diesel::update(notes::table.find("origin_a"))
+        .set(notes::author_id.eq("origin_peer"))
+        .execute(&mut conn)
         .await
         .unwrap();
     assert_eq!(

@@ -1,5 +1,6 @@
 use super::*;
-use diesel_async::SimpleAsyncConnection;
+use crate::server::schema::{accounts, misskey_note_recipients as recipients, notes};
+use diesel_async::RunQueryDsl;
 
 #[test]
 fn oversized_metadata_retains_only_a_reset() {
@@ -25,17 +26,58 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
     let note = uuid::Uuid::new_v4().to_string();
     let prefix = &note[..8];
     let mut conn = db::connection().await.unwrap();
-    conn.batch_execute(&format!(
-        "INSERT INTO accounts(id,username,display_name,password_hash,host,is_suspended)
-         SELECT md5('{note}'||i)::uuid::text, '{prefix}'||i, 'Live', '!',
-                CASE WHEN i=33 THEN 'peer.example' END, i=34 FROM generate_series(0,34) i;
-         INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id)
-         SELECT '{note}',id,id,'','specified','first' FROM accounts WHERE username='{prefix}0';
-         INSERT INTO misskey_note_recipients(note_id,account_id)
-         SELECT '{note}',md5('{note}'||i)::uuid::text FROM generate_series(1,34) i;"
-    ))
-    .await
-    .unwrap();
+    // Account ids are derived from the run's UUID, so they never collide with
+    // another test's rows; the values are bound, not interpolated.
+    let account_ids: Vec<String> = (0..=34).map(|i| format!("{note}-{i}")).collect();
+    diesel::insert_into(accounts::table)
+        .values(
+            (0..=34)
+                .map(|i| {
+                    (
+                        accounts::id.eq(account_ids[i].clone()),
+                        accounts::username.eq(format!("{prefix}{i}")),
+                        accounts::display_name.eq("Live"),
+                        accounts::password_hash.eq("!"),
+                        accounts::host.eq(if i == 33 {
+                            Some("peer.example".to_owned())
+                        } else {
+                            None
+                        }),
+                        accounts::is_suspended.eq(i == 34),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(notes::table)
+        .values((
+            notes::id.eq(&note),
+            notes::author_id.eq(&account_ids[0]),
+            notes::audience_id.eq(&account_ids[0]),
+            notes::text.eq(""),
+            notes::visibility.eq("specified"),
+            notes::request_id.eq("first"),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(recipients::table)
+        .values(
+            account_ids[1..]
+                .iter()
+                .map(|id| {
+                    (
+                        recipients::note_id.eq(&note),
+                        recipients::account_id.eq(id),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
     let ids = local_recipients(&mut conn, &note).await.unwrap();
     assert_eq!(ids.len(), 32);
@@ -101,10 +143,12 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
     }
     assert!(scoped(&replay, "outsider", &interests).note_ids.is_empty());
 
-    conn.batch_execute(&format!(
-        "DELETE FROM misskey_note_recipients WHERE note_id='{note}' AND account_id='{}'",
-        ids[0]
-    ))
+    diesel::delete(
+        recipients::table
+            .filter(recipients::note_id.eq(&note))
+            .filter(recipients::account_id.eq(&ids[0])),
+    )
+    .execute(&mut conn)
     .await
     .unwrap();
     deliver_revision(&tx, &Mutex::new(entry.revision - 1), marker).await;
@@ -134,6 +178,12 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
     .await
     .unwrap();
     worker.abort();
-    conn.batch_execute(&format!("DELETE FROM notes WHERE id='{note}';
-        DELETE FROM accounts WHERE id IN (SELECT md5('{note}'||i)::uuid::text FROM generate_series(0,34) i);")).await.unwrap();
+    diesel::delete(notes::table.find(&note))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::delete(accounts::table.filter(accounts::id.eq_any(&account_ids)))
+        .execute(&mut conn)
+        .await
+        .unwrap();
 }

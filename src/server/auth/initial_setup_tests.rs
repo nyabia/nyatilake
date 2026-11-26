@@ -8,6 +8,9 @@ async fn first_web_signup_claims_admin_once() {
     let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
     let mut fixture = AsyncPgConnection::establish(&url).await.unwrap();
     let schema = format!("initial_setup_{}", Uuid::new_v4().simple());
+    // Schema names are identifiers: PostgreSQL cannot bind them, so the
+    // uuid-derived name is formatted into the DDL itself.
+    #[expect(clippy::disallowed_methods, reason = "CREATE SCHEMA takes an identifier, not a bindable value")]
     diesel::sql_query(format!("CREATE SCHEMA {schema}"))
         .execute(&mut fixture)
         .await
@@ -103,6 +106,7 @@ async fn first_web_signup_claims_admin_once() {
     .unwrap();
     assert!(!member.is_admin);
     drop((conn, concurrent));
+    #[expect(clippy::disallowed_methods, reason = "DROP SCHEMA takes an identifier, not a bindable value")]
     diesel::sql_query(format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&mut fixture)
         .await

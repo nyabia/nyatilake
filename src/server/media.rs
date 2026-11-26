@@ -4,7 +4,11 @@ use super::{
     auth,
     db::{self, MediaRow, UserRow},
     posts,
-    schema::{accounts, media, notes, outbox, sessions},
+    schema::{
+        accounts, media, misskey_media_files, misskey_note_attachments, notes, outbox,
+        remote_attachments, sessions,
+    },
+    sql::coalesce_text,
 };
 use crate::models::Attachment;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -30,6 +34,12 @@ use std::{
 };
 use tokio::sync::Semaphore;
 use uuid::Uuid;
+
+diesel::allow_tables_to_appear_in_same_query!(misskey_note_attachments, notes);
+diesel::allow_tables_to_appear_in_same_query!(misskey_note_attachments, remote_attachments);
+diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, notes);
+diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, media);
+diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, remote_attachments);
 
 static STORAGE: OnceLock<Operator> = OnceLock::new();
 static UPLOADS: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -108,40 +118,61 @@ pub async fn append_imported(
     ids: Vec<&str>,
     attachments: &mut std::collections::HashMap<String, Vec<Attachment>>,
 ) -> Result<(), ServerFnError> {
-    use diesel::sql_types::{Array, Text};
+    use diesel::{dsl::case_when, sql_types::{Nullable, SmallInt, Text}};
+
+    use misskey_media_files as legacy;
+    use misskey_note_attachments as attachment;
+    use remote_attachments as proxy;
+
+    diesel::define_sql_function! {
+        #[sql_name = "coalesce"]
+        fn attachment_id(installed: Nullable<Text>, proxied: Nullable<Text>, imported: Text) -> diesel::sql_types::Text;
+    }
+    diesel::define_sql_function! {
+        #[sql_name = "int4"]
+        fn widen_position(position: SmallInt) -> diesel::sql_types::Integer;
+    }
+
     if ids.is_empty() {
         return Ok(());
     }
 
-    #[derive(QueryableByName)]
+    #[derive(Queryable)]
     struct Unrestored {
-        #[diesel(sql_type=diesel::sql_types::Bool)]
         sensitive: bool,
-        #[diesel(sql_type=Text)]
         note_id: String,
-        #[diesel(sql_type=Text)]
         id: String,
-        #[diesel(sql_type=diesel::sql_types::Nullable<Text>)]
         proxy_id: Option<String>,
-        #[diesel(sql_type=Text)]
         alt: String,
-        #[diesel(sql_type=Text)]
         mime: String,
     }
 
-    let rows = diesel::sql_query(
-        "SELECT a.note_id,coalesce(installed.id,proxied.id,a.media_id) AS id,proxied.id AS proxy_id,coalesce(f.sensitive,false) AS sensitive,
-                CASE WHEN f.owner_id=n.author_id THEN coalesce(f.alt,'') ELSE '' END AS alt,
-                coalesce(f.media_type,'') AS mime
-         FROM misskey_note_attachments a LEFT JOIN misskey_media_files f ON f.old_id=a.file_id
-         JOIN notes n ON n.id=a.note_id LEFT JOIN media installed ON installed.id=a.media_id
-         LEFT JOIN remote_attachments proxied ON proxied.note_id=a.note_id AND proxied.position=a.position AND proxied.source_url IS NOT NULL
-         WHERE a.note_id=ANY($1) ORDER BY a.note_id,a.position",
-    )
-    .bind::<Array<Text>, _>(ids)
-    .load::<Unrestored>(conn)
-    .await
-    .map_err(db::internal)?;
+    let rows = attachment::table
+        .left_join(legacy::table.on(legacy::old_id.eq(attachment::file_id)))
+        .inner_join(notes::table.on(notes::id.eq(attachment::note_id)))
+        .left_join(media::table.on(media::id.eq(attachment::media_id)))
+        .left_join(proxy::table.on(
+            proxy::note_id.eq(attachment::note_id)
+                .and(widen_position(proxy::position).eq(attachment::position))
+                .and(proxy::source_url.is_not_null()),
+        ))
+        .filter(attachment::note_id.eq_any(ids))
+        .order((attachment::note_id, attachment::position))
+        .select((
+            legacy::sensitive.nullable().is_not_distinct_from(true),
+            attachment::note_id,
+            attachment_id(media::id.nullable(), proxy::id.nullable(), attachment::media_id),
+            proxy::id.nullable(),
+            case_when(
+                legacy::owner_id.nullable().eq(notes::author_id.nullable()),
+                coalesce_text(legacy::alt.nullable(), ""),
+            )
+            .otherwise(""),
+            coalesce_text(legacy::media_type.nullable(), ""),
+        ))
+        .load::<Unrestored>(conn)
+        .await
+        .map_err(db::internal)?;
 
     for row in rows {
         let items = attachments.entry(row.note_id).or_default();

@@ -1,34 +1,20 @@
 use super::{db, emojis, media, original_media::Original, schema, settings};
-use diesel::{
-    prelude::*,
-    sql_types::{BigInt, Bool, Integer, Nullable, Text},
-};
+use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
-#[derive(QueryableByName)]
+#[derive(Queryable)]
 struct Target {
-    #[diesel(sql_type=Text)]
     kind: String,
-    #[diesel(sql_type=Bool)]
     sensitive: bool,
-    #[diesel(sql_type=Text)]
     target_id: String,
-    #[diesel(sql_type=Text)]
     object_key: String,
-    #[diesel(sql_type=Text)]
     media_type: String,
-    #[diesel(sql_type=BigInt)]
     size_bytes: i64,
-    #[diesel(sql_type=Text)]
     md5: String,
-    #[diesel(sql_type=Nullable<Text>)]
     note_id: Option<String>,
-    #[diesel(sql_type=Nullable<Text>)]
     owner_id: Option<String>,
-    #[diesel(sql_type=Text)]
     alt: String,
-    #[diesel(sql_type=Nullable<Text>)]
     shortcode: Option<String>,
 }
 
@@ -43,17 +29,32 @@ async fn activate(
         _ => None,
     };
 
-    let reserve = if profile.is_some() {
-        "UPDATE misskey_profile_assets SET restore_started=now() WHERE media_id=$1 AND NOT replaced"
-    } else if t.shortcode.is_some() {
-        "UPDATE misskey_emoji_assets SET restore_started=now() WHERE old_id=$1"
-    } else {
-        "UPDATE misskey_note_attachments SET restore_started=now() WHERE media_id=$1"
-    };
-    diesel::sql_query(reserve)
-        .bind::<Text, _>(&t.target_id)
+    // One table per target kind; the kind decides which typed update runs.
+    let reserved = match profile {
+        Some(_) => diesel::update(
+            schema::misskey_profile_assets::table
+                .filter(schema::misskey_profile_assets::media_id.eq(&t.target_id))
+                .filter(diesel::dsl::not(schema::misskey_profile_assets::replaced)),
+        )
+        .set(schema::misskey_profile_assets::restore_started.eq(diesel::dsl::now))
         .execute(conn)
-        .await?;
+        .await?,
+        None if t.shortcode.is_some() => diesel::update(
+            schema::misskey_emoji_assets::table
+                .filter(schema::misskey_emoji_assets::old_id.eq(&t.target_id)),
+        )
+        .set(schema::misskey_emoji_assets::restore_started.eq(diesel::dsl::now))
+        .execute(conn)
+        .await?,
+        None => diesel::update(
+            schema::misskey_note_attachments::table
+                .filter(schema::misskey_note_attachments::media_id.eq(&t.target_id)),
+        )
+        .set(schema::misskey_note_attachments::restore_started.eq(diesel::dsl::now))
+        .execute(conn)
+        .await?,
+    };
+    anyhow::ensure!(reserved <= 1, "restore reservation matched several rows");
 
     conn.transaction::<_, anyhow::Error, _>(async |conn| {
         if profile.is_some(){
@@ -61,15 +62,31 @@ async fn activate(
                 .select(schema::accounts::id).first::<String>(conn).await?;
         }
 
-        let clear = if profile.is_some(){
-            "UPDATE misskey_profile_assets SET restore_started=NULL WHERE media_id=$1"
-        } else if t.shortcode.is_some() {
-            "UPDATE misskey_emoji_assets SET restore_started=NULL WHERE old_id=$1"
-        } else {
-            "UPDATE misskey_note_attachments SET restore_started=NULL WHERE media_id=$1"
+        let reserved = match profile {
+            Some(_) => diesel::update(
+                schema::misskey_profile_assets::table
+                    .filter(schema::misskey_profile_assets::media_id.eq(&t.target_id))
+                    .filter(diesel::dsl::not(schema::misskey_profile_assets::replaced)),
+            )
+            .set(schema::misskey_profile_assets::restore_started.eq(diesel::dsl::now))
+            .execute(conn)
+            .await?,
+            None if t.shortcode.is_some() => diesel::update(
+                schema::misskey_emoji_assets::table
+                    .filter(schema::misskey_emoji_assets::old_id.eq(&t.target_id)),
+            )
+            .set(schema::misskey_emoji_assets::restore_started.eq(diesel::dsl::now))
+            .execute(conn)
+            .await?,
+            None => diesel::update(
+                schema::misskey_note_attachments::table
+                    .filter(schema::misskey_note_attachments::media_id.eq(&t.target_id)),
+            )
+            .set(schema::misskey_note_attachments::restore_started.eq(diesel::dsl::now))
+            .execute(conn)
+            .await?,
         };
-
-        if diesel::sql_query(reserve).bind::<Text, _>(&t.target_id).execute(conn).await? == 0 {
+        if reserved == 0 {
             return Ok("removed");
         }
 
@@ -110,21 +127,54 @@ async fn activate(
             let width=original.dimensions.map(|(w,_)|w);
             let height=original.dimensions.map(|(_,h)|h);
             original.store(&key).await?;
-            diesel::sql_query("INSERT INTO media (id,owner_id,note_id,storage_key,mime_type,size_bytes,width,height,alt,sensitive)
-                                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-                .bind::<Text,_>(&t.target_id).bind::<Text,_>(owner).bind::<Nullable<Text>,_>(&t.note_id).bind::<Text,_>(key)
-                .bind::<Text,_>(mime).bind::<BigInt,_>(size).bind::<Nullable<Integer>,_>(width).bind::<Nullable<Integer>,_>(height).bind::<Text,_>(&t.alt).bind::<Bool,_>(t.sensitive)
+            diesel::insert_into(schema::media::table)
+                .values((
+                    schema::media::id.eq(&t.target_id),
+                    schema::media::owner_id.eq(owner),
+                    schema::media::note_id.eq(&t.note_id),
+                    schema::media::storage_key.eq(&key),
+                    schema::media::mime_type.eq(mime),
+                    schema::media::size_bytes.eq(size),
+                    schema::media::width.eq(width),
+                    schema::media::height.eq(height),
+                    schema::media::alt.eq(&t.alt),
+                    schema::media::sensitive.eq(t.sensitive),
+                ))
                 .execute(conn).await?;
             if let Some(slot)=profile {super::profile_images::assign(conn,owner,slot,Some(&t.target_id)).await?;}
         }
 
-        diesel::sql_query(clear).bind::<Text,_>(&t.target_id).execute(conn).await?;
+        match profile {
+            Some(_) => diesel::update(
+                schema::misskey_profile_assets::table
+                    .filter(schema::misskey_profile_assets::media_id.eq(&t.target_id)),
+            )
+            .set(schema::misskey_profile_assets::restore_started.eq(Option::<chrono::DateTime<chrono::Utc>>::None))
+            .execute(conn)
+            .await?,
+            None if t.shortcode.is_some() => diesel::update(
+                schema::misskey_emoji_assets::table
+                    .filter(schema::misskey_emoji_assets::old_id.eq(&t.target_id)),
+            )
+            .set(schema::misskey_emoji_assets::restore_started.eq(Option::<chrono::DateTime<chrono::Utc>>::None))
+            .execute(conn)
+            .await?,
+            None => diesel::update(
+                schema::misskey_note_attachments::table
+                    .filter(schema::misskey_note_attachments::media_id.eq(&t.target_id)),
+            )
+            .set(schema::misskey_note_attachments::restore_started.eq(Option::<chrono::DateTime<chrono::Utc>>::None))
+            .execute(conn)
+            .await?,
+        };
 
         Ok("activated")
     }).await
 }
 
 pub async fn restore(root: &Path, check_only: bool) -> anyhow::Result<()> {
+    use schema::{misskey_media_files as files, misskey_media_restore_targets as targets};
+
     let root = root
         .canonicalize()
         .map_err(|_| anyhow::anyhow!("Media root is unavailable"))?;
@@ -135,12 +185,25 @@ pub async fn restore(root: &Path, check_only: bool) -> anyhow::Result<()> {
     for kind in ["attachment", "emoji", "avatar", "banner"] {
         let mut after = String::new();
         loop {
-            let batch = diesel::sql_query(
-                "SELECT t.*, f.sensitive FROM misskey_media_restore_targets t JOIN misskey_media_files f ON f.old_id=t.old_id
-                            WHERE kind=$1 AND target_id>$2 ORDER BY target_id LIMIT 128",
-            )
-            .bind::<Text, _>(kind)
-            .bind::<Text, _>(&after)
+            let batch = targets::table
+                .inner_join(files::table)
+                .filter(targets::kind.eq(kind))
+                .filter(targets::target_id.gt(&after))
+                .order(targets::target_id)
+                .limit(128)
+                .select((
+                    targets::kind,
+                    files::sensitive.assume_not_null(),
+                    targets::target_id,
+                    targets::object_key,
+                    targets::media_type,
+                    targets::size_bytes,
+                    targets::md5,
+                    targets::note_id,
+                    targets::owner_id,
+                    targets::alt,
+                    targets::shortcode,
+                ))
             .load::<Target>(&mut conn)
             .await?;
             if batch.is_empty() {
@@ -175,49 +238,70 @@ pub async fn restore(root: &Path, check_only: bool) -> anyhow::Result<()> {
 }
 
 pub async fn cleanup() -> anyhow::Result<()> {
-    #[derive(QueryableByName)]
-    struct Abandoned {
-        #[diesel(sql_type=Text)]
-        id: String,
-        #[diesel(sql_type=Text)]
-        key: String,
-    }
-
     let mut conn = db::connection().await?;
+    // `now() - interval '1 hour'` as a typed bound value, not a SQL fragment.
+    let stale = chrono::Utc::now() - chrono::Duration::hours(1);
 
     for kind in ["attachment", "emoji", "profile"] {
         let emoji = kind == "emoji";
-        let (read, clear) = if kind == "profile" {
-            ("SELECT media_id AS id,media_id AS key FROM misskey_profile_assets WHERE restore_started < now()-interval '1 hour' ORDER BY restore_started LIMIT 1 FOR UPDATE SKIP LOCKED",
-             "UPDATE misskey_profile_assets SET restore_started=NULL WHERE media_id=$1")
-        } else if emoji {
-            ("SELECT old_id AS id, name AS key FROM misskey_emoji_assets
-              WHERE restore_started < now()-interval '1 hour' ORDER BY restore_started LIMIT 1 FOR UPDATE SKIP LOCKED",
-             "UPDATE misskey_emoji_assets SET restore_started=NULL WHERE old_id=$1")
-        } else {
-            ("SELECT media_id AS id, media_id AS key FROM misskey_note_attachments
-              WHERE restore_started < now()-interval '1 hour' ORDER BY restore_started LIMIT 1 FOR UPDATE SKIP LOCKED",
-             "UPDATE misskey_note_attachments SET restore_started=NULL WHERE media_id=$1")
-        };
-
         conn.transaction::<_, anyhow::Error, _>(async |conn| {
-            let row = diesel::sql_query(read)
-                .get_result::<Abandoned>(conn)
-                .await
-                .optional()?;
-            let Some(row) = row else { return Ok(()) };
+            // Each legacy table carries its own id column; pick the typed row.
+            let row: Option<(String, String)> = if kind == "profile" {
+                schema::misskey_profile_assets::table
+                    .filter(schema::misskey_profile_assets::restore_started.lt(stale))
+                    .order(schema::misskey_profile_assets::restore_started.asc())
+                    .limit(1)
+                    .for_update()
+                    .skip_locked()
+                    .select((
+                        schema::misskey_profile_assets::media_id,
+                        schema::misskey_profile_assets::media_id,
+                    ))
+                    .get_result(conn)
+                    .await
+                    .optional()?
+            } else if emoji {
+                schema::misskey_emoji_assets::table
+                    .filter(schema::misskey_emoji_assets::restore_started.lt(stale))
+                    .order(schema::misskey_emoji_assets::restore_started.asc())
+                    .limit(1)
+                    .for_update()
+                    .skip_locked()
+                    .select((
+                        schema::misskey_emoji_assets::old_id,
+                        schema::misskey_emoji_assets::name,
+                    ))
+                    .get_result(conn)
+                    .await
+                    .optional()?
+            } else {
+                schema::misskey_note_attachments::table
+                    .filter(schema::misskey_note_attachments::restore_started.lt(stale))
+                    .order(schema::misskey_note_attachments::restore_started.asc())
+                    .limit(1)
+                    .for_update()
+                    .skip_locked()
+                    .select((
+                        schema::misskey_note_attachments::media_id,
+                        schema::misskey_note_attachments::media_id,
+                    ))
+                    .get_result(conn)
+                    .await
+                    .optional()?
+            };
+            let Some((id, key)) = row else { return Ok(()) };
             let (present, key) = if emoji {
-                emojis::lock_name(conn, &row.key).await?;
+                emojis::lock_name(conn, &key).await?;
                 (
-                    emojis::registered(conn, &row.key).await?,
-                    format!("emojis/{}.webp", row.key),
+                    emojis::registered(conn, &key).await?,
+                    format!("emojis/{key}.webp"),
                 )
             } else {
                 (
-                    diesel::select(diesel::dsl::exists(schema::media::table.find(&row.id)))
+                    diesel::select(diesel::dsl::exists(schema::media::table.find(&id)))
                         .get_result(conn)
                         .await?,
-                    format!("attachments/{}.webp", row.key),
+                    format!("attachments/{key}.webp"),
                 )
             };
 
@@ -225,10 +309,37 @@ pub async fn cleanup() -> anyhow::Result<()> {
                 tokio::time::timeout(Duration::from_secs(5), media::storage().delete(&key))
                     .await??;
             }
-            diesel::sql_query(clear)
-                .bind::<Text, _>(&row.id)
+            if kind == "profile" {
+                diesel::update(
+                    schema::misskey_profile_assets::table
+                        .filter(schema::misskey_profile_assets::media_id.eq(&id)),
+                )
+                .set(schema::misskey_profile_assets::restore_started.eq(
+                    Option::<chrono::DateTime<chrono::Utc>>::None,
+                ))
                 .execute(conn)
                 .await?;
+            } else if emoji {
+                diesel::update(
+                    schema::misskey_emoji_assets::table
+                        .filter(schema::misskey_emoji_assets::old_id.eq(&id)),
+                )
+                .set(schema::misskey_emoji_assets::restore_started.eq(
+                    Option::<chrono::DateTime<chrono::Utc>>::None,
+                ))
+                .execute(conn)
+                .await?;
+            } else {
+                diesel::update(
+                    schema::misskey_note_attachments::table
+                        .filter(schema::misskey_note_attachments::media_id.eq(&id)),
+                )
+                .set(schema::misskey_note_attachments::restore_started.eq(
+                    Option::<chrono::DateTime<chrono::Utc>>::None,
+                ))
+                .execute(conn)
+                .await?;
+            }
             Ok(())
         })
         .await?;

@@ -1,12 +1,14 @@
 use super::super::{auth, config};
 use super::super::schema::{
-    accounts, federation_actors, federation_local_keys, federation_site_profiles,
+    accounts, blocks, federation_actors, federation_local_keys, federation_site_profiles, site_settings,
 };
+use super::super::sql::federation_has_rule;
 use super::{db, identity, instance, network, policy, public_key};
 use anyhow::{anyhow, ensure};
 use diesel::{
+    dsl::{case_when, exists, jsonb_typeof, not},
     prelude::*,
-    sql_types::{Array, Bool, Jsonb, Nullable, Text},
+    sql_types::{Bool, Nullable, Text},
     upsert::excluded,
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
@@ -62,15 +64,12 @@ pub struct Endpoints {
     pub shared_inbox: Option<Url>,
 }
 
-#[derive(QueryableByName)]
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = federation_actors)]
 struct RemoteRow {
-    #[diesel(sql_type = Text)]
     account_id: String,
-    #[diesel(sql_type = Text)]
     actor_uri: String,
-    #[diesel(sql_type = Text)]
     inbox_uri: String,
-    #[diesel(sql_type = Nullable<Text>)]
     followers_uri: Option<String>,
 }
 impl TryFrom<RemoteRow> for FederatedActor {
@@ -89,8 +88,12 @@ async fn find_remote_with(
     conn: &mut AsyncPgConnection,
     uri: &Url,
 ) -> anyhow::Result<Option<FederatedActor>> {
-    let row = diesel::sql_query("SELECT f.account_id, f.actor_uri, f.inbox_uri, f.followers_uri FROM federation_actors f JOIN accounts a ON a.id = f.account_id WHERE f.actor_uri = $1 AND a.host IS NOT NULL")
-        .bind::<Text,_>(uri.as_str()).get_result::<RemoteRow>(conn).await.optional()?;
+    let row = federation_actors::table
+        .inner_join(accounts::table.on(accounts::id.eq(federation_actors::account_id)))
+        .filter(federation_actors::actor_uri.eq(uri.as_str()))
+        .filter(accounts::host.is_not_null())
+        .select(RemoteRow::as_select())
+        .first(conn).await.optional()?;
     row.map(TryInto::try_into).transpose()
 }
 
@@ -234,6 +237,7 @@ pub(crate) async fn store_person_in(
     .set((
         accounts::display_name.eq(display.as_str()),
         accounts::bio.eq(bio.as_str()),
+        accounts::is_cat.eq(raw.get("isCat").and_then(serde_json::Value::as_bool) == Some(true)),
     ))
     .execute(conn)
     .await?;
@@ -427,36 +431,20 @@ impl RemoteProfileImages {
     }
 }
 
-#[derive(QueryableByName)]
+#[derive(Queryable)]
 struct AssetRow {
-    #[diesel(sql_type = Text)]
     account_id: String,
-    #[diesel(sql_type = Text)]
     actor_uri: String,
-    #[diesel(sql_type = Nullable<Jsonb>)]
     icon: Option<serde_json::Value>,
-    #[diesel(sql_type = Nullable<Jsonb>)]
     image: Option<serde_json::Value>,
-    #[diesel(sql_type = Nullable<Text>)]
     summary: Option<String>,
 }
 
 // Remote actors only; mirrors the profile page rules for suspended accounts,
 // blocked domains, guest modes and mutual blocks. Shared by the profile
 // hydration hook, the proxy route and the timeline batch so all enforce the
-// same visibility over any set of account ids. $3 selects the detail
-// columns: the banner and summary projection backfill profiles stored before
-// bio hydration, never override a stored bio, and are skipped on the avatar
-// hot path, which reads only the icon.
-const PROFILE_ASSET_SQL: &str = "SELECT f.account_id, f.actor_uri, f.raw_json->'icon' AS icon, \
-    CASE WHEN $3::bool THEN f.raw_json->'image' END AS image, \
-    CASE WHEN $3::bool AND a.bio='' AND jsonb_typeof(f.raw_json->'summary')='string' \
-         THEN f.raw_json->>'summary' END AS summary \
-    FROM federation_actors f JOIN accounts a ON a.id=f.account_id \
-    WHERE f.account_id = ANY($1) AND a.host IS NOT NULL AND NOT a.is_suspended \
-    AND NOT federation_has_rule(a.host,'blocked') \
-    AND ($2::text IS NOT NULL OR NOT EXISTS(SELECT FROM site_settings WHERE guest_content IN ('none','local'))) \
-    AND ($2::text IS NULL OR NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id))))";
+// same visibility over any set of account ids. Details backfill profiles
+// stored before bio hydration and are skipped on the avatar hot path.
 
 // One query for any set of account ids under the shared visibility filter.
 // Empty id sets must be skipped by the caller so local-only pages pay
@@ -467,10 +455,37 @@ async fn asset_rows(
     viewer: Option<&str>,
     with_details: bool,
 ) -> Vec<AssetRow> {
-    diesel::sql_query(PROFILE_ASSET_SQL)
-        .bind::<Array<Text>, _>(account_ids)
-        .bind::<Nullable<Text>, _>(viewer)
-        .bind::<Bool, _>(with_details)
+    let guest_denied = site_settings::table
+        .filter(site_settings::guest_content.eq_any(["none", "local"]))
+        .select(site_settings::id);
+    let viewer = viewer.into_sql::<Nullable<Text>>();
+    let blocked = blocks::table
+        .filter(
+            blocks::blocker_id.nullable().eq(viewer).and(blocks::blocked_id.eq(accounts::id))
+                .or(blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.nullable().eq(viewer))),
+        )
+        .select(blocks::blocker_id);
+    let details = with_details.into_sql::<Bool>();
+    let raw = federation_actors::raw_json;
+    federation_actors::table
+        .inner_join(accounts::table)
+        .filter(federation_actors::account_id.eq_any(account_ids))
+        .filter(accounts::host.is_not_null())
+        .filter(not(accounts::is_suspended))
+        .filter(not(federation_has_rule(accounts::host, "blocked")))
+        .filter(viewer.is_not_null().or(not(exists(guest_denied))))
+        .filter(viewer.is_null().or(not(exists(blocked))))
+        .select((
+            federation_actors::account_id,
+            federation_actors::actor_uri,
+            raw.retrieve_as_object("icon").nullable(),
+            case_when(details, raw.retrieve_as_object("image")),
+            case_when(
+                details.and(accounts::bio.eq(""))
+                    .and(jsonb_typeof(raw.retrieve_as_object("summary")).eq("string")),
+                raw.retrieve_as_text("summary"),
+            ),
+        ))
         .load::<AssetRow>(conn)
         .await
         .unwrap_or_default()

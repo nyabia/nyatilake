@@ -1,11 +1,26 @@
 use super::*;
+use crate::server::schema::blocks;
 use diesel_async::{AsyncConnection, SimpleAsyncConnection};
 
 async fn pad_global_window(conn: &mut AsyncPgConnection, prefix: &str) {
-    diesel::sql_query("INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id)
-        SELECT $1||i::text,'outside','outside','','public',$1||i::text FROM generate_series(1,$2::bigint) i")
-        .bind::<Text,_>(prefix).bind::<diesel::sql_types::BigInt,_>(GLOBAL_WINDOW)
-        .execute(conn).await.unwrap();
+    diesel::insert_into(notes::table)
+        .values(
+            (1..=GLOBAL_WINDOW)
+                .map(|i| {
+                    (
+                        notes::id.eq(format!("{prefix}{i}")),
+                        notes::author_id.eq("outside"),
+                        notes::audience_id.eq("outside"),
+                        notes::text.eq(""),
+                        notes::visibility.eq("public"),
+                        notes::request_id.eq(format!("{prefix}{i}")),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .execute(conn)
+        .await
+        .unwrap();
 }
 
 async fn page_ids(
@@ -44,6 +59,7 @@ async fn sparse_pages_find_older_visible_notes_across_the_window() {
     crate::server::db::migrate(url.clone(), None).await.unwrap();
     let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
     conn.begin_test_transaction().await.unwrap();
+    #[expect(clippy::disallowed_methods, reason = "one static fixture: generate_series and LATERAL windows have no DSL form")]
     conn.batch_execute("
         INSERT INTO accounts (id,username,display_name,password_hash)
         SELECT name,name,name,'!' FROM unnest(ARRAY['reader','followed','outside','muted']) name;
@@ -84,14 +100,22 @@ async fn sparse_pages_find_older_visible_notes_across_the_window() {
     assert_eq!(clipped[0], "024");
     assert!(page_ids(&mut conn, Some("001"), None).await.is_empty());
 
-    conn.batch_execute(
-        "DELETE FROM follows WHERE follower_id='reader' AND followee_id='followed';
-        INSERT INTO blocks(blocker_id,blocked_id) VALUES('outside','reader');",
+    diesel::delete(
+        follows::table
+            .filter(follows::follower_id.eq("reader"))
+            .filter(follows::followee_id.eq("followed")),
     )
+    .execute(&mut conn)
     .await
     .unwrap();
+    diesel::insert_into(blocks::table)
+        .values((blocks::blocker_id.eq("outside"), blocks::blocked_id.eq("reader")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(page_ids(&mut conn, None, None).await, &["302", "025"]);
 
+    #[expect(clippy::disallowed_methods, reason = "one static fixture: generate_series and LATERAL windows have no DSL form")]
     conn.batch_execute(
         "
         INSERT INTO accounts(id,username,display_name,password_hash)
