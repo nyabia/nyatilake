@@ -129,8 +129,9 @@ async fn person(
         .filter(accounts::host.is_null())
         .filter(accounts::is_suspended.eq(false))
         .find(id)
-        .select((accounts::username, accounts::display_name, accounts::bio))
-        .first::<(String, String, String)>(conn)
+        .select((accounts::username, accounts::display_name, accounts::bio, accounts::is_cat,
+            accounts::avatar_media_id, accounts::banner_media_id))
+        .first::<(String, String, String, bool, Option<String>, Option<String>)>(conn)
         .await
         .optional()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -142,24 +143,23 @@ async fn person(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    #[derive(diesel::QueryableByName)]
-    struct Image {
-        #[diesel(sql_type=diesel::sql_types::Text)]
-        slot: String,
-        #[diesel(sql_type=diesel::sql_types::Text)]
-        id: String,
-        #[diesel(sql_type=diesel::sql_types::Text)]
-        mime_type: String,
-        #[diesel(sql_type=diesel::sql_types::Text)]
-        storage_key: String,
-    }
-    let images=diesel::sql_query("SELECT s.slot,m.id,m.mime_type,m.storage_key FROM accounts a CROSS JOIN LATERAL (VALUES('icon',a.avatar_media_id),('image',a.banner_media_id)) s(slot,id) JOIN media m ON m.id=s.id AND m.owner_id=a.id WHERE a.id=$1 AND NOT m.sensitive AND m.note_id IS NULL")
-            .bind::<diesel::sql_types::Text,_>(id).load::<Image>(conn).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+    use super::schema::media;
+    let slots = [user.4.as_deref(), user.5.as_deref()];
+    let images = media::table
+        .filter(media::owner_id.eq(id))
+        .filter(media::sensitive.eq(false))
+        .filter(media::note_id.is_null())
+        .filter(media::id.eq_any(slots.into_iter().flatten()))
+        .select((media::id, media::mime_type, media::storage_key))
+        .load::<(String, String, String)>(conn).await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let public_key = public_key_in(conn, id).await?;
     let uri = identity.uri;
 
     let mut person = json!({
-        "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+        "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1",
+                     {"misskey": "https://misskey-hub.net/ns#", "isCat": "misskey:isCat"}],
+        "isCat": user.3,
         "id": uri, "type": "Person", "preferredUsername": user.0, "manuallyApprovesFollowers": locked,
         "name": user.1, "summary": nyatilake_mfm::to_html(&nyatilake_mfm::parse(&user.2)), "url": format!("{}/@{}", origin(), user.0),
         "inbox": format!("{uri}/inbox"), "outbox": format!("{uri}/outbox"),
@@ -167,10 +167,13 @@ async fn person(
         "endpoints": {"sharedInbox": format!("{}/inbox", origin())},
         "publicKey": {"id": identity.key, "owner": uri, "publicKeyPem": public_key}
     });
-    for image in images {
-        let url = ap_media_url(&image.id, &image.storage_key)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        person[image.slot] = json!({"type":"Image","mediaType":image.mime_type,"url":url});
+    for (media_id, mime, key) in images {
+        let url = ap_media_url(&media_id, &key).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        for (slot, selected) in ["icon", "image"].into_iter().zip(slots) {
+            if selected == Some(media_id.as_str()) {
+                person[slot] = json!({"type":"Image","mediaType":mime,"url":url});
+            }
+        }
     }
     Ok(person)
 }

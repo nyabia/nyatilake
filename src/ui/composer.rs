@@ -1,254 +1,24 @@
 use super::{shared::*, AppState};
 use crate::{api, mfm_view::MfmPreview, models::*};
 use dioxus::core::current_scope_id;
+mod attachments;
 mod autocomplete;
+mod caret;
+mod draft;
+mod plugin;
+mod poll;
+mod transfer;
+use attachments::*;
 use autocomplete::*;
-use dioxus::html::FileData;
+use caret::*;
 use dioxus::prelude::*;
 use dioxus_primitives::dialog::{DialogContent, DialogDescription, DialogRoot, DialogTitle};
+pub use draft::{DraftState, DraftValues};
 use lucide_dioxus::*;
+use plugin::*;
+use poll::*;
 use std::{collections::BTreeMap, rc::Rc};
-
-const POLL_DURATIONS: [(i64, &str); 4] = [
-    (0, "마감 없음"),
-    (3600, "1시간"),
-    (86400, "하루"),
-    (604800, "일주일"),
-];
-
-const MEDIA_ACCEPT: &str = ".png,.apng,.jpeg,.jpg,.webp,.gif,.mp4,.mov,.mkv,.webm,.ogg,.oga,.opus,.mp3,image/png,image/apng,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,video/x-matroska,audio/ogg,audio/opus,audio/mpeg";
-
-#[derive(Clone, Copy, PartialEq)]
-enum PreviewKind {
-    Image,
-    Video,
-    Audio,
-}
-
-impl PreviewKind {
-    fn for_file(file: &FileData) -> Option<Self> {
-        match file.content_type().as_deref().unwrap_or("") {
-            "image/png" | "image/apng" | "image/jpeg" | "image/webp" | "image/gif" => {
-                Some(Self::Image)
-            }
-            "video/mp4" | "video/quicktime" | "video/x-matroska" | "video/matroska"
-            | "video/webm" => Some(Self::Video),
-            "audio/ogg" | "audio/opus" | "audio/mpeg" | "audio/mp3" => Some(Self::Audio),
-            "" | "application/octet-stream" | "application/ogg" | "application/x-matroska" => {
-                let name = file.name();
-                match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-                    "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" => Some(Self::Image),
-                    "mp4" | "mov" | "mkv" | "webm" => Some(Self::Video),
-                    "ogg" | "oga" | "opus" | "mp3" => Some(Self::Audio),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-}
-
-#[derive(PartialEq)]
-struct PreviewUrl(String);
-
-impl PreviewUrl {
-    fn for_file(_file: &FileData) -> Option<Rc<Self>> {
-        #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        {
-            let file = _file.inner().downcast_ref::<web_sys::File>()?;
-            let url = web_sys::Url::create_object_url_with_blob(file).ok()?;
-            Some(Rc::new(Self(url)))
-        }
-        #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-        None
-    }
-}
-
-impl Drop for PreviewUrl {
-    fn drop(&mut self) {
-        #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        let _ = web_sys::Url::revoke_object_url(&self.0);
-    }
-}
-
-#[component]
-fn FilePreview(
-    kind: PreviewKind,
-    url: String,
-    name: String,
-    #[props(default)] compact: bool,
-) -> Element {
-    let mut failed = use_signal(|| false);
-    if failed() {
-        if compact {
-            return rsx! { File {} };
-        }
-        return rsx! { small { class: "pending-preview", role: "status", "이 브라우저에서 미리보기를 표시할 수 없어요." } };
-    }
-    match kind {
-        PreviewKind::Image => {
-            rsx! { img { class: "pending-preview", src: url, alt: name, onerror: move |_| failed.set(true) } }
-        }
-        PreviewKind::Video => {
-            rsx! { video { class: "pending-preview", src: url, controls: !compact, playsinline: true, preload: "metadata", aria_label: "동영상 미리보기 · {name}", onerror: move |_| failed.set(true) } }
-        }
-        PreviewKind::Audio if compact => rsx! { AudioLines {} },
-        PreviewKind::Audio => {
-            rsx! { audio { class: "pending-preview", src: url, controls: true, preload: "metadata", aria_label: "오디오 미리듣기 · {name}", onerror: move |_| failed.set(true) } }
-        }
-    }
-}
-
-#[derive(Clone, PartialEq)]
-struct PendingFile {
-    file: FileData,
-    kind: PreviewKind,
-    preview: Option<Rc<PreviewUrl>>,
-    sensitive: bool,
-    alt: String,
-    uploaded: Option<Attachment>,
-}
-
-#[component]
-fn DraftAttachment(selected: PendingFile) -> Element {
-    let mut revealed = use_signal(|| false);
-    rsx! {
-        div { class: "note-attachment",
-            if selected.sensitive {
-                button { r#type: "button", class: "text-button", aria_expanded: revealed(),
-                    onclick: move |_| revealed.toggle(),
-                    if revealed() { "민감한 첨부 숨기기" } else { "민감한 첨부 보기" }
-                }
-            }
-            if !selected.sensitive || revealed() {
-                if let Some(url) = &selected.preview {
-                    FilePreview {
-                        key: "{url.0}", kind: selected.kind, url: url.0.clone(),
-                        name: selected.alt.clone(),
-                    }
-                } else {
-                    span { "{selected.file.name()}" }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn DraftPoll(poll: PollDraft) -> Element {
-    let duration = POLL_DURATIONS
-        .iter()
-        .find(|(seconds, _)| *seconds > 0 && Some(*seconds) == poll.expires_in_seconds)
-        .map(|(_, label)| *label);
-    rsx! {
-        section { class: "note-poll", aria_label: "투표 미리보기",
-            div { class: "poll-heading",
-                span { strong { "투표" } if poll.multiple { " · 복수 선택" } }
-                span { class: "poll-status",
-                    if let Some(label) = duration { "투표 기간 {label}" } else { "마감 없음" }
-                }
-            }
-            ul { class: "draft-poll-choices",
-                for (i, choice) in poll.choices.iter().enumerate() {
-                    li { key: "{i}", if choice.trim().is_empty() { "선택지 {i + 1}" } else { "{choice}" } }
-                }
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct DraftState {
-    text: Signal<String>,
-    cw: Signal<String>,
-    cw_open: Signal<bool>,
-    visibility: Signal<Visibility>,
-    allow_quotes: Signal<bool>,
-    files: Signal<Vec<PendingFile>>,
-    poll: Signal<Option<PollDraft>>,
-    request_id: Signal<Option<String>>,
-    preview: Signal<bool>,
-    owner: Signal<Option<String>>,
-}
-
-#[derive(Default)]
-pub struct DraftValues {
-    text: String,
-    cw: String,
-    cw_open: bool,
-    visibility: Visibility,
-    allow_quotes: bool,
-    files: Vec<PendingFile>,
-    poll: Option<PollDraft>,
-    request_id: Option<String>,
-    preview: bool,
-}
-
-impl DraftValues {
-    pub fn has_content(&self) -> bool {
-        !self.text.is_empty()
-            || !self.cw.is_empty()
-            || !self.files.is_empty()
-            || self.poll.is_some()
-    }
-}
-
-impl DraftState {
-    pub fn clear(self) {
-        self.load(None, Visibility::Public, None);
-    }
-
-    pub fn load(
-        mut self,
-        values: Option<DraftValues>,
-        visibility: Visibility,
-        owner: Option<String>,
-    ) {
-        let values = values.unwrap_or_else(|| DraftValues {
-            visibility,
-            ..Default::default()
-        });
-        self.text.set(values.text);
-        self.cw.set(values.cw);
-        self.cw_open.set(values.cw_open);
-        self.visibility.set(values.visibility);
-        self.allow_quotes.set(values.allow_quotes);
-        self.files.set(values.files);
-        self.poll.set(values.poll);
-        self.request_id.set(values.request_id);
-        self.preview.set(values.preview);
-        self.owner.set(owner);
-    }
-
-    pub fn snapshot(self) -> DraftValues {
-        DraftValues {
-            text: self.text.peek().clone(),
-            cw: self.cw.peek().clone(),
-            cw_open: *self.cw_open.peek(),
-            visibility: *self.visibility.peek(),
-            allow_quotes: *self.allow_quotes.peek(),
-            files: self.files.peek().clone(),
-            poll: self.poll.peek().clone(),
-            request_id: self.request_id.peek().clone(),
-            preview: *self.preview.peek(),
-        }
-    }
-
-    pub fn new(visibility: Visibility) -> Self {
-        Self {
-            text: Signal::new(String::new()),
-            cw: Signal::new(String::new()),
-            cw_open: Signal::new(false),
-            visibility: Signal::new(visibility),
-            allow_quotes: Signal::new(false),
-            files: Signal::new(Vec::new()),
-            poll: Signal::new(None),
-            request_id: Signal::new(None),
-            preview: Signal::new(false),
-            owner: Signal::new(None),
-        }
-    }
-}
+use transfer::*;
 
 #[component]
 pub fn Composer(
@@ -282,23 +52,63 @@ pub fn Composer(
     };
 
     let mut busy = use_signal(|| false);
+    let mut progress = use_signal(String::new);
+    let mut error = use_signal(|| None::<String>);
     let mut preview_revealed = use_signal(|| false);
     let mut focus_cw = use_signal(|| false);
     let mut editor = use_signal(|| None::<Rc<MountedData>>);
     let mut completion = use_signal(|| None::<Completion>);
     let mut selected = use_signal(|| None::<usize>);
+    let mut anchor = use_signal(|| None::<CaretAnchor>);
+    let mut dragging = use_signal(|| false);
+    let mut plugin_open = use_signal(|| None::<String>);
+    let mut plugin_eval = use_signal(|| None::<document::Eval>);
+    let mut plugin_generation = use_signal(|| 0_u64);
     let completion_id = format!("composer-suggestions-{}", current_scope_id().0);
+
+    let cancel_plugin = use_callback(move |()| {
+        let Some(eval) = *plugin_eval.peek() else { return };
+        plugin_generation.with_mut(|value| *value += 1);
+        let _ = eval.send(serde_json::json!({"type": "cancel"}));
+        plugin_open.set(None);
+        plugin_eval.set(None);
+        progress.set(String::new());
+    });
+    use_drop(move || {
+        plugin_generation.with_mut(|value| *value += 1);
+        if let Some(eval) = *plugin_eval.peek() {
+            let _ = eval.send(serde_json::json!({"type": "cancel"}));
+        }
+    });
 
     let suggestions = use_resource(move || {
         let query = completion();
         async move { fetch_suggestions(query).await }
     });
     let suggest = use_callback(move |()| {
-        let next = editor.peek().as_deref().and_then(current_completion);
+        let editor_ref = editor.peek();
+        let next = editor_ref.as_deref().and_then(current_completion);
         if *completion.peek() != next {
             selected.set(None);
-            completion.set(next);
+            completion.set(next.clone());
         }
+        anchor.set(
+            next.as_ref()
+                .filter(|token| token.is_emoji())
+                .and_then(|_| editor_ref.as_deref())
+                .and_then(caret_anchor_at_selection),
+        );
+    });
+    let refresh_anchor = use_callback(move |()| {
+        let current = completion.peek().clone();
+        let editor_ref = editor.peek();
+        anchor.set(
+            current
+                .as_ref()
+                .filter(|token| token.is_emoji())
+                .and_then(|_| editor_ref.as_deref())
+                .and_then(caret_anchor_at_selection),
+        );
     });
     let pick = use_callback(move |(value, token): (String, Option<Completion>)| {
         if busy() {
@@ -312,17 +122,18 @@ pub fn Composer(
             text.set(next);
         }
         suggestion_dismiss(completion, selected);
+        anchor.set(None);
         request_id.set(None);
     });
 
     use_effect(move || {
         if modal_open.is_some_and(|open| !open()) {
             suggestion_dismiss(completion, selected);
+            anchor.set(None);
             editor.set(None);
+            cancel_plugin.call(());
         }
     });
-    let mut progress = use_signal(String::new);
-    let mut error = use_signal(|| None::<String>);
 
     use_effect(move || {
         let account = (state.account)().map(|account| account.id);
@@ -339,15 +150,114 @@ pub fn Composer(
             error.set(None);
             request_id.set(None);
             preview.set(false);
+            anchor.set(None);
+            cancel_plugin.call(());
             owner.set(account);
         }
+    });
+
+    let open_plugin = use_callback(move |plugin: AttachmentPlugin| {
+        if busy() || plugin_open().is_some() {
+            return;
+        }
+        if files.peek().len() >= MAX_ATTACHMENTS {
+            error.set(Some(attachment_limit_error()));
+            return;
+        }
+        let opened_owner = owner
+            .peek()
+            .clone()
+            .or_else(|| (state.account)().map(|account| account.id));
+        let plugin_name = plugin.manifest.name.clone();
+        plugin_generation.set(plugin_generation() + 1);
+        let generation = plugin_generation();
+        plugin_open.set(Some(plugin.manifest.id.clone()));
+        error.set(None);
+        progress.set(format!("{plugin_name} 여는 중"));
+        let script = open_script(&plugin);
+        let mut eval = document::eval(&script);
+        plugin_eval.set(Some(eval));
+        spawn(async move {
+            loop {
+                let Ok(message) = eval.recv::<PluginMessage>().await else {
+                    break;
+                };
+                if plugin_generation() != generation {
+                    if matches!(message, PluginMessage::Complete { .. }) {
+                        let _ = eval.send(serde_json::json!({
+                            "type": "rejected",
+                            "message": "그림 편집 세션이 바뀌었어요.",
+                        }));
+                    }
+                    continue;
+                }
+                match message {
+                    PluginMessage::Opened => {
+                        progress.set(format!("{plugin_name}에서 그림을 그리는 중"));
+                    }
+                    PluginMessage::Complete {
+                        base64,
+                        width,
+                        height,
+                    } => {
+                        let result = if *owner.peek() != opened_owner {
+                            Err("작성 중인 글이 바뀌어 그림을 추가하지 못했어요.".to_string())
+                        } else if files.peek().len() >= MAX_ATTACHMENTS {
+                            Err(attachment_limit_error())
+                        } else {
+                            decode_png(&base64, (state.max_upload_bytes)(), width, height)
+                        };
+                        match result {
+                            Ok(bytes) => {
+                                let data_url = format!("data:image/png;base64,{base64}");
+                                files.write().push(PendingFile::png(
+                                    format!("nyatidraw-{}.png", uuid::Uuid::new_v4()),
+                                    bytes,
+                                    data_url,
+                                ));
+                                request_id.set(None);
+                                let _ = eval.send(serde_json::json!({"type": "accepted"}));
+                            }
+                            Err(message) => {
+                                error.set(Some(message.clone()));
+                                let _ = eval.send(
+                                    serde_json::json!({"type": "rejected", "message": message}),
+                                );
+                            }
+                        }
+                    }
+                    PluginMessage::Cancelled => progress.set(String::new()),
+                    PluginMessage::Error { message, fatal } => {
+                        error.set(Some(format!("{plugin_name}: {message}")));
+                        if fatal {
+                            plugin_open.set(None);
+                            plugin_eval.set(None);
+                            progress.set(String::new());
+                        }
+                    }
+                    PluginMessage::Closed { reason } => {
+                        plugin_open.set(None);
+                        plugin_eval.set(None);
+                        progress.set(String::new());
+                        if reason == "window-closed" {
+                            error.set(Some(format!("{plugin_name} 창이 닫혔어요.")));
+                        }
+                    }
+                }
+            }
+            if plugin_generation() == generation {
+                plugin_open.set(None);
+                plugin_eval.set(None);
+                progress.set(String::new());
+            }
+        });
     });
 
     let count = text.read().chars().count();
     let submit_reply = reply_to.clone();
     let submit_quote = quote_id.clone();
     let submit = use_callback(move |()| {
-        if busy() {
+        if busy() || plugin_open().is_some() {
             return;
         }
         let draft_text = text.peek().clone();
@@ -474,6 +384,72 @@ pub fn Composer(
         });
     });
 
+    let paste = move |event: ClipboardEvent| {
+        if busy() || plugin_open().is_some() {
+            return;
+        }
+        let Some((selected_files, has_text)) = paste_files(&event) else {
+            return;
+        };
+        if selected_files.is_empty() {
+            return;
+        }
+        if !has_text {
+            event.prevent_default();
+        }
+        add_files(
+            selected_files,
+            files,
+            error,
+            request_id,
+            (state.max_upload_bytes)(),
+        );
+    };
+
+    let drag_enter = move |event: DragEvent| {
+        if busy() || plugin_open().is_some() {
+            return;
+        }
+        if drag_has_files(&event) {
+            event.prevent_default();
+            dragging.set(true);
+        }
+    };
+    let drag_over = move |event: DragEvent| {
+        if busy() || plugin_open().is_some() {
+            return;
+        }
+        if drag_has_files(&event) {
+            event.prevent_default();
+            dragging.set(true);
+        }
+    };
+    let drag_leave = move |event: DragEvent| {
+        if dragging() && drag_left_container(&event) {
+            dragging.set(false);
+        }
+    };
+    let on_drop = move |event: DragEvent| {
+        if busy() || plugin_open().is_some() {
+            dragging.set(false);
+            return;
+        }
+        let selected_files = drag_files(&event);
+        if selected_files.is_empty() {
+            dragging.set(false);
+            return;
+        }
+        event.prevent_default();
+        dragging.set(false);
+        add_files(
+            selected_files,
+            files,
+            error,
+            request_id,
+            (state.max_upload_bytes)(),
+        );
+    };
+
     if (state.account)().is_none() {
         return rsx! { SignInPrompt {} };
     }
@@ -491,7 +467,7 @@ pub fn Composer(
                     }
                     button { class: "text-button composer-preview-toggle", r#type: "button",
                         aria_pressed: preview(),
-                        onclick: move |_| { preview.toggle(); suggestion_dismiss(completion, selected); },
+                        onclick: move |_| { preview.toggle(); suggestion_dismiss(completion, selected); anchor.set(None); },
                         PanelsTopLeft {} "미리보기"
                     }
                 }
@@ -499,7 +475,15 @@ pub fn Composer(
 
             if let Some(note) = parent.as_ref() { ReplyContext { note: note.clone() } }
             div { class: if preview() { "composer-panes preview-open" } else { "composer-panes" },
-                div { class: "composer-editor",
+                div {
+                    class: if dragging() { "composer-editor drag-active" } else { "composer-editor" },
+                    ondragenter: drag_enter,
+                    ondragover: drag_over,
+                    ondragleave: drag_leave,
+                    ondrop: on_drop,
+                    if dragging() {
+                        p { class: "composer-drop-hint", role: "status", "여기에 놓아 미디어를 첨부하세요." }
+                    }
                     if visibility() == Visibility::Specified {
                         p { class: "composer-direct-hint",
                             if parent_visibility == Visibility::Specified {
@@ -545,9 +529,14 @@ pub fn Composer(
                             aria_activedescendant: active_suggestion_id(&completion_id, completion, suggestions, selected),
                             oninput: move |event| { text.set(event.value()); request_id.set(None); suggest.call(()); },
                             onclick: move |_| suggest.call(()),
-                            onblur: move |_| suggestion_dismiss(completion, selected),
+                            onpaste: paste,
+                            onscroll: move |_| refresh_anchor.call(()),
+                            onblur: move |_| {
+                                suggestion_dismiss(completion, selected);
+                                anchor.set(None);
+                            },
                             onkeyup: move |event| {
-                                if matches!(event.key(), Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End) {
+                                if matches!(event.key(), Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End) {
                                     suggest.call(());
                                 }
                             },
@@ -562,92 +551,18 @@ pub fn Composer(
                             },
                         }
                         if let Some((token, choices)) = current_suggestions(completion, suggestions) {
-                            SuggestionList { id: completion_id.clone(), token, choices, selected: selected(), on_pick: pick }
-                        }
-                    }
-
-                    if let Some(current) = poll() {
-                        fieldset { class: "poll-editor", disabled: busy(),
-                            legend { "투표" }
-                            div { class: "poll-editor-fields",
-                                for (index, choice) in current.choices.iter().enumerate() {
-                                    label { class: "poll-editor-choice",
-                                        span { aria_hidden: "true", "{index + 1}" }
-                                        input { value: choice.as_str(), maxlength: 50, required: true,
-                                            aria_label: "선택지 {index + 1}", placeholder: "선택지 {index + 1}",
-                                            oninput: move |event| {
-                                                if let Some(draft) = poll.write().as_mut() {
-                                                    draft.choices[index] = event.value();
-                                                }
-                                                error.set(None);
-                                                request_id.set(None);
-                                            },
-                                        }
-                                    }
-                                }
-
-                                div { class: "poll-editor-actions",
-                                    if current.choices.len() < 10 {
-                                        button { class: "text-button", r#type: "button",
-                                            onclick: move |_| {
-                                                if let Some(draft) = poll.write().as_mut() {
-                                                    draft.choices.push(String::new());
-                                                }
-                                                request_id.set(None);
-                                            },
-                                            Plus {}
-                                            "선택지 추가"
-                                        }
-                                    }
-                                    if current.choices.len() > 2 {
-                                        button { class: "text-button", r#type: "button",
-                                            onclick: move |_| {
-                                                if let Some(draft) = poll.write().as_mut() {
-                                                    draft.choices.pop();
-                                                }
-                                                error.set(None);
-                                                request_id.set(None);
-                                            },
-                                            "마지막 선택지 삭제"
-                                        }
-                                    }
-                                }
-
-                                div { class: "poll-editor-options",
-                                    label { class: "composer-checkbox",
-                                        input { r#type: "checkbox", checked: current.multiple,
-                                            onchange: move |event| {
-                                                if let Some(draft) = poll.write().as_mut() {
-                                                    draft.multiple = event.checked();
-                                                }
-                                                request_id.set(None);
-                                            },
-                                        }
-                                        "복수 선택"
-                                    }
-
-                                    label { class: "poll-editor-duration",
-                                        select { aria_label: "투표 기간",
-                                            onchange: move |event| {
-                                                if let Some(draft) = poll.write().as_mut() {
-                                                    draft.expires_in_seconds = event.value().parse::<i64>().ok().filter(|seconds| *seconds > 0);
-                                                }
-                                                request_id.set(None);
-                                            },
-                                            for &(seconds, label) in &POLL_DURATIONS {
-                                                option {
-                                                    key: "{seconds}",
-                                                    value: "{seconds}",
-                                                    selected: current.expires_in_seconds.unwrap_or(0) == seconds,
-                                                    "{label}"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            SuggestionList {
+                                id: completion_id.clone(),
+                                anchor: token.is_emoji().then_some(anchor),
+                                token,
+                                choices,
+                                selected: selected(),
+                                on_pick: pick,
                             }
                         }
                     }
+
+                    PollEditor { poll, disabled: busy(), error, request_id }
 
                     if !files.read().is_empty() {
                         div { class: "pending-files",
@@ -719,10 +634,10 @@ pub fn Composer(
 
             div { class: "composer-footer",
                 div { class: "composer-tools",
-                    label { class: if busy() || files.read().len() >= 4 { "file-picker disabled" } else { "file-picker" }, title: "이미지·동영상·오디오 첨부 · {bytes_label((state.max_upload_bytes)() as i64)}까지",
+                    label { class: if busy() || files.read().len() >= MAX_ATTACHMENTS { "file-picker disabled" } else { "file-picker" }, title: "이미지·동영상·오디오 첨부 · {bytes_label((state.max_upload_bytes)() as i64)}까지",
                         ImagePlus {}
                         span { class: "sr-only", "미디어 첨부" }
-                        input { r#type: "file", accept: MEDIA_ACCEPT, multiple: true, aria_label: "미디어 첨부 · 파일당 {bytes_label((state.max_upload_bytes)() as i64)}까지", disabled: busy() || files.read().len() >= 4,
+                        input { r#type: "file", accept: MEDIA_ACCEPT, multiple: true, aria_label: "미디어 첨부 · 파일당 {bytes_label((state.max_upload_bytes)() as i64)}까지", disabled: busy() || files.read().len() >= MAX_ATTACHMENTS,
                             onchange: move |event| {
                                 let selected = event.files();
                                 #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -734,19 +649,30 @@ pub fn Composer(
                                     }
                                 }
 
-                                error.set(None);
-                                let remaining = 4_usize.saturating_sub(files.peek().len());
-                                if selected.len() > remaining { error.set(Some("파일은 한 글에 4개까지 첨부할 수 있어요.".into())); return; }
-                                for file in selected {
-                                    if file.size() > (state.max_upload_bytes)() { error.set(Some(format!("파일당 {}까지 첨부할 수 있어요.", bytes_label((state.max_upload_bytes)() as i64)))); continue; }
-                                    let Some(kind) = PreviewKind::for_file(&file) else {
-                                        error.set(Some("PNG·JPEG·WebP·GIF, MP4·MOV·MKV·WebM, Ogg·Opus·MP3 파일을 선택해 주세요.".into()));
-                                        continue;
-                                    };
-                                    let preview = PreviewUrl::for_file(&file);
-                                    files.write().push(PendingFile { file, kind, preview, sensitive: false, alt: String::new(), uploaded: None });
+                                add_files(selected, files, error, request_id, (state.max_upload_bytes)());
+                            }
+                        }
+                    }
+
+                    for plugin in attachment_plugins() {
+                        {
+                            let manifest = plugin.manifest.clone();
+                            let id = manifest.id.clone();
+                            let key = id.clone();
+                            rsx! {
+                                AttachmentPluginButton {
+                                    key: "{key}",
+                                    manifest,
+                                    disabled: busy() || (files.read().len() >= MAX_ATTACHMENTS && plugin_open() != Some(id.clone())),
+                                    open: plugin_open() == Some(id.clone()),
+                                    on_click: move |_| {
+                                        if plugin_open() == Some(id.clone()) {
+                                            cancel_plugin.call(());
+                                        } else {
+                                            open_plugin.call(plugin.clone());
+                                        }
+                                    },
                                 }
-                                request_id.set(None);
                             }
                         }
                     }
@@ -786,12 +712,12 @@ pub fn Composer(
                         limited: quote_id.is_some(), on_select: move |value| { visibility.set(value); request_id.set(None); }
                     }
                     small { class: if count > 5000 { "character-count over" } else { "character-count" }, "{count} / 5,000" }
-                    button { class: "button button-primary", r#type: "submit", disabled: busy() || (text.read().trim().is_empty() && files.read().is_empty() && poll.read().is_none()) || count > 5000,
+                    button { class: "button button-primary", r#type: "submit", disabled: busy() || plugin_open().is_some() || (text.read().trim().is_empty() && files.read().is_empty() && poll.read().is_none()) || count > 5000,
                         if busy() { LoaderCircle { class: "loading-icon" } "올리는 중" } else { "게시", ArrowUp {} }
                     }
                 }
             }
-            if busy() { p { class: "upload-progress", role: "status", "{progress}" } }
+            if busy() || plugin_open().is_some() { p { class: "upload-progress", role: "status", "{progress}" } }
         }
     };
 
@@ -891,6 +817,7 @@ fn ReplyContext(note: Note) -> Element {
                         text: note.text, is_mfm: note.is_mfm, body_emojis: note.body_emojis,
                         html_emojis: note.html_emojis, remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
                         html: note.html, author_host: note.author.host.clone(),
+                        is_cat: note.author.is_cat,
                     }
                 }
                 if let Some(poll) = note.poll {

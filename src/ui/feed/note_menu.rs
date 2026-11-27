@@ -24,7 +24,7 @@ pub(in crate::ui) fn NoteMenu(
         id: public_id.clone(),
     }
     .to_string();
-    let (_, open) = use_note_link(note_id, public_id);
+    let (_, open) = use_note_link(note_id, public_id.clone());
     let mut feedback = use_signal(|| CopyFeedback::Idle);
     let copy = move |_| {
         let path = path.clone();
@@ -71,6 +71,9 @@ pub(in crate::ui) fn NoteMenu(
             }
             button { r#type: "button", class: "action-popover-option", "popovertarget": &id, "popovertargetaction": "hide",
                 onclick: open, {Message::NoteActionThread.text()}
+            }
+            Link { class: "action-popover-option", to: Route::RevisionPage { id: public_id },
+                {if on_delete.is_some() { Message::NoteEditHistory } else { Message::NoteRevisions }.text()}
             }
             if let Some(on_delete) = on_delete {
                 button { r#type: "button", class: "action-popover-option danger", "popovertarget": &id, "popovertargetaction": "hide",

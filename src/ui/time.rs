@@ -1,0 +1,94 @@
+use crate::models::{SiteInfo, DEFAULT_DISPLAY_TIMEZONE};
+use chrono::DateTime;
+use dioxus::prelude::*;
+
+/// The admin-configured zone is the deterministic SSR fallback. After
+/// hydration the browser's IANA zone wins when it is a known IANA name.
+pub fn use_display_timezone() -> String {
+    let interactive = (use_context::<super::AppState>().interactive)();
+    let configured = try_use_context::<Signal<Option<Result<SiteInfo, ServerFnError>>>>()
+        .and_then(|site| {
+            let site = site.read();
+            site.as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .map(|site| site.display_timezone.clone())
+        })
+        .unwrap_or_else(|| DEFAULT_DISPLAY_TIMEZONE.to_owned());
+    if interactive {
+        browser_timezone().unwrap_or(configured)
+    } else {
+        configured
+    }
+}
+
+/// Formats an RFC 3339 UTC instant in an IANA zone. The `<time datetime>`
+/// attribute keeps the original instant untouched.
+pub fn format_note_time(value: &str, timezone: &str) -> String {
+    format_in_timezone(value, timezone).unwrap_or_else(|| super::shared::readable_time(value))
+}
+
+pub fn format_in_timezone(value: &str, timezone: &str) -> Option<String> {
+    let instant = DateTime::parse_from_rfc3339(value).ok()?;
+    let timezone: chrono_tz::Tz = timezone.parse().ok()?;
+    let local = instant.with_timezone(&timezone);
+    Some(format!(
+        "{} ({})",
+        local.format("%Y-%m-%d %H:%M"),
+        timezone.name()
+    ))
+}
+
+/// A detail-page timestamp that keeps the machine-readable RFC 3339 instant in
+/// `datetime` while showing the configured or browser-local IANA time.
+#[component]
+pub fn DetailTime(value: String, #[props(default)] class: String) -> Element {
+    let timezone = use_display_timezone();
+    let formatted = format_note_time(&value, &timezone);
+    rsx! {
+        time { datetime: value.clone(), title: value, class: class.clone(), "{formatted}" }
+    }
+}
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+pub fn browser_timezone() -> Option<String> {
+    static TIMEZONE: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+        let formatter =
+            web_sys::js_sys::Intl::DateTimeFormat::new(&web_sys::js_sys::Array::new(), &web_sys::js_sys::Object::new());
+        let resolved = formatter.resolved_options();
+        let timezone = web_sys::js_sys::Reflect::get(
+            &resolved,
+            &web_sys::wasm_bindgen::JsValue::from_str("timeZone"),
+        )
+        .ok()?
+        .as_string()?;
+        timezone.parse::<chrono_tz::Tz>().ok().map(|_| timezone)
+    });
+    TIMEZONE.clone()
+}
+
+#[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+pub fn browser_timezone() -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_note_time;
+
+    #[test]
+    fn formats_instants_in_configured_iana_zones_without_changing_the_instant() {
+        assert_eq!(
+            format_note_time("2026-11-26T05:55:00Z", "Asia/Seoul"),
+            "2026-11-26 14:55 (Asia/Seoul)"
+        );
+        assert_eq!(
+            format_note_time("2026-11-26T05:55:00Z", "UTC"),
+            "2026-11-26 05:55 (UTC)"
+        );
+    }
+
+    #[test]
+    fn invalid_instants_keep_the_machine_readable_fallback() {
+        assert_eq!(format_note_time("not-a-date", "Asia/Seoul"), "not-a-date");
+    }
+}

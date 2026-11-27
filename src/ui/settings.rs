@@ -12,6 +12,7 @@ use lucide_dioxus::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     Profile,
+    Theme,
     Display,
     Privacy,
     Storage,
@@ -19,8 +20,9 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Profile,
+        Self::Theme,
         Self::Display,
         Self::Privacy,
         Self::Storage,
@@ -30,6 +32,7 @@ impl SettingsSection {
     fn title(self) -> &'static str {
         match self {
             Self::Profile => "프로필",
+            Self::Theme => "테마",
             Self::Display => "화면",
             Self::Privacy => "공개 범위",
             Self::Storage => "첨부 용량",
@@ -40,6 +43,7 @@ impl SettingsSection {
     fn slug(self) -> &'static str {
         match self {
             Self::Profile => "profile",
+            Self::Theme => "theme",
             Self::Display => "display",
             Self::Privacy => "privacy",
             Self::Storage => "storage",
@@ -80,9 +84,9 @@ pub(super) fn SettingsScreen(section: SettingsSection) -> Element {
         document::Title { "{title} · 설정 · NyatiLake" }
         if let Some(account) = (state.account)() {
             div { class: "settings-screen",
-                h1 { "설정" }
                 div { class: "settings-grid",
                     nav { class: "settings-nav", aria_label: "설정 메뉴",
+                        h1 { "설정" }
                         for item in SettingsSection::ALL {
                             Link { key: "{item.slug()}", to: Route::Settings { section: item }, aria_current: (item == section).then_some("page"),
                                 "{item.title()}"
@@ -98,6 +102,7 @@ pub(super) fn SettingsScreen(section: SettingsSection) -> Element {
                         h2 { id: "settings-section-title", "{title}" }
                         match section {
                             SettingsSection::Profile => rsx! { ProfileSettings { account } },
+                            SettingsSection::Theme => rsx! { ThemeSettings {} },
                             SettingsSection::Display => rsx! { DisplaySettings {} },
                             SettingsSection::Privacy | SettingsSection::Storage => rsx! { LoadedSettings { key: "{section.slug()}", section } },
                             SettingsSection::Account => rsx! {
@@ -133,6 +138,7 @@ fn ProfileSettings(account: Account) -> Element {
     let state = use_context::<AppState>();
     let mut name = use_signal(|| account.display_name);
     let mut bio = use_signal(|| account.bio);
+    let mut cat = use_signal(|| account.is_cat);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut saved = use_signal(|| false);
@@ -145,12 +151,14 @@ fn ProfileSettings(account: Account) -> Element {
             saved.set(false);
             let display_name = name();
             let description = bio();
+            let is_cat = cat();
             spawn_forever(async move {
-                match api::update_profile_settings(display_name, description).await {
+                match api::update_profile_settings(display_name, description, Some(is_cat)).await {
                     Ok(updated) => {
                         if let Some(mut current) = (state.account)().filter(|current| current.id == updated.id) {
                             current.display_name.clone_from(&updated.display_name);
                             current.bio.clone_from(&updated.bio);
+                            current.is_cat = updated.is_cat;
                             state.set_account(Some(current));
                         }
                         if let Ok(mut name) = name.try_write() { *name = updated.display_name; }
@@ -174,6 +182,9 @@ fn ProfileSettings(account: Account) -> Element {
             textarea { id: "bio", rows: "3", value: "{bio}", maxlength: "500", readonly: busy(),
                 oninput: move |event| { bio.set(event.value()); saved.set(false); }
             }
+            label { input { r#type: "checkbox", checked: cat(), disabled: busy(),
+                onchange: move |event| { cat.set(event.checked()); saved.set(false); }
+            } {Message::ProfileCatMode.text()} }
             if let Some(message) = error() { ErrorNotice { message } }
             SaveSettings { busy: busy(), saved: saved() }
         }
@@ -188,6 +199,166 @@ fn ProfileSettings(account: Account) -> Element {
 }
 
 #[component]
+fn ThemeSettings() -> Element {
+    let mut state = use_context::<AppState>();
+    let appearance = (state.appearance)();
+    let mut theme = use_signal(|| appearance.theme);
+    let mut accent = use_signal(|| {
+        appearance
+            .accent_color
+            .clone()
+            .unwrap_or_else(|| "#24786b".to_owned())
+    });
+    let mut custom_accent = use_signal(|| appearance.accent_color.is_some());
+    let mut busy = use_signal(|| false);
+    let mut saved = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    rsx! {
+        form { class: "settings-card", oninput: move |_| saved.set(false), onsubmit: move |event| {
+            event.prevent_default();
+            if busy() { return; }
+            let input = Appearance {
+                theme: theme(),
+                font_size: appearance.font_size,
+                accent_color: custom_accent().then_some(accent()),
+            };
+            busy.set(true);
+            saved.set(false);
+            error.set(None);
+            spawn_forever(async move {
+                match api::update_appearance_settings(input).await {
+                    Ok(updated) => {
+                        state.appearance.set(updated);
+                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
+                    }
+                    Err(err) => {
+                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
+                    }
+                }
+                if let Ok(mut busy) = busy.try_write() { *busy = false; }
+            });
+        },
+            fieldset { class: "layout-preference", disabled: busy(),
+                legend { Palette {} {Message::SettingsTheme.text()} }
+                div { class: "layout-options",
+                    label { class: if theme() == ColorTheme::Light { "layout-option selected" } else { "layout-option" },
+                        input { r#type: "radio", name: "theme", checked: theme() == ColorTheme::Light,
+                            onchange: move |_| { theme.set(ColorTheme::Light); saved.set(false); }
+                        }
+                        Sun {} strong { {Message::SettingsThemeLight.text()} } span { {Message::SettingsThemeLightHint.text()} }
+                    }
+                    label { class: if theme() == ColorTheme::Dark { "layout-option selected" } else { "layout-option" },
+                        input { r#type: "radio", name: "theme", checked: theme() == ColorTheme::Dark,
+                            onchange: move |_| { theme.set(ColorTheme::Dark); saved.set(false); }
+                        }
+                        Moon {} strong { {Message::SettingsThemeDark.text()} } span { {Message::SettingsThemeDarkHint.text()} }
+                    }
+                }
+            }
+            label { class: "theme-accent-toggle",
+                input { r#type: "checkbox", checked: custom_accent(), disabled: busy(),
+                    onchange: move |event| { custom_accent.set(event.checked()); saved.set(false); }
+                }
+                {Message::SettingsAccentCustom.text()}
+            }
+            div { class: "settings-field theme-accent-field",
+                label { r#for: "accent-color", {Message::SettingsAccent.text()} }
+                input { id: "accent-color", r#type: "color", value: "{accent}",
+                    disabled: busy() || !custom_accent(),
+                    oninput: move |event| { accent.set(event.value()); saved.set(false); }
+                }
+                button { r#type: "button", class: "text-button", disabled: busy() || !custom_accent(),
+                    onclick: move |_| {
+                        custom_accent.set(false);
+                        accent.set("#24786b".to_owned());
+                        saved.set(false);
+                    },
+                    {Message::SettingsAccentDefault.text()}
+                }
+            }
+            p { class: "section-description", {Message::SettingsAccentHint.text()} }
+            if let Some(message) = error() { ErrorNotice { message } }
+            SaveSettings { busy: busy(), saved: saved() }
+        }
+    }
+}
+
+#[component]
+fn FontSizeSettings() -> Element {
+    let mut state = use_context::<AppState>();
+    let appearance = (state.appearance)();
+    let mut font_size = use_signal(|| appearance.font_size);
+    let mut busy = use_signal(|| false);
+    let mut saved = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    rsx! {
+        form { class: "settings-card", oninput: move |_| saved.set(false), onsubmit: move |event| {
+            event.prevent_default();
+            if busy() { return; }
+            let input = Appearance {
+                theme: appearance.theme,
+                font_size: font_size(),
+                accent_color: appearance.accent_color.clone(),
+            };
+            busy.set(true);
+            saved.set(false);
+            error.set(None);
+            spawn_forever(async move {
+                match api::update_appearance_settings(input).await {
+                    Ok(updated) => {
+                        state.appearance.set(updated);
+                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
+                    }
+                    Err(err) => {
+                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
+                    }
+                }
+                if let Ok(mut busy) = busy.try_write() { *busy = false; }
+            });
+        },
+            fieldset { class: "layout-preference", disabled: busy(),
+                legend { Type {} {Message::SettingsFontSize.text()} }
+                div { class: "layout-options font-size-options",
+                    label { class: if font_size() == FontSize::VerySmall { "layout-option selected" } else { "layout-option" },
+                        input { r#type: "radio", name: "font-size", checked: font_size() == FontSize::VerySmall,
+                            onchange: move |_| { font_size.set(FontSize::VerySmall); saved.set(false); }
+                        }
+                        strong { {Message::SettingsFontSizeVerySmall.text()} } span { "87.5%" }
+                    }
+                    label { class: if font_size() == FontSize::Small { "layout-option selected" } else { "layout-option" },
+                        input { r#type: "radio", name: "font-size", checked: font_size() == FontSize::Small,
+                            onchange: move |_| { font_size.set(FontSize::Small); saved.set(false); }
+                        }
+                        strong { {Message::SettingsFontSizeSmall.text()} } span { "93.75%" }
+                    }
+                    label { class: if font_size() == FontSize::Normal { "layout-option selected" } else { "layout-option" },
+                        input { r#type: "radio", name: "font-size", checked: font_size() == FontSize::Normal,
+                            onchange: move |_| { font_size.set(FontSize::Normal); saved.set(false); }
+                        }
+                        strong { {Message::SettingsFontSizeNormal.text()} } span { "100%" }
+                    }
+                    label { class: if font_size() == FontSize::Large { "layout-option selected" } else { "layout-option" },
+                        input { r#type: "radio", name: "font-size", checked: font_size() == FontSize::Large,
+                            onchange: move |_| { font_size.set(FontSize::Large); saved.set(false); }
+                        }
+                        strong { {Message::SettingsFontSizeLarge.text()} } span { "106.25%" }
+                    }
+                    label { class: if font_size() == FontSize::VeryLarge { "layout-option selected" } else { "layout-option" },
+                        input { r#type: "radio", name: "font-size", checked: font_size() == FontSize::VeryLarge,
+                            onchange: move |_| { font_size.set(FontSize::VeryLarge); saved.set(false); }
+                        }
+                        strong { {Message::SettingsFontSizeVeryLarge.text()} } span { "112.5%" }
+                    }
+                }
+            }
+            p { class: "section-description", {Message::SettingsFontSizeHint.text()} }
+            if let Some(message) = error() { ErrorNotice { message } }
+            SaveSettings { busy: busy(), saved: saved() }
+        }
+    }
+}
+
+#[component]
 fn DisplaySettings() -> Element {
     let mut state = use_context::<AppState>();
     let mut saving = state.mode_saving;
@@ -196,6 +367,7 @@ fn DisplaySettings() -> Element {
     let mut saved = use_signal(|| false);
     let mode = draft().unwrap_or_else(|| (state.mode)());
     rsx! {
+        FontSizeSettings {}
         form { class: "settings-card", onsubmit: move |event| {
             event.prevent_default();
             if saving() { return; }
@@ -241,6 +413,7 @@ fn DisplaySettings() -> Element {
             if let Some(message) = error() { ErrorNotice { message } }
             SaveSettings { busy: saving(), saved: saved() }
         }
+        if (state.mode)() == DisplayMode::Deck { super::deck_order::OrderSettings {} }
     }
 }
 

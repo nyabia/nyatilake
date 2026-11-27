@@ -1,0 +1,517 @@
+mod batches;
+
+use super::{
+    emoji_excerpt, parse_visibility, reaction_icon_route, remote_reaction_icons, visible_notes,
+    visible_to,
+};
+use crate::models::*;
+use crate::server::{
+    auth,
+    db::{self, NoteRow, UserRow},
+    emojis, federation, note_history,
+    schema::{
+        accounts, blocks, follows, misskey_note_recipients as recipients, note_mentions, notes,
+        reactions,
+    },
+};
+use diesel::{
+    dsl::{case_when, count_star},
+    prelude::*,
+    sql_types::{Integer, Nullable, Text},
+};
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use dioxus::prelude::ServerFnError;
+use std::collections::{HashMap, HashSet};
+
+diesel::define_sql_function! { #[sql_name = "left"] fn text_prefix(value: Text, length: Integer) -> Text; }
+diesel::define_sql_function! { fn concat_ws(separator: Text, username: Text, host: Nullable<Text>) -> Text; }
+
+async fn blocked_renotes(
+    conn: &mut AsyncPgConnection,
+    ids: &[&str],
+) -> diesel::QueryResult<HashSet<String>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let original = diesel::alias!(crate::server::schema::notes as original);
+    let author = original.field(notes::author_id);
+    notes::table
+        .inner_join(original.on(original.field(notes::id).nullable().eq(notes::renote_of)))
+        .inner_join(
+            blocks::table.on(blocks::blocker_id
+                .eq(author)
+                .and(blocks::blocked_id.eq(notes::author_id))
+                .or(blocks::blocker_id
+                    .eq(notes::author_id)
+                    .and(blocks::blocked_id.eq(author)))),
+        )
+        .filter(notes::id.eq_any(ids))
+        .select(notes::id)
+        .distinct()
+        .load(conn)
+        .await
+        .map(|rows: Vec<String>| rows.into_iter().collect())
+}
+
+async fn recipient_handles(
+    conn: &mut AsyncPgConnection,
+    ids: &[&str],
+) -> diesel::QueryResult<HashMap<String, Vec<String>>> {
+    let mut result = HashMap::<String, Vec<String>>::new();
+    if !ids.is_empty() {
+        let handle = concat_ws("@", accounts::username, accounts::host);
+        let rows = recipients::table
+            .inner_join(accounts::table.on(accounts::id.eq(recipients::account_id)))
+            .filter(recipients::note_id.eq_any(ids))
+            .order_by((recipients::note_id, handle))
+            .select((recipients::note_id, handle))
+            .load::<(String, String)>(conn)
+            .await?;
+        for (id, handle) in rows {
+            result.entry(id).or_default().push(handle);
+        }
+    }
+    Ok(result)
+}
+
+pub(in crate::server) async fn hydrate(
+    conn: &mut AsyncPgConnection,
+    mut rows: Vec<NoteRow>,
+    viewer: Option<&str>,
+) -> Result<Vec<Note>, ServerFnError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let page_len = rows.len();
+    let target_positions = batches::append_renote_targets(conn, &mut rows, viewer)
+        .await
+        .map_err(db::internal)?;
+    let ids: Vec<_> = rows.iter().map(|n| n.id.as_str()).collect();
+    let parents: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.reply_to.as_deref())
+        .collect();
+
+    let visible_parents: HashSet<String> = if parents.is_empty() {
+        HashSet::new()
+    } else {
+        visible_notes(viewer)
+            .filter(notes::id.eq_any(parents))
+            .select(notes::id)
+            .load::<String>(conn)
+            .await
+            .map_err(db::internal)?
+            .into_iter()
+            .collect()
+    };
+    let targets: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.renote_of.as_deref())
+        .collect();
+    let shares: Vec<_> = rows
+        .iter()
+        .filter(|r| r.renote_of.is_some())
+        .map(|r| r.id.as_str())
+        .collect();
+
+    let blocked_shares = blocked_renotes(conn, &shares).await.map_err(db::internal)?;
+    let previews = if targets.is_empty() {
+        Vec::new()
+    } else {
+        visible_notes(viewer)
+            .filter(notes::id.eq_any(targets))
+            .select((
+                notes::id,
+                notes::misskey_id,
+                notes::author_id,
+                text_prefix(
+                    case_when(notes::cw.is_not_null(), notes::cw.assume_not_null())
+                        .otherwise(notes::text),
+                    280,
+                ),
+                notes::cw.is_not_null(),
+                case_when(
+                    notes::is_mfm
+                        .and(notes::cw.is_null())
+                        .and(text_prefix(notes::text, 280).like("%:%")),
+                    notes::text,
+                ),
+            ))
+            .load::<(String, Option<String>, String, String, bool, Option<String>)>(conn)
+            .await
+            .map_err(db::internal)?
+    };
+
+    let history_ids: Vec<_> = rows
+        .iter()
+        .map(|r| r.id.clone())
+        .chain(
+            previews
+                .iter()
+                .filter(|(_, _, _, _, cw, _)| !cw)
+                .map(|(id, ..)| id.clone()),
+        )
+        .collect();
+    let mut history = note_history::read(conn, &history_ids, viewer)
+        .await
+        .map_err(db::internal)?;
+    let author_ids: Vec<_> = rows
+        .iter()
+        .map(|n| n.author_id.clone())
+        .chain(previews.iter().map(|(_, _, author, ..)| author.clone()))
+        .collect();
+    let users = accounts::table
+        .filter(accounts::id.eq_any(&author_ids))
+        .select(UserRow::as_select())
+        .load::<UserRow>(conn)
+        .await
+        .map_err(db::internal)?;
+    let user_map: HashMap<_, _> = users.into_iter().map(|u| (u.id.clone(), u)).collect();
+
+    let local_body_sources: HashSet<_> = rows
+        .iter()
+        .map(|row| (&row.id, &row.author_id))
+        .chain(
+            previews
+                .iter()
+                .map(|(id, _, author_id, ..)| (id, author_id)),
+        )
+        .filter(|(_, author_id)| {
+            user_map
+                .get(*author_id)
+                .is_some_and(|author| author.host.is_none())
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut body_emoji_names = HashMap::new();
+    for row in &rows {
+        if row.is_mfm && row.text.contains(':') {
+            let parsed = nyatilake_mfm::parse(&row.text);
+            let names: Vec<_> = nyatilake_mfm::custom_emoji_names(&parsed)
+                .into_iter()
+                .filter(|name| is_emoji_name(name))
+                .map(str::to_owned)
+                .collect();
+            if !names.is_empty() {
+                body_emoji_names.insert(row.id.clone(), names);
+            }
+        }
+    }
+
+    let excerpt_documents: HashMap<_, _> = previews
+        .iter()
+        .filter_map(|(id, _, _, _, _, source)| {
+            source
+                .as_ref()
+                .map(|source| (id.clone(), nyatilake_mfm::parse(source)))
+        })
+        .collect();
+    let following: HashSet<String> = if let Some(viewer) = viewer {
+        follows::table
+            .filter(follows::follower_id.eq(viewer))
+            .filter(follows::followee_id.eq_any(&author_ids))
+            .select(follows::followee_id)
+            .load(conn)
+            .await
+            .map_err(db::internal)?
+            .into_iter()
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
+    let mut attachment_map = batches::local_attachments(conn, &ids, &rows, &user_map).await?;
+    let remote_ids: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            user_map
+                .get(&row.author_id)
+                .is_some_and(|author| author.host.is_some())
+        })
+        .map(|row| row.id.as_str())
+        .collect();
+    let site_hosts = user_map
+        .values()
+        .filter_map(|user| user.host.as_deref())
+        .collect::<Vec<_>>();
+
+    let site_profiles = federation::site_profile::labels(conn, &site_hosts)
+        .await
+        .map_err(db::internal)?;
+    let mut source_urls = federation::source_urls(conn, &remote_ids)
+        .await
+        .map_err(db::internal)?;
+    federation::attachments::append(conn, remote_ids, &mut attachment_map).await?;
+    let imported_ids = rows
+        .iter()
+        .filter(|row| row.misskey_id.is_some())
+        .map(|row| row.id.as_str())
+        .collect();
+    crate::server::media::append_imported(conn, imported_ids, &mut attachment_map).await?;
+    let counts: Vec<(String, String, i64)> = reactions::table
+        .filter(reactions::note_id.eq_any(&ids))
+        .group_by((reactions::note_id, reactions::emoji))
+        .select((reactions::note_id, reactions::emoji, count_star()))
+        .load(conn)
+        .await
+        .map_err(db::internal)?;
+
+    let mine: HashSet<(String, String)> = if let Some(viewer) = viewer {
+        reactions::table
+            .filter(reactions::note_id.eq_any(&ids))
+            .filter(reactions::account_id.eq(viewer))
+            .select((reactions::note_id, reactions::emoji))
+            .load(conn)
+            .await
+            .map_err(db::internal)?
+            .into_iter()
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let direct_ids = rows
+        .iter()
+        .filter(|row| row.visibility == "specified")
+        .map(|r| r.id.as_str())
+        .collect::<Vec<_>>();
+
+    let mut recipients = recipient_handles(conn, &direct_ids)
+        .await
+        .map_err(db::internal)?;
+    let mut mention_map: HashMap<String, Vec<String>> = HashMap::new();
+    for (note_id, account_id) in note_mentions::table
+        .filter(note_mentions::note_id.eq_any(&ids))
+        .select((note_mentions::note_id, note_mentions::account_id))
+        .load::<(String, String)>(conn)
+        .await
+        .map_err(db::internal)?
+    {
+        mention_map.entry(note_id).or_default().push(account_id);
+    }
+
+    let mut local_names: Vec<_> = counts
+        .iter()
+        .filter_map(|(_, emoji, _)| local_emoji_name(emoji))
+        .chain(
+            body_emoji_names
+                .iter()
+                .filter(|(id, _)| local_body_sources.contains(*id))
+                .flat_map(|(_, names)| names.iter().map(String::as_str)),
+        )
+        .chain(
+            excerpt_documents
+                .iter()
+                .filter(|(id, _)| local_body_sources.contains(*id))
+                .flat_map(|(_, parsed)| nyatilake_mfm::custom_emoji_names(parsed))
+                .filter(|name| is_emoji_name(name)),
+        )
+        .collect();
+    local_names.sort_unstable();
+    local_names.dedup();
+    let local_icons: HashSet<String> = emojis::matching_names(conn, &local_names)
+        .await
+        .map_err(db::internal)?
+        .into_iter()
+        .collect();
+
+    let mut remote_body_sources: Vec<_> = body_emoji_names
+        .keys()
+        .map(String::as_str)
+        .chain(
+            rows.iter()
+                .filter(|row| !row.is_mfm)
+                .map(|row| row.id.as_str()),
+        )
+        .chain(
+            previews
+                .iter()
+                .filter(|(_, _, _, excerpt, cw, _)| !cw && excerpt.contains(':'))
+                .map(|(id, ..)| id.as_str()),
+        )
+        .filter(|id| !local_body_sources.contains(*id))
+        .collect();
+    remote_body_sources.sort_unstable();
+    remote_body_sources.dedup();
+    let remote_body_icons = emojis::body::by_note(conn, &remote_body_sources)
+        .await
+        .map_err(db::internal)?;
+
+    let no_icons = HashSet::new();
+    let body_icons = |id: &str| {
+        if local_body_sources.contains(id) {
+            &local_icons
+        } else {
+            remote_body_icons
+                .get(id)
+                .map(|body| &body.names)
+                .unwrap_or(&no_icons)
+        }
+    };
+    let renotes: HashMap<_, _> = previews
+        .into_iter()
+        .filter_map(|(id, old, author, excerpt, cw, _)| {
+            let content = history.get(&id).filter(|_| !cw);
+            let author = user_map.get(&author)?;
+
+            let html_emojis = if cw {
+                Vec::new()
+            } else {
+                remote_body_icons
+                    .get(&id)
+                    .into_iter()
+                    .flat_map(|body| &body.html_emojis)
+                    .filter(|emoji| {
+                        excerpt
+                            .get(emoji.start..)
+                            .is_some_and(|text| text.starts_with(&emoji.token()))
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let (excerpt, excerpt_emojis) = excerpt_documents
+                .get(&id)
+                .and_then(|parsed| emoji_excerpt(parsed, body_icons(&id), 280))
+                .unwrap_or((excerpt, html_emojis));
+
+            Some((
+                id.clone(),
+                RenotePreview {
+                    id: id.clone(),
+                    remote_emojis: author.host.is_some() && !excerpt_emojis.is_empty(),
+                    poll: content.is_some_and(|c| c.poll.is_some()),
+                    title: content.and_then(|c| c.title.clone()),
+                    public_id: old.unwrap_or_else(|| note_path_id(&id)),
+                    author: author.display_name.clone(),
+                    excerpt,
+                    excerpt_emojis,
+                },
+            ))
+        })
+        .collect();
+    let remote_icons =
+        remote_reaction_icons(conn, counts.iter().map(|(_, emoji, _)| emoji.as_str())).await?;
+
+    let mut reaction_map: HashMap<String, Vec<Reaction>> = HashMap::new();
+    for (id, emoji, count) in counts {
+        let is_mine = mine.contains(&(id.clone(), emoji.clone()));
+        reaction_map.entry(id).or_default().push(Reaction {
+            icon_url: reaction_icon_route(&emoji, &local_icons, &remote_icons),
+            emoji,
+            count,
+            mine: is_mine,
+        });
+    }
+    let mut marks = batches::viewer_marks(conn, &ids, viewer)
+        .await
+        .map_err(db::internal)?;
+
+    let reply_counts: Vec<(Option<String>, i64)> = notes::table
+        .filter(visible_to(viewer))
+        .filter(notes::reply_to.eq_any(&ids))
+        .group_by(notes::reply_to)
+        .select((notes::reply_to, count_star()))
+        .load(conn)
+        .await
+        .map_err(db::internal)?;
+    let reply_map: HashMap<String, i64> = reply_counts
+        .into_iter()
+        .filter_map(|(id, count)| id.map(|id| (id, count)))
+        .collect();
+    let renote_targets: Vec<_> = rows
+        .iter()
+        .take(page_len)
+        .map(|row| {
+            row.renote_of
+                .as_ref()
+                .filter(|_| row.pure_renote && !blocked_shares.contains(&row.id))
+                .and_then(|id| target_positions.get(id).copied())
+        })
+        .collect();
+    let mut hydrated = rows
+        .into_iter()
+        .map(|row| {
+            let author = user_map
+                .get(&row.author_id)
+                .ok_or_else(|| auth::error(500, "작성자를 찾을 수 없습니다."))?;
+
+            let mut reactions = reaction_map.remove(&row.id).unwrap_or_default();
+            reactions.sort_by(|a, b| b.count.cmp(&a.count).then(a.emoji.cmp(&b.emoji)));
+            let content = history.remove(&row.id).unwrap_or_default();
+            Ok(Note {
+                recipient_handles: recipients.remove(&row.id).unwrap_or_default(),
+                allow_quotes: row.allow_quotes,
+                title: content.title,
+                poll: content.poll,
+                my_renote_id: marks.renotes.remove(&row.id),
+                pure_renote: row.pure_renote,
+                renote: row
+                    .renote_of
+                    .as_ref()
+                    .filter(|_| !blocked_shares.contains(&row.id))
+                    .filter(|id| !row.pure_renote || target_positions.contains_key(*id))
+                    .and_then(|id| renotes.get(id))
+                    .cloned(),
+                renote_target: None,
+                has_renote: row.renote_of.is_some(),
+                public_id: row.misskey_id.unwrap_or_else(|| note_path_id(&row.id)),
+                source_url: source_urls.remove(&row.id),
+                source_site: site_profiles
+                    .get(author.host.as_deref().unwrap_or(""))
+                    .cloned(),
+                id: row.id.clone(),
+                author: author.account(following.contains(&author.id)),
+
+                text: row.text,
+                html: remote_body_icons
+                    .get(&row.id)
+                    .and_then(|body| body.body.clone()),
+                is_mfm: row.is_mfm,
+                body_emojis: body_emoji_names
+                    .remove(&row.id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|name| body_icons(&row.id).contains(name))
+                    .collect(),
+                html_emojis: remote_body_icons
+                    .get(&row.id)
+                    .map(|body| body.html_emojis.clone())
+                    .unwrap_or_default(),
+                cw: row.cw,
+                visibility: parse_visibility(&row.visibility),
+                created_at: row.created_at.to_rfc3339(),
+                reply_to: row.reply_to.filter(|id| visible_parents.contains(id)),
+                attachments: attachment_map.remove(&row.id).unwrap_or_default(),
+                reactions,
+                reply_count: reply_map.get(&row.id).copied().unwrap_or(0),
+                bookmarked: marks.bookmarks.contains(&row.id),
+                is_mine: viewer == Some(row.author_id.as_str()),
+                mentions: mention_map.remove(&row.id).unwrap_or_default(),
+            })
+        })
+        .collect::<Result<Vec<_>, ServerFnError>>()?;
+
+    // One batched lookup for the name emoji of every author on this page;
+    // renote targets clone from here, so they carry the same entries.
+    emojis::name::apply(conn, hydrated.iter_mut().map(|note| &mut note.author))
+        .await
+        .map_err(db::internal)?;
+
+    // One batched lookup for the distinct remote authors' avatars under the
+    // profile page's visibility rules; renote targets clone from here too,
+    // so a pure renote's original inherits the same avatar.
+    federation::actor::apply_remote_avatars(
+        conn,
+        viewer,
+        hydrated.iter_mut().map(|note| &mut note.author),
+    )
+    .await;
+
+    for (index, target) in renote_targets.into_iter().enumerate() {
+        if let Some(target) = target {
+            hydrated[index].renote_target = Some(Box::new(hydrated[target].clone()));
+        }
+    }
+
+    hydrated.truncate(page_len);
+    Ok(hydrated)
+}

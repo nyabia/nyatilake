@@ -1,7 +1,7 @@
-use super::ErrorNotice;
+use super::{grouped_unicode, unicode_matches, ErrorNotice, Twemoji};
 use crate::{
     api,
-    models::EmojiPage,
+    models::{local_emoji_name, EmojiPage},
     ui::{i18n::Message, AppState},
 };
 use dioxus::core::current_scope_id;
@@ -14,6 +14,7 @@ use std::{
 
 const MAX_CACHED_PAGES: usize = 64;
 const PAGE_TTL_MS: f64 = 30_000.0;
+const RECENT_LIMIT: usize = 14;
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct PageKey {
@@ -168,6 +169,70 @@ fn load_page(mut cache: Signal<EmojiCatalogCache>, key: PageKey, refresh: bool) 
     });
 }
 
+fn recent_storage_key(account: Option<&crate::models::Account>) -> String {
+    format!(
+        "nyatilake.emoji.recent.{}",
+        account.map(|account| account.id.as_str()).unwrap_or("guest")
+    )
+}
+
+fn load_recent(key: &str) -> Vec<String> {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let Some(storage) = web_sys::window()
+            .and_then(|window| window.local_storage().ok())
+            .flatten()
+        else {
+            return Vec::new();
+        };
+        let Ok(Some(raw)) = storage.get_item(key) else {
+            return Vec::new();
+        };
+        let mut values = serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
+        values.retain(|value| {
+            nyatilake_mfm::is_display_emoji(value) || local_emoji_name(value).is_some()
+        });
+        values.truncate(RECENT_LIMIT);
+        values
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    {
+        let _ = key;
+        Vec::new()
+    }
+}
+
+fn save_recent(key: &str, values: &[String]) {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let Some(storage) = web_sys::window()
+            .and_then(|window| window.local_storage().ok())
+            .flatten()
+        else {
+            return;
+        };
+        if let Ok(raw) = serde_json::to_string(values) {
+            let _ = storage.set_item(key, &raw);
+        }
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    {
+        let _ = (key, values);
+    }
+}
+
+fn record_recent(mut recents: Signal<Vec<String>>, key: String, value: String) {
+    if !nyatilake_mfm::is_display_emoji(&value) && local_emoji_name(&value).is_none() {
+        return;
+    }
+    let mut values = recents.peek().clone();
+    values.retain(|item| item != &value);
+    values.insert(0, value);
+    values.truncate(RECENT_LIMIT);
+    save_recent(&key, &values);
+    recents.set(values);
+}
+
 #[component]
 pub(in crate::ui) fn EmojiCatalog(
     disabled: bool,
@@ -176,10 +241,33 @@ pub(in crate::ui) fn EmojiCatalog(
     #[props(default)] focus_search: bool,
 ) -> Element {
     let cache = use_context::<AppState>().emoji_catalog;
+    let state = use_context::<AppState>();
     let mut input = use_signal(String::new);
     let mut query = use_signal(String::new);
     let mut cursors = use_signal(Vec::<String>::new);
     let mut search_field = use_signal(|| None::<Rc<MountedData>>);
+    let mut recents = use_signal(Vec::<String>::new);
+    let recent_key = recent_storage_key((state.account)().as_ref());
+
+    let load_key = recent_key.clone();
+    use_effect(move || {
+        recents.set(load_recent(&load_key));
+    });
+
+    // Every pick records real history and then closes the popover before the
+    // caller inserts or reacts; the same path serves composer, reaction and
+    // admin callers.
+    let pick = use_callback({
+        let key = recent_key.clone();
+        let popup = popup.clone();
+        move |value: String| {
+            record_recent(recents, key.clone(), value.clone());
+            if let Some(id) = popup.as_deref() {
+                hide_popover(id);
+            }
+            on_pick.call(value);
+        }
+    });
 
     use_effect(move || {
         let value = input();
@@ -217,10 +305,17 @@ pub(in crate::ui) fn EmojiCatalog(
         .pages
         .get(&key)
         .map(|entry| entry.value.clone());
+    let query_value = query();
+    let unicode_entries = unicode_matches(&query_value);
+    let has_unicode = !unicode_entries.is_empty();
+    let unicode_groups = grouped_unicode(unicode_entries);
+    let custom_empty = matches!(&page, Some(PageState::Ready(page)) if page.names.is_empty());
+    let custom_ready = matches!(&page, Some(PageState::Ready(_)));
+    let no_results = !query_value.is_empty() && !has_unicode && custom_ready && custom_empty;
     rsx! {
-        section { class: "emoji-catalog", aria_label: Message::EmojiCatalog.text(),
-            input { class: "emoji-search", r#type: "search", aria_label: Message::EmojiSearchLabel.text(),
-                placeholder: Message::EmojiSearchPlaceholder.text(), value: input(), maxlength: "102", disabled,
+        section { class: "emoji-catalog", aria_label: Message::EmojiPicker.text(),
+            input { class: "emoji-search", r#type: "search", aria_label: Message::EmojiPickerSearchLabel.text(),
+                placeholder: Message::EmojiPickerSearchPlaceholder.text(), value: input(), maxlength: "102", disabled,
                 onmounted: move |event| {
                     search_field.set(Some(event.data()));
                     if focus_search {
@@ -234,49 +329,104 @@ pub(in crate::ui) fn EmojiCatalog(
                     }
                 }
             }
-            match page {
-                None | Some(PageState::Loading) => rsx! { p { class: "emoji-catalog-status", role: "status", {Message::EmojiLoading.text()} } },
-                Some(PageState::Failed(message)) => rsx! {
-                    ErrorNotice { message }
-                    button { class: "action-popover-option", r#type: "button", disabled,
-                        onclick: move |_| load_page(cache, key.clone(), true), {Message::EmojiRetry.text()} }
-                },
-                Some(PageState::Ready(page)) => rsx! {
-                    if page.names.is_empty() {
-                        p { class: "emoji-catalog-status", role: "status",
-                            if key.query.is_empty() { {Message::EmojiEmpty.text()} }
-                            else { {Message::EmojiNoResults.text()} }
-                        }
-                    } else {
-                        EmojiGroups { page: page.clone(), disabled, popup, on_pick }
-                    }
-                    if key.after.is_some() || page.next_cursor.is_some() {
-                        div { class: "emoji-catalog-pages",
-                            button { class: "action-popover-option", r#type: "button", disabled: disabled || key.after.is_none(),
-                                onclick: move |_| {
-                                    cursors.write().pop();
-                                    focus_search_field(search_field);
-                                }, {Message::EmojiPrevious.text()} }
-                            button { class: "action-popover-option", r#type: "button", disabled: disabled || page.next_cursor.is_none(),
+            if query_value.is_empty() && !recents().is_empty() {
+                section { class: "emoji-catalog-group emoji-recent", aria_label: Message::EmojiRecent.text(),
+                    h3 { class: "emoji-catalog-group-name", {Message::EmojiRecent.text()} }
+                    div { class: "emoji-catalog-grid emoji-recent-grid",
+                        for value in recents() {
+                            button { key: "{value}", r#type: "button", disabled, aria_label: "{value}",
+                                "popovertarget": popup.clone(), "popovertargetaction": popup.as_ref().map(|_| "hide"),
                                 onclick: {
-                                    let next = page.next_cursor.clone();
-                                    move |_| {
-                                        if let Some(cursor) = next.clone() {
-                                            cursors.write().push(cursor);
-                                            focus_search_field(search_field);
-                                        }
-                                    }
-                                }, {Message::EmojiNext.text()} }
+                                    let value = value.clone();
+                                    move |_| pick.call(value.clone())
+                                },
+                                RecentEmoji { value: value.clone() }
+                            }
                         }
                     }
-                },
+                }
+            }
+            if has_unicode {
+                h2 { class: "emoji-catalog-section-name", {Message::EmojiUnicode.text()} }
+                for (group, entries) in unicode_groups {
+                    section { key: "{group:?}", class: "emoji-catalog-group", aria_label: group.label(),
+                        h3 { class: "emoji-catalog-group-name", "{group.label()}" }
+                        div { class: "emoji-catalog-grid",
+                            for entry in entries {
+                                button { key: "{entry.emoji}", r#type: "button", disabled, aria_label: "{entry.name}",
+                                    title: "{entry.name}",
+                                    "popovertarget": popup.clone(), "popovertargetaction": popup.as_ref().map(|_| "hide"),
+                                    onclick: {
+                                        let emoji = entry.emoji.clone();
+                                        move |_| pick.call(emoji.clone())
+                                    },
+                                    Twemoji { emoji: entry.emoji.clone() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !no_results {
+                match page {
+                    None | Some(PageState::Loading) => rsx! {
+                        p { class: "emoji-catalog-status", role: "status", {Message::EmojiLoading.text()} }
+                    },
+                    Some(PageState::Failed(message)) => rsx! {
+                        ErrorNotice { message }
+                        button { class: "action-popover-option", r#type: "button", disabled,
+                            onclick: move |_| load_page(cache, key.clone(), true), {Message::EmojiRetry.text()} }
+                    },
+                    Some(PageState::Ready(page)) => rsx! {
+                        if !page.names.is_empty() {
+                            h2 { class: "emoji-catalog-section-name", {Message::EmojiCustom.text()} }
+                            CustomEmojiGroups { page: page.clone(), disabled, popup, on_pick: pick }
+                            if key.after.is_some() || page.next_cursor.is_some() {
+                                div { class: "emoji-catalog-pages",
+                                    button { class: "action-popover-option", r#type: "button", disabled: disabled || key.after.is_none(),
+                                        onclick: move |_| {
+                                            cursors.write().pop();
+                                            focus_search_field(search_field);
+                                        }, {Message::EmojiPrevious.text()} }
+                                    button { class: "action-popover-option", r#type: "button", disabled: disabled || page.next_cursor.is_none(),
+                                        onclick: {
+                                            let next = page.next_cursor.clone();
+                                            move |_| {
+                                                if let Some(cursor) = next.clone() {
+                                                    cursors.write().push(cursor);
+                                                    focus_search_field(search_field);
+                                                }
+                                            }
+                                        }, {Message::EmojiNext.text()} }
+                                }
+                            }
+                        } else if query_value.is_empty() {
+                            p { class: "emoji-catalog-status", role: "status", {Message::EmojiCustomEmpty.text()} }
+                        }
+                    },
+                }
+            } else {
+                p { class: "emoji-catalog-status", role: "status", {Message::EmojiNoResults.text()} }
             }
         }
     }
 }
 
 #[component]
-fn EmojiGroups(
+fn RecentEmoji(value: String) -> Element {
+    if let Some(name) = local_emoji_name(&value) {
+        return rsx! {
+            img { class: "emoji-catalog-image", src: "/emoji-icons/{name}", alt: "{value}", title: "{value}", loading: "lazy" }
+        };
+    }
+    if nyatilake_mfm::is_display_emoji(&value) {
+        return rsx! { Twemoji { emoji: value.clone() } };
+    }
+    rsx! { span { "{value}" } }
+}
+
+#[component]
+fn CustomEmojiGroups(
     page: Rc<EmojiPage>,
     disabled: bool,
     popup: Option<String>,
@@ -316,6 +466,14 @@ fn EmojiGroups(
             }}
         }
     }
+}
+
+fn hide_popover(id: &str) {
+    let eval = document::eval(
+        r#"const popup = document.getElementById(await dioxus.recv());
+        if (popup?.matches(":popover-open")) popup.hidePopover();"#,
+    );
+    let _ = eval.send(id);
 }
 
 fn focus_search_field(field: Signal<Option<Rc<MountedData>>>) {

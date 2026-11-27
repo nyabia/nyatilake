@@ -1,5 +1,8 @@
 use super::{auth, db, schema::site_settings as site};
-use crate::models::{PolicyKind, SiteInfo, SiteSettings, SiteSettingsGroup, DEFAULT_SOFTWARE_URL};
+use crate::models::{
+    PolicyKind, SiteInfo, SiteSettings, SiteSettingsGroup, DEFAULT_DISPLAY_TIMEZONE,
+    DEFAULT_SOFTWARE_URL,
+};
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use dioxus::prelude::ServerFnError;
@@ -17,6 +20,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
         has_privacy,
         registration_open,
         initial_setup,
+        display_timezone,
     ) = site::table
         .find(true)
         .select((
@@ -28,8 +32,19 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
             site::privacy.ne(""),
             site::registration_open,
             site::initial_setup,
+            site::display_timezone,
         ))
-        .first::<(String, String, Option<String>, bool, bool, bool, bool, bool)>(&mut conn)
+        .first::<(
+            String,
+            String,
+            Option<String>,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            String,
+        )>(&mut conn)
         .await
         .map_err(db::internal)?;
 
@@ -42,6 +57,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
         has_privacy,
         registration_open,
         initial_setup,
+        display_timezone,
     })
 }
 
@@ -67,6 +83,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
         privacy,
         default_media_quota_bytes,
         registration_open,
+        display_timezone,
     ) = site::table
         .find(true)
         .select((
@@ -78,6 +95,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
             site::privacy,
             site::default_media_quota_bytes,
             site::registration_open,
+            site::display_timezone,
         ))
 
         .first::<(
@@ -89,6 +107,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
             String,
             Option<i64>,
             bool,
+            String,
         )>(conn)
         .await
         .map_err(db::internal)?;
@@ -102,6 +121,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
         privacy,
         default_media_quota_bytes,
         registration_open: Some(registration_open),
+        display_timezone: Some(display_timezone),
     })
 }
 
@@ -157,6 +177,12 @@ pub async fn update(
         .filter(|_| general)
         .map(validate_software_url)
         .transpose()?;
+    let display_timezone = input
+        .display_timezone
+        .as_deref()
+        .filter(|_| general)
+        .map(validate_display_timezone)
+        .transpose()?;
 
     let mut conn = db::connection().await?;
     diesel::update(site::table.find(true))
@@ -172,12 +198,35 @@ pub async fn update(
                 .registration_open
                 .filter(|_| general)
                 .map(|open| site::registration_open.eq(open)),
+            display_timezone.map(|value| site::display_timezone.eq(value)),
         ))
         .execute(&mut conn)
         .await
         .map_err(db::internal)?;
 
     read(&mut conn).await
+}
+
+fn validate_display_timezone(input: &str) -> Result<String, ServerFnError> {
+    let value = input.trim();
+    let value = if value.is_empty() {
+        DEFAULT_DISPLAY_TIMEZONE
+    } else {
+        value
+    };
+    if value.len() > 64 {
+        return Err(auth::error(
+            400,
+            "표시 시간대는 64바이트 이하의 IANA 시간대 이름이어야 합니다.",
+        ));
+    }
+    let timezone: chrono_tz::Tz = value.parse().map_err(|_| {
+        auth::error(
+            400,
+            "표시 시간대는 IANA 시간대 이름이어야 합니다. 예: Asia/Seoul, UTC",
+        )
+    })?;
+    Ok(timezone.name().to_owned())
 }
 
 fn validate_software_url(input: &str) -> Result<Option<&str>, ServerFnError> {
@@ -210,7 +259,16 @@ fn validate_software_url(input: &str) -> Result<Option<&str>, ServerFnError> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_software_url;
+    use super::{validate_display_timezone, validate_software_url};
+
+    #[test]
+    fn display_timezone_accepts_iana_names_and_resets_blank_input() {
+        assert_eq!(validate_display_timezone(" Asia/Seoul ").unwrap(), "Asia/Seoul");
+        assert_eq!(validate_display_timezone("").unwrap(), "UTC");
+        assert_eq!(validate_display_timezone("UTC").unwrap(), "UTC");
+        assert!(validate_display_timezone("Mars/Olympus").is_err());
+        assert!(validate_display_timezone(&"x".repeat(65)).is_err());
+    }
 
     #[test]
     fn software_link_accepts_http_and_https_and_resets_blank_input() {

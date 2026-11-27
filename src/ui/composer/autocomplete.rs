@@ -1,3 +1,6 @@
+use super::caret::CaretAnchor;
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+use super::caret::{floating_list_size, place_suggestion, textarea};
 use crate::{api, models::Account, ui::shared::Avatar};
 use dioxus::prelude::*;
 
@@ -22,6 +25,12 @@ pub(super) struct Completion {
 pub(super) enum Suggestion {
     Account(Account),
     Emoji(String),
+}
+
+impl Completion {
+    pub(super) fn is_emoji(&self) -> bool {
+        self.kind == CompletionKind::Emoji
+    }
 }
 
 impl Suggestion {
@@ -99,12 +108,6 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
         range: text[..start].encode_utf16().count() as u32
             ..text[..end].encode_utf16().count() as u32,
     })
-}
-
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-fn textarea(editor: &MountedData) -> Option<&web_sys::HtmlTextAreaElement> {
-    use web_sys::wasm_bindgen::JsCast;
-    editor.downcast::<web_sys::Element>()?.dyn_ref()
 }
 
 pub(super) fn current_completion(_editor: &MountedData) -> Option<Completion> {
@@ -274,13 +277,57 @@ pub(super) fn SuggestionList(
     choices: Vec<Suggestion>,
     #[props(!optional)] selected: Option<usize>,
     on_pick: PickSuggestion,
+    #[props(default)] anchor: Option<Signal<Option<CaretAnchor>>>,
 ) -> Element {
-    let emoji = token.kind == CompletionKind::Emoji;
+    let emoji = token.is_emoji();
+    let anchor_value = anchor.and_then(|anchor| anchor());
+    let floating = emoji && anchor_value.is_some();
+    // Placement is computed at render time from the caret anchor and the list
+    // size estimate in `caret::floating_list_size`. It must not wait for an
+    // effect: in this build an effect runs before the list has a box, so a
+    // "hidden until placed" style would never clear.
+    let placed: Option<(f64, f64)> = if floating {
+        anchor_value.and_then(|anchor| {
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            {
+                floating_list_size().and_then(|(width, height)| {
+                    place_suggestion(anchor, width, height)
+                })
+            }
+            #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+            {
+                let _ = anchor;
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let style = if floating {
+        if let Some((left, top)) = placed {
+            format!("position:fixed;left:{left}px;top:{top}px;")
+        } else if let Some(anchor) = anchor_value {
+            // If the geometry estimate fails, still show the list under the
+            // caret instead of hiding it: a usable list beats a perfect one.
+            format!(
+                "position:fixed;left:{}px;top:{}px;",
+                anchor.x,
+                anchor.y + anchor.line_height
+            )
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
     rsx! {
         ul {
-            class: if emoji { "composer-suggestions composer-emoji-suggestions" } else { "composer-suggestions" },
+            class: if emoji {
+                if floating { "composer-suggestions composer-emoji-suggestions composer-emoji-suggestions-floating" } else { "composer-suggestions composer-emoji-suggestions" }
+            } else { "composer-suggestions" },
             id: &id, role: "listbox", aria_label: if emoji { "커스텀 이모지 추천" } else { "계정 추천" },
             aria_orientation: if emoji { "horizontal" } else { "vertical" },
+            style,
             for (index, choice) in choices.iter().enumerate() {
                 { let value = choice.value(); let token = token.clone();
                 let label = emoji.then(|| value.clone());

@@ -1,3 +1,8 @@
+#![expect(
+    clippy::too_many_arguments,
+    reason = "Dioxus generates sibling handlers with one argument per emoji upload query field plus the file stream"
+)]
+
 use crate::models::Attachment;
 use dioxus::fullstack::FileStream;
 use dioxus::prelude::*;
@@ -7,11 +12,26 @@ pub async fn upload_media(file: FileStream) -> Result<Attachment, ServerFnError>
     crate::server::media::upload(file).await
 }
 
-#[post("/api/admin/emojis/{name}?category")]
+#[post("/api/admin/emojis/{name}?category&aliases&license&sensitive&local_only&allowed_roles")]
 pub async fn register_emoji(
     name: String,
     category: Option<String>,
+    aliases: Option<String>,
+    license: Option<String>,
+    sensitive: Option<bool>,
+    local_only: Option<bool>,
+    allowed_roles: Option<String>,
     file: FileStream,
 ) -> Result<(), ServerFnError> {
-    crate::server::emojis::upload(name, category, file).await
+    crate::server::emojis::upload(
+        name,
+        category,
+        aliases,
+        license,
+        sensitive,
+        local_only,
+        allowed_roles,
+        file,
+    )
+    .await
 }

@@ -16,6 +16,11 @@ pub async fn public_preview() -> Result<FeedPage, ServerFnError> {
     crate::server::posts::public_preview().await
 }
 
+#[get("/api/admin/queues")]
+pub async fn queue_snapshot() -> Result<QueueSnapshot, ServerFnError> {
+    crate::server::events::monitoring::snapshot().await
+}
+
 #[get("/api/admin/site")]
 pub async fn site_settings() -> Result<SiteSettings, ServerFnError> {
     crate::server::site::settings().await
@@ -138,6 +143,16 @@ pub async fn create_note(input: CreateNote) -> Result<Note, ServerFnError> {
     crate::server::posts::create(input).await
 }
 
+#[get("/api/notes/{id}/history?before")]
+pub async fn note_revisions(id: String, before: Option<i32>) -> Result<NoteRevisions, ServerFnError> {
+    crate::server::posts::revisions::history(id, before).await
+}
+
+#[post("/api/notes/{id}/edit")]
+pub async fn edit_note(id: String, expected_revision: i32, body: String, cw: Option<String>) -> Result<(), ServerFnError> {
+    crate::server::posts::revisions::edit(id, expected_revision, body, cw).await
+}
+
 #[post("/api/settings/profile-media")]
 pub async fn set_profile_image(
     slot: ProfileImage,
@@ -176,6 +191,37 @@ pub async fn local_emojis(
 #[get("/api/emojis/matches?names")]
 pub async fn emoji_matches(names: String) -> Result<Vec<String>, ServerFnError> {
     crate::server::emojis::find_matches(names).await
+}
+
+#[get("/api/admin/emojis?after&q")]
+pub async fn admin_emojis(
+    after: Option<String>,
+    q: Option<String>,
+) -> Result<EmojiAdminPage, ServerFnError> {
+    crate::server::emojis::admin_list(after, q).await
+}
+
+#[post("/api/admin/emojis/remote-detail")]
+pub async fn remote_emoji_detail(origin: String, name: String) -> Result<EmojiImport, ServerFnError> {
+    crate::server::emojis::from_misskey(origin, name).await
+}
+
+#[post("/api/admin/emojis/import")]
+pub async fn import_emoji(input: EmojiImport) -> Result<EmojiMetadata, ServerFnError> {
+    crate::server::emojis::import(input).await
+}
+
+#[get("/api/admin/emojis/{name}/metadata")]
+pub async fn emoji_metadata(name: String) -> Result<EmojiMetadata, ServerFnError> {
+    crate::server::emojis::admin_metadata(name).await
+}
+
+#[post("/api/admin/emojis/{name}/metadata")]
+pub async fn update_emoji_metadata(
+    name: String,
+    input: EmojiMetadataUpdate,
+) -> Result<EmojiMetadata, ServerFnError> {
+    crate::server::emojis::update_metadata(name, input).await
 }
 
 #[post("/api/reactions")]
@@ -260,8 +306,9 @@ pub async fn update_settings(input: UpdateSettings) -> Result<UserSettings, Serv
 pub async fn update_profile_settings(
     display_name: String,
     bio: String,
+    is_cat: Option<bool>,
 ) -> Result<Account, ServerFnError> {
-    crate::server::settings::update_profile(display_name, bio).await
+    crate::server::settings::update_profile(display_name, bio, is_cat).await
 }
 
 #[post("/api/settings/display")]
@@ -269,6 +316,13 @@ pub async fn update_display_settings(
     display_mode: DisplayMode,
 ) -> Result<DisplayMode, ServerFnError> {
     crate::server::settings::update_display(display_mode).await
+}
+
+#[post("/api/settings/appearance")]
+pub async fn update_appearance_settings(
+    appearance: Appearance,
+) -> Result<Appearance, ServerFnError> {
+    crate::server::settings::update_appearance(appearance).await
 }
 
 #[post("/api/settings/media-quota")]

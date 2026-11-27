@@ -3,9 +3,9 @@
 use crate::models::{
     is_emoji_name, mention_acct, EmojiOccurrence, HtmlBlock, HtmlBody, HtmlInline,
 };
-use crate::ui::{local_domain, profile_link};
+use crate::ui::{local_domain, profile_link, EmojiText, Twemoji};
 use dioxus::prelude::*;
-use nyatilake_mfm::{is_display_emoji, is_safe_url, parse, Document, Node, STYLES};
+use nyatilake_mfm::{is_safe_url, parse, Document, Node, STYLES};
 
 /// Mount once at the application root, not once for every note.
 #[component]
@@ -126,7 +126,7 @@ fn render_inlines(children: &[HtmlInline], remote: Option<&str>) -> Element {
 
 fn render_inline(node: &HtmlInline, remote: Option<&str>) -> Element {
     match node {
-        HtmlInline::Text(text) => rsx! { "{text}" },
+        HtmlInline::Text(text) => rsx! { EmojiText { text: text.clone() } },
         HtmlInline::Break => rsx! { br {} },
         HtmlInline::Bold(children) => rsx! { strong { {render_inlines(children, remote)} } },
         HtmlInline::Italic(children) => rsx! { em { {render_inlines(children, remote)} } },
@@ -194,11 +194,11 @@ pub fn ExcerptWithEmojis(
         let Some(before) = text.get(end..emoji.start) else {
             continue;
         };
-        parts.push(rsx! { "{before}" InlineCustomEmoji { name: emoji.name, remote_emoji_note_id: remote_emoji_note_id.clone() } });
+        parts.push(rsx! { EmojiText { text: before } InlineCustomEmoji { name: emoji.name, remote_emoji_note_id: remote_emoji_note_id.clone() } });
         end = text.len() - suffix.len();
     }
     let tail = &text[end..];
-    rsx! { {parts.into_iter()} "{tail}" }
+    rsx! { {parts.into_iter()} EmojiText { text: tail.to_owned() } }
 }
 
 #[component]
@@ -238,10 +238,8 @@ fn render_node(
     author: Option<&str>,
 ) -> Element {
     match node {
-        Node::UnicodeEmoji(text) if is_display_emoji(text) => {
-            rsx! { span { class: "inline-unicode-emoji", "{text}" } }
-        }
-        Node::Text(text) | Node::Plain(text) | Node::UnicodeEmoji(text) => rsx! { "{text}" },
+        Node::UnicodeEmoji(text) => rsx! { Twemoji { emoji: text.clone() } },
+        Node::Text(text) | Node::Plain(text) => rsx! { EmojiText { text: text.clone() } },
         Node::Newline => rsx! { br {} },
         Node::Bold(children) => {
             rsx! { strong { {render_nodes(children, images, remote, author)} } }

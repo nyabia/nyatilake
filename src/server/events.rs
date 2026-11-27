@@ -1,6 +1,9 @@
+pub(crate) mod monitoring;
+
 use super::{
     auth, db,
     schema::{accounts, blocks, follows, mutes, notes, outbox, renote_mutes},
+    sql::federation_has_rule,
 };
 use crate::live::LiveEvent;
 use async_nats::jetstream::{self, consumer::PullConsumer};
@@ -661,9 +664,7 @@ async fn consume() -> anyhow::Result<()> {
                         .filter(notes::id.eq(parent))
                         .filter(notes::deleted_at.is_null())
                         .filter(accounts::is_suspended.eq(false))
-                        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
-                            "NOT federation_has_rule(accounts.host,'blocked')",
-                        ))
+                        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
                         .select((notes::author_id, notes::visibility))
                         .first::<(String, String)>(&mut conn)
                         .await

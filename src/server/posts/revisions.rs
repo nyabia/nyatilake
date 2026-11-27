@@ -1,0 +1,213 @@
+use crate::models::{NoteRevision, NoteRevisions};
+use crate::server::{
+    auth,
+    db::{self, NoteRow, TransactionError},
+    federation::outgoing,
+    schema::{media, note_polls, note_revisions as rev, notes},
+};
+use chrono::{DateTime, Utc};
+use diesel::{dsl::exists, prelude::*};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use dioxus::prelude::ServerFnError;
+
+pub(crate) async fn history(
+    id: String,
+    before: Option<i32>,
+) -> Result<NoteRevisions, ServerFnError> {
+    let viewer = auth::current_user().await?;
+    let mut conn = db::connection().await?;
+    conn.build_transaction()
+        .read_only()
+        .repeatable_read()
+        .run::<_, TransactionError, _>(async |conn| {
+            let viewer = viewer.as_ref().map(|u| u.id.as_str());
+            let note = super::note_for_url(conn, viewer, &id).await?;
+            let mut query = rev::table.filter(rev::note_id.eq(&note.id)).into_boxed();
+            if let Some(before) = before {
+                query = query.filter(rev::revision.lt(before));
+            }
+            let rows = query
+                .order(rev::revision.desc())
+                .limit(21)
+                .select((rev::revision, rev::revised_at, rev::body, rev::cw))
+                .load::<(i32, DateTime<Utc>, String, Option<String>)>(conn)
+                .await?;
+            let next_before = (rows.len() > 20).then(|| rows[19].0);
+            let mut items: Vec<_> = rows
+                .into_iter()
+                .take(20)
+                .map(|(revision, at, body, cw)| NoteRevision {
+                    revision,
+                    revised_at: at.to_rfc3339(),
+                    body,
+                    cw,
+                })
+                .collect();
+            if items.is_empty() && before.is_none() {
+                items.push(NoteRevision {
+                    revision: 0,
+                    revised_at: note.created_at.to_rfc3339(),
+                    body: note.text,
+                    cw: note.cw,
+                });
+            }
+            Ok(NoteRevisions {
+                editable: !note.pure_renote && viewer == Some(note.author_id.as_str()),
+                note_id: note.id,
+                items,
+                next_before,
+            })
+        })
+        .await
+        .map_err(|err| err.0)
+}
+
+pub(in crate::server) async fn latest(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+) -> diesel::QueryResult<Option<(i32, DateTime<Utc>)>> {
+    rev::table
+        .filter(rev::note_id.eq(id))
+        .order(rev::revision.desc())
+        .select((rev::revision, rev::revised_at))
+        .first(conn)
+        .await
+        .optional()
+}
+
+async fn record(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    revision: i32,
+    at: DateTime<Utc>,
+    body: &str,
+    cw: Option<&str>,
+) -> diesel::QueryResult<()> {
+    diesel::insert_into(rev::table)
+        .values((
+            rev::note_id.eq(id),
+            rev::revision.eq(revision),
+            rev::revised_at.eq(at),
+            rev::body.eq(body),
+            rev::cw.eq(cw),
+        ))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub(in crate::server) async fn replace_locked(
+    conn: &mut AsyncPgConnection,
+    old: &NoteRow,
+    prior: i32,
+    at: DateTime<Utc>,
+    body: &str,
+    cw: Option<&str>,
+    is_mfm: bool,
+) -> Result<(), TransactionError> {
+    if prior == 0 {
+        record(
+            conn,
+            &old.id,
+            0,
+            old.created_at,
+            &old.text,
+            old.cw.as_deref(),
+        )
+        .await?;
+    }
+    let revision = prior
+        .checked_add(1)
+        .ok_or_else(|| auth::error(409, "더 이상 수정 이력을 추가할 수 없습니다."))?;
+    record(conn, &old.id, revision, at, body, cw).await?;
+    let version = diesel::update(notes::table.find(&old.id))
+        .set((
+            notes::text.eq(body),
+            notes::cw.eq(cw),
+            notes::is_mfm.eq(is_mfm),
+            notes::version.eq(notes::version + 1),
+        ))
+        .returning(notes::version)
+        .get_result::<i64>(conn)
+        .await?;
+    super::ensure_outbox_budget(conn).await?;
+    super::emit_event(
+        conn,
+        "note.edited",
+        &old.id,
+        version,
+        serde_json::json!({"note_id":old.id}),
+    )
+    .await?;
+    Ok(())
+}
+
+fn check_size(body: &str, cw: Option<&str>) -> Result<(), ServerFnError> {
+    if body.chars().count() > 5000 || cw.is_some_and(|s| s.chars().count() > 200) {
+        return Err(auth::error(
+            400,
+            "본문은 5000자, 내용 경고는 200자까지 작성할 수 있습니다.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn edit(
+    id: String,
+    expected_revision: i32,
+    mut body: String,
+    cw: Option<String>,
+) -> Result<(), ServerFnError> {
+    let user = auth::mutation_user().await?;
+    auth::ensure_local_actor(&user)?;
+    let cw = cw.filter(|s| !s.is_empty());
+    check_size(&body, cw.as_deref())?;
+    let mut conn = db::connection().await?;
+    (*conn)
+        .transaction::<_, TransactionError, _>(async move |conn| {
+            let note = notes::table
+                .find(&id)
+                .filter(notes::author_id.eq(&user.id))
+                .filter(notes::deleted_at.is_null())
+                .filter(notes::pure_renote.eq(false))
+                .for_update()
+                .select(NoteRow::as_select())
+                .first::<NoteRow>(conn)
+                .await
+                .optional()?
+                .ok_or_else(|| auth::error(404, "수정할 수 있는 글을 찾을 수 없습니다."))?;
+            let prior = latest(conn, &id).await?.map_or(0, |(n, _)| n);
+            if prior != expected_revision {
+                return Err(auth::error(
+                    409,
+                    "다른 곳에서 글을 수정했습니다. 최신 이력을 확인해 주세요.",
+                )
+                .into());
+            }
+            if note.text != body && user.is_cat {
+                body = crate::server::text_plugin::cat(body).await?;
+                check_size(&body, cw.as_deref())?;
+            }
+            if note.text == body && note.cw == cw {
+                return Ok(());
+            }
+            if body.trim().is_empty() {
+                let (file, poll) = diesel::select((
+                    exists(media::table.filter(media::note_id.eq(&id))),
+                    exists(note_polls::table.find(&id)),
+                ))
+                .get_result::<(bool, bool)>(conn)
+                .await?;
+                if !file && !poll && note.renote_of.is_none() {
+                    return Err(auth::error(400, "본문 또는 첨부 파일을 넣어 주세요.").into());
+                }
+            }
+            let at = Utc::now();
+            let is_mfm = note.is_mfm || body != note.text;
+            replace_locked(conn, &note, prior, at, &body, cw.as_deref(), is_mfm).await?;
+            outgoing::enqueue_edited(conn, &id, at).await?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| err.0)
+}

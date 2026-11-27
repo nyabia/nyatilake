@@ -111,6 +111,7 @@ pub struct UserRow {
     pub host: Option<String>,
     pub is_suspended: bool,
     pub is_bot: bool,
+    pub is_cat: bool,
 }
 
 #[derive(Clone, Debug, Queryable, Selectable)]
@@ -189,6 +190,7 @@ impl UserRow {
             username: self.username.clone(),
             host: self.host.clone(),
             is_bot: self.is_bot,
+            is_cat: self.is_cat,
             display_name: self.display_name.clone(),
             name_emojis: Vec::new(),
             bio: self.bio.clone(),

@@ -40,7 +40,7 @@ pub async fn list(before: Option<String>) -> Result<FeedPage, ServerFnError> {
     let next_cursor = has_more.then(|| rows.last().unwrap().0.clone());
     let notes = rows.into_iter().map(|(_, note)| note).collect();
     Ok(FeedPage {
-        items: posts::hydrate(&mut conn, notes, Some(&owner)).await?,
+        items: posts::hydration::hydrate(&mut conn, notes, Some(&owner)).await?,
         next_cursor,
     })
 }

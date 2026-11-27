@@ -1,9 +1,14 @@
+mod emojis;
 mod membership;
+mod monitoring;
 
 use super::{i18n::Message, pages::commit_api_error, shared::*, AppState, Route};
 use crate::{
     api,
-    models::{AccountMediaQuota, SiteSettings, SiteSettingsGroup, DEFAULT_SOFTWARE_URL},
+    models::{
+        AccountMediaQuota, SiteSettings, SiteSettingsGroup,
+        DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SOFTWARE_URL,
+    },
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{ArrowLeft, Check};
@@ -16,16 +21,18 @@ pub enum AdminSection {
     Members,
     Invitations,
     Emojis,
+    Monitoring,
 }
 
 impl AdminSection {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::General,
         Self::Policies,
         Self::Storage,
         Self::Members,
         Self::Invitations,
         Self::Emojis,
+        Self::Monitoring,
     ];
 
     fn slug(self) -> &'static str {
@@ -36,6 +43,7 @@ impl AdminSection {
             Self::Members => "members",
             Self::Invitations => "invitations",
             Self::Emojis => "emojis",
+            Self::Monitoring => "monitoring",
         }
     }
 
@@ -47,6 +55,7 @@ impl AdminSection {
             Self::Members => Message::AdminMembers,
             Self::Invitations => Message::AdminInvitations,
             Self::Emojis => Message::EmojiCatalog,
+            Self::Monitoring => Message::AdminMonitoring,
         }
         .text()
     }
@@ -81,12 +90,12 @@ pub fn Admin(section: AdminSection) -> Element {
     rsx! {
         document::Title { "{title} · {admin} · NyatiLake" }
         document::Meta { name: "robots", content: "noindex" }
-        main { class: "public-content admin-content settings-screen",
-            Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} "앱으로" }
-            h1 { class: "admin-heading", "{admin}" }
+        main { class: "admin-content settings-screen",
             if can_administer {
                 div { class: "settings-grid",
                     nav { class: "settings-nav", aria_label: "{admin}",
+                        Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} "앱으로 돌아가기" }
+                        h1 { class: "admin-heading", "{admin}" }
                         for item in AdminSection::ALL {
                             Link { key: "{item}", to: if item == AdminSection::General { Route::Admin {} } else { Route::AdminSection { section: item } },
                                 aria_current: (item == section).then_some("page"), "{item.title()}" }
@@ -97,12 +106,15 @@ pub fn Admin(section: AdminSection) -> Element {
                             match section {
                                 AdminSection::Members => rsx! { membership::Members {} },
                                 AdminSection::Invitations => rsx! { membership::Invitations {} },
+                                AdminSection::Monitoring => rsx! { monitoring::Monitoring {} },
+                                AdminSection::Emojis => rsx! { emojis::EmojiAdmin {} },
                                 _ => rsx! { SiteSettingsForm { key: "{section}", section } },
                             }
                         }
                     }
                 }
             } else {
+                Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} "앱으로 돌아가기" }
                 ErrorNotice { message: Message::AdminRestricted.text() }
             }
         }
@@ -114,8 +126,7 @@ fn SiteSettingsForm(section: AdminSection) -> Element {
     let resource = use_server_future(api::site_settings)?;
     match resource() {
         Some(Ok(settings)) => match section {
-            AdminSection::Emojis => rsx! { EmojiRegistration {} },
-            AdminSection::Members | AdminSection::Invitations => rsx! {},
+            AdminSection::Emojis | AdminSection::Members | AdminSection::Invitations | AdminSection::Monitoring => rsx! {},
             AdminSection::Storage => rsx! {
                 SiteEditor { key: "{section}", initial: settings, group: SiteSettingsGroup::Storage }
                 AccountQuotaForm {}
@@ -129,63 +140,6 @@ fn SiteSettingsForm(section: AdminSection) -> Element {
             rsx! { ErrorNotice { message: error.to_string() } }
         }
         None => rsx! { Loading {} },
-    }
-}
-
-#[component]
-fn EmojiRegistration() -> Element {
-    let mut catalog = use_context::<AppState>().emoji_catalog;
-    let mut name = use_signal(String::new);
-    let mut category = use_signal(String::new);
-    let mut file = use_signal(|| None::<dioxus::html::FileData>);
-    let mut busy = use_signal(|| false);
-    let mut result = use_signal(|| None::<Result<String, String>>);
-    rsx! {
-        form { class: "settings-card emoji-registration", oninput: move |_| result.set(None), onsubmit: move |event| {
-            event.prevent_default();
-            let Some(file) = file() else { return };
-            if busy() { return; }
-            busy.set(true);
-            let name = name();
-            let category = category();
-            let category = (!category.trim().is_empty()).then_some(category);
-            spawn(async move {
-                let upload = crate::media_api::register_emoji(name.clone(), category, file.into()).await;
-                if upload.is_ok() {
-                    catalog.write().invalidate();
-                }
-                result.set(Some(upload.map(|_| name).map_err(|e| e.to_string())));
-                busy.set(false);
-            });
-        },
-            h2 { {Message::EmojiCatalog.text()} }
-            label { r#for: "emoji-shortcode", {Message::EmojiName.text()} }
-            input { id: "emoji-shortcode", maxlength: "100", pattern: "[A-Za-z0-9_]+", required: true,
-                placeholder: Message::EmojiNameHint.text(), disabled: busy(), value: "{name}",
-                oninput: move |e| name.set(e.value()) }
-            label { r#for: "emoji-category", {Message::EmojiCategory.text()} }
-            input { id: "emoji-category", maxlength: "100", disabled: busy(), value: "{category}",
-                oninput: move |e| category.set(e.value()) }
-            div { class: "emoji-file-selection",
-                label { class: "button button-small profile-image-picker",
-                    {Message::EmojiImage.text()}
-                    input { id: "emoji-file", r#type: "file", aria_label: Message::EmojiImage.text(), required: true, disabled: busy(),
-                        accept: ".gif,.png,.apng,.jpg,.jpeg,.webp", onchange: move |e| file.set(e.files().first().cloned()) }
-                }
-                if let Some(selected) = file() { span { "{selected.name()}" } }
-            }
-            p { class: "section-description", {Message::EmojiRegistrationHint.text()} }
-            div { class: "settings-save",
-                match result() {
-                    Some(Ok(saved)) => rsx! { span { class: "save-success", role: "status", Check {} {super::i18n::emoji_registered(&saved)} } },
-                    Some(Err(message)) => rsx! { ErrorNotice { message } },
-                    None => rsx! {},
-                }
-                button { r#type: "submit", class: "button button-primary", disabled: busy(),
-                    if busy() { {Message::EmojiRegistering.text()} } else { {Message::EmojiRegister.text()} }
-                }
-            }
-        }
     }
 }
 
@@ -334,6 +288,10 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
                                 has_privacy: !settings.privacy.is_empty(),
                                 registration_open: settings.registration_open.unwrap_or(false),
                                 initial_setup: false,
+                                display_timezone: settings
+                                    .display_timezone
+                                    .clone()
+                                    .unwrap_or_else(|| crate::models::DEFAULT_DISPLAY_TIMEZONE.to_owned()),
                             })));
                             draft.set(settings);
                             saved.set(true);
@@ -354,6 +312,15 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
                     aria_describedby: "site-software-url-hint", value: draft.read().software_url.as_deref().unwrap_or(""),
                     disabled: busy(), oninput: move |e| draft.write().software_url = Some(e.value()) }
                 p { class: "section-description", id: "site-software-url-hint", {Message::AdminSoftwareUrlHint.text()} }
+                label { r#for: "site-display-timezone", "표시 시간대" }
+                input { id: "site-display-timezone", maxlength: "64",
+                    placeholder: DEFAULT_DISPLAY_TIMEZONE,
+                    aria_describedby: "site-display-timezone-hint",
+                    value: draft.read().display_timezone.clone().unwrap_or_else(|| DEFAULT_DISPLAY_TIMEZONE.to_owned()),
+                    disabled: busy(), oninput: move |e| draft.write().display_timezone = Some(e.value()) }
+                p { class: "section-description", id: "site-display-timezone-hint",
+                    "IANA 시간대 이름으로 공개 상세 페이지의 서버 렌더링 시각을 표시합니다. 예: Asia/Seoul. 비우면 UTC입니다."
+                }
                 label { class: "registration-setting", r#for: "registration-open",
                     input { id: "registration-open", r#type: "checkbox", checked: draft.read().registration_open.unwrap_or(false),
                         disabled: busy(), onchange: move |e| { draft.write().registration_open = Some(e.checked()); saved.set(false); } }

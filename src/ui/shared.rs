@@ -6,10 +6,13 @@ use lucide_dioxus::*;
 
 mod disclosure;
 mod display_name;
+mod emoji;
 mod emoji_picker;
 mod note_heading;
 pub use disclosure::Disclosure;
 pub(super) use display_name::DisplayName;
+pub(super) use emoji::{grouped_unicode, unicode_matches};
+pub(crate) use emoji::{EmojiText, Twemoji};
 pub(super) use emoji_picker::{
     mount_composer_popover, popover_open, ComposerEmojiPicker, EmojiCatalog, EmojiCatalogCache,
 };
@@ -47,7 +50,16 @@ pub fn NoteBody(
     #[props(default)] embeds: bool,
     /// Author host for mention resolution in MFM bodies of remote notes.
     #[props(default)] author_host: Option<String>,
+    #[props(default)] is_cat: bool,
 ) -> Element {
+    let (mut text, mut html, mut html_emojis) = (text, html, html_emojis);
+    if is_cat && author_host.is_some() {
+        if let Some(body) = html.as_mut() {
+            super::cat_display::blocks(&mut body.blocks);
+        } else {
+            text = super::cat_display::excerpt(&text, &mut html_emojis);
+        }
+    }
     // One parse feeds both the rendering and the link destinations below.
     let parsed = use_memo(use_reactive(
         &(text.clone(), is_mfm),
@@ -187,7 +199,7 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
                 span { class: "poll-status",
                     if let Some(end) = &poll.expires_at {
                         if poll.closed { "마감 " } else { "마감 예정 " }
-                        time { datetime: end.as_str(), "{readable_time(end)}" }
+                        super::time::DetailTime { value: end.clone() }
                     } else if poll.closed { "마감" } else { "마감 없음" }
                 }
             }
@@ -293,8 +305,10 @@ pub fn SharedNote(preview: Option<RenotePreview>) -> Element {
 
 #[component]
 pub fn ReactionLabel(emoji: String, #[props(default)] icon_url: Option<String>) -> Element {
-    let text = rsx! {
-        span { class: nyatilake_mfm::is_display_emoji(&emoji).then_some("reaction-unicode-emoji"), "{emoji}" }
+    let text = if nyatilake_mfm::is_display_emoji(&emoji) {
+        rsx! { Twemoji { emoji: emoji.clone() } }
+    } else {
+        rsx! { span { class: "reaction-unicode-emoji", "{emoji}" } }
     };
     // A remembered address rather than a flag: a failed load falls back to
     // the token text, and a re-served icon under a new URL is tried again.
@@ -345,7 +359,7 @@ pub fn Avatar(account: Account, #[props(default = false)] large: bool) -> Elemen
         .as_deref()
         .is_some_and(|url| broken().as_deref() == Some(url));
     rsx! {
-        span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", aria_hidden: "true",
+        span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", "data-cat": (large && account.is_cat).then_some("true"), aria_hidden: "true",
             if let Some(src) = src.filter(|_| !failed) {
                 img { class: "profile-avatar-image", src: src.clone(), alt: "", loading: "lazy", referrerpolicy: "no-referrer",
                     onerror: move |_| broken.set(Some(src.clone())) }
@@ -515,6 +529,10 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                         if let Some(account) = account.as_ref() {
                             Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(), class: if active == "bookmarks" { "nav-item mobile-secondary active" } else { "nav-item mobile-secondary" }, aria_current: (active == "bookmarks").then_some("page"), onclick: move |_| more_open.set(false), Bookmark {} span { {Message::Bookmarks.text()} } }
                             Link { to: Route::AppProfile { username: account.username.clone() }, aria_label: "내 프로필", title: "내 프로필", class: if own_profile { "nav-item mobile-secondary active" } else { "nav-item mobile-secondary" }, aria_current: own_profile.then_some("page"), onclick: move |_| more_open.set(false), UserRound {} span { "내 프로필" } }
+                            p { class: "connection-status", role: "status", title: "{state.live}",
+                                span { class: if (state.live)() == "실시간 연결됨" { "status-dot connected" } else { "status-dot" } }
+                                span { "{state.live}" }
+                            }
                         }
                         if account.as_ref().is_some_and(|account| account.is_admin) {
                             Link { to: Route::Admin {}, aria_label: "서버 관리", title: "서버 관리", class: "nav-item", onclick: move |_| more_open.set(false), ShieldCheck {} span { "서버 관리" } }
@@ -527,7 +545,6 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                                     button { class: if (state.mode)() == DisplayMode::Deck { "selected" } else { "" }, title: "덱", aria_label: "덱 보기", aria_pressed: (state.mode)() == DisplayMode::Deck, disabled: mode_busy(), onclick: move |_| change_mode.call(DisplayMode::Deck), Columns3 {} span { "덱" } }
                                 }
                             }
-                            if active == "home" { p { class: "connection-status", span { class: if (state.live)() == "실시간 연결됨" { "status-dot connected" } else { "status-dot" } } "{state.live}" } }
                             if let Some(account) = account.as_ref() {
                                 Link { to: Route::Settings { section: super::SettingsSection::Profile }, class: "account-switch", aria_label: "{account.display_name} 계정 설정", title: "{account.display_name} 계정 설정",
                                     Avatar { account: account.clone() }
@@ -539,6 +556,7 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                     }
                     if account.is_some() {
                         button { class: "button button-primary compose-launch", title: "새 글 쓰기", aria_label: "새 글 쓰기", aria_haspopup: "dialog", r#type: "button",
+                            disabled: !(state.interactive)(),
                             onmounted: move |event| compose_button.set(Some(event.data())),
                             onfocus: move |_| more_open.set(false),
                             onclick: move |_| { more_open.set(false); state.open_composer(None, compose_button.peek().clone()); },

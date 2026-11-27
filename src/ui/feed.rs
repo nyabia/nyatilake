@@ -145,7 +145,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
             }
             if note.cw.is_none() || reveal() {
                 if let Some(title) = &note.title { strong { "{title}" } }
-                if !note.text.is_empty() || note.html.is_some() { NoteBody { text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(), html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()), html: note.html.clone(), embeds: true, author_host: note.author.host.clone() } }
+                if !note.text.is_empty() || note.html.is_some() { NoteBody { text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(), html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()), html: note.html.clone(), embeds: true, author_host: note.author.host.clone(), is_cat: note.author.is_cat } }
                 if let Some(poll) = &note.poll { NotePollView { key: "{note.id}", note_id: note.id.clone(), remote: note.author.host.is_some(), poll: poll.clone() } }
                 if note.text.is_empty() && note.html.is_none() && note.title.is_none() && note.poll.is_none() && !note.has_renote && note.attachments.is_empty() {
                     span { "본문이 없는 글" }
@@ -164,7 +164,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                 div { class: "reaction-list", aria_label: "리액션",
                     for reaction in &note.reactions {
                         {let emoji = reaction.emoji.clone(); let mine = reaction.mine;
-                        rsx! { button { key: "{emoji}", class: if mine { "reaction mine" } else { "reaction" }, disabled: !interactive || note.visibility == Visibility::Specified || !signed_in || busy() || (!mine && !(local_emoji_name(&emoji).is_some() && reaction.icon_url.is_some()) && !REACTION_CHOICES.contains(&emoji.as_str())), aria_pressed: mine,
+                        rsx! { button { key: "{emoji}", class: if mine { "reaction mine" } else { "reaction" }, disabled: !interactive || note.visibility == Visibility::Specified || !signed_in || busy() || (!mine && !(local_emoji_name(&emoji).is_some() && reaction.icon_url.is_some()) && !nyatilake_mfm::is_display_emoji(&emoji)), aria_pressed: mine,
                             aria_label: "{emoji} {reaction.count}개", onclick: move |_| react.call(if mine { None } else { Some(emoji.clone()) }),
                             ReactionLabel { emoji: reaction.emoji.clone(), icon_url: reaction.icon_url.clone() } small { "{reaction.count}" }
                         } }}
@@ -308,7 +308,8 @@ fn ReactionPicker(interactive: bool, busy: bool, on_pick: EventHandler<String>) 
                 for (index, emoji) in REACTION_CHOICES.iter().enumerate() {
                     button { key: "{emoji}", r#type: "button", disabled: busy, autofocus: index == 0,
                         title: "{emoji}", "popovertarget": &id, "popovertargetaction": "hide",
-                        onclick: move |_| on_pick.call((*emoji).to_string()), "{emoji}" }
+                        onclick: move |_| on_pick.call((*emoji).to_string()),
+                        Twemoji { emoji: (*emoji).to_string() } }
                 }
             }
             if open() {

@@ -45,6 +45,25 @@ messages! {
     AdminStorage => "admin-storage",
     AdminMembers => "admin-members",
     AdminInvitations => "admin-invitations",
+    AdminMonitoring => "admin-monitoring",
+    ProfileCatMode => "profile-cat-mode",
+    DeckOrder => "deck-order",
+    DeckEarlier => "deck-earlier",
+    DeckLater => "deck-later",
+    QueueRefresh => "queue-refresh",
+    QueuePending => "queue-pending",
+    QueueRetrying => "queue-retrying",
+    QueueLeased => "queue-leased",
+    QueueFailed => "queue-failed",
+    QueueCancelled => "queue-cancelled",
+    QueueOutbox => "queue-outbox",
+    QueueRetained => "queue-retained",
+    QueueUndelivered => "queue-undelivered",
+    QueueUnconfirmed => "queue-unconfirmed",
+    QueueRedelivered => "queue-redelivered",
+    QueueWaiting => "queue-waiting",
+    QueueUnavailable => "queue-unavailable",
+    QueueRecovery => "queue-recovery",
     AdminMembershipPageNavigation => "admin-membership-page-navigation",
     AdminMembershipPrevious => "admin-membership-previous",
     AdminMembershipNext => "admin-membership-next",
@@ -72,6 +91,15 @@ messages! {
     NoteActionSelect => "note-action-select",
     NoteActionThread => "note-action-thread",
     NoteActionRemove => "note-action-remove",
+    NoteEditHistory => "note-edit-history",
+    NoteRevisions => "note-revisions",
+    RevisionBack => "revision-back",
+    RevisionLatest => "revision-latest",
+    RevisionOlder => "revision-older",
+    RevisionCw => "revision-cw",
+    RevisionBody => "revision-body",
+    RevisionHint => "revision-hint",
+    RevisionSave => "revision-save",
     NoteRenoted => "note-renoted",
     NoteRenoteUnavailable => "note-renote-unavailable",
     NoteTimeNow => "note-time-now",
@@ -122,8 +150,22 @@ messages! {
     PublicPreviewRetry => "public-preview-retry",
     PublicTimelineLink => "public-timeline-link",
     EmojiCatalog => "emoji-catalog",
-    EmojiSearchLabel => "emoji-search-label",
-    EmojiSearchPlaceholder => "emoji-search-placeholder",
+    EmojiPicker => "emoji-picker",
+    EmojiPickerSearchLabel => "emoji-picker-search-label",
+    EmojiPickerSearchPlaceholder => "emoji-picker-search-placeholder",
+    EmojiRecent => "emoji-recent",
+    EmojiUnicode => "emoji-unicode",
+    EmojiCustom => "emoji-custom",
+    EmojiCustomEmpty => "emoji-custom-empty",
+    EmojiGroupSmileys => "emoji-group-smileys",
+    EmojiGroupPeople => "emoji-group-people",
+    EmojiGroupAnimals => "emoji-group-animals",
+    EmojiGroupFood => "emoji-group-food",
+    EmojiGroupTravel => "emoji-group-travel",
+    EmojiGroupActivities => "emoji-group-activities",
+    EmojiGroupObjects => "emoji-group-objects",
+    EmojiGroupSymbols => "emoji-group-symbols",
+    EmojiGroupFlags => "emoji-group-flags",
     EmojiUncategorized => "emoji-uncategorized",
     EmojiInsert => "emoji-insert",
     EmojiAdminLink => "emoji-admin-link",
@@ -134,20 +176,65 @@ messages! {
     EmojiRegistrationHint => "emoji-registration-hint",
     EmojiRegister => "emoji-register",
     EmojiRegistering => "emoji-registering",
+    EmojiAliases => "emoji-aliases",
+    EmojiLicense => "emoji-license",
+    EmojiAllowedRoles => "emoji-allowed-roles",
+    EmojiRoleHint => "emoji-role-hint",
+    EmojiSensitive => "emoji-sensitive",
+    EmojiLocalOnly => "emoji-local-only",
+    EmojiImport => "emoji-import",
+    EmojiOrigin => "emoji-origin",
+    EmojiFetchDetail => "emoji-fetch-detail",
+    EmojiImportUrl => "emoji-import-url",
+    EmojiImportHint => "emoji-import-hint",
+    EmojiImporting => "emoji-importing",
+    EmojiMetadata => "emoji-metadata",
+    EmojiMetadataUpdate => "emoji-metadata-update",
+    EmojiMetadataHint => "emoji-metadata-hint",
+    EmojiMetadataName => "emoji-metadata-name",
+    EmojiMetadataLoad => "emoji-metadata-load",
+    EmojiMetadataList => "emoji-metadata-list",
     ReactionAdd => "reaction-add",
     ReactionChoose => "reaction-choose",
     EmojiLoading => "emoji-loading",
     EmojiRetry => "emoji-retry",
-    EmojiEmpty => "emoji-empty",
     EmojiNoResults => "emoji-no-results",
     EmojiPrevious => "emoji-previous",
     EmojiNext => "emoji-next",
+    SettingsTheme => "settings-theme",
+    SettingsThemeLight => "settings-theme-light",
+    SettingsThemeLightHint => "settings-theme-light-hint",
+    SettingsThemeDark => "settings-theme-dark",
+    SettingsThemeDarkHint => "settings-theme-dark-hint",
+    SettingsAccentCustom => "settings-accent-custom",
+    SettingsAccent => "settings-accent",
+    SettingsAccentDefault => "settings-accent-default",
+    SettingsAccentHint => "settings-accent-hint",
+    SettingsFontSize => "settings-font-size",
+    SettingsFontSizeVerySmall => "settings-font-size-very-small",
+    SettingsFontSizeSmall => "settings-font-size-small",
+    SettingsFontSizeNormal => "settings-font-size-normal",
+    SettingsFontSizeLarge => "settings-font-size-large",
+    SettingsFontSizeVeryLarge => "settings-font-size-very-large",
+    SettingsFontSizeHint => "settings-font-size-hint",
 }
 
 pub(super) fn emoji_registered(name: &str) -> String {
     let mut args = FluentArgs::new();
     args.set("shortcode", format!(":{name}:"));
     format_message("emoji-registered", Some(&args))
+}
+
+pub(super) fn emoji_imported(name: &str) -> String {
+    let mut args = FluentArgs::new();
+    args.set("shortcode", format!(":{name}:"));
+    format_message("emoji-imported", Some(&args))
+}
+
+pub(super) fn emoji_metadata_saved(name: &str) -> String {
+    let mut args = FluentArgs::new();
+    args.set("shortcode", format!(":{name}:"));
+    format_message("emoji-metadata-saved", Some(&args))
 }
 
 pub(super) fn account_form_title(site: &str, heading: Message) -> String {
@@ -174,6 +261,12 @@ pub(super) fn note_age(seconds: i64) -> Option<String> {
     let mut args = FluentArgs::new();
     args.set("count", amount);
     Some(format_message(key, Some(&args)))
+}
+
+pub(super) fn deck_move_label(column: &str, earlier: bool) -> String {
+    let mut args = FluentArgs::new();
+    args.set("column", column);
+    format_message(if earlier { "deck-move-earlier" } else { "deck-move-later" }, Some(&args))
 }
 
 pub(super) fn admin_member_joined(date: String) -> String {

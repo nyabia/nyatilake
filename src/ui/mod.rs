@@ -1,3 +1,6 @@
+mod appearance;
+mod cat_display;
+mod deck_order;
 mod admin;
 mod app_profile;
 mod areas;
@@ -9,11 +12,15 @@ mod legal;
 mod note_navigation;
 mod pages;
 pub(crate) use note_navigation::{local_domain, profile_link};
+pub(crate) use shared::{EmojiText, Twemoji};
 mod profile_header;
+mod revisions;
+use revisions::RevisionPage;
 mod public_note;
 mod search;
 mod settings;
 mod shared;
+mod time;
 mod youtube;
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -28,6 +35,7 @@ use std::collections::{HashMap, HashSet};
 const PWA: Asset = asset!("/assets/pwa", AssetOptions::folder());
 const TAILWIND: Asset = asset!("/assets/tailwind.css");
 const STYLES: Asset = asset!("/assets/app.css");
+const CAT_EARS: Asset = asset!("/plugins/iscat/ears.css");
 
 #[derive(Debug, Clone, Routable, PartialEq)]
 pub enum Route {
@@ -45,6 +53,10 @@ pub enum Route {
     #[route("/settings/:..section")]
     Settings { section: SettingsSection },
     #[end_layout]
+    #[route("/admin")]
+    Admin {},
+    #[route("/admin/:section")]
+    AdminSection { section: admin::AdminSection },
     #[layout(PublicLayout)]
     #[route("/")]
     Landing {},
@@ -52,10 +64,6 @@ pub enum Route {
     Signup {},
     #[route("/login")]
     Login {},
-    #[route("/admin")]
-    Admin {},
-    #[route("/admin/:section")]
-    AdminSection { section: admin::AdminSection },
     #[layout(PolicyLayout)]
     #[route("/rules")]
     Rules {},
@@ -64,6 +72,8 @@ pub enum Route {
     #[route("/privacy")]
     Privacy {},
     #[end_layout]
+    #[route("/notes/:id/history")]
+    RevisionPage { id: String },
     #[route("/notes/:id")]
     NotePage { id: String },
     #[route("/users/:username")]
@@ -87,6 +97,8 @@ pub struct AppState {
     pub visible_notes: Signal<HashMap<String, usize>>,
     pub mode: Signal<DisplayMode>,
     pub mode_saving: Signal<bool>,
+    pub appearance: Signal<Appearance>,
+    deck_order: Signal<deck_order::DeckOrder>,
     pub sidebar_expanded: Signal<Option<bool>>,
     pub composer_open: Signal<bool>,
     pub composer_parent: Signal<Option<Note>>,
@@ -121,6 +133,7 @@ impl AppState {
             self.changed_notes.write().clear();
             self.deleted_notes.write().clear();
             if viewer_changed {
+                self.appearance.set(Appearance::default());
                 self.composer_draft.clear();
                 self.reply_draft.clear();
                 self.reply_draft_target.set(None);
@@ -216,6 +229,8 @@ const DEFAULT_UPLOAD_BYTES: u64 = 12 * 1024 * 1024;
 struct SessionView {
     account: Account,
     display_mode: DisplayMode,
+    #[serde(default)]
+    appearance: Appearance,
     max_upload_bytes: u64,
 }
 
@@ -223,10 +238,16 @@ impl SessionView {
     async fn initial() -> Result<Option<Self>, ()> {
         #[cfg(feature = "server")]
         {
-            let user = crate::server::auth::current_user().await.map_err(|_| ())?;
-            Ok(user.map(|user| Self {
+            let Some(user) = crate::server::auth::current_user().await.map_err(|_| ())? else {
+                return Ok(None);
+            };
+            let appearance = crate::server::settings::appearance_for(&user.id)
+                .await
+                .unwrap_or_default();
+            Ok(Some(Self {
                 account: user.account(false),
                 display_mode: user.display_mode(),
+                appearance,
                 max_upload_bytes: crate::server::config().upload_limit_bytes,
             }))
         }
@@ -243,11 +264,13 @@ impl SessionView {
             Ok(settings) => Self {
                 account: settings.account,
                 display_mode: settings.display_mode,
+                appearance: settings.appearance,
                 max_upload_bytes: settings.max_upload_bytes,
             },
             Err(_) => Self {
                 account,
                 display_mode: DisplayMode::Single,
+                appearance: Appearance::default(),
                 max_upload_bytes: DEFAULT_UPLOAD_BYTES,
             },
         };
@@ -264,8 +287,25 @@ pub fn App() -> Element {
     let recover_session = snapshot.is_err();
     let session = snapshot.ok().flatten();
 
+    let mut site_info = use_context_provider(|| Signal::new(None));
+    match use_server_future(crate::api::site_info) {
+        Ok(info) => {
+            if site_info.peek().is_none() {
+                site_info.set(info());
+            }
+        }
+        // SSR waits for metadata. During client navigation the frame can render immediately.
+        #[cfg(target_arch = "wasm32")]
+        Err(RenderError::Suspended(_)) => {}
+        Err(error) => return Err(error),
+    }
     let mut interactive = use_signal(|| false);
     use_effect(move || interactive.set(true));
+    let initial_appearance = session
+        .as_ref()
+        .map(|s| s.appearance.clone())
+        .unwrap_or_default();
+    let state_appearance = initial_appearance.clone();
 
     use_context_provider(move || AppState {
         interactive,
@@ -283,6 +323,8 @@ pub fn App() -> Element {
         visible_notes: Signal::new(HashMap::new()),
         mode: Signal::new(session.as_ref().map(|s| s.display_mode).unwrap_or_default()),
         mode_saving: Signal::new(false),
+        appearance: Signal::new(state_appearance.clone()),
+        deck_order: Signal::new(deck_order::DeckOrder::default()),
 
         sidebar_expanded: Signal::new(None),
         composer_open: Signal::new(false),
@@ -303,14 +345,24 @@ pub fn App() -> Element {
         bookmark_revision: Signal::new(0),
         deleted_notes: Signal::new(HashSet::new()),
     });
+    deck_order::use_saved_order();
+    let state = use_context::<AppState>();
+    use_effect(move || appearance::apply_document_appearance(&(state.appearance)()));
     rsx! {
         document::Title { "NyatiLake" }
         document::Meta { name: "theme-color", content: "#26796b" }
+        document::Meta { name: "nyatilake-appearance-theme", content: appearance::theme_value(initial_appearance.theme) }
+        document::Meta { name: "nyatilake-appearance-font-size", content: appearance::font_size_value(initial_appearance.font_size) }
+        if let Some(accent) = &initial_appearance.accent_color {
+            document::Meta { name: "nyatilake-appearance-accent", content: accent.clone() }
+        }
+        document::Script { "{appearance::APPEARANCE_SCRIPT}" }
         document::Link { rel: "manifest", href: "{PWA}/manifest.webmanifest" }
         document::Link { rel: "apple-touch-icon", href: "{PWA}/icon-192.png" }
         document::Link { rel: "icon", r#type: "image/svg+xml", href: asset!("/assets/icon.svg") }
         document::Link { rel: "stylesheet", href: TAILWIND }
         document::Link { rel: "stylesheet", href: STYLES }
+        document::Link { rel: "stylesheet", href: CAT_EARS }
         crate::mfm_view::MfmStyles {}
         SessionConnection { recover_session }
         Router::<Route> {}
@@ -329,6 +381,7 @@ fn SessionConnection(recover_session: bool) -> Element {
                     let mut state = state;
                     state.set_account(Some(session.account));
                     state.mode.set(session.display_mode);
+                    state.appearance.set(session.appearance);
                     state.max_upload_bytes.set(session.max_upload_bytes);
                 }
             }
@@ -430,6 +483,7 @@ fn LiveUpdates(account_id: String) -> Element {
                                                     state.follow_locked.set(settings.follow_locked);
                                                     state.set_account(Some(settings.account));
                                                     state.mode.set(settings.display_mode);
+                                                    state.appearance.set(settings.appearance);
                                                     state
                                                         .max_upload_bytes
                                                         .set(settings.max_upload_bytes);

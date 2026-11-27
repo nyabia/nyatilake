@@ -8,6 +8,11 @@
 //! Parsing is bounded by size, depth and node budgets; a note that exceeds a budget keeps
 //! the existing plain-text rendering instead of a typed body.
 
+#[cfg(feature = "server")]
+mod mentions;
+#[cfg(feature = "server")]
+pub use mentions::MentionTags;
+
 use serde::{Deserialize, Serialize};
 
 /// Largest HTML body accepted for projection. Receive enforces the same bound at ingest;
@@ -227,77 +232,6 @@ struct Projector<'a> {
     budget: usize,
 }
 
-/// An anchor whose resolved href is a key here is an emitter-declared mention, not a
-/// reference. The key is opaque: Mastodon puts the target's web URL in both the tag and
-/// the anchor, other implementations use the canonical actor id, and matching the
-/// emitter's own pair needs no path interpretation either way.
-#[cfg(feature = "server")]
-#[derive(Clone, Debug, Default)]
-pub struct MentionTags {
-    entries: std::collections::BTreeMap<String, Option<String>>,
-}
-
-#[cfg(feature = "server")]
-impl MentionTags {
-    /// Read `Mention` members of a note's ActivityPub `tag`: the normalized href
-    /// and the declared `name`, in document order. The href is opaque: Mastodon
-    /// puts the target's web URL in both the tag and the anchor, other
-    /// implementations use the canonical actor id, and matching the emitter's own
-    /// pair needs no path interpretation either way.
-    pub fn declared(tags: &serde_json::Value) -> Vec<(String, Option<String>)> {
-        let tags = tags
-            .as_array()
-            .map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
-        let mut declared = Vec::new();
-        for tag in tags.iter().take(256) {
-            if tag["type"] != "Mention" {
-                continue;
-            }
-            let Some(href) = tag["href"].as_str() else {
-                continue;
-            };
-            if href.len() > MAX_LINK_BYTES || !nyatilake_mfm::is_safe_url(href) {
-                continue;
-            }
-            let Ok(url) = url::Url::parse(href) else {
-                continue;
-            };
-            declared.push((url.into(), tag["name"].as_str().map(str::to_owned)));
-        }
-        declared
-    }
-
-    /// Bind declarations into the projection map. `known` is the batch answer for
-    /// accounts this instance already has (exact href lookups against local data,
-    /// never the network): `Some(handle)` for one account, `None` for no account
-    /// or for an href two accounts claim — the ambiguous case fails closed.
-    /// A known binding outranks an inconsistent declared name; an unknown tag
-    /// routes by its declared name, and an unknown nameless tag stays a label.
-    /// An unqualified name is relative to `author_host`, the author's own origin.
-    pub fn bind(
-        declared: &[(String, Option<String>)],
-        known: &std::collections::BTreeMap<String, Option<String>>,
-        author_host: Option<&str>,
-        local_domain: &str,
-    ) -> Self {
-        let mut entries = std::collections::BTreeMap::new();
-        for (href, name) in declared {
-            let acct = match known.get(href) {
-                Some(resolved) => resolved.clone(),
-                None => name
-                    .as_deref()
-                    .and_then(|name| mention_acct(name, author_host, local_domain)),
-            };
-            entries.entry(href.clone()).or_insert(acct);
-        }
-        Self { entries }
-    }
-
-    fn acct(&self, href: &str) -> Option<&Option<String>> {
-        self.entries.get(href)
-    }
-}
-
 /// Containers whose children survive as blocks, but whose own semantics are not rendered.
 #[cfg(feature = "server")]
 const BLOCK_WRAPPERS: &[&str] = &[
@@ -429,13 +363,7 @@ impl Projector<'_> {
                     Some(url) => {
                         let children = self.inlines(child.children(), depth + 1)?;
                         self.spend(1)?;
-                        let node = match self.mentions.acct(&url) {
-                            Some(acct) => HtmlInline::Mention {
-                                acct: acct.clone(),
-                                children,
-                            },
-                            None => HtmlInline::Link { url, children },
-                        };
+                        let node = self.anchor(child, url, children);
                         vec![HtmlBlock::Paragraph {
                             children: vec![node],
                         }]
@@ -526,13 +454,7 @@ impl Projector<'_> {
             "a" => match self.link(child) {
                 Some(url) => {
                     let children = self.inlines(child.children(), depth + 1)?;
-                    match self.mentions.acct(&url) {
-                        Some(acct) => Some(HtmlInline::Mention {
-                            acct: acct.clone(),
-                            children,
-                        }),
-                        None => Some(HtmlInline::Link { url, children }),
-                    }
+                    Some(self.anchor(child, url, children))
                 }
                 None => None,
             },
@@ -552,6 +474,22 @@ impl Projector<'_> {
             None => output.extend(self.inlines(child.children(), depth + 1)?),
         }
         Some(output)
+    }
+
+    fn anchor(&self, node: NodeRef<'_, Node>, url: String, children: Vec<HtmlInline>) -> HtmlInline {
+        if let Some(acct) = self.mentions.acct(&url) {
+            return HtmlInline::Mention { acct: acct.clone(), children };
+        }
+
+        // Misskey emits a profile URL here, but an opaque actor ID in tag.href.
+        let marked = node.value().as_element().and_then(|el| el.attr("class"))
+            .is_some_and(|classes| classes.split_ascii_whitespace().any(|class| class == "mention"));
+        if marked {
+            if let Some(acct) = self.mentions.marked(&url, &children) {
+                return HtmlInline::Mention { acct: Some(acct), children };
+            }
+        }
+        HtmlInline::Link { url, children }
     }
 
     /// Resolve a link destination against the note's object URI and keep only validated
@@ -870,6 +808,23 @@ mod tests {
             HtmlInline::Link { url, .. } if url == "https://plain.test/post"
         )));
         assert_eq!(body.link_urls(), vec!["https://plain.test/post"]);
+    }
+
+    #[test]
+    fn misskey_profile_anchors_bind_without_mistaking_an_ordinary_link_for_a_mention() {
+        let body = parse_with(
+            r#"<p><a class="u-url mention" href="/@cat">@cat</a>
+               <a class="mention" href="https://lake.test/@local">@local@lake.test</a>
+               <a class="mention" href="https://unrelated.test/path">@other</a></p>"#,
+            r#"[{"type":"Mention","href":"https://remote.example/users/opaque-id","name":"@cat"}]"#,
+        ).unwrap();
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else { panic!("paragraph") };
+        let handles: Vec<_> = children.iter().filter_map(|node| match node {
+            HtmlInline::Mention { acct, .. } => acct.as_deref(),
+            _ => None,
+        }).collect();
+        assert_eq!(handles, ["cat@remote.example", "local"]);
+        assert_eq!(body.link_urls(), ["https://unrelated.test/path"]);
     }
 
     #[test]

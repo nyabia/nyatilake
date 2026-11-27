@@ -21,6 +21,7 @@ pub mod search;
 pub mod settings;
 pub mod site;
 pub(crate) mod sql;
+pub(crate) mod text_plugin;
 
 use clap::Parser;
 use config::{Command, Config, Role};

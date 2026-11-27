@@ -88,7 +88,12 @@ pub(in crate::ui) fn NoteHeading(
         }
         span { class: "note-site-name", "{site_name}" }
     };
-    let full_time = readable_time(&created_at);
+    let display_timezone = crate::ui::time::use_display_timezone();
+    let full_time = if detailed {
+        crate::ui::time::format_note_time(&created_at, &display_timezone)
+    } else {
+        readable_time(&created_at)
+    };
     let time_label = if detailed {
         full_time.clone()
     } else if let Ok(date) = DateTime::parse_from_rfc3339(&created_at) {

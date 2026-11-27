@@ -1,4 +1,7 @@
 mod home;
+pub(super) mod hydration;
+pub(crate) mod revisions;
+use hydration::hydrate;
 #[cfg(test)]
 mod local_tests;
 
@@ -9,14 +12,17 @@ use super::{
     schema::{
         accounts, blocks, follows, media, misskey_note_recipients, mutes, note_mentions, notes,
         notifications as notices, outbox, reactions, remote_reaction_emojis, renote_mutes,
+        site_settings,
     },
+    sql::federation_has_rule,
 };
 use crate::models::*;
 use chrono::{DateTime, Utc};
 use diesel::{
-    dsl::{count_star, exists},
+    dsl::exists,
     pg::Pg,
     prelude::*,
+    sql_types::Bool,
     OptionalExtension,
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
@@ -44,9 +50,14 @@ fn parse_visibility(value: &str) -> Visibility {
     }
 }
 
-fn guest_profile_visible() -> diesel::expression::SqlLiteral<diesel::sql_types::Bool> {
-    diesel::dsl::sql(
-        "NOT EXISTS(SELECT FROM site_settings WHERE guest_content='none') AND (accounts.host IS NULL OR NOT EXISTS(SELECT FROM site_settings WHERE guest_content='local'))",
+fn guest_profile_visible() -> Box<dyn BoxableExpression<accounts::table, Pg, SqlType = Bool>> {
+    Box::new(
+        diesel::dsl::not(diesel::dsl::exists(
+            site_settings::table.filter(site_settings::guest_content.eq("none")),
+        ))
+        .and(accounts::host.is_null().or(diesel::dsl::not(
+            diesel::dsl::exists(site_settings::table.filter(site_settings::guest_content.eq("local"))),
+        ))),
     )
 }
 
@@ -54,9 +65,7 @@ fn visible_to(
     viewer_id: Option<&str>,
 ) -> Box<dyn BoxableExpression<notes::table, Pg, SqlType = diesel::sql_types::Bool>> {
     let mut authors = accounts::table
-        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
-            "NOT federation_has_rule(accounts.host,'blocked')",
-        ))
+        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
         .filter(accounts::is_suspended.eq(false))
         .into_boxed();
     if viewer_id.is_none() {
@@ -172,549 +181,6 @@ pub async fn emit_event(
     Ok(())
 }
 
-pub(super) async fn hydrate(
-    conn: &mut AsyncPgConnection,
-    mut rows: Vec<NoteRow>,
-    viewer: Option<&str>,
-) -> Result<Vec<Note>, ServerFnError> {
-    if rows.is_empty() {
-        return Ok(Vec::new());
-    }
-    let page_len = rows.len();
-    let requested_targets: Vec<_> = rows
-        .iter()
-        .filter(|row| row.pure_renote)
-        .filter_map(|row| row.renote_of.as_deref())
-        .collect();
-    let mut target_positions = HashMap::new();
-    if !requested_targets.is_empty() {
-        let mut query = visible_notes(viewer)
-            .filter(notes::id.eq_any(requested_targets))
-            .filter(notes::pure_renote.eq(false));
-        if let Some(viewer) = viewer {
-            query = query.filter(
-                notes::author_id.ne_all(
-                    mutes::table
-                        .filter(mutes::muter_id.eq(viewer.to_owned()))
-                        .select(mutes::muted_id),
-                ),
-            );
-        }
-        let targets = query
-            .select(NoteRow::as_select())
-            .load::<NoteRow>(conn)
-            .await
-            .map_err(db::internal)?;
-
-        let positions: HashMap<_, _> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.id.clone(), index))
-            .collect();
-        for target in targets {
-            let id = target.id.clone();
-            let position = if let Some(&index) = positions.get(&id) {
-                rows[index] = target;
-                index
-            } else {
-                let index = rows.len();
-                rows.push(target);
-                index
-            };
-            target_positions.insert(id, position);
-        }
-    }
-    let ids: Vec<_> = rows.iter().map(|n| n.id.clone()).collect();
-    let parents: Vec<_> = rows
-        .iter()
-        .filter_map(|row| row.reply_to.as_deref())
-        .collect();
-
-    let visible_parents: HashSet<String> = if parents.is_empty() {
-        HashSet::new()
-    } else {
-        visible_notes(viewer)
-            .filter(notes::id.eq_any(parents))
-            .select(notes::id)
-            .load::<String>(conn)
-            .await
-            .map_err(db::internal)?
-            .into_iter()
-            .collect()
-    };
-    let targets: Vec<_> = rows
-        .iter()
-        .filter_map(|row| row.renote_of.as_deref())
-        .collect();
-    let shares: Vec<_> = rows
-        .iter()
-        .filter(|r| r.renote_of.is_some())
-        .map(|r| r.id.as_str())
-        .collect();
-
-    let blocked_shares: HashSet<String> = if shares.is_empty() {
-        HashSet::new()
-    } else {
-        notes::table.filter(notes::id.eq_any(shares)).filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
-            "EXISTS(SELECT FROM notes original JOIN blocks b ON
-            (b.blocker_id,b.blocked_id) IN ((original.author_id,notes.author_id),(notes.author_id,original.author_id))
-            WHERE original.id=notes.renote_of)"))
-            .select(notes::id).load::<String>(conn).await.map_err(db::internal)?.into_iter().collect()
-    };
-    let previews = if targets.is_empty() {
-        Vec::new()
-    } else {
-        visible_notes(viewer)
-            .filter(notes::id.eq_any(targets))
-            .select((
-                notes::id,
-                notes::misskey_id,
-                notes::author_id,
-                diesel::dsl::sql::<diesel::sql_types::Text>("left(COALESCE(cw,text), 280)"),
-                notes::cw.is_not_null(),
-                diesel::dsl::sql::<diesel::sql_types::Nullable<diesel::sql_types::Text>>(
-                    "CASE WHEN is_mfm AND cw IS NULL AND strpos(left(text,280), ':') > 0 THEN text END",
-                ),
-            ))
-            .load::<(String, Option<String>, String, String, bool, Option<String>)>(conn)
-            .await
-            .map_err(db::internal)?
-    };
-
-    let history_ids: Vec<_> = rows
-        .iter()
-        .map(|r| r.id.clone())
-        .chain(
-            previews
-                .iter()
-                .filter(|(_, _, _, _, cw, _)| !cw)
-                .map(|(id, ..)| id.clone()),
-        )
-        .collect();
-    let mut history = super::note_history::read(conn, &history_ids, viewer)
-        .await
-        .map_err(db::internal)?;
-    let author_ids: Vec<_> = rows
-        .iter()
-        .map(|n| n.author_id.clone())
-        .chain(previews.iter().map(|(_, _, author, ..)| author.clone()))
-        .collect();
-    let users = accounts::table
-        .filter(accounts::id.eq_any(&author_ids))
-        .select(UserRow::as_select())
-        .load::<UserRow>(conn)
-        .await
-        .map_err(db::internal)?;
-    let user_map: HashMap<_, _> = users.into_iter().map(|u| (u.id.clone(), u)).collect();
-
-    let local_body_sources: HashSet<_> = rows
-        .iter()
-        .map(|row| (&row.id, &row.author_id))
-        .chain(
-            previews
-                .iter()
-                .map(|(id, _, author_id, ..)| (id, author_id)),
-        )
-        .filter(|(_, author_id)| {
-            user_map
-                .get(*author_id)
-                .is_some_and(|author| author.host.is_none())
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
-    let mut body_emoji_names = HashMap::new();
-    for row in &rows {
-        if row.is_mfm && row.text.contains(':') {
-            let parsed = nyatilake_mfm::parse(&row.text);
-            let names: Vec<_> = nyatilake_mfm::custom_emoji_names(&parsed)
-                .into_iter()
-                .filter(|name| is_emoji_name(name))
-                .map(str::to_owned)
-                .collect();
-            if !names.is_empty() {
-                body_emoji_names.insert(row.id.clone(), names);
-            }
-        }
-    }
-
-    let excerpt_documents: HashMap<_, _> = previews
-        .iter()
-        .filter_map(|(id, _, _, _, _, source)| {
-            source
-                .as_ref()
-                .map(|source| (id.clone(), nyatilake_mfm::parse(source)))
-        })
-        .collect();
-    let following: HashSet<String> = if let Some(viewer) = viewer {
-        follows::table
-            .filter(follows::follower_id.eq(viewer))
-            .filter(follows::followee_id.eq_any(&author_ids))
-            .select(follows::followee_id)
-            .load(conn)
-            .await
-            .map_err(db::internal)?
-            .into_iter()
-            .collect()
-    } else {
-        HashSet::new()
-    };
-
-    let attachments = media::table
-        .filter(media::note_id.eq_any(&ids))
-        .select(MediaRow::as_select())
-        .load::<MediaRow>(conn)
-        .await
-        .map_err(db::internal)?;
-    let public_media_notes: HashSet<&str> = if !attachments.is_empty() && super::config().uses_public_media() {
-        rows.iter()
-            .filter(|row| matches!(row.visibility.as_str(), "public" | "home"))
-            .filter(|row| user_map.get(&row.author_id).is_some_and(|a| a.host.is_none()))
-            .map(|row| row.id.as_str())
-            .collect()
-    } else {
-        HashSet::new()
-    };
-    let mut attachment_map: HashMap<String, Vec<Attachment>> = HashMap::new();
-    for attachment in attachments {
-        if let Some(note) = &attachment.note_id {
-            let mut hydrated = attachment.attachment();
-            if public_media_notes.contains(note.as_str()) {
-                hydrated.url = super::media::public_object_url(&attachment.storage_key)
-                    .map_err(db::internal)?.into();
-            }
-            attachment_map.entry(note.clone()).or_default().push(hydrated);
-        }
-    }
-    let remote_ids: Vec<_> = rows
-        .iter()
-        .filter(|row| {
-            user_map
-                .get(&row.author_id)
-                .is_some_and(|author| author.host.is_some())
-        })
-        .map(|row| row.id.as_str())
-        .collect();
-    let site_hosts = user_map
-        .values()
-        .filter_map(|user| user.host.as_deref())
-        .collect::<Vec<_>>();
-
-    let site_profiles = super::federation::site_profile::labels(conn, &site_hosts)
-        .await
-        .map_err(db::internal)?;
-    let mut source_urls = super::federation::source_urls(conn, &remote_ids)
-        .await
-        .map_err(db::internal)?;
-    super::federation::attachments::append(conn, remote_ids, &mut attachment_map).await?;
-    let imported_ids = rows
-        .iter()
-        .filter(|row| row.misskey_id.is_some())
-        .map(|row| row.id.as_str())
-        .collect();
-    super::media::append_imported(conn, imported_ids, &mut attachment_map).await?;
-    let counts: Vec<(String, String, i64)> = reactions::table
-        .filter(reactions::note_id.eq_any(&ids))
-        .group_by((reactions::note_id, reactions::emoji))
-        .select((reactions::note_id, reactions::emoji, count_star()))
-        .load(conn)
-        .await
-        .map_err(db::internal)?;
-
-    let mine: HashSet<(String, String)> = if let Some(viewer) = viewer {
-        reactions::table
-            .filter(reactions::note_id.eq_any(&ids))
-            .filter(reactions::account_id.eq(viewer))
-            .select((reactions::note_id, reactions::emoji))
-            .load(conn)
-            .await
-            .map_err(db::internal)?
-            .into_iter()
-            .collect()
-    } else {
-        HashSet::new()
-    };
-    let direct_ids = rows
-        .iter()
-        .filter(|row| row.visibility == "specified")
-        .map(|r| r.id.clone())
-        .collect::<Vec<_>>();
-
-    let mut recipients: HashMap<String, Vec<String>> = HashMap::new();
-    if !direct_ids.is_empty() {
-        #[derive(QueryableByName)]
-        struct Handle {
-            #[diesel(sql_type=diesel::sql_types::Text)]
-            note_id: String,
-            #[diesel(sql_type=diesel::sql_types::Text)]
-            handle: String,
-        }
-        let handles=diesel::sql_query("SELECT r.note_id,concat_ws('@',a.username,a.host) AS handle FROM misskey_note_recipients r JOIN accounts a ON a.id=r.account_id WHERE r.note_id=ANY($1) ORDER BY r.note_id,handle")
-            .bind::<diesel::sql_types::Array<diesel::sql_types::Text>,_>(&direct_ids).load::<Handle>(conn).await.map_err(db::internal)?;
-        for row in handles {
-            recipients.entry(row.note_id).or_default().push(row.handle);
-        }
-    }
-    let mut mention_map: HashMap<String, Vec<String>> = HashMap::new();
-    for (note_id, account_id) in note_mentions::table
-        .filter(note_mentions::note_id.eq_any(&ids))
-        .select((note_mentions::note_id, note_mentions::account_id))
-        .load::<(String, String)>(conn)
-        .await
-        .map_err(db::internal)?
-    {
-        mention_map.entry(note_id).or_default().push(account_id);
-    }
-
-    let mut local_names: Vec<_> = counts
-        .iter()
-        .filter_map(|(_, emoji, _)| local_emoji_name(emoji))
-        .chain(
-            body_emoji_names
-                .iter()
-                .filter(|(id, _)| local_body_sources.contains(*id))
-                .flat_map(|(_, names)| names.iter().map(String::as_str)),
-        )
-        .chain(
-            excerpt_documents
-                .iter()
-                .filter(|(id, _)| local_body_sources.contains(*id))
-                .flat_map(|(_, parsed)| nyatilake_mfm::custom_emoji_names(parsed))
-                .filter(|name| is_emoji_name(name)),
-        )
-        .collect();
-    local_names.sort_unstable();
-    local_names.dedup();
-    let local_icons: HashSet<String> = emojis::matching_names(conn, &local_names)
-        .await
-        .map_err(db::internal)?
-        .into_iter()
-        .collect();
-
-    let mut remote_body_sources: Vec<_> = body_emoji_names
-        .keys()
-        .map(String::as_str)
-        .chain(
-            rows.iter()
-                .filter(|row| !row.is_mfm)
-                .map(|row| row.id.as_str()),
-        )
-        .chain(
-            previews
-                .iter()
-                .filter(|(_, _, _, excerpt, cw, _)| !cw && excerpt.contains(':'))
-                .map(|(id, ..)| id.as_str()),
-        )
-        .filter(|id| !local_body_sources.contains(*id))
-        .collect();
-    remote_body_sources.sort_unstable();
-    remote_body_sources.dedup();
-    let remote_body_icons = emojis::body::by_note(conn, &remote_body_sources)
-        .await
-        .map_err(db::internal)?;
-
-    let no_icons = HashSet::new();
-    let body_icons = |id: &str| {
-        if local_body_sources.contains(id) {
-            &local_icons
-        } else {
-            remote_body_icons
-                .get(id)
-                .map(|body| &body.names)
-                .unwrap_or(&no_icons)
-        }
-    };
-    let renotes: HashMap<_, _> = previews
-        .into_iter()
-        .filter_map(|(id, old, author, excerpt, cw, _)| {
-            let content = history.get(&id).filter(|_| !cw);
-            let author = user_map.get(&author)?;
-
-            let html_emojis = if cw {
-                Vec::new()
-            } else {
-                remote_body_icons
-                    .get(&id)
-                    .into_iter()
-                    .flat_map(|body| &body.html_emojis)
-                    .filter(|emoji| {
-                        excerpt
-                            .get(emoji.start..)
-                            .is_some_and(|text| text.starts_with(&emoji.token()))
-                    })
-                    .cloned()
-                    .collect()
-            };
-            let (excerpt, excerpt_emojis) = excerpt_documents
-                .get(&id)
-                .and_then(|parsed| emoji_excerpt(parsed, body_icons(&id), 280))
-                .unwrap_or((excerpt, html_emojis));
-
-            Some((
-                id.clone(),
-                RenotePreview {
-                    id: id.clone(),
-                    remote_emojis: author.host.is_some() && !excerpt_emojis.is_empty(),
-                    poll: content.is_some_and(|c| c.poll.is_some()),
-                    title: content.and_then(|c| c.title.clone()),
-                    public_id: old.unwrap_or_else(|| note_path_id(&id)),
-                    author: author.display_name.clone(),
-                    excerpt,
-                    excerpt_emojis,
-                },
-            ))
-        })
-        .collect();
-    let remote_icons =
-        remote_reaction_icons(conn, counts.iter().map(|(_, emoji, _)| emoji.as_str())).await?;
-
-    let mut reaction_map: HashMap<String, Vec<Reaction>> = HashMap::new();
-    for (id, emoji, count) in counts {
-        let is_mine = mine.contains(&(id.clone(), emoji.clone()));
-        reaction_map.entry(id).or_default().push(Reaction {
-            icon_url: reaction_icon_route(&emoji, &local_icons, &remote_icons),
-            emoji,
-            count,
-            mine: is_mine,
-        });
-    }
-    let mut bookmarks = HashSet::new();
-    let mut my_renotes = HashMap::new();
-
-    if let Some(viewer) = viewer {
-        use super::schema::bookmarks as saved;
-        bookmarks = saved::table
-            .filter(saved::account_id.eq(viewer))
-            .filter(saved::note_id.eq_any(&ids))
-            .select(saved::note_id)
-            .load::<String>(conn)
-            .await
-            .map_err(db::internal)?
-            .into_iter()
-            .collect();
-        let own = notes::table
-            .filter(notes::author_id.eq(viewer))
-            .filter(notes::renote_of.eq_any(&ids))
-            .filter(notes::pure_renote)
-            .filter(notes::deleted_at.is_null())
-            .select((notes::renote_of.assume_not_null(), notes::id))
-            .distinct_on(notes::renote_of)
-            .order((notes::renote_of, notes::id.desc()))
-            .load::<(String, String)>(conn)
-            .await
-            .map_err(db::internal)?;
-        my_renotes.extend(own);
-    }
-
-    let reply_counts: Vec<(Option<String>, i64)> = notes::table
-        .filter(visible_to(viewer))
-        .filter(notes::reply_to.eq_any(&ids))
-        .group_by(notes::reply_to)
-        .select((notes::reply_to, count_star()))
-        .load(conn)
-        .await
-        .map_err(db::internal)?;
-    let reply_map: HashMap<String, i64> = reply_counts
-        .into_iter()
-        .filter_map(|(id, count)| id.map(|id| (id, count)))
-        .collect();
-    let renote_targets: Vec<_> = rows
-        .iter()
-        .take(page_len)
-        .map(|row| {
-            row.renote_of
-                .as_ref()
-                .filter(|_| row.pure_renote && !blocked_shares.contains(&row.id))
-                .and_then(|id| target_positions.get(id).copied())
-        })
-        .collect();
-    let mut hydrated = rows
-        .into_iter()
-        .map(|row| {
-            let author = user_map
-                .get(&row.author_id)
-                .ok_or_else(|| auth::error(500, "작성자를 찾을 수 없습니다."))?;
-
-            let mut reactions = reaction_map.remove(&row.id).unwrap_or_default();
-            reactions.sort_by(|a, b| b.count.cmp(&a.count).then(a.emoji.cmp(&b.emoji)));
-            let content = history.remove(&row.id).unwrap_or_default();
-            Ok(Note {
-                recipient_handles: recipients.remove(&row.id).unwrap_or_default(),
-                allow_quotes: row.allow_quotes,
-                title: content.title,
-                poll: content.poll,
-                my_renote_id: my_renotes.remove(&row.id),
-                pure_renote: row.pure_renote,
-                renote: row
-                    .renote_of
-                    .as_ref()
-                    .filter(|_| !blocked_shares.contains(&row.id))
-                    .filter(|id| !row.pure_renote || target_positions.contains_key(*id))
-                    .and_then(|id| renotes.get(id))
-                    .cloned(),
-                renote_target: None,
-                has_renote: row.renote_of.is_some(),
-                public_id: row.misskey_id.unwrap_or_else(|| note_path_id(&row.id)),
-                source_url: source_urls.remove(&row.id),
-                source_site: site_profiles
-                    .get(author.host.as_deref().unwrap_or(""))
-                    .cloned(),
-                id: row.id.clone(),
-                author: author.account(following.contains(&author.id)),
-
-                text: row.text,
-                html: remote_body_icons
-                    .get(&row.id)
-                    .and_then(|body| body.body.clone()),
-                is_mfm: row.is_mfm,
-                body_emojis: body_emoji_names
-                    .remove(&row.id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|name| body_icons(&row.id).contains(name))
-                    .collect(),
-                html_emojis: remote_body_icons
-                    .get(&row.id)
-                    .map(|body| body.html_emojis.clone())
-                    .unwrap_or_default(),
-                cw: row.cw,
-                visibility: parse_visibility(&row.visibility),
-                created_at: row.created_at.to_rfc3339(),
-                reply_to: row.reply_to.filter(|id| visible_parents.contains(id)),
-                attachments: attachment_map.remove(&row.id).unwrap_or_default(),
-                reactions,
-                reply_count: reply_map.get(&row.id).copied().unwrap_or(0),
-                bookmarked: bookmarks.contains(&row.id),
-                is_mine: viewer == Some(row.author_id.as_str()),
-                mentions: mention_map.remove(&row.id).unwrap_or_default(),
-            })
-        })
-        .collect::<Result<Vec<_>, ServerFnError>>()?;
-
-    // One batched lookup for the name emoji of every author on this page;
-    // renote targets clone from here, so they carry the same entries.
-    super::emojis::name::apply(conn, hydrated.iter_mut().map(|note| &mut note.author))
-        .await
-        .map_err(db::internal)?;
-
-    // One batched lookup for the distinct remote authors' avatars under the
-    // profile page's visibility rules; renote targets clone from here too,
-    // so a pure renote's original inherits the same avatar.
-    super::federation::actor::apply_remote_avatars(
-        conn,
-        viewer,
-        hydrated.iter_mut().map(|note| &mut note.author),
-    )
-    .await;
-
-    for (index, target) in renote_targets.into_iter().enumerate() {
-        if let Some(target) = target {
-            hydrated[index].renote_target = Some(Box::new(hydrated[target].clone()));
-        }
-    }
-
-    hydrated.truncate(page_len);
-    Ok(hydrated)
-}
 
 /// Batched `reaction_key -> icon_id` for the remote `:name@host:` tokens in
 /// `emojis`, shared by note reaction chips and notification projection.
@@ -844,14 +310,29 @@ pub(super) fn personal_notes(viewer: &str) -> notes::BoxedQuery<'static, Pg> {
                 .select(renote_mutes::muted_id),
         )),
     );
-    query = query.filter(notes::pure_renote.eq(false).or(diesel::dsl::sql::<diesel::sql_types::Bool>(
-        "NOT EXISTS(SELECT FROM notes original JOIN accounts a ON a.id=original.author_id CROSS JOIN (SELECT ")
-        .bind::<diesel::sql_types::Text,_>(viewer.to_owned())
-        .sql("::text AS id) viewer WHERE original.id=notes.renote_of AND
-             (original.deleted_at IS NOT NULL OR a.is_suspended OR federation_has_rule(a.host,'blocked')
-              OR EXISTS(SELECT FROM mutes WHERE muted_id=a.id AND muter_id=viewer.id)
-              OR EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,viewer.id),(viewer.id,a.id)))))")));
-    query
+    let original = diesel::alias!(notes as renote_original);
+    let muted = mutes::table
+        .filter(mutes::muted_id.eq(accounts::id))
+        .filter(mutes::muter_id.eq(viewer.to_owned()))
+        .select(mutes::muted_id);
+    let blocked = blocks::table
+        .filter(
+            blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(viewer.to_owned()))
+                .or(blocks::blocker_id.eq(viewer.to_owned()).and(blocks::blocked_id.eq(accounts::id))),
+        )
+        .select(blocks::blocker_id);
+    let hidden_original = original
+        .inner_join(accounts::table.on(accounts::id.eq(original.field(notes::author_id))))
+        .filter(original.field(notes::id).nullable().eq(notes::renote_of))
+        .filter(
+            original.field(notes::deleted_at).is_not_null()
+                .or(accounts::is_suspended)
+                .or(federation_has_rule(accounts::host, "blocked"))
+                .or(exists(muted))
+                .or(exists(blocked)),
+        )
+        .select(original.field(notes::id));
+    query.filter(notes::pure_renote.eq(false).or(diesel::dsl::not(exists(hidden_original))))
 }
 
 fn local_notes(viewer: &str, ceiling: Option<&str>) -> notes::BoxedQuery<'static, Pg> {
@@ -933,7 +414,11 @@ pub async fn public_preview() -> Result<FeedPage, ServerFnError> {
     let mut conn = db::connection().await?;
     let rows = visible_notes(None)
         .filter(notes::reference_only.eq(false))
-        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>("NOT EXISTS(SELECT FROM accounts a WHERE a.id=notes.author_id AND federation_has_rule(a.host,'silenced'))"))
+        .filter(diesel::dsl::not(diesel::dsl::exists(
+            accounts::table
+                .filter(accounts::id.eq(notes::author_id))
+                .filter(federation_has_rule(accounts::host, "silenced")),
+        )))
         .filter(notes::visibility.eq("public"))
         .order(notes::id.desc())
         .limit(6)
@@ -1105,9 +590,7 @@ pub async fn profile_as(
 
     let mut query = accounts::table
         .filter(accounts::username.eq(username))
-        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
-            "NOT federation_has_rule(accounts.host,'blocked')",
-        ))
+        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
         .filter(accounts::is_suspended.eq(false))
         .into_boxed();
     if viewer.is_none() {
@@ -1348,6 +831,13 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
     auth::ensure_local_actor(&user)?;
     validate_note(&input)?;
     let mut mentions = mention_handles(&input.text);
+    if user.is_cat && !input.text.is_empty() {
+        input.text = super::text_plugin::cat(input.text).await?;
+        validate_note(&input)?;
+        if mention_handles(&input.text) != mentions {
+            return Err(auth::error(400, "작성 플러그인은 멘션 대상을 변경할 수 없습니다."));
+        }
+    }
     super::direct::normalize_handles(&mut mentions);
     if mentions.len() > 32 {
         return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다."));
@@ -1569,13 +1059,8 @@ async fn renote_local(
     visibility: Visibility,
     request: &str,
 ) -> Result<String, TransactionError> {
-    use diesel::sql_types::Text;
     let pair = format!("{user_id}:{target_id}");
-    diesel::sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,790331))")
-        .bind::<Text, _>(&pair)
-        .execute(conn)
-        .await
-        .map_err(db::internal)?;
+    db::advisory_name_lock(conn, &pair, 790331).await?;
 
     let target_is_home = notes::table
         .find(target_id)
@@ -1790,7 +1275,10 @@ pub async fn react_as(
             if let Some(value) = &emoji {
                 let allowed = match local_emoji_name(value) {
                     Some(name) => super::emojis::registered(conn, name).await?,
-                    None => REACTION_CHOICES.contains(&value.as_str()),
+                    None => {
+                        REACTION_CHOICES.contains(&value.as_str())
+                            || nyatilake_mfm::is_display_emoji(value)
+                    }
                 };
                 if !allowed {
                     return Err(auth::error(400, "지원하지 않는 리액션입니다.").into());

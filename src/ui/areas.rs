@@ -29,18 +29,8 @@ pub(super) fn AppLayout() -> Element {
 pub(super) fn PublicLayout() -> Element {
     let mut state = use_context::<AppState>();
     use_drop(move || state.composer_open.set(false));
-    let mut site_info = use_context_provider(|| Signal::new(None));
-    match use_server_future(crate::api::site_info) {
-        Ok(info) => {
-            if site_info.peek().is_none() {
-                site_info.set(info());
-            }
-        }
-        // SSR waits for metadata. During client navigation the frame can render immediately.
-        #[cfg(target_arch = "wasm32")]
-        Err(RenderError::Suspended(_)) => {}
-        Err(error) => return Err(error),
-    }
+    let site_info =
+        use_context::<Signal<Option<Result<crate::models::SiteInfo, ServerFnError>>>>();
     let site = site_info().and_then(Result::ok).unwrap_or_default();
     let route = use_route::<super::Route>();
     let class = match route {
@@ -385,7 +375,11 @@ pub fn AdminSection(section: admin::AdminSection) -> Element {
     let mut mounted = use_signal(|| false);
     use_effect(move || mounted.set(true));
     if mounted() {
-        rsx! { AdminArea { key: "{viewer}", section } }
+        rsx! {
+            SuspenseBoundary { fallback: |_| rsx! { super::shared::Loading {} },
+                AdminArea { key: "{viewer}", section }
+            }
+        }
     } else {
         rsx! { super::shared::Loading {} }
     }

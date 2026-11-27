@@ -278,6 +278,7 @@ pub fn AccountForm(joining: bool) -> Element {
                             if let Ok(settings) = api::settings().await {
                                 state.follow_locked.set(settings.follow_locked);
                                 state.mode.set(settings.display_mode);
+                                state.appearance.set(settings.appearance);
                                 state.max_upload_bytes.set(settings.max_upload_bytes);
                             }
                             if joining {
@@ -356,12 +357,14 @@ pub fn Timeline(
     shown: bool,
 ) -> Element {
     let state = use_context::<AppState>();
-    let mut selected = use_signal(|| Column::Home);
-    let mut deck_tab = use_signal(|| Column::Home);
+    let first = if deck { state.deck_order.read().0[0] } else { Column::Home };
+    let mut selected = use_signal(|| first);
+    let mut deck_tab = use_signal(|| first);
     let mut columns = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let detail = note_id.is_some();
     let signed_in = (state.account)().is_some();
     let display_deck = deck && signed_in;
+    let order = if display_deck { (state.deck_order)() } else { super::deck_order::DeckOrder::default() };
     let target = placement
         .as_ref()
         .map_or(Column::Home, |place| place.column);
@@ -371,12 +374,12 @@ pub fn Timeline(
         target
     };
     use_effect(use_reactive(
-        (&display_deck, &detail, &target, &shown),
-        move |(deck, detail, target, shown)| {
+        (&display_deck, &detail, &target, &shown, &order),
+        move |(deck, detail, target, shown, order)| {
             if deck && shown {
                 let column = if detail { target } else { *selected.peek() };
                 deck_tab.set(column);
-                scroll_deck_to(columns(), column as usize);
+                scroll_deck_to(columns(), order.position(column));
             }
         },
     ));
@@ -397,7 +400,7 @@ pub fn Timeline(
                 style: (!shown).then_some("display:none"),
                 if signed_in && (deck || !detail) {
                     nav { class: "feed-tabs", aria_label: "타임라인 선택",
-                        for column in Column::ALL {
+                        for column in order.0 {
                             button { key: "{column.key()}",
                                 class: if (if deck { deck_tab() } else { selected() }) == column { "selected" } else { "" },
                                 aria_pressed: (if deck { deck_tab() } else { selected() }) == column,
@@ -405,7 +408,7 @@ pub fn Timeline(
                                     if !detail { selected.set(column); }
                                     if deck {
                                         deck_tab.set(column);
-                                        scroll_deck_to(columns(), column as usize);
+                                        scroll_deck_to(columns(), order.position(column));
                                     }
                                 },
                                 ColumnIcon { column } "{column.label()}"
@@ -418,14 +421,14 @@ pub fn Timeline(
                     onscroll: move |event| {
                         let range = event.scroll_width() - event.client_width();
                         if display_deck && range > 0 {
-                            let last = Column::ALL.len() - 1;
+                            let last = order.0.len() - 1;
                             let index = (event.scroll_left() * last as f64 / range as f64).round() as usize;
-                            let column = Column::ALL[index.min(last)];
+                            let column = order.0[index.min(last)];
                             if *deck_tab.peek() != column { deck_tab.set(column); }
                             if !detail && *selected.peek() != column { selected.set(column); }
                         }
                     },
-                    for column in Column::ALL {
+                    for column in order.0 {
                         {let expanded = detail && column == target;
                         rsx! {
                             TimelineSlot { key: "{column.key()}", column, active: display_deck || if detail { expanded } else { selected() == column },

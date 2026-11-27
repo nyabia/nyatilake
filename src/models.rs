@@ -1,4 +1,6 @@
 mod mentions;
+mod monitoring;
+pub use monitoring::{ConsumerSnapshot, QueueSnapshot};
 mod note_html;
 mod note_id;
 pub use mentions::mention_handles;
@@ -10,9 +12,14 @@ pub use note_id::{note_db_id, note_path_id};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_SOFTWARE_URL: &str = "https://github.com/nyabia/nytailake";
+pub const DEFAULT_DISPLAY_TIMEZONE: &str = "UTC";
 
 fn default_software_url() -> String {
     DEFAULT_SOFTWARE_URL.to_owned()
+}
+
+fn default_display_timezone() -> String {
+    DEFAULT_DISPLAY_TIMEZONE.to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +35,8 @@ pub struct SiteInfo {
     pub registration_open: bool,
     #[serde(default)]
     pub initial_setup: bool,
+    #[serde(default = "default_display_timezone")]
+    pub display_timezone: String,
 }
 
 impl Default for SiteInfo {
@@ -41,6 +50,7 @@ impl Default for SiteInfo {
             has_privacy: false,
             registration_open: false,
             initial_setup: false,
+            display_timezone: default_display_timezone(),
         }
     }
 }
@@ -57,6 +67,8 @@ pub struct SiteSettings {
     #[serde(default)]
     pub registration_open: Option<bool>,
     pub default_media_quota_bytes: Option<i64>,
+    #[serde(default)]
+    pub display_timezone: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +117,8 @@ pub struct Account {
     pub host: Option<String>,
     #[serde(default)]
     pub is_bot: bool,
+    #[serde(default)]
+    pub is_cat: bool,
     pub display_name: String,
     /// Shortcodes the display name may show as emoji images. The string in
     /// `display_name` stays the accessible title/label text either way.
@@ -147,6 +161,35 @@ pub enum DisplayMode {
     #[default]
     Single,
     Deck,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorTheme {
+    #[default]
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontSize {
+    VerySmall,
+    Small,
+    #[default]
+    Normal,
+    Large,
+    VeryLarge,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Appearance {
+    #[serde(default)]
+    pub theme: ColorTheme,
+    #[serde(default)]
+    pub font_size: FontSize,
+    #[serde(default)]
+    pub accent_color: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +363,22 @@ pub struct NoteThread {
     pub replies: FeedPage,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteRevision {
+    pub revision: i32,
+    pub revised_at: String,
+    pub body: String,
+    pub cw: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteRevisions {
+    pub note_id: String,
+    pub editable: bool,
+    pub items: Vec<NoteRevision>,
+    pub next_before: Option<i32>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PollDraft {
     pub choices: Vec<String>,
@@ -422,6 +481,8 @@ pub struct UserSettings {
     pub follow_locked: bool,
     #[serde(default)]
     pub federation_enabled: bool,
+    #[serde(default)]
+    pub appearance: Appearance,
     pub account: Account,
     pub display_mode: DisplayMode,
     pub media_used_bytes: i64,
@@ -443,6 +504,72 @@ pub struct EmojiPage {
     #[serde(default)]
     pub categories: std::collections::BTreeMap<String, String>,
     pub next_cursor: Option<String>,
+}
+
+/// Administrator-facing metadata stored beside a local emoji. `allowed_roles`
+/// keeps Misskey role IDs for display and federation decisions; NyatiLake has
+/// no role model of its own, so it does not invent local roles for them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiMetadata {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default)]
+    pub local_only: bool,
+    #[serde(default)]
+    pub allowed_roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiAdminPage {
+    pub emojis: Vec<EmojiMetadata>,
+    pub next_cursor: Option<String>,
+}
+
+/// Payload for copying a remote emoji image and its metadata into this
+/// instance, mirroring Misskey's `admin/emoji/copy` fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiImport {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default, alias = "isSensitive")]
+    pub sensitive: bool,
+    #[serde(default, alias = "localOnly")]
+    pub local_only: bool,
+    #[serde(default, alias = "roleIdsThatCanBeUsedThisEmojiAsReaction")]
+    pub allowed_roles: Vec<String>,
+}
+
+/// Explicit metadata update for an existing local emoji. Every field replaces
+/// the stored value; an empty category or license clears it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiMetadataUpdate {
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default)]
+    pub local_only: bool,
+    #[serde(default)]
+    pub allowed_roles: Vec<String>,
 }
 
 pub fn is_emoji_name(name: &str) -> bool {
