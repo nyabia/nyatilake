@@ -2,7 +2,7 @@
 
 상태는 `implemented`다.
 
-팔로워·지정 수신자에게 비공개 첨부를 보낼 때 각 개인 수신함에 보내는 ActivityPub 객체에 수신자와 파일에 묶인 링크를 넣는다. 접근할 때마다 현재 차단·팔로우·수신 권한과 글의 삭제 여부를 확인한다. 웹에서는 기존 세션 권한을 사용한다. [배달](../../src/server/federation/delivery.rs) · [미디어 권한](../../src/server/federation/private_media.rs)
+팔로워·지정 수신자에게 비공개 첨부를 보낼 때 각 개인 수신함에 보내는 ActivityPub 객체에 수신자와 파일에 묶인 링크를 넣는다. 접근할 때마다 현재 차단·팔로우·수신 권한과 글의 삭제 여부를 확인한다. 웹에서는 기존 세션 권한을 사용한다. [배달](../../src/server/federation/delivery/mod.rs) · [미디어 권한](../../src/server/federation/private_media.rs)
 
 다른 서버의 파일 다운로드에는 우리 웹 세션이 없고 일반 이미지 뷰어나 미디어 캐시가 ActivityPub HTTP 서명을 첨부한다고 기대할 수 없다. 공개 S3 주소는 비공개 글의 수신 제한을 표현할 수 없으며 하나의 공용 링크는 수신자별 권한 회수가 어렵다. 개인 링크는 복사할 수 있으므로 공유 캐시를 끄고 접근 로그에서 쿼리와 Referer를 제외한다. 상대 서버가 이미 저장한 파일은 해당 서버의 보관 정책을 따른다. [기존 미디어의 외부 주소](20261119-legacy-media-urls.md) · [운영 구성](../cutover-media.md)
 

@@ -30,4 +30,4 @@ raw JSON 없이도 본문·식별자·관계·공개 범위·삭제 상태 등 �
 
 구조: [저장소와 보존](../architecture.md#storage).
 코드: [연합 스키마](../../migrations/2026-11-13-000004_federation/up.sql),
-[수신](../../src/server/federation/receive.rs), [작업 정리](../../src/server/federation/delivery.rs).
+[수신](../../src/server/federation/receive.rs), [작업 정리](../../src/server/federation/delivery/mod.rs).

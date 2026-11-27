@@ -1,6 +1,8 @@
 # 발송과 실시간 큐 관측
 
-공개 글 하나가 여러 원격 수신함으로 전달된다. PostgreSQL의 발송 건수는 **ActivityPub 활동 하나와 수신함 하나의 조합**을 센다. 같은 발신자가 같은 수신함으로 보낸 선행 작업이 남으면 다음 발송이 기다린다. JetStream에는 실행할 작업이 넘어온 뒤 워커가 처리를 확인할 때까지 토큰이 남는다. 두 값을 함께 보면 지연이 어느 단계에서 시작됐는지 알 수 있다. [발송 워커](../src/server/federation/delivery.rs)
+공개 글 하나가 여러 원격 수신함으로 전달된다. PostgreSQL의 발송 건수는 **ActivityPub 활동 하나와 수신함 하나의 조합**을 센다. 같은 발신자가 같은 수신함으로 보낸 선행 작업이 남으면 다음 발송이 기다린다. JetStream에는 실행할 작업이 넘어온 뒤 워커가 처리를 확인할 때까지 토큰이 남는다. 두 값을 함께 보면 지연이 어느 단계에서 시작됐는지 알 수 있다. [발송 워커](../src/server/federation/delivery/mod.rs)
+
+관리자 계정에서 `/admin/monitoring`을 열면 PostgreSQL 발송 대기·재시도·실행 임대·최근 한 시간 실패와 취소, 실시간 outbox를 확인할 수 있다. 두 JetStream 소비자는 같은 화면에서 각각 조회하며 `지금 다시 조회`로 갱신한다. 조회 실패는 0건과 구별한다. 페이지는 큐나 소비자를 생성하거나 토큰을 바꾸지 않으며, 개별 수신자·활동 본문·원격 오류 원문을 표시하지 않는다.
 
 ## PostgreSQL
 
@@ -57,12 +59,12 @@ JetStream에서 남은 토큰이 0이어도 PostgreSQL에 재시도 시각이나
 | `Attachment object deletion failed; retrying`, `Attachment cleanup will retry` | 첫 메시지는 작업 큐에 실린 첨부 객체의 삭제 실패, 두 번째는 미게시 첨부·캐시 등을 정리하는 주기 작업 실패다. S3와 PostgreSQL 상태를 확인한다. |
 | `Remote attachment cache write failed` | 원격 첨부 바이트를 받았지만 캐시 저장 과정에서 오류가 났다. 읽기 권한이 유지되면 현재 요청에는 받은 바이트를 그대로 내보낸다. |
 
-[연합 워커](../src/server/federation/delivery.rs) · [실시간·정리 워커](../src/server/events.rs) · [원격 첨부](../src/server/federation/attachments.rs)
+[연합 워커](../src/server/federation/delivery/mod.rs) · [실시간·정리 워커](../src/server/events.rs) · [원격 첨부](../src/server/federation/attachments.rs)
 
 ## 연합 발송과 수신
 
-- 발송 성공은 HTTP 2xx다. 408·429 이외의 4xx는 즉시 최종 실패로 확정한다. 408·429·5xx 등 나머지 비성공 상태와 전송 오류는 정상적으로 실패 결과를 기록할 수 있을 때 2초부터 지수 간격으로 다시 시도한다. 간격 상한은 2,048초다. **첫 실행을 포함한 16번째 실패**에서 종료한다. 실행에 들어갔지만 워커가 죽거나 DB 결과 기록이 실패하면 임대로 복구하며, 그 경우 시도 카운트가 16을 넘을 수 있다. 현재 수신 자격을 잃으면 발송을 취소한다. 종료된 선행 작업은 같은 발신자와 수신함 조합의 후속 작업을 풀어 준다. [발송 결과와 수신 자격](../src/server/federation/delivery.rs)
-- 대기 건수와 최고령이 여러 표본 연속으로 증가하면 워커가 실행 중인지와 PostgreSQL·NATS 연결을 먼저 확인한다. `federation.retrying`과 HTTP 상태 집계가 늘면 원격 응답이나 연결 문제를 확인하고 `next_attempt_at`이 지나 새 시도가 진행되는지 본다. 예를 들어 종료 원인만 확인하려면 아래 조회를 쓴다. 성공·최종 실패의 보관 기간은 7일이다. 최종 실패를 다시 넣는 관리자 UI·CLI는 없다. 기존 DB 행을 리셋하면 같은 활동이 중복되거나 후속 활동보다 늦게 도착할 수 있으므로, 장애 확인 중에는 큐 토큰 삭제나 DB 직접 수정 대신 읽기 전용 조회를 사용한다. [조회 SQL](../scripts/monitor/queues.sql) · [발송·정리](../src/server/federation/delivery.rs)
+- 발송 성공은 HTTP 2xx다. 408·429 이외의 4xx는 즉시 최종 실패로 확정한다. 408·429·5xx 등 나머지 비성공 상태와 전송 오류는 정상적으로 실패 결과를 기록할 수 있을 때 2초부터 지수 간격으로 다시 시도한다. 간격 상한은 2,048초다. **첫 실행을 포함한 16번째 실패**에서 종료한다. 실행에 들어갔지만 워커가 죽거나 DB 결과 기록이 실패하면 임대로 복구하며, 그 경우 시도 카운트가 16을 넘을 수 있다. 현재 수신 자격을 잃으면 발송을 취소한다. 종료된 선행 작업은 같은 발신자와 수신함 조합의 후속 작업을 풀어 준다. [발송 결과](../src/server/federation/delivery/mod.rs) · [수신 자격](../src/server/federation/delivery/permit/mod.rs)
+- 대기 건수와 최고령이 여러 표본 연속으로 증가하면 워커가 실행 중인지와 PostgreSQL·NATS 연결을 먼저 확인한다. `federation.retrying`과 HTTP 상태 집계가 늘면 원격 응답이나 연결 문제를 확인하고 `next_attempt_at`이 지나 새 시도가 진행되는지 본다. 예를 들어 종료 원인만 확인하려면 아래 조회를 쓴다. 성공·최종 실패의 보관 기간은 7일이다. 최종 실패를 다시 넣는 관리자 UI·CLI는 없다. 기존 DB 행을 리셋하면 같은 활동이 중복되거나 후속 활동보다 늦게 도착할 수 있으므로, 장애 확인 중에는 큐 토큰 삭제나 DB 직접 수정 대신 읽기 전용 조회를 사용한다. [조회 SQL](../scripts/monitor/queues.sql) · [발송·정리](../src/server/federation/delivery/mod.rs)
 - 연합 수신 중 서명 확인이나 참고 객체에 필요한 원격 문서는 요청 안에서 가져온다. 일시적 조회·처리 실패나 동시 요청 한도 초과는 503, 수신 처리 시간 초과는 408, 검증 등 그 외 처리 실패는 400으로 응답한다. 503·408 뒤 실제 재전송 횟수와 주기는 보낸 서버에 달려 있다. 수신 실패 자체를 로컬 큐에서 다시 실행하는 절차는 없다. 수신 문제는 프록시 등의 상태 코드 집계로 확인한다. [수신 처리](../src/server/federation/inbox.rs) · [원격 문서 조회](../src/server/federation/fetch.rs)
 
 ```sql

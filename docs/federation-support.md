@@ -10,7 +10,7 @@
 |---|---|---|
 | Create | object가 JSON으로 내장된 `Note`·`Question`뿐. URI 문자열 참조만 오는 경우는 거부하고, `Article`·`Page`·`Event`·`Video`·`Audio` 같은 다른 object type은 글로 변환하지 않는다. 작성자는 서명 actor, 글 ID는 actor와 같은 출처. 활동과 object의 주소에서 공개·홈·팔로워·지정을 정한다. `name`과 `inReplyTo`가 있고 투표 작성자만 주소에 담긴 `Note` Create는 투표로 소비한다 | [receive.rs `create_note`](../src/server/federation/receive.rs) · [question.rs `receive_vote`](../src/server/federation/question.rs) |
 | Update (actor) | object type이 `Person`·`Application`·`Service`이고 object ID가 서명 actor와 같을 때 프로필을 갱신한다. 남의 프로필 Update는 거부 | [receive.rs](../src/server/federation/receive.rs) |
-| Update (Question) | 이미 보관된 `Question`이고 작성자가 서명 actor일 때만 집계·마감·집계 노출을 갱신한다. 보기 구성과 단일·복수 선택 구분이 같고, 타임스탬프가 있으면 저장된 최신 값보다 새로워야 한다. 일반 `Note`의 편집은 지원하지 않는다 | [question.rs `update`](../src/server/federation/question.rs) |
+| Update (Note·Question) | 서명한 작성자의 기존 객체만 수정한다. `updated`가 더 새로운 본문·CW만 수용하고 공개 범위와 수신자를 넓히지 않는다. `Question`의 표 집계·마감은 보기 구성과 단일·복수 선택 검사를 별도로 거친다. | [본문 수정](../src/server/federation/receive/edits.rs) · [투표 갱신](../src/server/federation/question.rs) |
 | Announce | 활동과 원문이 각각 공개 또는 홈이어야 한다. 원문이 홈이면 리노트 역시 홈으로 저장한다. 삭제된 글이나 순수 리노트는 원문으로 받지 않는다. 아직 저장하지 않은 원문은 로컬에서 팔로우한 actor의 Announce에 한해 조회한다. | [receive.rs `announce`](../src/server/federation/receive.rs) |
 | Delete | object가 서명자의 저장된 글(같은 출처, `federation_objects`의 소유 행)일 때만 삭제로 반영한다. actor 자신의 삭제는 처리하지 않는다. 처리한 삭제는 저장 기록에 `Tombstone`(`formerType: Note`)을 남긴다. ID를 참조한 Delete만 받고 단독 `Tombstone` 객체는 받지 않는다 | [receive.rs `delete_note`](../src/server/federation/receive.rs) |
 | Follow | 로컬 계정에 대한 팔로우 요청. 잠긴 계정은 승인 전까지 대기 | [receive.rs `follow`](../src/server/federation/receive.rs) |
@@ -34,15 +34,14 @@ actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `
 
 아직 일정이 없고, 어떤 항목도 지금 지원한다고 말하지 않는다. 모두 코어의 검증 경계(서명, 신원·소유권, audience, 저장·변경, 네트워크 정책) 안에서 구현해야 한다.
 
-- **일반 Note Update**: 소유자가 보낸 `Note` 편집을 집계 기준과 삭제·취소 경계를 유지해 적용하는 방향. 현재는 Question·actor만 갱신한다.
 - **actor 수명주기**: 프로필 변경을 넘어 actor 삭제와 이동(`Move` 계열)까지. 완전한 `Move`(기존 팔로우·객체 이관)과 `Flag`(신고 전달) 전체를 약속하지는 않는다.
 - **인용 허가 원격 교환**: 상대의 `QuoteAuthorization`을 조회·검증하고 상태를 갱신해, 지금 링크로 남는 원격 인용을 카드로 만드는 방향. [FEP-044f](https://w3id.org/fep/044f) 표현과 Misskey 호환의 동의 의미를 함께 지켜야 한다. [연합 안전 계약](architecture.md#federation-safety)
 
 ## 디자인 — 서버 WASM과 프런트엔드 확장
 
-서버 쪽 WASM과 프런트엔드 확장은 아직 사용할 수 없다. [플러그인 라이선스 예외](../PLUGIN-EXCEPTION.md)는 확장 인터페이스의 구현 상태와 별개다.
+기본 제공 [isCat 패키지](../plugins/iscat/README.md)는 Wasmtime 작성 훅과 클라이언트 표시 코드를 함께 제공한다. 외부 서버에서 플러그인을 자동 설치하지 않는다. 독립 패키지에는 [플러그인 라이선스 예외](../PLUGIN-EXCEPTION.md)가 적용될 수 있다.
 
-- 서버 WASM은 host가 열 수 있게 한 타입 있는 검증·투영만 허용할 후보로 둔다. 원문 JSON을 그대로 보관·신뢰하는 통로는 만들지 않는다. 검증·소유권·저장 판단은 코어에 남는다.
+- 글 작성 훅은 제한된 UTF-8 입력·출력만 받는다. 검증·소유권·저장 판단은 코어에 남는다.
 - 프런트엔드 확장은 화면에 이미 내려온 데이터를 렌더링하고 host가 승인한 API로만 동작한다. 권한의 원천이 되지 못하며 원격 문서 주소에서 자동 다운로드하지 않는다.
 - 후보 예: `Article`·`Event`처럼 일반 글 본문 형식과 다른 object type의 전용 렌더링·상호 동작, 첨부가 본문의 전부인 `Video`·`Audio` 계열 object의 표시. 예시일 뿐 모든 type을 지원하기로 묶지 않는다.
 

@@ -20,7 +20,7 @@ KV에 전체 타임라인이나 범용 Redis 자료구조를 흉내 내지 않�
 작업·버퍼·재시도에 상한을 두며 DB outbox의 주기적 인계는 브라우저 폴링과 구분한다.
 
 코드: [게시 트랜잭션](../../src/server/posts.rs), [이벤트](../../src/server/events.rs),
-[연합 전달](../../src/server/federation/delivery.rs), [브라우저 갱신](../../src/live.rs).
+[연합 전달](../../src/server/federation/delivery/mod.rs), [브라우저 갱신](../../src/live.rs).
 
 <a id="20261113-c03"></a>
 <a id="federation-boundary"></a>
