@@ -77,6 +77,7 @@ AP 활동·저장·전달 정책은 직접 구현하고 HTTP·서명·암호·JS
 WebFinger로 actor를 발견하고, actor 문서에서 서명 키와 배달 주소를 얻는다. 표시용 사이트 정보는 별도 워커가 읽는다. 팔로우 취소는 저장한 Follow ID와 서명자를 기준으로 처리한다. 기존 Misskey의 계정 쌍 기반 취소는 서명자가 내장한 Follow에 해당 형식이 명시된 경우에만 별도로 해석한다. 바깥 Undo의 ID는 활동의 출처와 중복을 확인하는 데 쓴다. [ActivityPub 식별자](https://www.w3.org/TR/activitypub/#obj-id) · [ActivityPub 배달](https://www.w3.org/TR/activitypub/#delivery) · [수신 구현](../src/server/federation/receive.rs)
 고정 ActivityStreams profile을 해석하며 전체 JSON-LD·LD 서명 전달을 지원한다고 표현하지 않는다.
 독립적인 인라인 확장 정의는 제품·용어별 허용 목록 없이 무시한다. 보호는 고정 어휘가 지정한 정확한 의미 IRI에 걸고, 알려진 확장 어휘와 이름공간만 공유하는 신규 용어도 무시한다. ActivityStreams와 보안 이름공간 전체, 고정 키와 용어는 계속 보호한다. 허용 정의에 두는 `@type`·`@container` 형태와 경계 세부는 [ActivityStreams 확장 처리 결정](decisions/20261125-activitystreams-extensions.md)에 둔다. 의미를 바꾸는 정의와 미등록 원격 `@context`는 거부하고 가져오지 않는다.
+설치한 패키지의 선언으로 코어에 없던 속성을 선택적으로 해석·저장하는 것은 [공유 AP 확장 속성 제안](decisions/20261127-extension-package.md#ap-확장-속성은-패키지가-아니라-객체에-속한다)이다. 현재 수신기가 일반 확장 저장소를 제공하는 것은 아니다.
 아래는 기존 Mastodon·Misskey 수정 사례에서 가져온 경계다. 실제 외부 서버 상호운용 완료를 뜻하지 않는다.
 
 | 실패 사례 | 유지할 조건 |
