@@ -124,12 +124,23 @@ fn core_protected(namespace: &str, suffix: &str) -> bool {
             .any(|url| url.strip_prefix(namespace) == Some(suffix))
 }
 
-fn declared_namespace<'a>(map: &'a Map<String, Value>, prefix: &str) -> Option<&'a str> {
+pub(in crate::server::federation) fn independent_property_iri(iri: &str) -> bool {
+    absolute_http(iri) && !core_protected(iri, "") && !TABLE.protects_iri(iri)
+}
+
+pub(in crate::server::federation) fn independent_property_term(term: &str) -> bool {
+    plain_name(term) && !TABLE.reserved.contains(term) && !TABLE.terms.contains_key(term)
+}
+
+pub(in crate::server::federation) fn declared_namespace<'a>(
+    map: &'a Map<String, Value>,
+    prefix: &str,
+) -> Option<&'a str> {
     let value = map.get(prefix)?.as_str()?;
     (value.ends_with(['#', '/']) && absolute_http(value)).then_some(value)
 }
 
-fn absolute_http(value: &str) -> bool {
+pub(in crate::server::federation) fn absolute_http(value: &str) -> bool {
     let Some(rest) = value
         .strip_prefix("https://")
         .or_else(|| value.strip_prefix("http://"))

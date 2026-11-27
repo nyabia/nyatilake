@@ -1,3 +1,5 @@
+mod profile;
+
 use super::{
     admin::AdminSection, i18n::Message, search::RemoteProfileLookup, shared::*, AppState, Route,
 };
@@ -101,7 +103,7 @@ pub(super) fn SettingsScreen(section: SettingsSection) -> Element {
                     section { class: "settings-panel", aria_labelledby: "settings-section-title",
                         h2 { id: "settings-section-title", "{title}" }
                         match section {
-                            SettingsSection::Profile => rsx! { ProfileSettings { account } },
+                            SettingsSection::Profile => rsx! { profile::ProfileSettings { key: "{account.id}" } },
                             SettingsSection::Theme => rsx! { ThemeSettings {} },
                             SettingsSection::Display => rsx! { DisplaySettings {} },
                             SettingsSection::Privacy | SettingsSection::Storage => rsx! { LoadedSettings { key: "{section.slug()}", section } },
@@ -133,70 +135,6 @@ fn SaveSettings(busy: bool, saved: bool) -> Element {
     }
 }
 
-#[component]
-fn ProfileSettings(account: Account) -> Element {
-    let state = use_context::<AppState>();
-    let mut name = use_signal(|| account.display_name);
-    let mut bio = use_signal(|| account.bio);
-    let mut cat = use_signal(|| account.is_cat);
-    let mut busy = use_signal(|| false);
-    let mut error = use_signal(|| None::<String>);
-    let mut saved = use_signal(|| false);
-    rsx! {
-        form { class: "settings-card", onsubmit: move |event| {
-            event.prevent_default();
-            if busy() { return; }
-            busy.set(true);
-            error.set(None);
-            saved.set(false);
-            let display_name = name();
-            let description = bio();
-            let is_cat = cat();
-            spawn_forever(async move {
-                match api::update_profile_settings(display_name, description, Some(is_cat)).await {
-                    Ok(updated) => {
-                        if let Some(mut current) = (state.account)().filter(|current| current.id == updated.id) {
-                            current.display_name.clone_from(&updated.display_name);
-                            current.bio.clone_from(&updated.bio);
-                            current.is_cat = updated.is_cat;
-                            state.set_account(Some(current));
-                        }
-                        if let Ok(mut name) = name.try_write() { *name = updated.display_name; }
-                        if let Ok(mut bio) = bio.try_write() { *bio = updated.bio; }
-                        let mut changed = state.changed_notes;
-                        changed.write().clear();
-                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
-                    }
-                    Err(err) => {
-                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
-                    }
-                }
-                if let Ok(mut busy) = busy.try_write() { *busy = false; }
-            });
-        },
-            label { r#for: "display-name", "표시 이름" }
-            input { id: "display-name", value: "{name}", maxlength: "50", required: true, readonly: busy(),
-                oninput: move |event| { name.set(event.value()); saved.set(false); }
-            }
-            label { r#for: "bio", "소개" }
-            textarea { id: "bio", rows: "3", value: "{bio}", maxlength: "500", readonly: busy(),
-                oninput: move |event| { bio.set(event.value()); saved.set(false); }
-            }
-            label { input { r#type: "checkbox", checked: cat(), disabled: busy(),
-                onchange: move |event| { cat.set(event.checked()); saved.set(false); }
-            } {Message::ProfileCatMode.text()} }
-            if let Some(message) = error() { ErrorNotice { message } }
-            SaveSettings { busy: busy(), saved: saved() }
-        }
-        section { class: "settings-card",
-            h3 { "프로필 이미지" }
-            div { class: "profile-image-fields",
-                ProfileImageField { slot: ProfileImage::Avatar }
-                ProfileImageField { slot: ProfileImage::Banner }
-            }
-        }
-    }
-}
 
 #[component]
 fn ThemeSettings() -> Element {

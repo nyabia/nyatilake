@@ -4,6 +4,7 @@ use crate::server::{
     db::{self, NoteRow, TransactionError},
     federation::outgoing,
     schema::{media, note_polls, note_revisions as rev, notes},
+    text_plugin,
 };
 use chrono::{DateTime, Utc};
 use diesel::{dsl::exists, prelude::*};
@@ -162,6 +163,33 @@ pub(crate) async fn edit(
     auth::ensure_local_actor(&user)?;
     let cw = cw.filter(|s| !s.is_empty());
     check_size(&body, cw.as_deref())?;
+    let execution = if !body.is_empty() {
+        let mut conn = db::connection().await?;
+        let previous = notes::table
+            .find(&id)
+            .filter(notes::author_id.eq(&user.id))
+            .filter(notes::deleted_at.is_null())
+            .filter(notes::pure_renote.eq(false))
+            .select(notes::text)
+            .first::<String>(&mut *conn)
+            .await
+            .optional()
+            .map_err(db::internal)?
+            .ok_or_else(|| auth::error(404, "수정할 수 있는 글을 찾을 수 없습니다."))?;
+        if latest(&mut conn, &id).await.map_err(db::internal)?.map_or(0, |(n, _)| n) != expected_revision {
+            return Err(auth::error(409, "다른 곳에서 글을 수정했습니다. 최신 이력을 확인해 주세요."));
+        }
+        drop(conn);
+        if previous != body {
+            let execution = text_plugin::prepare(&user, &mut body).await?;
+            check_size(&body, cw.as_deref())?;
+            execution
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, TransactionError, _>(async move |conn| {
@@ -184,10 +212,7 @@ pub(crate) async fn edit(
                 )
                 .into());
             }
-            if note.text != body && user.is_cat {
-                body = crate::server::text_plugin::cat(body).await?;
-                check_size(&body, cw.as_deref())?;
-            }
+            text_plugin::check_publication(conn, &user.id, execution).await?;
             if note.text == body && note.cw == cw {
                 return Ok(());
             }

@@ -119,6 +119,11 @@ pub struct Account {
     pub is_bot: bool,
     #[serde(default)]
     pub is_cat: bool,
+    /// Validated public Person properties, keyed by absolute IRI.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extension_properties: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub extension_revision: i64,
     pub display_name: String,
     /// Shortcodes the display name may show as emoji images. The string in
     /// `display_name` stays the accessible title/label text either way.

@@ -14,6 +14,8 @@ pub struct LiveEvent {
     #[serde(default)]
     pub follow_requests: bool,
     pub account: bool,
+    #[serde(default)]
+    pub extensions: bool,
     pub reset: bool,
     pub note_ids: Vec<String>,
     pub deleted_ids: Vec<String>,

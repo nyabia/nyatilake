@@ -1,5 +1,5 @@
 mod appearance;
-mod cat_display;
+pub(crate) mod cat_display;
 mod deck_order;
 mod admin;
 mod app_profile;
@@ -35,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 const PWA: Asset = asset!("/assets/pwa", AssetOptions::folder());
 const TAILWIND: Asset = asset!("/assets/tailwind.css");
 const STYLES: Asset = asset!("/assets/app.css");
-const CAT_EARS: Asset = asset!("/plugins/iscat/ears.css");
+const EXTENSION_AVATAR: Asset = asset!("/assets/extension-avatar.css");
 
 #[derive(Debug, Clone, Routable, PartialEq)]
 pub enum Route {
@@ -86,6 +86,8 @@ pub enum Route {
 pub struct AppState {
     pub interactive: Signal<bool>,
     pub account: Signal<Option<Account>>,
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    display: cat_display::Session,
     pub viewer_revision: Signal<u64>,
     pub revision: Signal<u64>,
     pub incoming: Signal<u64>,
@@ -128,6 +130,8 @@ impl AppState {
             .is_some_and(|user| user.is_admin)
             != account.as_ref().is_some_and(|user| user.is_admin);
         if viewer_changed || role_changed {
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            self.display.invalidate();
             self.viewer_revision += 1;
             self.search_submission.set(None);
             self.changed_notes.write().clear();
@@ -310,6 +314,8 @@ pub fn App() -> Element {
     use_context_provider(move || AppState {
         interactive,
         account: Signal::new(session.as_ref().map(|s| s.account.clone())),
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        display: cat_display::Session::new(),
         viewer_revision: Signal::new(0),
         revision: Signal::new(0),
 
@@ -347,6 +353,8 @@ pub fn App() -> Element {
     });
     deck_order::use_saved_order();
     let state = use_context::<AppState>();
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    state.display.watch(state.interactive, state.account);
     use_effect(move || appearance::apply_document_appearance(&(state.appearance)()));
     rsx! {
         document::Title { "NyatiLake" }
@@ -362,7 +370,7 @@ pub fn App() -> Element {
         document::Link { rel: "icon", r#type: "image/svg+xml", href: asset!("/assets/icon.svg") }
         document::Link { rel: "stylesheet", href: TAILWIND }
         document::Link { rel: "stylesheet", href: STYLES }
-        document::Link { rel: "stylesheet", href: CAT_EARS }
+        document::Link { rel: "stylesheet", href: EXTENSION_AVATAR }
         crate::mfm_view::MfmStyles {}
         SessionConnection { recover_session }
         Router::<Route> {}
@@ -422,6 +430,9 @@ fn LiveUpdates(account_id: String) -> Element {
                             match event {
                                 Ok(event) => {
                                     if event.changed_since(&mut revision) {
+                                        if event.extensions || event.reset {
+                                            cat_display::invalidate();
+                                        }
                                         if event.reset {
                                             state.changed_notes.write().clear();
                                             state.incoming += 1;

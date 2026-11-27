@@ -50,21 +50,42 @@ pub fn NoteBody(
     #[props(default)] embeds: bool,
     /// Author host for mention resolution in MFM bodies of remote notes.
     #[props(default)] author_host: Option<String>,
-    #[props(default)] is_cat: bool,
+    #[props(default)] extension_properties: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Element {
     let (mut text, mut html, mut html_emojis) = (text, html, html_emojis);
-    if is_cat && author_host.is_some() {
-        if let Some(body) = html.as_mut() {
-            super::cat_display::blocks(&mut body.blocks);
-        } else {
-            text = super::cat_display::excerpt(&text, &mut html_emojis);
-        }
-    }
     // One parse feeds both the rendering and the link destinations below.
+    let parse_mfm = is_mfm && html.is_none();
     let parsed = use_memo(use_reactive(
-        &(text.clone(), is_mfm),
+        &(text.clone(), parse_mfm),
         |(text, mfm): (String, bool)| mfm.then(|| nyatilake_mfm::parse(&text)),
     ));
+    let mut document = parsed.read().clone();
+    let source_link = if html.is_none() && !is_mfm {
+        text.rsplit_once("\n\n")
+            .filter(|(_, url)| nyatilake_mfm::is_safe_url(url))
+            .map(|(plain, url)| (plain.len(), url.to_owned()))
+    } else {
+        None
+    };
+    if let Some((len, _)) = &source_link {
+        text.truncate(*len);
+    }
+    let replacements = super::cat_display::use_text(
+        remote_emoji_note_id.as_deref(),
+        &extension_properties,
+        || {
+            let mut fragments = Vec::new();
+            super::cat_display::rewrite(&mut text, &mut html, &mut document, &mut html_emojis, |fragment| {
+                fragments.push(fragment.to_owned());
+                None
+            });
+            fragments
+        },
+    );
+    if let Some(replacements) = replacements {
+        let mut replacements = replacements.into_iter();
+        super::cat_display::rewrite(&mut text, &mut html, &mut document, &mut html_emojis, |_| replacements.next());
+    }
     let urls = if embeds {
         match (&html, is_mfm) {
             (Some(body), _) => body.link_urls(),
@@ -85,22 +106,19 @@ pub fn NoteBody(
             }
         },
         (None, true) => {
-            let document = parsed.read().clone().unwrap_or_default();
+            let document = document.unwrap_or_default();
             rsx! {
                 div { class: "note-body",
                     crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id, author_host }
                 }
             }
         }
-        (None, false)
-            if text
-                .rsplit_once("\n\n")
-                .is_some_and(|(_, url)| nyatilake_mfm::is_safe_url(url)) =>
+        (None, false) if source_link.is_some() =>
         {
-            let (plain, link) = text.rsplit_once("\n\n").unwrap_or_default();
+            let (_, link) = source_link.expect("checked source link");
             rsx! { div { class: "note-body", style: "white-space: pre-wrap",
-                crate::mfm_view::ExcerptWithEmojis { text: plain.to_owned(), emojis: html_emojis, remote_emoji_note_id }
-                "\n\n" a { href: link, rel: "nofollow noopener noreferrer", "{link}" }
+                crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id }
+                "\n\n" a { href: link.clone(), rel: "nofollow noopener noreferrer", "{link}" }
             } }
         }
         (None, false) => rsx! { div { class: "note-body", style: "white-space: pre-wrap",
@@ -358,8 +376,9 @@ pub fn Avatar(account: Account, #[props(default = false)] large: bool) -> Elemen
     let failed = src
         .as_deref()
         .is_some_and(|url| broken().as_deref() == Some(url));
+    let ears = super::cat_display::use_ears(large, &account.extension_properties);
     rsx! {
-        span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", "data-cat": (large && account.is_cat).then_some("true"), aria_hidden: "true",
+        span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", "data-cat": ears.then_some("true"), aria_hidden: "true",
             if let Some(src) = src.filter(|_| !failed) {
                 img { class: "profile-avatar-image", src: src.clone(), alt: "", loading: "lazy", referrerpolicy: "no-referrer",
                     onerror: move |_| broken.set(Some(src.clone())) }

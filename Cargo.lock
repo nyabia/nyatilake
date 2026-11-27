@@ -3666,17 +3666,18 @@ dependencies = [
  "lucide-dioxus",
  "md-5",
  "negotiator",
- "nyatilake-iscat",
  "nyatilake-mfm",
  "opendal",
  "reqwest 0.12.28",
  "reqwest-middleware",
  "rsa",
  "scraper",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "signature",
+ "spdx",
  "subtle",
  "tokio",
  "totp-rs",
@@ -5244,6 +5245,15 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spdx"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35107b1c818f4e9cb9e6c4444ca560ba03b4ee1288dcecc6d7830c2023a7609e"
+dependencies = [
+ "smallvec",
 ]
 
 [[package]]

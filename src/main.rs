@@ -1,4 +1,5 @@
 mod api;
+mod extensions;
 mod live;
 mod media_api;
 mod mfm_view;

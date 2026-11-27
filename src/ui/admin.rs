@@ -1,4 +1,5 @@
 mod emojis;
+mod extensions;
 mod membership;
 mod monitoring;
 
@@ -21,17 +22,19 @@ pub enum AdminSection {
     Members,
     Invitations,
     Emojis,
+    Extensions,
     Monitoring,
 }
 
 impl AdminSection {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::General,
         Self::Policies,
         Self::Storage,
         Self::Members,
         Self::Invitations,
         Self::Emojis,
+        Self::Extensions,
         Self::Monitoring,
     ];
 
@@ -43,6 +46,7 @@ impl AdminSection {
             Self::Members => "members",
             Self::Invitations => "invitations",
             Self::Emojis => "emojis",
+            Self::Extensions => "extensions",
             Self::Monitoring => "monitoring",
         }
     }
@@ -55,6 +59,7 @@ impl AdminSection {
             Self::Members => Message::AdminMembers,
             Self::Invitations => Message::AdminInvitations,
             Self::Emojis => Message::EmojiCatalog,
+            Self::Extensions => Message::AdminExtensions,
             Self::Monitoring => Message::AdminMonitoring,
         }
         .text()
@@ -107,6 +112,7 @@ pub fn Admin(section: AdminSection) -> Element {
                                 AdminSection::Members => rsx! { membership::Members {} },
                                 AdminSection::Invitations => rsx! { membership::Invitations {} },
                                 AdminSection::Monitoring => rsx! { monitoring::Monitoring {} },
+                                AdminSection::Extensions => rsx! { extensions::Extensions {} },
                                 AdminSection::Emojis => rsx! { emojis::EmojiAdmin {} },
                                 _ => rsx! { SiteSettingsForm { key: "{section}", section } },
                             }
@@ -126,7 +132,7 @@ fn SiteSettingsForm(section: AdminSection) -> Element {
     let resource = use_server_future(api::site_settings)?;
     match resource() {
         Some(Ok(settings)) => match section {
-            AdminSection::Emojis | AdminSection::Members | AdminSection::Invitations | AdminSection::Monitoring => rsx! {},
+            AdminSection::Emojis | AdminSection::Extensions | AdminSection::Members | AdminSection::Invitations | AdminSection::Monitoring => rsx! {},
             AdminSection::Storage => rsx! {
                 SiteEditor { key: "{section}", initial: settings, group: SiteSettingsGroup::Storage }
                 AccountQuotaForm {}

@@ -3,14 +3,14 @@
 // SPDX-FileCopyrightText: syuilo and misskey-project
 // SPDX-License-Identifier: AGPL-3.0-only
 //! A deliberately narrow ActivityStreams profile, not a general JSON-LD processor.
-//! Never retrieve remote contexts or interpret arbitrary aliases; see
-//! `extensions` for the bounded acceptance of inert extension definitions.
+//! Never retrieve remote contexts. The fixed profile validates inert
+//! definitions before declared Person properties can consult them.
 use anyhow::{bail, ensure};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::fmt;
 
-mod extensions;
+pub(super) mod extensions;
 
 pub const MAX_DOCUMENT_BYTES: usize = 200 * 1024;
 const ACTIVITYSTREAMS_CONTEXT: &str = "https://www.w3.org/ns/activitystreams";

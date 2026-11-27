@@ -2,12 +2,20 @@
 
 AGPL-3.0-only. 냥체 규칙은 syuilo와 misskey-project의 [Misskey `nyaize.ts`](https://github.com/misskey-dev/misskey/blob/5163caea120c901017eb52da17332939d527b8f2/packages/misskey-js/src/nyaize.ts)에서 가져왔다. [라이선스 전문](../../LICENSE). 귀 모양은 자체 CSS다.
 
-패키지 한 개에서 서버용 독립 WebAssembly 모듈과 웹 클라이언트에 링크하는 표시 코드를 만든다. 원격 actor가 보낸 코드를 설치하거나 서버·브라우저에서 평가하지 않는다. `cargo build -p nyatilake-iscat --release --features guest --target wasm32-unknown-unknown`으로 서버 훅 모듈을 단독으로 만들 수 있다. 배포용 호스트는 같은 소스를 빌드해 Wasmtime에서 실행한다.
+하나의 독립 WebAssembly 모듈을 서버 작성과 웹 표시에 사용한다. 패키지에는 [매니페스트](manifest.json)와 `iscat.wasm`만 넣는다. 루트에서 아래 명령으로 모듈을 빌드하고, `target/wasm32-unknown-unknown/release/nyatilake_iscat.wasm`을 매니페스트 옆에 `iscat.wasm`으로 복사한다.
 
-서버의 Wasmtime 51.0.0은 [Cranelift 비트 패킹](https://rustsec.org/advisories/RUSTSEC-2026-0380.html)과 [AArch64 분기](https://rustsec.org/advisories/RUSTSEC-2026-0379.html) 수정 버전 범위에 속한다. 배포 시 운영자가 빌드한 게스트만 실행한다.
+```sh
+cargo rustc -p nyatilake-iscat --release --features guest \
+  --target wasm32-unknown-unknown -- -C link-arg=--max-memory=4194304
+```
 
-## 공개 훅 `compose-text/v1`
+운영자가 승인한 패키지만 레지스트리에서 읽는다. 원격 actor나 패키지가 보낸 JS는 실행하지 않는다. 매니페스트의 공개 `Person` 속성 술어가 참일 때만 각 훅과 호스트의 아바타 장식이 적용된다. `isCat`은 인증·수신자 선정·읽기 권한의 근거가 아니다.
 
-호스트가 등록한 게스트의 `memory`에서 UTF-8을 주고받는다. 모든 오프셋과 바이트 길이는 unsigned i32다. `input_buffer() -> i32`로 시작 위치를 얻어 최대 65,536바이트를 쓰고 `filter(input_bytes: i32) -> i32`를 호출한다. 반환값은 출력 길이이며 `output_buffer() -> i32`가 그 시작 위치다. 출력은 입력의 네 배 이내의 올바른 UTF-8이어야 한다. 입력이 비어 있지 않은데 출력 길이가 0이면 실패다. 게시 요청마다 독립 인스턴스를 쓰고 연료와 선형 메모리(4 MiB)를 제한한다. WASI·파일·네트워크·DB·시계·서명 키는 제공하지 않는다. 게스트 실패 시 작성자를 대신해 다른 본문을 발행하지 않는다.
+서버의 Wasmtime 51.0.0은 [Cranelift 비트 패킹](https://rustsec.org/advisories/RUSTSEC-2026-0380.html)과 [AArch64 분기](https://rustsec.org/advisories/RUSTSEC-2026-0379.html) 수정 버전 범위에 속한다.
 
-로컬 사용자가 프로필에서 고양이 모드를 켜면 새 글을 검증한 뒤 이 훅을 실행하고 결과를 다시 검증한다. URL·계정·이모지 코드·코드 구간 보존은 이 플러그인의 동작이다. 수신 글은 원문을 바꾸지 않는다. 검증한 원격 `Person.isCat`에 따라 렌더링 직전에만 본문을 변환한다. 웹용 Rust 라이브러리는 `text(&str) -> String`과 `compose(&str) -> String`을 제공한다. `isCat`은 공개 프로필 정보이며 인증·수신자 선정이나 읽기 권한의 근거가 아니다.
+## 텍스트 게스트 ABI
+
+- `on_start(role: i32) -> i32`는 인스턴스당 한 번 호출한다. 작성 역할·이벤트 ID는 `1` (`compose-text/v1`), 표시 역할·이벤트 ID는 `2` (`display-text/v1`)다. 이 호출 중에만 유일한 import `nyatilake.register(event: i32, handler: i32) -> i32`를 쓸 수 있다. 등록과 시작의 성공 반환값은 각각 `0`이다. 지원하지 않는 이벤트, 중복, 또는 다른 단계의 등록은 호스트가 무효화한다. `on_stop() -> ()`를 내보내면 정상 종료 시 호출될 수 있다.
+- `memory`는 공유하지 않는 wasm32 메모리이며 최대 4 MiB를 선언해야 한다. 함수 참조 테이블은 최대 한 개이며 1024개 이내의 최대 크기를 선언해야 한다. `input_buffer() -> i32`가 가리키는 쓰기 영역에 호스트가 최대 65,536바이트를 쓴다. `dispatch(handler: i32, input_bytes: i32) -> i64`는 출력 바이트 수를 하위 32비트, 출력 시작 오프셋을 상위 32비트에 반환한다. 길이와 오프셋은 unsigned다. 결과는 입력의 네 배 이내이며 그 다음 호출 전까지 유효하다. WASI·파일·네트워크·DB·시계·인증 데이터는 제공하지 않는다.
+- 작성 훅은 UTF-8 본문 하나를 받아 같은 형식으로 돌려준다. 호스트는 멘션·링크 대상·코드·이모지·MFM 구조, 크기와 작성 조건을 재검사한다. 게스트 실패 시 글을 발행하지 않는다. 내용 경고만 변경하면 기존 본문을 다시 변환하지 않는다.
+- 표시 훅은 `[길이(u32 LE), UTF-8 조각]` 프레임을 여러 개 이어서 받으며 같은 수·순서의 출력 프레임을 돌려준다. 호스트가 링크·멘션·코드·서식과 이미 작성 시 변환한 로컬 글을 제외한다. 웹 Worker에서 같은 인스턴스를 재사용하되 계정·확장 버전이 바뀌면 폐기한다. 결과는 현재 화면의 해당 요청에만 적용하며 준비 중이거나 실패하면 원문을 표시한다.

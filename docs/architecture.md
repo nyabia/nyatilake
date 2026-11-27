@@ -77,7 +77,7 @@ AP 활동·저장·전달 정책은 직접 구현하고 HTTP·서명·암호·JS
 WebFinger로 actor를 발견하고, actor 문서에서 서명 키와 배달 주소를 얻는다. 표시용 사이트 정보는 별도 워커가 읽는다. 팔로우 취소는 저장한 Follow ID와 서명자를 기준으로 처리한다. 기존 Misskey의 계정 쌍 기반 취소는 서명자가 내장한 Follow에 해당 형식이 명시된 경우에만 별도로 해석한다. 바깥 Undo의 ID는 활동의 출처와 중복을 확인하는 데 쓴다. [ActivityPub 식별자](https://www.w3.org/TR/activitypub/#obj-id) · [ActivityPub 배달](https://www.w3.org/TR/activitypub/#delivery) · [수신 구현](../src/server/federation/receive.rs)
 고정 ActivityStreams profile을 해석하며 전체 JSON-LD·LD 서명 전달을 지원한다고 표현하지 않는다.
 독립적인 인라인 확장 정의는 제품·용어별 허용 목록 없이 무시한다. 보호는 고정 어휘가 지정한 정확한 의미 IRI에 걸고, 알려진 확장 어휘와 이름공간만 공유하는 신규 용어도 무시한다. ActivityStreams와 보안 이름공간 전체, 고정 키와 용어는 계속 보호한다. 허용 정의에 두는 `@type`·`@container` 형태와 경계 세부는 [ActivityStreams 확장 처리 결정](decisions/20261125-activitystreams-extensions.md)에 둔다. 의미를 바꾸는 정의와 미등록 원격 `@context`는 거부하고 가져오지 않는다.
-설치한 패키지의 선언으로 코어에 없던 속성을 선택적으로 해석·저장하는 것은 [공유 AP 확장 속성 제안](decisions/20261127-extension-package.md#ap-확장-속성은-패키지가-아니라-객체에-속한다)이다. 현재 수신기가 일반 확장 저장소를 제공하는 것은 아니다.
+설치된 패키지가 선언한 `Person`의 공개 속성은 [공유 AP 확장 속성 계약](decisions/20261127-extension-package.md#ap-확장-속성은-패키지가-아니라-객체에-속한다)에 따라 선택적으로 해석·저장한다. 임의의 원격 JSON이나 코어의 권한 필드를 확장에 전달하지 않는다.
 아래는 기존 Mastodon·Misskey 수정 사례에서 가져온 경계다. 실제 외부 서버 상호운용 완료를 뜻하지 않는다.
 
 | 실패 사례 | 유지할 조건 |
@@ -190,7 +190,7 @@ PG·NATS와 공유 가능한 저장소를 연결한다. [단일 호스트 배포
 **운영 전환:** PostgreSQL 덤프를 격리 환경에 복원하고 계정·키·관계·글·리액션·첨부 참조를 대상 스키마에 매핑한다. [이관과 검증](cutover.md) · [첨부 복원](cutover-media.md) 기존 ActivityPub actor/object ID와 공개 글·프로필 URL의 의미를 보존한다. Misskey의 로컬 전용 표시가 있는 글과 그 글에만 매달린 데이터를 제외하고, 남은 답글·첨부 참조의 무결성과 공개 범위를 확인한다. 원본 덤프는 읽기 전용으로 보관한다. 첨부 바이트는 덤프와 별도로 확보·검증한다.
 운영 자료를 사용하는 복원·분석 환경의 외부 통신을 차단한다. 별도 테스트 계정으로 로컬 Mastodon·Misskey·GoToSocial과 팔로우·글·답글·리액션·삭제의 양방향 결과를 확인한다.
 
-**디자인 — 확장 실행:** [패키지·SDK 수명주기 제안](decisions/20261127-extension-package.md)에서 서버와 웹 계산 모듈은 한 번 초기화한 인스턴스의 핸들러를 반복 호출한다. 웹 표시 모듈은 탭의 앱 세션 안에서 필요할 때 시작하며, 선언형 첨부 버튼은 호스트가 그리므로 모듈 기동이 필요 없다. 서버 복제본 배치는 미정이다. 현재 isCat·NyatiDraw는 개별 빌드 연결이며 이 공통 로더는 구현되지 않았다.
+**확장 실행:** [패키지·SDK 수명주기](decisions/20261127-extension-package.md) 중 현재 구현은 공개 `Person` 속성, 서버의 동기 작성 훅, 웹 Worker의 표시 훅이다. [isCat](../plugins/iscat/README.md)은 같은 패키지의 WASM을 두 역할로 실행하고, 서버는 DB에서 승인된 패키지를 읽는다. NyatiDraw는 아직 기존 작성창 어댑터를 쓴다. 비동기 분석 워커와 실행 노드 배치 정책은 미정이다.
 
 새 기능은 진입점·권한, 원본 소유 모듈, 성공 커밋과 후속 효과, 작업량 상한, 재시도·복구 조건을 명확히 한다.
 이벤트·작업의 안정적인 ID·대상 버전·형식 버전을 관리하고 오래된 작업이 삭제·권한 축소를 되돌리지 못하게 한다.

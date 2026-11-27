@@ -177,23 +177,49 @@ pub(crate) async fn store_person_in(
     let (display, bio) = verified_profile(&person);
     lock_person(conn, &uri).await?;
     let existing = federation_actors::table
+        .inner_join(accounts::table.on(accounts::id.eq(federation_actors::account_id)))
         .filter(federation_actors::actor_uri.eq(&uri))
-        .select(federation_actors::account_id)
+        .select((federation_actors::account_id, accounts::extension_properties))
         .for_update()
-        .first::<String>(conn)
+        .first::<(String, serde_json::Value)>(conn)
         .await
         .optional()?;
-    let id = if let Some(existing) = existing {
-        existing
+    let declared = super::properties::active(conn)
+        .await
+        .map_err(|_| super::inbox::Retryable)?;
+    let id = if let Some((id, stored)) = existing {
+        // Only a verified canonical remote actor can replace its profile.
+        // Imported local identities keep their own name, bio and properties.
+        let properties = super::properties::refresh(stored, &raw, &declared);
+        diesel::update(
+            accounts::table
+                .filter(accounts::id.eq(&id))
+                .filter(accounts::host.is_not_null()),
+        )
+        .set((
+            accounts::display_name.eq(display.as_str()),
+            accounts::bio.eq(bio.as_str()),
+            accounts::extension_properties.eq(properties),
+        ))
+        .execute(conn)
+        .await?;
+        id
     } else {
         let id = Uuid::now_v7().to_string();
+        let properties = super::properties::refresh(
+            serde_json::Value::Object(serde_json::Map::new()),
+            &raw,
+            &declared,
+        );
         diesel::insert_into(accounts::table)
             .values((
                 accounts::id.eq(&id),
                 accounts::username.eq(username.as_str()),
                 accounts::host.eq(Some(host.as_str())),
                 accounts::display_name.eq(display.as_str()),
+                accounts::bio.eq(bio.as_str()),
                 accounts::password_hash.eq("!"),
+                accounts::extension_properties.eq(properties),
             ))
             .execute(conn)
             .await?;
@@ -225,20 +251,6 @@ pub(crate) async fn store_person_in(
         upsert,
         federation_actors::actor_uri.eq(excluded(federation_actors::actor_uri)),
     )
-    .execute(conn)
-    .await?;
-    // Refresh verified display fields on existing remote actors only;
-    // local identities keep their own name and profile text.
-    diesel::update(
-        accounts::table
-            .filter(accounts::id.eq(&id))
-            .filter(accounts::host.is_not_null()),
-    )
-    .set((
-        accounts::display_name.eq(display.as_str()),
-        accounts::bio.eq(bio.as_str()),
-        accounts::is_cat.eq(raw.get("isCat").and_then(serde_json::Value::as_bool) == Some(true)),
-    ))
     .execute(conn)
     .await?;
     let upsert = diesel::insert_into(federation_site_profiles::table)

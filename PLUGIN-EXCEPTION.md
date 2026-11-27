@@ -36,6 +36,6 @@
 
 공개 플러그인 인터페이스는 호스트가 **플러그인용으로 명시하여 배포하는** 패키지 매니페스트, 버전이 붙은 훅과 그 입력·반환 데이터, 공개 SDK로 한정한다. 일반 서버 함수, DB 스키마, 내부 Rust 모듈과 UI의 DOM 구조는 지정된 인터페이스가 아니다. 호스트 배포본에는 `LICENSE`와 이 통지를 함께 제공한다.
 
-현재 지정된 서버 작성 훅은 [`compose-text/v1`](plugins/iscat/README.md#공개-훅-compose-textv1)이다.
+현재 지정된 인터페이스는 [v1 패키지 매니페스트](plugins/iscat/manifest.json)와 [텍스트 게스트 ABI](plugins/iscat/README.md#텍스트-게스트-abi)의 `compose-text/v1`·`display-text/v1`이다.
 
 예외가 제3자의 권리를 대신 부여하지 않는다. Misskey에서 차용한 코드와 그 파생 플러그인(isCat 등)은 원래 AGPL 조건과 출처 표시를 유지한다. 독립 플러그인에는 그 패키지에 명시된 라이선스가 적용된다.

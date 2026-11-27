@@ -15,6 +15,7 @@ mod note_content;
 pub mod outgoing;
 pub(super) mod policy;
 pub(crate) mod private_media;
+pub(super) mod properties;
 pub mod public;
 mod question;
 pub mod quotes;
@@ -129,9 +130,15 @@ async fn person(
         .filter(accounts::host.is_null())
         .filter(accounts::is_suspended.eq(false))
         .find(id)
-        .select((accounts::username, accounts::display_name, accounts::bio, accounts::is_cat,
-            accounts::avatar_media_id, accounts::banner_media_id))
-        .first::<(String, String, String, bool, Option<String>, Option<String>)>(conn)
+        .select((
+            accounts::username,
+            accounts::display_name,
+            accounts::bio,
+            accounts::extension_properties,
+            accounts::avatar_media_id,
+            accounts::banner_media_id,
+        ))
+        .first::<(String, String, String, serde_json::Value, Option<String>, Option<String>)>(conn)
         .await
         .optional()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -157,9 +164,7 @@ async fn person(
     let uri = identity.uri;
 
     let mut person = json!({
-        "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1",
-                     {"misskey": "https://misskey-hub.net/ns#", "isCat": "misskey:isCat"}],
-        "isCat": user.3,
+        "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
         "id": uri, "type": "Person", "preferredUsername": user.0, "manuallyApprovesFollowers": locked,
         "name": user.1, "summary": nyatilake_mfm::to_html(&nyatilake_mfm::parse(&user.2)), "url": format!("{}/@{}", origin(), user.0),
         "inbox": format!("{uri}/inbox"), "outbox": format!("{uri}/outbox"),
@@ -167,6 +172,12 @@ async fn person(
         "endpoints": {"sharedInbox": format!("{}/inbox", origin())},
         "publicKey": {"id": identity.key, "owner": uri, "publicKeyPem": public_key}
     });
+    if user.3.as_object().is_some_and(|fields| !fields.is_empty()) {
+        let declared = properties::active(conn)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        properties::emit(&mut person, &user.3, &declared);
+    }
     for (media_id, mime, key) in images {
         let url = ap_media_url(&media_id, &key).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         for (slot, selected) in ["icon", "image"].into_iter().zip(slots) {

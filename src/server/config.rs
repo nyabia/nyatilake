@@ -86,6 +86,9 @@ pub enum Command {
     RepublishProfile { username: String },
     /// Apply embedded PostgreSQL migrations.
     Migrate,
+    /// Manage packages shared by all server replicas.
+    #[command(subcommand)]
+    Extensions(ExtensionCommand),
     /// Create a local account. Read its password from NYATILAKE_ACCOUNT_PASSWORD.
     CreateAccount {
         username: String,
@@ -94,6 +97,30 @@ pub enum Command {
         #[arg(long)]
         bot: bool,
     },
+}
+
+#[derive(Subcommand)]
+pub enum ExtensionCommand {
+    /// Install and activate a directory containing manifest.json.
+    Install {
+        directory: std::path::PathBuf,
+        /// Approve only the specified groups. Without this flag, approve every requested group.
+        #[arg(long, value_delimiter = ',')]
+        approve: Vec<String>,
+    },
+    /// Replace an installed package without changing its enabled state.
+    Update {
+        directory: std::path::PathBuf,
+        /// Approve groups newly requested by this version.
+        #[arg(long)]
+        approve_new_capabilities: bool,
+    },
+    /// Enable the specified installed digest without changing its approvals.
+    Enable { id: String, digest: String },
+    /// Disable the specified installed digest.
+    Disable { id: String, digest: String },
+    /// Print installed versions and digests.
+    List,
 }
 
 #[derive(Clone, Debug)]

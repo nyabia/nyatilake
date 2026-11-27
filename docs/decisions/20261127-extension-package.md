@@ -1,6 +1,6 @@
 # 확장 패키지: 서버 이벤트와 웹 액션의 경계
 
-- 상태: `suggested` — 운영자 설치·공통 로더·확장 워커·아래 예시 훅은 아직 구현되지 않았다. 현재 공개된 서버 텍스트 ABI는 [`compose-text/v1`](../../plugins/iscat/README.md)이다.
+- 상태: `suggested` (일부 구현) — v1 설치·승인, `Person` 속성, [`compose-text/v1`·`display-text/v1`](../../plugins/iscat/README.md#텍스트-게스트-abi)은 구현 범위다. 아래의 외부 편집기 액션, 비동기 분석·신고 워커와 RPC는 설계 제안이지 설치 가능한 기능이 아니다.
 - 목표: 이미 지원하는 확장 지점에 패키지를 추가하기 위해 운영자가 NyatiLake를 다시 빌드하거나 각 복제본에 파일을 복사하지 않는다. 호스트에 없는 기능이나 권한까지 패키지가 만들어 낼 수 있다는 뜻은 아니다.
 
 ## 작성자가 알아야 할 것
@@ -40,19 +40,7 @@
 
 현재 [NyatiDraw SDK](../../plugins/nyatidraw/nyatidraw.js)는 자체 채널과 초기화 규약을 쓴다. 별도 사이트·임베딩 정책·WebGPU·PNG 왕복이 실제 브라우저에서 확인되기 전까지 위 URL만으로 호환된다고 보지 않는다. 임베딩을 허용하지 않는 편집기는 독립 탭(`noopener`, `noreferrer`)에서 PNG를 내보내 일반 파일 첨부로 넣는 편이 낫다. 이 경로는 자동 반환을 약속하지 않는다. 동작시키려고 앱 origin에 편집기나 JS 어댑터를 올리지 않는다.
 
-**양쪽에서 계산하는 패키지:**
-
-```json
-{
-  "manifest_version": 1, "id": "org.example.iscat",
-  "name": "isCat", "version": "0.1.0", "license": "AGPL-3.0-only",
-  "capabilities": ["composer", "presentation"],
-  "server": {"module": "cat.wasm", "run": "inline"},
-  "webapp": {"module": "cat.wasm"}
-}
-```
-
-`server.run`은 짧은 요청 훅(`inline`)과 비동기 이벤트(`worker`, 기본값)를 구별할 뿐 실행할 노드를 지정하지 않는다. 제안에서 isCat 서버 모듈은 `compose-text/v1`, 웹 모듈은 `display-text/v1`을 각자의 `on_start`에서 등록한다. 두 모듈의 메모리·권한·수명은 공유되지 않는다. 현 isCat 게스트가 이 매니페스트만으로 기동하지는 않는다.
+**양쪽에서 계산하는 패키지:** [배포하는 isCat 매니페스트](../../plugins/iscat/manifest.json)는 공개 프로필 불리언, 서버의 `composer`, 웹의 `presentation`을 선언한다. 자기 역할의 `on_start`에서 서버는 `compose-text/v1`, 웹은 `display-text/v1`을 등록한다. 두 모듈의 메모리·권한·수명은 공유되지 않는다. `server.run: "inline"`은 게시를 확정하기 전에 호출한다는 뜻이지 어느 복제본에 배치하라는 뜻이 아니다.
 
 ### AP 확장 속성은 패키지가 아니라 객체에 속한다
 
@@ -145,7 +133,7 @@ AP 문서의 인라인 `@context`가 `nyatilake`를 `https://example.org/nyatila
 - [Mattermost 매니페스트](https://docs.mattermost.com/developers/integrate/plugins/manifest-reference): 선택적인 `server`·`webapp`을 한 배포 단위로 둔다. OS별 실행 파일 대신 WASM을 쓴다.
 - [PeerTube 확장 지점](https://docs.joinpeertube.org/contribute/plugins#hooks): 값을 바꾸는 훅과 사건을 관찰하는 훅을 구별하고 필요한 화면에서만 로드한다. 서버 JS·임의 라우터를 허용하는 모델은 채택하지 않는다.
 
-현재 [isCat 서버 빌드](../../build.rs)는 게스트를 내장하고 [웹 표시 코드](../../src/ui/cat_display.rs)는 앱에 링크한 Rust 함수를 직접 호출한다. 현재 화면이 글마다 별도 WASM을 로드한다는 뜻은 아니다. [NyatiDraw](../../src/ui/composer/plugin.rs)는 고정한 JS 어댑터와 SDK를 import한다. 둘 다 제안의 범용 로더가 아니다. [플러그인 라이선스 예외](../../PLUGIN-EXCEPTION.md)가 제안 단계의 훅을 구현된 API로 만들지도 않는다.
+[isCat 서버 빌드](../../build.rs)는 첫 전환에서 기존 사용자를 위해 설치할 게스트를 제공한다. 추가 패키지는 같은 호스트를 다시 빌드하지 않고 설치한다. [브라우저 표시 코드](../../src/ui/cat_display.rs)는 앱에 링크한 냥체 함수 대신 설치한 웹 게스트를 사용한다. 반면 [NyatiDraw](../../src/ui/composer/plugin.rs)는 기존 JS 어댑터와 SDK를 쓰며 아직 이 로더로 설치하는 패키지가 아니다. [플러그인 라이선스 예외](../../PLUGIN-EXCEPTION.md)는 미구현 훅의 제공을 보장하지 않는다.
 
 웹 액션의 채택 기준은 실제 브라우저에서 확인한다. 앱 테마 전환 시 아이콘과 접근 가능한 이름이 유지되고 클릭 전 외부 요청이 없어야 한다. 앱과 같은 사이트의 편집기·원시 SVG·다른 창의 응답은 거부해야 한다. 허용된 외부 편집기의 정상 PNG만 한 번 첨부되고 취소 시 기존 초안이 남아야 한다. 서버 SDK는 승인 밖 구독의 원자적 실패, 처리 중 등록·해제 거부, 비정상 종료 후 재시작, 중복 작업·권한 철회를 별도로 확인한다. 복제본별 배포 시험은 배치 정책을 정한 뒤에 정의한다.
 

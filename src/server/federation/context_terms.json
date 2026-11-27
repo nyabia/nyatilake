@@ -6,7 +6,7 @@
     "Public", "Question", "Reject", "Service", "Undo", "Update",
     "actor", "anyOf", "attributedTo", "attachment", "bcc", "bto", "cc",
     "closed", "content", "controller", "endTime", "endpoints", "followers",
-    "height", "href", "icon", "id", "inbox", "inReplyTo", "mediaType",
+    "height", "href", "icon", "id", "image", "inbox", "inReplyTo", "mediaType",
     "name", "object", "oneOf", "outbox", "owner", "preferredUsername",
     "publicKey", "publicKeyPem", "published", "replies", "sharedInbox",
     "signature", "signatureValue", "source", "summary", "tag", "target",

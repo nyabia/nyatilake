@@ -12,6 +12,8 @@ NyatiLake는 Misskey 인스턴스를 기존 주소에서 교체할 수 있도록
 
 설정 → 프로필의 **고양이 모드**는 한국어·일본어·영어 새 글에 적용된다. 수신한 Misskey 고양이 계정은 원문을 보존하고 화면에서만 냥체와 프로필 귀를 표시한다. [isCat 패키지와 Wasmtime 훅](plugins/iscat/README.md)
 
+**공개 프로필 확장:** 신뢰하는 패키지 디렉터리를 서버에서 `extensions install <package-dir>`로 설치한다. 웹 호스트를 다시 빌드하거나 복제본마다 패키지를 복사할 필요는 없다. `extensions list`로 설치 상태와 digest를 확인한다. 업데이트는 `extensions update <package-dir>`이며 새 권한 그룹을 요청하면 검토 후 `--approve-new-capabilities`를 명시해야 한다. 관리 화면의 **확장 기능**에서 승인 범위를 보고 켜거나 끌 수 있다. 같은 속성을 쓰는 다른 확장이 있으므로 끄는 것은 값 삭제가 아니다. 기존 서비스에 처음 도입할 때는 [구·신 버전 전환 순서](docs/trial-instance.md#여러-웹-복제본을-순차-교체할-때)를 지킨다.
+
 설정 → 화면에서는 덱 모드를 선택한 뒤 이 기기에서 쓸 칼럼 순서를 바꿀 수 있다. 서버 관리 → 작업 모니터링은 PostgreSQL 발송 큐와 NATS 소비자를 조회한다. [수치 해석과 장애 확인](docs/queue-monitoring.md)
 
 작성창은 파일 선택·이미지 붙여넣기·드래그앤드롭과 [NyatiDraw 첨부 확장](plugins/nyatidraw/README.md)을 지원한다. 이모지 피커는 그룹과 최근 선택 14개를 제공한다. 일반 이모지 이미지는 서버에 포함된 Twemoji를 쓴다.
@@ -78,7 +80,7 @@ dx build --release --platform web @client --wasm-split \
 ## 연합 경계
 
 WebFinger와 ActivityPub으로 계정 조회·팔로우·글·답글·삭제·리액션을 주고받는다. 상대 제품명으로 기능을 추측하지 않고 서명·객체 소유권·공개 범위와 안전한 외부 연결을 검사한다. 받는 객체·활동과 아직 받지 않는 형식의 목록은 [연합 지원 범위](docs/federation-support.md), 이를 지탱하는 서명·소유권·공개 범위 조건은 [연합 안전 계약](docs/architecture.md#federation-safety), 제품별 확인 범위는 [연합 검증](docs/federation-testing.md)에 둔다.
-원격 프로필과 글의 독립적인 ActivityStreams 확장은 제품·용어별 허용 목록 없이 무시한다. 알려진 확장 어휘와 이름공간만 공유하는 신규 용어도 같다. `@context`가 계정·권한·공개 범위 등 해석에 쓰이는 정의를 바꾸면 문서를 거부한다. 수신·조회하는 연합 JSON은 문서당 200 KiB, 깊이 32, 노드 10,000개까지다. `@context`의 내부 노드도 문서 전체 한도에 포함한다.
+`Person`의 공개 속성은 활성 패키지가 선언한 절대 IRI와 값 형식이 일치할 때만 확장 데이터로 읽는다. 코어나 설치한 패키지가 모르는 독립적인 확장이 붙어 있어도 그것만으로 프로필·글을 거부하지 않는다. `@context`가 계정·권한·공개 범위 등 해석에 쓰이는 정의를 바꾸면 문서를 거부한다. 수신·조회하는 연합 JSON은 문서당 200 KiB, 깊이 32, 노드 10,000개까지다. `@context`의 내부 노드도 문서 전체 한도에 포함한다.
 
 ## 기술 문서와 참고 자료
 

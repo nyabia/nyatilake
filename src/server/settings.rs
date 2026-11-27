@@ -1,3 +1,5 @@
+pub(crate) mod profile;
+
 use super::{
     auth, db,
     schema::{account_appearance, accounts, media, site_settings},
@@ -79,8 +81,9 @@ pub async fn update_as(
 ) -> Result<UserSettings, ServerFnError> {
     let user = update_fields(
         user,
-        Some((&input.display_name, &input.bio, None)),
+        Some((&input.display_name, &input.bio)),
         Some(input.display_mode),
+        None,
     )
     .await?;
     for_user(user).await
@@ -88,14 +91,14 @@ pub async fn update_as(
 
 pub async fn update_profile(display_name: String, bio: String, is_cat: Option<bool>) -> Result<Account, ServerFnError> {
     let user = auth::mutation_user().await?;
-    Ok(update_fields(user, Some((&display_name, &bio, is_cat)), None)
+    Ok(update_fields(user, Some((&display_name, &bio)), None, is_cat.map(profile::Edit::LegacyCat))
         .await?
         .account(false))
 }
 
 pub async fn update_display(display_mode: DisplayMode) -> Result<DisplayMode, ServerFnError> {
     let user = auth::mutation_user().await?;
-    Ok(update_fields(user, None, Some(display_mode))
+    Ok(update_fields(user, None, Some(display_mode), None)
         .await?
         .display_mode())
 }
@@ -256,12 +259,13 @@ fn font_size_to_db(value: FontSize) -> &'static str {
 
 async fn update_fields(
     user: db::UserRow,
-    profile: Option<(&str, &str, Option<bool>)>,
+    profile: Option<(&str, &str)>,
     display_mode: Option<DisplayMode>,
+    edit: Option<profile::Edit<'_>>,
 ) -> Result<db::UserRow, ServerFnError> {
     auth::ensure_local_actor(&user)?;
-    let profile = profile.map(|(name, bio, cat)| (name.trim(), bio, cat));
-    if profile.is_some_and(|(name, bio, _)| {
+    let profile = profile.map(|(name, bio)| (name.trim(), bio));
+    if profile.is_some_and(|(name, bio)| {
         name.is_empty() || name.chars().count() > 50 || bio.chars().count() > 500
     }) {
         return Err(auth::error(
@@ -284,21 +288,27 @@ async fn update_fields(
                 Some(
                     accounts::table
                         .find(&user.id)
-                        .select((accounts::display_name, accounts::bio, accounts::is_cat))
+                        .select((accounts::display_name, accounts::bio, accounts::extension_properties, accounts::extension_revision))
                         .for_update()
-                        .first::<(String, String, bool)>(conn)
+                        .first::<(String, String, serde_json::Value, i64)>(conn)
                         .await
                         .map_err(db::internal)?,
                 )
             } else {
                 None
             };
+            let properties = match (edit, previous_profile.as_ref()) {
+                (Some(edit), Some((_, _, current, revision))) => {
+                    profile::patch(conn, current, *revision, edit).await?
+                }
+                _ => None,
+            };
 
             let updated = diesel::update(accounts::table.find(&user.id))
                 .set((
-                    profile.map(|(name, _, _)| accounts::display_name.eq(name)),
-                    profile.map(|(_, bio, _)| accounts::bio.eq(bio)),
-                    profile.and_then(|(_, _, cat)| cat).map(|cat| accounts::is_cat.eq(cat)),
+                    profile.map(|(name, _)| accounts::display_name.eq(name)),
+                    profile.map(|(_, bio)| accounts::bio.eq(bio)),
+                    properties.map(|next| accounts::extension_properties.eq(next)),
                     mode.map(|mode| accounts::display_mode.eq(mode)),
                 ))
                 .returning(db::UserRow::as_returning())
@@ -307,7 +317,7 @@ async fn update_fields(
                 .map_err(db::internal)?;
 
             if previous_profile
-                .is_some_and(|(name, bio, cat)| name != updated.display_name || bio != updated.bio || cat != updated.is_cat)
+                .is_some_and(|(name, bio, _, revision)| name != updated.display_name || bio != updated.bio || revision != updated.extension_revision)
             {
                 super::federation::outgoing::enqueue_actor_updated(conn, &user.id).await?;
             }

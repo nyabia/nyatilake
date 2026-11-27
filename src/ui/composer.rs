@@ -817,7 +817,7 @@ fn ReplyContext(note: Note) -> Element {
                         text: note.text, is_mfm: note.is_mfm, body_emojis: note.body_emojis,
                         html_emojis: note.html_emojis, remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
                         html: note.html, author_host: note.author.host.clone(),
-                        is_cat: note.author.is_cat,
+                        extension_properties: note.author.extension_properties,
                     }
                 }
                 if let Some(poll) = note.poll {

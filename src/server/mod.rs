@@ -5,6 +5,7 @@ pub mod db;
 mod direct;
 pub mod emojis;
 pub mod events;
+pub(crate) mod extensions;
 pub mod federation;
 pub mod media;
 mod media_restore;
@@ -77,6 +78,7 @@ pub fn launch() {
 
         let router = dioxus::server::router(crate::ui::App)
             .route("/launch", get(launch_page))
+            .route("/extensions/wasm/{digest}", get(extensions::serve_web))
             .route("/media/{id}", get(media::serve))
             .route("/avatar/{account}", get(profile_images::avatar))
             .route("/identicon/{account}", get(profile_images::identicon))
@@ -225,13 +227,18 @@ async fn private_responses(
     response
 }
 
-async fn initialize() -> anyhow::Result<()> {
+async fn initialize_database() -> anyhow::Result<()> {
     db::migrate(
         config().database_url.clone(),
         config().initial_media_quota_bytes,
     )
     .await?;
     db::init_pool(&config().database_url, config().db_pool_size).await?;
+    extensions::provision().await
+}
+
+async fn initialize() -> anyhow::Result<()> {
+    initialize_database().await?;
     media::initialize().await?;
     Ok(())
 }
@@ -258,12 +265,13 @@ async fn run_cli() -> anyhow::Result<()> {
         }
 
         Some(Command::Migrate) => {
-            db::migrate(
-                config().database_url.clone(),
-                config().initial_media_quota_bytes,
-            )
-            .await?;
+            initialize_database().await?;
             println!("Database migrations applied.");
+        }
+
+        Some(Command::Extensions(command)) => {
+            initialize_database().await?;
+            extensions::run_cli(command).await?;
         }
 
         Some(Command::CreateAccount {

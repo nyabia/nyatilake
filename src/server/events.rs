@@ -298,6 +298,10 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
         reset: change.reset,
         ..Default::default()
     };
+    if change.kind == "extensions.changed" {
+        event.extensions = true;
+        return event;
+    }
 
     if change.kind == "bookmark.changed" {
         if change.account_id == account {
@@ -782,6 +786,7 @@ pub async fn subscribe(
                 event.bookmarks |= selected.bookmarks;
                 event.follow_requests |= selected.follow_requests;
                 event.account |= selected.account;
+                event.extensions |= selected.extensions;
                 event.reset |= selected.reset;
                 event.note_ids.extend(selected.note_ids);
                 event.deleted_ids.extend(selected.deleted_ids);
@@ -790,7 +795,7 @@ pub async fn subscribe(
             event.note_ids.sort_unstable(); event.note_ids.dedup();
             event.deleted_ids.sort_unstable(); event.deleted_ids.dedup();
 
-            if event.reset || event.home || event.local || event.notifications || event.bookmarks || event.follow_requests || event.account
+            if event.reset || event.home || event.local || event.notifications || event.bookmarks || event.follow_requests || event.account || event.extensions
                 || !event.note_ids.is_empty() || !event.deleted_ids.is_empty() {
                 yield event;
             }

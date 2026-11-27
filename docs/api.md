@@ -15,6 +15,7 @@
 | 글 속 멘션 | `Note.html`, MFM 본문 | 선언된 `Mention`의 URL이 일치하거나 명시적인 HTML `class="mention"`의 계정 라벨이 선언 또는 해당 프로필 URL과 일치하면 로컬 프로필로 연결한다. 태그의 actor ID와 HTML의 프로필 URL이 서로 달라도 된다. 이 표시 규칙은 수신자 목록을 바꾸지 않는다. |
 | 회원 목록 | `GET /api/admin/members?after` | 관리자가 로컬 회원의 가입 시각과 상태를 확인한다. 계정명 순으로 최대 30명씩 읽는다. |
 | 작업 상태 | `GET /api/admin/queues` | 관리자 전용 읽기. 연합 발송 대기·재시도·임대·최근 실패, 이벤트 발행 대기와 두 JetStream 소비자의 상태를 반환한다. 소비자를 조회할 수 없으면 해당 값은 `null`이다. |
+| 설치한 확장 관리 | `GET /api/admin/extensions`, `POST /api/admin/extensions/state` | 관리자만 설치된 패키지의 digest, 기능 그룹, 연합 속성과 활성 상태를 본다. 상태 변경은 같은 origin에서 `id`, 조회한 `digest`, 새 `enabled` 값을 보낸다. 다른 버전을 보던 화면으로 새 버전을 켤 수 없다. |
 | 초대 링크 관리 | `GET /api/admin/invitations?before`, `POST /api/admin/invitations`, `POST /api/admin/invitations/revoke` | 관리자 전용이다. 발급은 양의 정수 `max_uses`를 받아 `id`와 전체 `url`을 한 번 반환한다. 목록에는 사용 횟수·한도·폐기 상태가 표시된다. 폐기는 `id`를 받는다. |
 | 초대 가입 | `POST /api/signup/invitation/check`, `POST /api/signup/invitation` | 유효성 확인은 `token`을 받고 횟수를 소비하지 않는다. 가입은 `username`, `password`, `token`을 받아 계정 생성과 사용 횟수 증가를 함께 처리한다. |
 | 타임라인·알림 | `GET /api/feed`, `GET /api/notifications`, `GET /api/stream` | 로그인한 계정의 읽기 권한을 적용한다. `kind`는 `home`, `local`, 또는 중복을 제거한 합집합 `social`이다. 피드는 최신 20개를 반환하며 다음 페이지는 `before=next_cursor`, 읽는 범위의 상한은 `ceiling`으로 지정한다. 초기 응답 뒤에는 SSE 변경 신호를 구독한다. 답글·멘션 알림은 경고 제목 또는 본문을 최대 140자로, 텍스트가 없어도 글 ID를 제공한다. 피드·알림의 계정에는 확인된 아바타와 표시 이름 이모지 경로가 포함된다. 목록 조립을 위해 원격 이미지를 다운로드하지 않는다. |
@@ -37,6 +38,7 @@
 | 관계 | `POST /api/follow`, `GET /api/relationships/{user_id}`, `POST /api/relationships` | 로그인한 계정이 팔로우·차단·뮤트를 바꾼다. 승인 대기는 `follow_pending`으로 반환한다. 대기 중 `following: false`를 전송하면 요청을 취소한다. |
 | 팔로우 승인 | `POST /api/settings/follow-approval`, `GET /api/follow-requests?before=…`, `POST /api/follow-requests/respond` | 설정은 `locked`를 받는다. 받은 요청은 커서로 이어 읽으며, 당사자가 `request_id`와 `approve`로 응답한다. |
 | 프로필·화면 설정 | `GET /api/settings`, `POST /api/settings/profile`, `POST /api/settings/display` | 로컬 프로필은 `display_name`·`bio`와 선택적 `is_cat`을 저장한다. 이전 클라이언트가 `is_cat`을 생략하면 그대로 유지한다. 화면 모드는 `single` 또는 `deck`. 기존 일괄 저장 경로 `POST /api/settings`도 지원한다. |
+| 확장 프로필 설정 | `GET /api/settings/profile/editor`, `POST /api/settings/profile/edit` | 로그인한 사용자 본인의 계정과 편집 가능한 필드(`iri`, `kind`, `label`)를 받는다. 저장할 때 `display_name`, `bio`, 조회한 `revision`(`account.extension_revision`), 바뀐 `changes: [{iri,value}]`만 보낸다. `null`은 해당 속성 삭제이고 `false`는 값이다. 오래된 판이나 같은 속성에 대한 상충 제안은 `409`이며 일부만 저장하거나 발송하지 않는다. |
 | 계정 모양 | `GET /api/settings`, `POST /api/settings/appearance` | `appearance.theme`은 `light` 또는 `dark`, `font_size`는 `very_small`, `small`, `normal`, `large`, `very_large`다. `accent_color`는 `#RRGGBB`이며 `null`은 기본 강조색이다. 모양은 계정에 저장되고, 덱 칼럼 순서는 브라우저에서 계정별로 따로 저장한다. |
 | 원격 계정 | `POST /api/relationships/resolve` | 연합이 활성화됐을 때 로그인한 계정이 `@사용자@서버` 또는 원격 actor URL로 조회한다. 검증된 원격 Person에서 표시 이름(최대 50자), 소개(500자), 불리언 `isCat`과 이미지 참조를 갱신한다. 로컬 계정은 자신의 값을 유지한다. |
 | 첨부 | `POST /api/media/upload`, `GET /media/{id}` | 업로드·게시 전 읽기는 소유자의 세션이 필요하다. 공개·홈 글의 첨부는 공개 제공 모드에서 실제 객체 URL로 열리고, 이전에 공유한 `/media/{id}`도 계속 사용할 수 있다. 제한 글은 앱이 열람 권한을 확인한다. 새 글의 `attachment_alts`, `sensitive_attachment_ids`로 대체 텍스트와 민감 표시를 지정한다. |

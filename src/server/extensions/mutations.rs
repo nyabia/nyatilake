@@ -1,0 +1,248 @@
+use super::{
+    bundle::Bundle, decode, extension_packages as packages, extension_property_kinds as kinds,
+    extension_property_terms as terms, extension_registry as catalog,
+    extension_version_pins as pins, extension_wasm as wasm, Installed,
+};
+use crate::{
+    extensions::{Manifest, PropertyKind},
+    server::{auth, config::ExtensionCommand, db, posts},
+};
+use anyhow::Context;
+use diesel::prelude::*;
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use dioxus::prelude::ServerFnError;
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+
+const BUILTIN: &str = "io.github.nyabia.iscat";
+
+enum Action<'a> {
+    Install { approve: &'a [String] },
+    Update { approve_new: bool },
+    Provision,
+}
+
+fn conflict(message: impl Into<String>) -> ServerFnError {
+    auth::error(409, message)
+}
+
+fn missing(id: &str) -> ServerFnError {
+    auth::error(404, format!("extension is not installed: {id}"))
+}
+
+async fn lock_writer(conn: &mut AsyncPgConnection) -> QueryResult<()> {
+    catalog::table.find(true).select(catalog::singleton).for_update().first::<bool>(conn).await?;
+    Ok(())
+}
+
+async fn next_generation(conn: &mut AsyncPgConnection) -> QueryResult<i64> {
+    diesel::update(catalog::table.find(true))
+        .set(catalog::generation.eq(catalog::generation + 1_i64))
+        .returning(catalog::generation)
+        .get_result(conn).await
+}
+
+async fn pin_schema(conn: &mut AsyncPgConnection, manifest: &Manifest) -> Result<(), ServerFnError> {
+    let properties = &manifest.federation.properties;
+    if properties.is_empty() {
+        return Ok(());
+    }
+    let pinned_kinds: HashMap<_, _> = kinds::table
+        .filter(kinds::iri.eq_any(properties.iter().map(|p| p.iri.as_str())))
+        .load::<(String, String)>(conn).await.map_err(db::internal)?
+        .into_iter().collect();
+    let mut new_kinds = Vec::new();
+    for p in properties {
+        let kind = match p.kind {
+            PropertyKind::Boolean => "boolean",
+            PropertyKind::String => "string",
+        };
+        match pinned_kinds.get(p.iri.as_str()) {
+            Some(existing) if existing != kind => {
+                return Err(conflict(format!("Person property {} is pinned as {existing}, not {kind}", p.iri)));
+            }
+            None => new_kinds.push((kinds::iri.eq(&p.iri), kinds::kind.eq(kind))),
+            _ => {}
+        }
+    }
+
+    let legacy: Vec<_> = properties.iter().filter_map(|p| p.term.as_deref().map(|term| (term, p.iri.as_str()))).collect();
+    let mut new_terms = Vec::new();
+    if !legacy.is_empty() {
+        let pinned_terms: HashMap<_, _> = terms::table
+            .filter(terms::term.eq_any(legacy.iter().map(|(term, _)| *term)))
+            .load::<(String, String)>(conn).await.map_err(db::internal)?
+            .into_iter().collect();
+        for (term, iri) in legacy {
+            match pinned_terms.get(term) {
+                Some(existing) if existing != iri => {
+                    return Err(conflict(format!("legacy Person term {term} is pinned to {existing}")));
+                }
+                None => new_terms.push((terms::term.eq(term), terms::iri.eq(iri))),
+                _ => {}
+            }
+        }
+    }
+
+    if !new_kinds.is_empty() {
+        diesel::insert_into(kinds::table).values(&new_kinds).execute(conn).await.map_err(db::internal)?;
+    }
+    if !new_terms.is_empty() {
+        diesel::insert_into(terms::table).values(&new_terms).execute(conn).await.map_err(db::internal)?;
+    }
+    Ok(())
+}
+
+async fn changed(conn: &mut AsyncPgConnection, id: &str) -> Result<(), ServerFnError> {
+    posts::emit_event(conn, "extensions.changed", id, 1, json!({})).await
+}
+
+pub(crate) async fn set_enabled(conn: &mut AsyncPgConnection, id: &str, expected_digest: &str, enabled: bool) -> Result<(), ServerFnError> {
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        lock_writer(conn).await?;
+        let row = packages::table.find(id).select(Installed::as_select())
+            .first::<Installed>(conn).await.optional()?.ok_or_else(|| missing(id))?;
+        if row.digest != expected_digest {
+            return Err(conflict("installed extension digest changed").into());
+        }
+        if row.enabled != enabled {
+            if enabled {
+                pin_schema(conn, &decode(row.manifest)?).await?;
+            }
+            let generation = next_generation(conn).await?;
+            diesel::update(packages::table.find(id))
+                .set((packages::enabled.eq(enabled), packages::generation.eq(generation)))
+                .execute(conn).await?;
+            changed(conn, id).await?;
+        }
+        Ok(())
+    }).await.map_err(|e| e.0)
+}
+
+fn approved<'a>(manifest: &'a Manifest, existing: Option<(&Installed, &Manifest)>, action: &Action<'_>) -> Result<Vec<&'a str>, ServerFnError> {
+    let requested = &manifest.capabilities;
+    match action {
+        Action::Install { approve } if !approve.is_empty() => {
+            for group in *approve {
+                if !requested.contains(group) {
+                    return Err(auth::error(400, format!("capability not requested by the package: {group}")));
+                }
+            }
+            Ok(requested.iter().filter(|group| approve.contains(group)).map(String::as_str).collect())
+        }
+        Action::Install { .. } | Action::Provision => Ok(requested.iter().map(String::as_str).collect()),
+        Action::Update { approve_new } => {
+            let (row, previous) = existing.ok_or_else(|| missing(&manifest.id))?;
+            let mut active = Vec::new();
+            for group in requested {
+                if row.approved.contains(group) {
+                    active.push(group.as_str());
+                } else if !previous.grants(group) {
+                    if !approve_new {
+                        return Err(conflict(format!("new capability {group} requires --approve-new-capabilities")));
+                    }
+                    active.push(group.as_str());
+                }
+            }
+            Ok(active)
+        }
+    }
+}
+
+async fn install(conn: &mut AsyncPgConnection, bundle: &Bundle, action: Action<'_>) -> Result<(), ServerFnError> {
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        lock_writer(conn).await?;
+        let manifest = &bundle.manifest;
+        let id = &manifest.id;
+        let row = packages::table.find(id).select(Installed::as_select())
+            .first::<Installed>(conn).await.optional()?;
+        match (&action, &row) {
+            (Action::Provision, Some(_)) => return Ok(()),
+            (Action::Install { .. }, Some(_)) => return Err(conflict("extension already installed; use extensions update").into()),
+            (Action::Update { .. }, None) => return Err(missing(id).into()),
+            (Action::Update { .. }, Some(row)) if row.digest == bundle.digest => return Ok(()),
+            _ => {}
+        }
+
+        let pinned = pins::table.find((id, &manifest.version)).select(pins::digest)
+            .first::<String>(conn).await.optional()?;
+        if pinned.as_ref().is_some_and(|digest| digest != &bundle.digest) {
+            return Err(conflict(format!("{} {} is already pinned to another digest", id, manifest.version)).into());
+        }
+
+        let previous = row.as_ref().map(|row| Manifest::deserialize(&row.manifest).map_err(db::internal)).transpose()?;
+        let approved = approved(manifest, row.as_ref().zip(previous.as_ref()), &action)?;
+        let enabled = row.as_ref().is_none_or(|row| row.enabled);
+        pin_schema(conn, manifest).await?;
+
+        for artifact in &bundle.artifacts {
+            diesel::insert_into(wasm::table)
+                .values((wasm::digest.eq(&artifact.digest), wasm::bytes.eq(artifact.bytes.as_ref())))
+                .on_conflict(wasm::digest).do_nothing().execute(conn).await?;
+        }
+        if pinned.is_none() {
+            diesel::insert_into(pins::table)
+                .values((pins::id.eq(id), pins::version.eq(&manifest.version), pins::digest.eq(&bundle.digest)))
+                .execute(conn).await?;
+        }
+        let generation = if enabled { next_generation(conn).await? } else { row.as_ref().map_or(0, |row| row.generation) };
+        let encoded = serde_json::to_value(manifest).map_err(db::internal)?;
+        let fields = (
+            packages::digest.eq(&bundle.digest), packages::manifest.eq(&encoded),
+            packages::approved.eq(&approved), packages::enabled.eq(enabled), packages::generation.eq(generation),
+            packages::server_wasm.eq(bundle.server_digest()), packages::web_wasm.eq(bundle.web_digest()),
+        );
+        if row.is_some() {
+            diesel::update(packages::table.find(id)).set(fields).execute(conn).await?;
+        } else {
+            diesel::insert_into(packages::table).values((packages::id.eq(id), fields)).execute(conn).await?;
+        }
+        if enabled {
+            changed(conn, id).await?;
+        }
+        Ok(())
+    }).await.map_err(|e| e.0)
+}
+
+pub(crate) async fn provision() -> anyhow::Result<()> {
+    let mut conn = db::connection().await?;
+    let exists = diesel::select(diesel::dsl::exists(packages::table.find(BUILTIN)))
+        .get_result::<bool>(&mut conn).await.map_err(db::internal)?;
+    if !exists {
+        let bundle = tokio::task::spawn_blocking(Bundle::builtin).await?.context("validate built-in isCat package")?;
+        anyhow::ensure!(bundle.manifest.id == BUILTIN, "unexpected built-in isCat package ID");
+        install(&mut conn, &bundle, Action::Provision).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn run_cli(command: &ExtensionCommand) -> anyhow::Result<()> {
+    let mut conn = db::connection().await?;
+    match command {
+        ExtensionCommand::Install { directory, .. } | ExtensionCommand::Update { directory, .. } => {
+            let directory = directory.clone();
+            let bundle = tokio::task::spawn_blocking(move || Bundle::from_dir(&directory)).await??;
+            let action = match command {
+                ExtensionCommand::Install { approve, .. } => Action::Install { approve },
+                ExtensionCommand::Update { approve_new_capabilities, .. } => Action::Update { approve_new: *approve_new_capabilities },
+                _ => unreachable!(),
+            };
+            install(&mut conn, &bundle, action).await?;
+            println!("{} {} {}", bundle.manifest.id, bundle.manifest.version, bundle.digest);
+        }
+        ExtensionCommand::Enable { id, digest } | ExtensionCommand::Disable { id, digest } => {
+            let enabled = matches!(command, ExtensionCommand::Enable { .. });
+            set_enabled(&mut conn, id, digest, enabled).await?;
+        }
+        ExtensionCommand::List => {
+            for p in super::list_installed(&mut conn).await? {
+                println!("{} {} {} {}\t{}", p.id, p.version, p.digest, if p.enabled { "enabled" } else { "disabled" }, p.capabilities.join(","));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

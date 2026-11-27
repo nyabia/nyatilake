@@ -16,6 +16,8 @@ diesel::table! {
         avatar_media_id -> Nullable<Text>,
         banner_media_id -> Nullable<Text>,
         is_cat -> Bool,
+        extension_properties -> Jsonb,
+        extension_revision -> BigInt,
     }
 }
 diesel::table! {

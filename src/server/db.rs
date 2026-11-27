@@ -112,6 +112,8 @@ pub struct UserRow {
     pub is_suspended: bool,
     pub is_bot: bool,
     pub is_cat: bool,
+    pub extension_properties: serde_json::Value,
+    pub extension_revision: i64,
 }
 
 #[derive(Clone, Debug, Queryable, Selectable)]
@@ -191,6 +193,10 @@ impl UserRow {
             host: self.host.clone(),
             is_bot: self.is_bot,
             is_cat: self.is_cat,
+            extension_properties: super::federation::properties::public_projection(
+                &self.extension_properties,
+            ),
+            extension_revision: self.extension_revision,
             display_name: self.display_name.clone(),
             name_emojis: Vec::new(),
             bio: self.bio.clone(),

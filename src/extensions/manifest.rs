@@ -1,0 +1,201 @@
+use super::{PropertyCondition, PropertyKind};
+use anyhow::{bail, ensure, Context};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+const CAT_IRI: &str = "https://misskey-hub.net/ns#isCat";
+pub(crate) const COMPOSER: &str = "composer";
+pub(crate) const PRESENTATION: &str = "presentation";
+pub(crate) const PROFILE: &str = "profile";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Manifest {
+    pub manifest_version: u32,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub license: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    pub server: Option<Server>,
+    pub webapp: Option<Webapp>,
+    #[serde(default)]
+    pub federation: Federation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Server {
+    pub module: String,
+    #[serde(default)]
+    run: Run,
+    pub when: Option<PropertyCondition>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Run {
+    Inline,
+    #[default]
+    Worker,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Webapp {
+    pub module: Option<String>,
+    pub when: Option<PropertyCondition>,
+    #[serde(default)]
+    pub avatar_ears: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Federation {
+    #[serde(default)]
+    pub properties: Vec<Property>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ObjectKind {
+    Person,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Property {
+    pub on: ObjectKind,
+    pub iri: String,
+    #[serde(rename = "type")]
+    pub kind: PropertyKind,
+    pub label: Option<String>,
+    pub term: Option<String>,
+}
+
+impl Manifest {
+    pub(crate) fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
+        ensure!(bytes.len() <= MAX_MANIFEST_BYTES, "manifest exceeds 64 KiB");
+        let manifest: Self = serde_json::from_slice(bytes).context("invalid manifest.json")?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub(crate) fn grants(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|name| name == capability)
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        ensure!(self.manifest_version == 1, "unsupported manifest_version");
+        ensure!(package_id(&self.id), "expected a lowercase reverse-DNS ID");
+        ensure!(label(&self.name), "invalid package name");
+        ensure!(self.version.len() <= 64 && semver::Version::parse(&self.version).is_ok(), "expected a SemVer version");
+        ensure!(self.license.len() <= 128 && spdx::Expression::parse(&self.license).is_ok(), "expected an SPDX license expression");
+        ensure!(self.server.is_some() || self.webapp.is_some(), "expected server or webapp");
+
+        let mut capabilities = HashSet::new();
+        for name in &self.capabilities {
+            ensure!(matches!(name.as_str(), COMPOSER | PRESENTATION | PROFILE), "unsupported capability {name}");
+            ensure!(capabilities.insert(name), "duplicate capability {name}");
+        }
+
+        let mut iris = HashSet::new();
+        let mut terms = HashSet::new();
+        ensure!(self.federation.properties.len() <= 32, "too many Person properties");
+        for p in &self.federation.properties {
+            validate_property(p)?;
+            ensure!(iris.insert(p.iri.as_str()), "duplicate property {}", p.iri);
+            if let Some(term) = &p.term {
+                ensure!(terms.insert(term.as_str()), "duplicate property term {term}");
+            }
+            if let Some(text) = &p.label {
+                ensure!(self.grants(PROFILE) && label(text), "a public profile label requires the profile capability and a valid label");
+            }
+        }
+
+        if let Some(server) = &self.server {
+            ensure!(server.run == Run::Inline && self.grants(COMPOSER), "server requires inline run and composer capability");
+            ensure!(module_path(&server.module), "invalid server module path");
+            self.validate_condition(server.when.as_ref())?;
+        }
+        if let Some(web) = &self.webapp {
+            ensure!(web.module.is_some() || web.avatar_ears || !iris.is_empty(), "empty webapp requires Person declarations");
+            if let Some(path) = &web.module {
+                ensure!(module_path(path), "invalid web module path");
+            }
+            if web.module.is_some() || web.avatar_ears || web.when.is_some() {
+                ensure!(self.grants(PRESENTATION), "web presentation requires the presentation capability");
+            }
+            ensure!(!web.avatar_ears || web.when.is_some(), "avatar_ears requires a property condition");
+            ensure!(web.when.is_none() || web.module.is_some() || web.avatar_ears, "webapp.when has no presentation to control");
+            self.validate_condition(web.when.as_ref())?;
+        }
+        Ok(())
+    }
+
+    fn validate_condition(&self, condition: Option<&PropertyCondition>) -> anyhow::Result<()> {
+        let Some(condition) = condition else { return Ok(()); };
+        let Some(property) = self.federation.properties.iter().find(|p| p.iri == condition.iri) else {
+            bail!("condition refers to an undeclared Person property: {}", condition.iri);
+        };
+        match (&condition.equals, property.kind) {
+            (serde_json::Value::Bool(_), PropertyKind::Boolean) => Ok(()),
+            (serde_json::Value::String(value), PropertyKind::String) if value.len() <= 1024 => Ok(()),
+            _ => bail!("condition has the wrong type or size for {}", property.iri),
+        }
+    }
+}
+
+fn label(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= 100 && !text.chars().any(char::is_control)
+}
+
+fn package_id(id: &str) -> bool {
+    id.len() <= 253 && id.contains('.') && id.split('.').all(|part| {
+        let good_end = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        let bytes = part.as_bytes();
+        bytes.len() <= 63
+            && bytes.first().copied().is_some_and(good_end)
+            && bytes.last().copied().is_some_and(good_end)
+            && bytes.iter().all(|&b| good_end(b) || b == b'-')
+    })
+}
+
+fn module_path(path: &str) -> bool {
+    path.len() <= 200 && path.ends_with(".wasm") && path.split('/').all(|part| {
+        !part.is_empty() && !part.starts_with('.')
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+}
+
+fn validate_property(p: &Property) -> anyhow::Result<()> {
+    let iri = &p.iri;
+    ensure!(iri.len() <= 1024 && !iri.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\'), "invalid property IRI");
+    let url = url::Url::parse(iri).context("invalid property IRI")?;
+    ensure!(matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && url.username().is_empty() && url.password().is_none(), "expected an absolute HTTP(S) property IRI without credentials");
+    ensure!(iri.starts_with("https://") || iri.starts_with("http://"), "expected an absolute HTTP(S) property IRI");
+    if iri == CAT_IRI {
+        ensure!(p.kind == PropertyKind::Boolean && p.term.as_deref().is_none_or(|term| term == "isCat"), "misskey:isCat must be Boolean with its fixed legacy term");
+    } else {
+        let valid_alias = |name: &str, iri: &str| {
+            crate::server::federation::context::validate(&serde_json::json!({
+                "@context": ["https://www.w3.org/ns/activitystreams", {(name): iri}]
+            })).is_ok()
+        };
+        let probe = "_nyatilake_extension_property";
+        ensure!(valid_alias(probe, iri)
+                && (url.as_str() == iri || valid_alias(probe, url.as_str()))
+                && p.term.as_deref().is_none_or(|term| valid_alias(term, iri)),
+            "property redefines a protected ActivityPub IRI or term: {iri}");
+    }
+    if let Some(term) = &p.term {
+        let mut chars = term.bytes();
+        ensure!(term.len() <= 64 && chars.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && chars.all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)), "invalid legacy property term");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

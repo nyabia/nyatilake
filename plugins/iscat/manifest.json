@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "id": "io.github.nyabia.iscat",
+  "name": "isCat",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "capabilities": ["composer", "presentation", "profile"],
+  "server": {
+    "module": "iscat.wasm",
+    "run": "inline",
+    "when": {"iri": "https://misskey-hub.net/ns#isCat", "equals": true}
+  },
+  "webapp": {
+    "module": "iscat.wasm",
+    "when": {"iri": "https://misskey-hub.net/ns#isCat", "equals": true},
+    "avatar_ears": true
+  },
+  "federation": {
+    "properties": [
+      {"on": "Person", "iri": "https://misskey-hub.net/ns#isCat", "type": "boolean", "label": "고양이 모드"}
+    ]
+  }
+}

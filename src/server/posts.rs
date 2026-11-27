@@ -830,14 +830,11 @@ pub async fn create(input: CreateNote) -> Result<Note, ServerFnError> {
 pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, ServerFnError> {
     auth::ensure_local_actor(&user)?;
     validate_note(&input)?;
-    let mut mentions = mention_handles(&input.text);
-    if user.is_cat && !input.text.is_empty() {
-        input.text = super::text_plugin::cat(input.text).await?;
+    let execution = super::text_plugin::prepare(&user, &mut input.text).await?;
+    if execution.as_ref().is_some_and(super::text_plugin::Execution::applied) {
         validate_note(&input)?;
-        if mention_handles(&input.text) != mentions {
-            return Err(auth::error(400, "작성 플러그인은 멘션 대상을 변경할 수 없습니다."));
-        }
     }
+    let mut mentions = mention_handles(&input.text);
     super::direct::normalize_handles(&mut mentions);
     if mentions.len() > 32 {
         return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다."));
@@ -877,6 +874,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
                 }
                 return Ok(existing.id);
             }
+            super::text_plugin::check_publication(conn, &user_id, execution).await?;
             ensure_outbox_budget(conn).await?;
             let parent = if let Some(parent) = &input.reply_to {
                 Some(visible_row(conn, Some(&user_id), parent).await?)

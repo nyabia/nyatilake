@@ -1,3 +1,6 @@
+pub(crate) mod extension_admin;
+pub(crate) mod profile_extensions;
+
 use crate::models::*;
 use dioxus::prelude::*;
 
