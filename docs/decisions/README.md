@@ -28,7 +28,7 @@
 | [초대 링크를 통한 가입](20261121-invitation-signup.md) | `implemented` | 공개 가입을 닫아도 초대 링크로 가입할 수 있으며, 계정 생성과 초대 횟수 차감을 함께 확정한다. |
 | [첫 웹 가입자의 관리자 권한](20261121-first-administrator.md) | `implemented` | 첫 로컬 계정이 생성되면 초기 설정이 끝나며 이후 가입은 기존 권한을 따른다. |
 | [ActivityStreams 확장 처리](20261125-activitystreams-extensions.md) | `implemented` | 독립 확장 정의만 무시하고 고정 프로파일의 의미를 바꾸는 입력은 거부한다. |
-| [확장 패키지와 실행 경계](20261127-extension-package.md) | `suggested` | 서버의 상주 이벤트 SDK와 웹의 선언형 버튼·외부 편집기를 구분한다. 서버 복제본 배치는 미정이다. |
+| [확장 패키지와 실행 경계](20261127-extension-package.md) | `suggested` | 서버·웹 계산 모듈의 초기화와 호출을 구분한다. 선언형 웹 버튼은 실행 모듈이 필요 없고 서버 복제본 배치는 미정이다. |
 
 ## 작성과 상태
 
