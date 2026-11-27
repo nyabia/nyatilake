@@ -1,6 +1,7 @@
 //! Display names stay plain text with one exception: a `:shortcode:` the
 //! server accepted for this account. Dioxus escapes every part, so a name is
 //! never HTML, and a missing or broken icon falls back to the shortcode text.
+use super::EmojiText;
 use crate::models::{visit_emoji_shortcodes, Account, NameEmoji};
 use dioxus::prelude::*;
 
@@ -12,7 +13,7 @@ pub(in crate::ui) fn DisplayName(account: Account) -> Element {
         ..
     } = account;
     if name_emojis.is_empty() || !name.contains(':') {
-        return rsx! { "{name}" };
+        return rsx! { EmojiText { text: name } };
     }
     let mut parts = Vec::new();
     let mut rendered = 0;
@@ -25,11 +26,11 @@ pub(in crate::ui) fn DisplayName(account: Account) -> Element {
             return;
         }
         let before = name[rendered..start].to_owned();
-        parts.push(rsx! { "{before}" NameEmojiImage { emoji: emoji.clone() } });
+        parts.push(rsx! { EmojiText { text: before } NameEmojiImage { emoji: emoji.clone() } });
         rendered = end;
     });
     let rest = &name[rendered..];
-    parts.push(rsx! { "{rest}" });
+    parts.push(rsx! { EmojiText { text: rest.to_owned() } });
     rsx! { {parts.into_iter()} }
 }
 

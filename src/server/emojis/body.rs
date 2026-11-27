@@ -1,10 +1,15 @@
 mod html;
 
-use super::super::{auth, config, db, federation, posts, schema::{accounts, federation_actors}};
+use super::super::{
+    auth, config, db, federation, posts,
+    schema::{accounts, federation_actors, federation_objects, notes},
+    sql::coalesce_text,
+};
 use crate::models::{is_emoji_name, EmojiOccurrence, HtmlBlock, HtmlBody, MentionTags};
 use diesel::{
+    dsl::{case_when, not},
     prelude::*,
-    sql_types::{Array, Bool, Jsonb, Nullable, Text},
+    sql_types::Bool,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -16,26 +21,17 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use url::Url;
 
-#[derive(QueryableByName)]
+#[derive(Queryable)]
 struct NoteTags {
-    #[diesel(sql_type = Text)]
     id: String,
-    #[diesel(sql_type = Text)]
     visibility: String,
-    #[diesel(sql_type = Text)]
     actor_uri: String,
-    #[diesel(sql_type = Text)]
     text: String,
-    #[diesel(sql_type = Bool)]
     is_mfm: bool,
-    #[diesel(sql_type = Nullable<Text>)]
     html: Option<String>,
     /// Declared media type of the display `content`; ActivityPub defaults it to HTML.
-    #[diesel(sql_type = Nullable<Text>)]
     content_type: Option<String>,
-    #[diesel(sql_type = Nullable<Text>)]
     object_uri: Option<String>,
-    #[diesel(sql_type = Nullable<Jsonb>)]
     tags: Option<Value>,
 }
 
@@ -44,21 +40,29 @@ async fn load(
     ids: &[&str],
     include_text: bool,
 ) -> QueryResult<Vec<NoteTags>> {
-    diesel::sql_query(
-        "SELECT n.id,n.visibility,CASE WHEN $2 OR NOT n.is_mfm THEN n.text ELSE '' END AS text,
-         n.is_mfm,CASE WHEN NOT n.is_mfm THEN o.raw_json->>'content' END AS html,
-         CASE WHEN NOT n.is_mfm THEN COALESCE(o.raw_json->>'mediaType','text/html') END AS content_type,
-         CASE WHEN NOT n.is_mfm THEN o.object_uri END AS object_uri,
-         f.actor_uri,o.raw_json->'tag' AS tags FROM notes n
-         JOIN federation_objects o ON o.note_id=n.id AND o.actor_id=n.author_id
-         JOIN federation_actors f ON f.account_id=n.author_id
-         JOIN accounts a ON a.id=n.author_id
-         WHERE n.id=ANY($1) AND n.deleted_at IS NULL AND a.host IS NOT NULL",
-    )
-    .bind::<Array<Text>, _>(ids)
-    .bind::<Bool, _>(include_text)
-    .load(conn)
-    .await
+    use federation_objects as o;
+    use notes as n;
+    let raw = o::raw_json;
+    n::table
+        .inner_join(o::table.on(o::note_id.eq(n::id).and(o::actor_id.eq(n::author_id))))
+        .inner_join(federation_actors::table.on(federation_actors::account_id.eq(n::author_id)))
+        .inner_join(accounts::table.on(accounts::id.eq(n::author_id)))
+        .filter(n::id.eq_any(ids))
+        .filter(n::deleted_at.is_null())
+        .filter(accounts::host.is_not_null())
+        .select((
+            n::id,
+            n::visibility,
+            federation_actors::actor_uri,
+            case_when(include_text.into_sql::<Bool>().or(not(n::is_mfm)), n::text).otherwise(""),
+            n::is_mfm,
+            case_when(not(n::is_mfm), raw.retrieve_as_text("content")),
+            case_when(not(n::is_mfm), coalesce_text(raw.retrieve_as_text("mediaType").nullable(), "text/html")),
+            case_when(not(n::is_mfm), o::object_uri),
+            raw.retrieve_as_object("tag").nullable(),
+        ))
+        .load(conn)
+        .await
 }
 
 impl NoteTags {
@@ -200,15 +204,10 @@ pub(in crate::server) async fn by_note(
                                     .to_ascii_lowercase()
                             });
 
-                            let mentions =
-                                row.tags.as_ref().map_or_else(MentionTags::default, |tags| {
-                                    MentionTags::bind(
-                                        &MentionTags::declared(tags),
-                                        &known,
-                                        author_host.as_deref(),
-                                        &local_host,
-                                    )
-                                });
+                            let declared = row.tags.as_ref().map(MentionTags::declared).unwrap_or_default();
+                            let mentions = MentionTags::bind(
+                                &declared, &known, author_host.as_deref(), &local_host,
+                            );
                             HtmlBody::parse(source, &base, |name| names.contains(name), &mentions)
                         })
                         .map(|mut body| {
@@ -235,16 +234,6 @@ pub(in crate::server) async fn by_note(
             )
         })
         .collect())
-}
-
-#[derive(QueryableByName)]
-struct MentionBindingRow {
-    #[diesel(sql_type = Text)]
-    href: String,
-    #[diesel(sql_type = Text)]
-    username: String,
-    #[diesel(sql_type = Nullable<Text>)]
-    host: Option<String>,
 }
 
 /// Batch-bind exact mention hrefs to accounts this instance already knows, no
@@ -301,30 +290,22 @@ async fn known_accounts_by_uri(
 
     if !actor_ids.is_empty() {
         rows.extend(
-            diesel::sql_query(
-                "SELECT $2||'/ap/actors/'||a.id AS href,a.username,NULL::text AS host \
-                 FROM accounts a WHERE a.host IS NULL AND a.id=ANY($1) AND NOT a.is_suspended",
-            )
-            .bind::<Array<Text>, _>(&actor_ids)
-            .bind::<Text, _>(origin)
-            .load::<MentionBindingRow>(conn)
-            .await?
-            .into_iter()
-            .map(|row| (row.href, row.username, row.host)),
+            accounts::table.filter(accounts::host.is_null())
+                .filter(accounts::is_suspended.eq(false))
+                .filter(accounts::id.eq_any(&actor_ids))
+                .select((accounts::id, accounts::username))
+                .load::<(String, String)>(conn).await?
+                .into_iter().map(|(id, username)| (format!("{actor_prefix}{id}"), username, None)),
         );
     }
     if !usernames.is_empty() {
         rows.extend(
-            diesel::sql_query(
-                "SELECT $2||'/users/'||a.username AS href,a.username,NULL::text AS host \
-                 FROM accounts a WHERE a.host IS NULL AND a.username=ANY($1) AND NOT a.is_suspended",
-            )
-            .bind::<Array<Text>, _>(&usernames)
-            .bind::<Text, _>(origin)
-            .load::<MentionBindingRow>(conn)
-            .await?
-            .into_iter()
-            .map(|row| (row.href, row.username, row.host)),
+            accounts::table.filter(accounts::host.is_null())
+                .filter(accounts::is_suspended.eq(false))
+                .filter(accounts::username.eq_any(&usernames))
+                .select(accounts::username)
+                .load::<String>(conn).await?
+                .into_iter().map(|username| (format!("{users_prefix}{username}"), username, None)),
         );
     }
     Ok(fold_bindings(rows))
@@ -481,6 +462,67 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
 mod tests {
     use super::*;
     use serde_json::json;
+    use diesel_async::AsyncConnection;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn note_projection_keeps_bounded_fields_on_the_matching_remote_author() {
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        diesel::insert_into(accounts::table)
+            .values([("body_author", Some("peer.example")), ("local_author", None)].map(|(id, host)| (
+                accounts::id.eq(id), accounts::username.eq(id), accounts::display_name.eq(id),
+                accounts::password_hash.eq("!"), accounts::host.eq(host),
+            )))
+            .execute(&mut conn).await.unwrap();
+        diesel::insert_into(federation_actors::table)
+            .values(["body_author", "local_author"].map(|id| (
+                federation_actors::account_id.eq(id),
+                federation_actors::actor_uri.eq(format!("https://peer.example/{id}")),
+                federation_actors::inbox_uri.eq("https://peer.example/inbox"),
+                federation_actors::raw_json.eq(json!({})),
+            )))
+            .execute(&mut conn).await.unwrap();
+        let fixtures = [
+            ("body_html", "body_author", "body_author"),
+            ("body_mfm", "body_author", "body_author"),
+            ("body_deleted", "body_author", "body_author"),
+            ("body_forged", "body_author", "local_author"),
+            ("body_local", "local_author", "local_author"),
+        ];
+        diesel::insert_into(notes::table)
+            .values(fixtures.map(|(id, author, _)| (
+                notes::id.eq(id), notes::author_id.eq(author), notes::audience_id.eq(author),
+                notes::text.eq("body fallback"), notes::request_id.eq(id), notes::visibility.eq("public"),
+                notes::is_mfm.eq(id == "body_mfm"),
+            )))
+            .execute(&mut conn).await.unwrap();
+        diesel::update(notes::table.find("body_deleted"))
+            .set(notes::deleted_at.eq(diesel::dsl::now)).execute(&mut conn).await.unwrap();
+        diesel::insert_into(federation_objects::table)
+            .values(fixtures.map(|(id, _, issuer)| (
+                federation_objects::object_uri.eq(format!("https://peer.example/{id}")),
+                federation_objects::note_id.eq(id), federation_objects::actor_id.eq(issuer),
+                federation_objects::raw_json.eq(json!({"content":"<p>body</p>", "tag":[]})),
+            )))
+            .execute(&mut conn).await.unwrap();
+        let ids = fixtures.map(|(id, ..)| id);
+        let mut rows = load(&mut conn, &ids, false).await.unwrap();
+        rows.sort_unstable_by(|first, second| first.id.cmp(&second.id));
+        assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["body_html", "body_mfm"]);
+        let html = &rows[0];
+        assert_eq!(html.text, "body fallback");
+        assert_eq!(html.html.as_deref(), Some("<p>body</p>"));
+        assert_eq!(html.content_type.as_deref(), Some("text/html"));
+        assert_eq!(html.object_uri.as_deref(), Some("https://peer.example/body_html"));
+        assert_eq!(html.tags, Some(json!([])));
+        let mfm = &rows[1];
+        assert!(mfm.text.is_empty() && mfm.html.is_none() && mfm.content_type.is_none() && mfm.object_uri.is_none());
+        assert_eq!(mfm.tags, Some(json!([])));
+        assert_eq!(load(&mut conn, &["body_mfm"], true).await.unwrap()[0].text, "body fallback");
+    }
 
     #[test]
     fn validates_icons_against_the_note_author_and_rejects_ambiguous_tags() {

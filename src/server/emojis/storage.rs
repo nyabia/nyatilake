@@ -1,0 +1,295 @@
+use super::{admin::MetadataInput, catalog::available};
+use crate::{
+    models::is_emoji_name,
+    server::{
+        auth, config, db, media,
+        schema::{custom_emojis, emoji_object_cleanup, misskey_emoji_assets, misskey_public_emojis},
+        sql::coalesce_text,
+    },
+};
+use diesel::{
+    dsl::{case_when, now},
+    prelude::*,
+    sql_types::{Bool, Nullable, Text},
+    upsert::excluded,
+};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use dioxus::{prelude::ServerFnError, server::axum::http::StatusCode};
+use std::{io::Read, path::Path};
+
+diesel::define_sql_function! {
+    fn btrim(value: Nullable<Text>) -> Nullable<Text>;
+}
+diesel::define_sql_function! {
+    fn nullif(value: Nullable<Text>, blank: Text) -> Nullable<Text>;
+}
+diesel::define_sql_function! {
+    #[sql_name = "coalesce"]
+    fn coalesce_nullable(value: Nullable<Text>, fallback: Nullable<Text>) -> Nullable<Text>;
+}
+
+pub async fn register(name: &str, file: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        is_emoji_name(name),
+        "Use 1–100 letters, digits or underscores for the shortcode"
+    );
+    let limit = config().upload_limit_bytes as usize;
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= limit, "Emoji exceeds MAX_UPLOAD_BYTES");
+    let mime = media::emoji_mime(&bytes)?;
+    install(name, MetadataInput::default(), bytes, mime).await?;
+    Ok(())
+}
+
+pub(super) async fn install(
+    name: &str,
+    metadata: MetadataInput,
+    bytes: Vec<u8>,
+    mime: &str,
+) -> Result<(), ServerFnError> {
+    let key = format!("emojis/originals/{}", uuid::Uuid::new_v4());
+    let mut conn = db::connection().await?;
+    diesel::insert_into(emoji_object_cleanup::table)
+        .values(emoji_object_cleanup::storage_key.eq(&key))
+        .execute(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        // On rollback the reservation survives, so the worker can remove an interrupted write.
+        let claimed = diesel::delete(emoji_object_cleanup::table.find(&key))
+            .execute(conn).await?;
+        if claimed != 1 {
+            return Err(auth::error(503, "이모지 등록을 다시 시도해 주세요.").into());
+        }
+        lock_name(conn, name).await?;
+        let write = media::storage().write_with(&key, bytes).content_type(mime);
+        tokio::time::timeout(std::time::Duration::from_secs(60), write)
+            .await.map_err(db::internal)?.map_err(db::internal)?;
+        // Retire whatever the previous install left behind, including the
+        // legacy `emojis/{name}.webp` fallback for rows without a storage key.
+        use custom_emojis as c;
+        diesel::insert_into(emoji_object_cleanup::table)
+            .values(c::table.find(name).select((coalesce_text(
+                c::storage_key,
+                "emojis/".into_sql::<Text>().concat(c::name).concat(".webp"),
+            ),)))
+            .into_columns((emoji_object_cleanup::storage_key,))
+            .execute(conn).await?;
+        upsert(conn, name, mime, &key, &metadata).await?;
+        Ok(())
+    }).await.map_err(|e| e.0)
+}
+
+pub(super) async fn upsert(
+    conn: &mut AsyncPgConnection,
+    name: &str,
+    mime: &str,
+    key: &str,
+    metadata: &MetadataInput,
+) -> QueryResult<()> {
+    use custom_emojis as c;
+    use misskey_emoji_assets as e;
+    use misskey_public_emojis as p;
+
+    // The public view honors the previous override. A public legacy category
+    // seeds the first replacement, but not later replacements.
+    let archive_category = e::table
+        .inner_join(p::table.on(p::name.eq(e::name)))
+        .filter(e::host.is_null())
+        .filter(e::name.eq(name))
+        .select(nullif(btrim(e::category), ""))
+        .single_value();
+    diesel::insert_into(c::table)
+        .values((
+            c::name.eq(name),
+            c::mime_type.eq(mime),
+            c::storage_key.eq(key),
+            c::archive_override.eq(true),
+            c::category.eq(coalesce_nullable(metadata.category.as_deref(), archive_category)),
+            c::license.eq(metadata.license.as_deref()),
+            c::aliases.eq(metadata.aliases.as_deref().unwrap_or_default()),
+            c::sensitive.eq(metadata.sensitive.unwrap_or_default()),
+            c::local_only.eq(metadata.local_only.unwrap_or_default()),
+            c::allowed_roles.eq(metadata.allowed_roles.as_deref().unwrap_or_default()),
+            c::updated_at.eq(now),
+        ))
+        .on_conflict(c::name)
+        .do_update()
+        .set((
+            c::mime_type.eq(excluded(c::mime_type)),
+            c::storage_key.eq(excluded(c::storage_key)),
+            c::archive_override.eq(excluded(c::archive_override)),
+            c::category.eq(coalesce_nullable(excluded(c::category), c::category)),
+            c::license.eq(coalesce_nullable(excluded(c::license), c::license)),
+            c::aliases.eq(case_when(metadata.aliases.is_some().into_sql::<Bool>(), excluded(c::aliases))
+                .otherwise(c::aliases)),
+            c::sensitive.eq(case_when(metadata.sensitive.is_some().into_sql::<Bool>(), excluded(c::sensitive))
+                .otherwise(c::sensitive)),
+            c::local_only.eq(case_when(metadata.local_only.is_some().into_sql::<Bool>(), excluded(c::local_only))
+                .otherwise(c::local_only)),
+            c::allowed_roles.eq(case_when(metadata.allowed_roles.is_some().into_sql::<Bool>(), excluded(c::allowed_roles))
+                .otherwise(c::allowed_roles)),
+            c::updated_at.eq(excluded(c::updated_at)),
+        ))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub(in crate::server) async fn cleanup_objects() -> Result<(), ServerFnError> {
+    let mut conn = db::connection().await?;
+    conn.transaction::<_,db::TransactionError,_>(async |conn| {
+        let rows = delete_due(conn).await?;
+        for storage_key in rows {
+            tokio::time::timeout(std::time::Duration::from_secs(5), media::storage().delete(&storage_key))
+                .await.map_err(db::internal)?.map_err(db::internal)?;
+        }
+        Ok(())
+    }).await.map_err(|e|e.0)
+}
+
+async fn delete_due(conn: &mut AsyncPgConnection) -> QueryResult<Vec<String>> {
+    use emoji_object_cleanup as c;
+    let candidate = diesel::alias!(c as due_object);
+    let remove_after = candidate.field(c::remove_after);
+    let due = candidate
+        .filter(remove_after.le(now))
+        .order(remove_after.asc())
+        .select(candidate.field(c::storage_key))
+        .limit(8)
+        .for_update()
+        .skip_locked();
+    diesel::delete(c::table.filter(c::storage_key.eq_any(due)))
+        .returning(c::storage_key)
+        .load(conn)
+        .await
+}
+
+pub async fn lock_name(conn: &mut AsyncPgConnection, name: &str) -> QueryResult<()> {
+    db::advisory_name_lock(conn, name, 6384451).await
+}
+
+pub(super) struct Archive {
+    pub(super) icon_url: String,
+    pub(super) mime: String,
+    pub(super) license: Option<String>,
+    pub(super) updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub(super) async fn archive(conn: &mut AsyncPgConnection, name: &str) -> QueryResult<Option<Archive>> {
+    misskey_public_emojis::table
+        .find(name)
+        .select((
+            misskey_public_emojis::icon_url,
+            misskey_public_emojis::mime,
+            misskey_public_emojis::license,
+            misskey_public_emojis::updated_at,
+        ))
+        .first::<(String, String, Option<String>, Option<chrono::DateTime<chrono::Utc>>)>(conn)
+        .await
+        .optional()
+        .map(|row| {
+            row.map(|(icon_url, mime, license, updated_at)| Archive {
+                icon_url,
+                mime,
+                license,
+                updated_at,
+            })
+            .filter(|a| nyatilake_mfm::is_safe_url(&a.icon_url))
+        })
+}
+
+pub(super) struct NativeAsset {
+    pub(super) mime_type: String,
+    pub(super) storage_key: Option<String>,
+    pub(super) license: Option<String>,
+    pub(super) updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub(super) async fn native_asset(
+    conn: &mut AsyncPgConnection,
+    name: &str,
+) -> QueryResult<Option<NativeAsset>> {
+    custom_emojis::table
+        .find(name)
+        .filter(available())
+        .select((
+            custom_emojis::mime_type,
+            custom_emojis::storage_key,
+            custom_emojis::license,
+            custom_emojis::updated_at,
+        ))
+        .first::<(
+            String,
+            Option<String>,
+            Option<String>,
+            chrono::DateTime<chrono::Utc>,
+        )>(conn)
+        .await
+        .optional()
+        .map(|row| {
+            row.map(|(mime_type, storage_key, license, updated_at)| NativeAsset {
+                mime_type,
+                storage_key,
+                license,
+                updated_at,
+            })
+        })
+}
+
+pub(super) async fn local_asset(name: &str) -> Result<(String, String), StatusCode> {
+    if !is_emoji_name(name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let mut conn = db::connection()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (mime, key) = custom_emojis::table
+        .find(name)
+        .filter(available())
+        .select((custom_emojis::mime_type, custom_emojis::storage_key))
+        .first::<(String, Option<String>)>(&mut conn)
+        .await
+        .optional()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok((mime, key.unwrap_or_else(|| format!("emojis/{name}.webp"))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn cleanup_claims_eight_due_objects_and_skips_locked_rows() {
+        use emoji_object_cleanup as c;
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        let mut locker = AsyncPgConnection::establish(&database).await.unwrap();
+        let names: Vec<_> = (0..=10).map(|i| format!("cleanup_case_{i:02}")).collect();
+        let clock = chrono::Utc::now();
+        let rows: Vec<_> = names.iter().enumerate().map(|(i, key)| (
+            c::storage_key.eq(key),
+            c::remove_after.eq(clock + chrono::Duration::minutes(i as i64 - 9)
+                - chrono::Duration::seconds(30)),
+        )).collect();
+        diesel::insert_into(c::table).values(rows).execute(&mut conn).await.unwrap();
+        locker.begin_test_transaction().await.unwrap();
+        c::table.find(&names[0]).select(c::storage_key).for_update()
+            .get_result::<String>(&mut locker).await.unwrap();
+        let mut first = tokio::time::timeout(std::time::Duration::from_secs(2), delete_due(&mut conn))
+            .await.unwrap().unwrap();
+        first.sort_unstable();
+        assert_eq!(first, names[1..9]);
+        assert_eq!(delete_due(&mut conn).await.unwrap(), [names[9].as_str()]);
+        drop(locker);
+        assert_eq!(delete_due(&mut conn).await.unwrap(), [names[0].as_str()]);
+        assert!(delete_due(&mut conn).await.unwrap().is_empty());
+        diesel::delete(c::table.find(&names[10])).execute(&mut conn).await.unwrap();
+    }
+}

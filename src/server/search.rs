@@ -1,6 +1,7 @@
 use super::{
     auth, db, posts,
     schema::{accounts, blocks, follows, mutes, notes},
+    sql::{coalesce_text, federation_has_rule, lower},
 };
 use crate::models::{Account, SearchKind, SearchResults};
 use diesel::{
@@ -46,6 +47,7 @@ pub async fn find(
             .eq(user.id.clone())
             .or(notes::author_id.eq_any(followed_authors()));
 
+        #[expect(clippy::disallowed_methods, reason = "match both indexed PostgreSQL tsvector expressions with bound search terms")]
         let matches_text = diesel::dsl::sql::<Bool>(
             "notes.id IN (
                 SELECT id FROM notes
@@ -61,9 +63,15 @@ pub async fn find(
         let query = posts::visible_notes(Some(&user.id))
             .filter(notes::author_id.ne_all(muted()))
             .filter(notes::visibility.ne("home").or(eligible_author))
-            .filter(diesel::dsl::sql::<Bool>(
-                "NOT federation_has_rule((SELECT host FROM accounts WHERE id=notes.author_id),'silenced')",
-            ).or(notes::author_id.eq(user.id.clone())).or(notes::author_id.eq_any(followed_authors())))
+            .filter(
+                diesel::dsl::not(diesel::dsl::exists(
+                    accounts::table
+                        .filter(accounts::id.eq(notes::author_id))
+                        .filter(federation_has_rule(accounts::host, "silenced")),
+                ))
+                .or(notes::author_id.eq(user.id.clone()))
+                .or(notes::author_id.eq_any(followed_authors())),
+            )
             .filter(matches_text);
 
         let page = posts::page(&mut conn, query, before, Some(&user.id)).await?;
@@ -87,11 +95,9 @@ pub async fn find(
     } else {
         let prefix = escaped_prefix(&handle);
         query = query.filter(
-            diesel::dsl::sql::<Bool>("(lower(username) LIKE ")
-                .bind::<Text, _>(prefix.clone())
-                .sql(" OR lower(display_name) LIKE ")
-                .bind::<Text, _>(prefix)
-                .sql(")"),
+            lower(accounts::username)
+                .like(prefix.clone())
+                .or(lower(accounts::display_name).like(prefix)),
         );
     }
 
@@ -122,9 +128,7 @@ fn visible_accounts(viewer: &str) -> accounts::BoxedQuery<'static, diesel::pg::P
     let viewer = viewer.to_owned();
     accounts::table
         .filter(accounts::is_suspended.eq(false))
-        .filter(diesel::dsl::sql::<Bool>(
-            "NOT federation_has_rule(accounts.host,'blocked')",
-        ))
+        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
         .filter(
             accounts::id.ne_all(
                 blocks::table
@@ -199,15 +203,12 @@ pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnErr
         candidates = candidates
             .filter(accounts::username.eq(username.to_owned()))
             .filter(
-                diesel::dsl::sql::<Bool>("COALESCE(accounts.host, ")
-                    .bind::<Text, _>(local_host)
-                    .sql(") LIKE ")
-                    .bind::<Text, _>(escaped_prefix(host)),
+                lower(coalesce_text(accounts::host, local_host.clone()))
+                .like(escaped_prefix(host)),
             );
     } else {
         candidates = candidates.filter(
-            diesel::dsl::sql::<Bool>("lower(username) LIKE ")
-                .bind::<Text, _>(escaped_prefix(&handle)),
+            lower(accounts::username).like(escaped_prefix(&handle)),
         );
     }
 
