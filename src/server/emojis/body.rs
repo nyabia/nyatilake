@@ -316,11 +316,7 @@ fn fold_bindings(rows: Vec<(String, String, Option<String>)>) -> BTreeMap<String
     let mut claims: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (href, username, host) in rows {
         let acct = match host {
-            Some(host) => format!(
-                "{}@{}",
-                username.to_ascii_lowercase(),
-                host.to_ascii_lowercase()
-            ),
+            Some(host) => format!("{username}@{}", host.to_ascii_lowercase()),
             None => username.to_ascii_lowercase(),
         };
         match claims.get_mut(&href) {
@@ -582,7 +578,7 @@ mod tests {
         ]);
         assert_eq!(
             claims.get("https://peer.example/ap/actor/1"),
-            Some(&Some("cat@peer.example".to_owned()))
+            Some(&Some("Cat@peer.example".to_owned()))
         );
         assert_eq!(
             claims.get("https://lake.test/ap/actors/abc"),

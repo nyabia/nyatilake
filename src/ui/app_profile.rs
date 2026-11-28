@@ -1,6 +1,6 @@
 use super::{
     feed::NoteCard,
-    profile_header::ProfileHeader,
+    profile_header::{ProfileHeader, ProfileLookupError},
     shared::{EmptyState, ErrorNotice, Loading},
     AppState,
 };
@@ -26,12 +26,12 @@ fn AppProfileDetail(username: String) -> Element {
             .wrapping_add((state.follow_requests_incoming)())
     });
     let fetch_username = username.clone();
-    let profile = use_resource(move || {
+    let mut resource = use_resource(move || {
         let version = version();
         let username = fetch_username.clone();
         async move { (version, api::profile(username, None).await) }
     });
-    let Some((verified, profile)) = profile() else {
+    let Some((verified, profile)) = resource() else {
         return rsx! { Loading {} };
     };
     let profile = match profile {
@@ -40,7 +40,7 @@ fn AppProfileDetail(username: String) -> Element {
         Err(err) => {
             return rsx! {
                 document::Title { "프로필을 볼 수 없어요 · NyatiLake" }
-                ErrorNotice { message: format!("프로필을 불러오지 못했어요. {err}") }
+                ProfileLookupError { username, error: err, on_resolved: move |_| resource.restart() }
             };
         }
     };

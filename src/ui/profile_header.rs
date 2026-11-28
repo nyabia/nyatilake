@@ -11,6 +11,54 @@ use dioxus::prelude::*;
 use lucide_dioxus::WavesHorizontal;
 
 #[component]
+pub(super) fn ProfileLookupError(
+    username: String,
+    error: ServerFnError,
+    on_resolved: EventHandler<()>,
+) -> Element {
+    let state = use_context::<AppState>();
+    let route = use_route::<Route>();
+    let nav = navigator();
+    let mut busy = use_signal(|| false);
+    let mut failure = use_signal(|| None::<String>);
+    let may_resolve = matches!(&error, ServerFnError::ServerError { code: 404, .. })
+        && (state.account)().is_some()
+        && username.trim_start_matches('@').split_once('@').is_some_and(|(_, host)| {
+            !host.eq_ignore_ascii_case(&super::local_domain())
+        });
+
+    rsx! {
+        ErrorNotice { message: format!("프로필을 불러오지 못했어요. {error}") }
+        if may_resolve {
+            button { class: "button", disabled: busy() || !(state.interactive)(), onclick: move |_| {
+                if busy() { return; }
+                busy.set(true);
+                failure.set(None);
+                let username = username.clone();
+                let route = route.clone();
+                spawn(async move {
+                    let result = api::resolve_remote_actor(username).await;
+                    busy.set(false);
+                    match result {
+                        Ok(account) => {
+                            let username = account.handle();
+                            let target = match route {
+                                Route::AppProfile { .. } => Route::AppProfile { username },
+                                _ => Route::ProfilePage { username },
+                            };
+                            if route == target { on_resolved.call(()); }
+                            else { nav.replace(target); }
+                        }
+                        Err(error) => failure.set(Some(error.to_string())),
+                    }
+                });
+            }, "다른 서버에서 프로필 찾기" }
+            if let Some(message) = failure() { ErrorNotice { message } }
+        }
+    }
+}
+
+#[component]
 pub(super) fn ProfileHeader(
     user: Account,
     relationship: Option<Relationship>,

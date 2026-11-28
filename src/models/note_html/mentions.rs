@@ -3,9 +3,26 @@ use super::{collect_inline_text, HtmlInline, MAX_LINK_BYTES};
 
 #[derive(Clone, Debug, Default)]
 pub struct MentionTags {
-    entries: std::collections::BTreeMap<String, Option<String>>,
+    entries: std::collections::BTreeMap<String, Binding>,
     author_host: Option<String>,
     local_domain: String,
+}
+
+#[derive(Clone, Debug)]
+struct Binding {
+    acct: Option<String>,
+    indexed: bool,
+}
+
+impl Binding {
+    fn into_inline(self, url: url::Url, children: Vec<HtmlInline>) -> HtmlInline {
+        let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
+        let external_url = (!self.indexed
+            && self.acct.as_deref().and_then(|acct| acct.split_once('@'))
+                .is_some_and(|(_, host)| host.eq_ignore_ascii_case(authority)))
+            .then(|| url.into());
+        HtmlInline::Mention { acct: self.acct, external_url, children }
+    }
 }
 
 impl MentionTags {
@@ -48,13 +65,16 @@ impl MentionTags {
     ) -> Self {
         let mut entries = std::collections::BTreeMap::new();
         for (href, name) in declared {
-            let acct = match known.get(href) {
-                Some(resolved) => resolved.clone(),
-                None => name
-                    .as_deref()
-                    .and_then(|name| mention_acct(name, author_host, local_domain)),
+            let entry = match known.get(href) {
+                Some(acct) => Binding { acct: acct.clone(), indexed: true },
+                None => Binding {
+                    acct: name
+                        .as_deref()
+                        .and_then(|name| mention_acct(name, author_host, local_domain)),
+                    indexed: false,
+                },
             };
-            entries.entry(href.clone()).or_insert(acct);
+            entries.entry(href.clone()).or_insert(entry);
         }
         Self {
             entries,
@@ -63,28 +83,55 @@ impl MentionTags {
         }
     }
 
-    pub(super) fn marked(&self, url: &str, children: &[HtmlInline]) -> Option<String> {
+    fn marked(&self, profile: &url::Url, children: &[HtmlInline]) -> Option<Binding> {
         let mut label = String::new();
         collect_inline_text(children, &mut label);
         let acct = mention_acct(&label, self.author_host.as_deref(), &self.local_domain)?;
-        if self
-            .entries
-            .values()
-            .any(|bound| bound.as_ref() == Some(&acct))
-        {
-            return Some(acct);
+        let mut indexed = None;
+        let mut declared = false;
+        for entry in self.entries.values() {
+            let Some(handle) = entry.acct.as_deref().filter(|handle| handle.eq_ignore_ascii_case(&acct)) else {
+                continue;
+            };
+            declared = true;
+            if entry.indexed {
+                if indexed.is_some_and(|other| other != handle) {
+                    return None;
+                }
+                indexed = Some(handle);
+            }
+        }
+        if let Some(handle) = indexed {
+            return Some(Binding { acct: Some(handle.to_owned()), indexed: true });
+        }
+        if declared {
+            return Some(Binding { acct: Some(acct), indexed: false });
         }
 
-        let profile = url::Url::parse(url).ok()?;
         let host = &profile[url::Position::BeforeHost..url::Position::AfterPort];
         let path = profile.path();
         let name = path
             .strip_prefix("/@")
             .or_else(|| path.strip_prefix("/users/"))?;
         let (user, domain) = acct.split_once('@').unwrap_or((&acct, &self.local_domain));
-        (host.eq_ignore_ascii_case(domain) && name.eq_ignore_ascii_case(user)).then_some(acct)
+        (host.eq_ignore_ascii_case(domain) && name.eq_ignore_ascii_case(user))
+            .then_some(Binding { acct: Some(acct), indexed: false })
     }
-    pub(super) fn acct(&self, href: &str) -> Option<&Option<String>> {
-        self.entries.get(href)
+
+    pub(super) fn project(
+        &self,
+        url: url::Url,
+        children: Vec<HtmlInline>,
+        marked: bool,
+    ) -> HtmlInline {
+        if let Some(binding) = self.entries.get(url.as_str()) {
+            return binding.clone().into_inline(url, children);
+        }
+        if marked {
+            if let Some(binding) = self.marked(&url, &children) {
+                return binding.into_inline(url, children);
+            }
+        }
+        HtmlInline::Link { url: url.into(), children }
     }
 }

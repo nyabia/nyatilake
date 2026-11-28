@@ -2,7 +2,7 @@ use super::{
     feed::{FeedColumn, NotificationsColumn},
     i18n::{account_form_title, Message},
     note_navigation::{Column, NotePlacement, Workspace},
-    profile_header::ProfileHeader,
+    profile_header::{ProfileHeader, ProfileLookupError},
     public_note::PublicNoteCard,
     shared::*,
     AppState, Route,
@@ -706,7 +706,11 @@ fn ProfileDetail(username: String) -> Element {
     match result {
         Err(err) => {
             commit_api_error(&err);
-            rsx! { document::Title { "프로필을 볼 수 없어요 · NyatiLake" } document::Meta { name: "robots", content: "noindex" } ErrorNotice { message: format!("프로필을 불러오지 못했어요. {err}") } }
+            rsx! {
+                document::Title { "프로필을 볼 수 없어요 · NyatiLake" }
+                document::Meta { name: "robots", content: "noindex" }
+                ProfileLookupError { username, error: err, on_resolved: move |_| relation_revision += 1 }
+            }
         }
         Ok(profile) => rsx! {
             document::Title { "{profile.user.display_name} (@{profile.user.handle()}) · NyatiLake" }

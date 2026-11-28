@@ -2,8 +2,8 @@
   :root {
     color-scheme: light;
     font-size:100%;
-    --radius-control:0;
-    --radius-surface:0;
+    --radius-control:0.375rem;
+    --radius-surface:0.5rem;
     --motion-duration:100ms;
     --bg:#f4f7f6;
     --surface:#fff;
@@ -541,7 +541,7 @@
     padding:0.375em 0;
     border:0;
     border-bottom:1px solid var(--border);
-    border-radius:var(--radius-control);
+    border-radius:0;
     background:transparent;
     font-weight:600;
   }
@@ -1426,6 +1426,7 @@
     width:100%;
     padding:0.375em 0;
     border-bottom:1px solid var(--border);
+    border-radius:0;
     margin-bottom:0.5em;
     text-align:start;
   }
@@ -3020,9 +3021,9 @@
   border: 1px solid var(--border);
   border-radius:var(--radius-surface);
 }
+.search-results:has(> .search-account) { overflow: hidden; }
 .search-account {
   padding: .625rem .75rem;
-  border-radius: inherit;
 }
 .search-account + .search-account { border-block-start: 1px solid var(--border); }
 .search-account:hover { background: var(--teal-soft); }

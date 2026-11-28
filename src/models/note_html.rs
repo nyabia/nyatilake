@@ -73,13 +73,13 @@ pub enum HtmlInline {
         url: String,
         children: Vec<HtmlInline>,
     },
-    /// An anchor the emitter declared as an ActivityPub `Mention` tag: the href is an
-    /// opaque destination, so the account is the one the tag declared, never a path
-    /// guess. `acct` is a routable handle (bare username for a local account, full
-    /// `user@host` for a declared remote); `None` keeps the label without a link.
+    /// A source-declared mention. Without a bound or declared handle it stays a label.
     Mention {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acct: Option<String>,
+        /// The original validated anchor for guests when the remote actor is not indexed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external_url: Option<String>,
         children: Vec<HtmlInline>,
     },
 }
@@ -476,32 +476,23 @@ impl Projector<'_> {
         Some(output)
     }
 
-    fn anchor(&self, node: NodeRef<'_, Node>, url: String, children: Vec<HtmlInline>) -> HtmlInline {
-        if let Some(acct) = self.mentions.acct(&url) {
-            return HtmlInline::Mention { acct: acct.clone(), children };
-        }
-
+    fn anchor(&self, node: NodeRef<'_, Node>, url: url::Url, children: Vec<HtmlInline>) -> HtmlInline {
         // Misskey emits a profile URL here, but an opaque actor ID in tag.href.
         let marked = node.value().as_element().and_then(|el| el.attr("class"))
             .is_some_and(|classes| classes.split_ascii_whitespace().any(|class| class == "mention"));
-        if marked {
-            if let Some(acct) = self.mentions.marked(&url, &children) {
-                return HtmlInline::Mention { acct: Some(acct), children };
-            }
-        }
-        HtmlInline::Link { url, children }
+        self.mentions.project(url, children, marked)
     }
 
     /// Resolve a link destination against the note's object URI and keep only validated
     /// absolute `http(s)` destinations. Anything else renders its children as text.
-    fn link(&self, node: NodeRef<'_, Node>) -> Option<String> {
+    fn link(&self, node: NodeRef<'_, Node>) -> Option<url::Url> {
         let element = node.value().as_element()?;
         let href = element.attr("href")?;
         if href.trim().is_empty() || href.len() > MAX_LINK_BYTES {
             return None;
         }
-        let url: String = self.base.join(href).ok()?.into();
-        nyatilake_mfm::is_safe_url(&url).then_some(url)
+        let url = self.base.join(href).ok()?;
+        nyatilake_mfm::is_safe_url(url.as_str()).then_some(url)
     }
 
     /// `Some(Emoji)` for an image of a verified remote emoji tag, `Some(Text)` for an
@@ -801,7 +792,8 @@ mod tests {
         // the identically-labelled untagged anchor stays an ordinary external link.
         assert!(children.iter().any(|child| matches!(
             child,
-            HtmlInline::Mention { acct: Some(acct), .. } if acct == "cat@other.test"
+            HtmlInline::Mention { acct: Some(acct), external_url: Some(url), .. }
+                if acct == "cat@other.test" && url == "https://other.test/@cat"
         )));
         assert!(children.iter().any(|child| matches!(
             child,
@@ -820,10 +812,15 @@ mod tests {
         ).unwrap();
         let HtmlBlock::Paragraph { children } = &body.blocks[0] else { panic!("paragraph") };
         let handles: Vec<_> = children.iter().filter_map(|node| match node {
-            HtmlInline::Mention { acct, .. } => acct.as_deref(),
+            HtmlInline::Mention { acct: Some(acct), external_url, .. } => {
+                Some((acct.as_str(), external_url.as_deref()))
+            }
             _ => None,
         }).collect();
-        assert_eq!(handles, ["cat@remote.example", "local"]);
+        assert_eq!(handles, [
+            ("cat@remote.example", Some("https://remote.example/@cat")),
+            ("local", None),
+        ]);
         assert_eq!(body.link_urls(), ["https://unrelated.test/path"]);
     }
 
@@ -912,7 +909,9 @@ mod tests {
         let accts = children
             .iter()
             .filter_map(|child| match child {
-                HtmlInline::Mention { acct, .. } => Some(acct.clone()),
+                HtmlInline::Mention { acct, external_url, .. } => {
+                    Some((acct.as_deref(), external_url.as_deref()))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -923,10 +922,10 @@ mod tests {
         assert_eq!(
             accts,
             vec![
-                Some("frog".into()),
-                None,
-                Some("guest@other.test".into()),
-                None,
+                (Some("frog"), None),
+                (None, None),
+                (Some("guest@other.test"), None),
+                (None, None),
             ]
         );
     }

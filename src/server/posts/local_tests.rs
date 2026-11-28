@@ -622,3 +622,77 @@ async fn local_timeline_tracks_author_origin() {
         ))
     ));
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn profile_handles_match_cached_and_imported_accounts() {
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+
+    diesel::insert_into(accounts::table)
+        .values(
+            [
+                ("profile_local", "local_name", None, false),
+                ("profile_imported", "imported", Some("imported.test"), false),
+                ("profile_mixed", "Mixed_Case", Some("profile.test"), false),
+                ("profile_other", "MixedXCase", Some("profile.test"), false),
+                ("profile_exact", "Twin", Some("profile.test"), false),
+                ("profile_suspended", "twin", Some("profile.test"), true),
+            ]
+            .map(|(id, username, host, suspended)| {
+                (
+                    accounts::id.eq(id),
+                    accounts::username.eq(username),
+                    accounts::host.eq(host),
+                    accounts::display_name.eq(username),
+                    accounts::password_hash.eq("!"),
+                    accounts::is_suspended.eq(suspended),
+                )
+            }),
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::update(site_settings::table)
+        .set(site_settings::guest_content.eq("public"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+    let domain = "lake.test:8443";
+    for (handle, expected) in [
+        ("Local_Name", Some("profile_local")),
+        ("@Local_Name@LAKE.TEST:8443", Some("profile_local")),
+        ("local_name@lake.test", None),
+        ("IMPORTED@IMPORTED.TEST", Some("profile_imported")),
+        ("Mixed_Case@profile.test", Some("profile_mixed")),
+        ("mixed_case@PROFILE.TEST", Some("profile_mixed")),
+        ("mixed_case@missing.test", None),
+        ("Twin@profile.test", Some("profile_exact")),
+        ("twin@profile.test", None),
+        ("TWIN@profile.test", None),
+    ] {
+        for guest in [false, true] {
+            let user = read_profile_user(&mut conn, handle, domain, guest)
+                .await
+                .unwrap();
+            assert_eq!(user.as_ref().map(|user| user.id.as_str()), expected, "{handle}");
+        }
+    }
+
+    diesel::update(site_settings::table)
+        .set(site_settings::guest_content.eq("local"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert!(read_profile_user(&mut conn, "imported@imported.test", domain, true)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(read_profile_user(&mut conn, "imported@imported.test", domain, false)
+        .await
+        .unwrap()
+        .is_some());
+}

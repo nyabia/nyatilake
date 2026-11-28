@@ -1,0 +1,1 @@
+DROP INDEX accounts_remote_profile_lookup;

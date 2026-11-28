@@ -14,7 +14,7 @@ use super::{
         notifications as notices, outbox, reactions, remote_reaction_emojis, renote_mutes,
         site_settings,
     },
-    sql::federation_has_rule,
+    sql::{federation_has_rule, lower},
 };
 use crate::models::*;
 use chrono::{DateTime, Utc};
@@ -576,35 +576,59 @@ pub async fn profile(
     profile_as(username, before, current.as_ref().map(|u| u.id.as_str())).await
 }
 
+async fn read_profile_user(
+    conn: &mut AsyncPgConnection,
+    handle: &str,
+    local_domain: &str,
+    guest: bool,
+) -> QueryResult<Option<UserRow>> {
+    let handle = handle.trim_start_matches('@');
+    let (username, host) = handle
+        .split_once('@')
+        .map_or((handle, None), |(username, host)| {
+            (username, (!host.eq_ignore_ascii_case(local_domain)).then_some(host))
+        });
+    let allowed = diesel::dsl::not(federation_has_rule(accounts::host, "blocked"))
+        .and(guest_profile_visible().or::<_, Bool>(!guest));
+
+    let row = match host {
+        None => accounts::table
+            .filter(accounts::host.is_null())
+            .filter(accounts::username.eq(username.to_ascii_lowercase()))
+            .select((UserRow::as_select(), allowed))
+            .first(conn)
+            .await
+            .optional()?,
+        Some(host) => {
+            let mut candidates = accounts::table
+                .filter(accounts::host.eq(host.to_ascii_lowercase()))
+                .filter(lower(accounts::username).eq(lower(username)))
+                .order(accounts::username.eq(username).desc())
+                .limit(2)
+                .select((UserRow::as_select(), allowed))
+                .load::<(UserRow, bool)>(conn)
+                .await?
+                .into_iter();
+            candidates.next().filter(|(user, _)| {
+                user.username == username || candidates.next().is_none()
+            })
+        }
+    };
+    // Choose identity before applying policy: a hidden exact match must not
+    // fall through to a different account with the same folded username.
+    Ok(row.and_then(|(user, allowed)| (allowed && !user.is_suspended).then_some(user)))
+}
+
 pub async fn profile_as(
     username: String,
     before: Option<String>,
     viewer: Option<&str>,
 ) -> Result<ProfileView, ServerFnError> {
     let mut conn = db::connection().await?;
-    let handle = username.trim_start_matches('@');
-    let (username, host) = match handle.split_once('@') {
-        Some((name, host)) => (name.to_ascii_lowercase(), Some(host.to_ascii_lowercase())),
-        None => (handle.to_ascii_lowercase(), None),
-    };
-
-    let mut query = accounts::table
-        .filter(accounts::username.eq(username))
-        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
-        .filter(accounts::is_suspended.eq(false))
-        .into_boxed();
-    if viewer.is_none() {
-        query = query.filter(guest_profile_visible());
-    }
-    query = match host {
-        Some(host) => query.filter(accounts::host.eq(host)),
-        None => query.filter(accounts::host.is_null()),
-    };
-    let user = query
-        .select(UserRow::as_select())
-        .first::<UserRow>(&mut conn)
+    let origin = url::Url::parse(&super::config().public_url).map_err(db::internal)?;
+    let local_domain = &origin[url::Position::BeforeHost..url::Position::AfterPort];
+    let user = read_profile_user(&mut conn, &username, local_domain, viewer.is_none())
         .await
-        .optional()
         .map_err(db::internal)?
         .ok_or_else(|| auth::error(404, "사용자를 찾을 수 없습니다."))?;
 

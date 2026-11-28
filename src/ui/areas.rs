@@ -243,7 +243,9 @@ fn AppWorkspace() -> Element {
             div { hidden: detail, AppBookmarks {} }
         }
         if let Workspace::Profile(username) = &source {
-            div { hidden: detail, AppProfileArea { key: "{username}", username: username.clone() } }
+            for username in [username] {
+                div { key: "{username}", hidden: detail, AppProfileArea { username: username.clone() } }
+            }
         }
         if timeline_initialized.get() {
             pages::Timeline { deck, note_id, placement, shown: show_timeline }

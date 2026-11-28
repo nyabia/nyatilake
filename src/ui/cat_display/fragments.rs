@@ -153,6 +153,7 @@ mod tests {
             },
             HtmlInline::Mention {
                 acct: Some("author@example.org".into()),
+                external_url: None,
                 children: vec![HtmlInline::Text("@author".into())],
             },
             HtmlInline::Code("code".into()),

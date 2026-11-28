@@ -3,7 +3,7 @@
 use crate::models::{
     is_emoji_name, mention_acct, EmojiOccurrence, HtmlBlock, HtmlBody, HtmlInline,
 };
-use crate::ui::{local_domain, profile_link, EmojiText, Twemoji};
+use crate::ui::{local_domain, profile_link, AppState, EmojiText, Twemoji};
 use dioxus::prelude::*;
 use nyatilake_mfm::{is_safe_url, parse, Document, Node, STYLES};
 
@@ -138,17 +138,21 @@ fn render_inline(node: &HtmlInline, remote: Option<&str>) -> Element {
         HtmlInline::Link { url, children } => rsx! { a {
             href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_inlines(children, remote)}
         } },
-        // A declared mention routes to the profile our server resolved from the tag;
-        // without a trustworthy acct it stays a label, never an offsite link.
-        HtmlInline::Mention {
-            acct: Some(acct),
-            children,
-        } => rsx! { Link {
+        HtmlInline::Mention { external_url: Some(url), children, .. }
+            if !try_consume_context::<AppState>().is_some_and(|state| (state.account)().is_some()) =>
+        {
+            rsx! { a {
+                href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer",
+                class: "mfm-mention", {render_inlines(children, remote)}
+            } }
+        }
+        HtmlInline::Mention { acct: Some(acct), children, .. } => rsx! { Link {
             to: profile_link(acct.clone()), class: "mfm-mention", {render_inlines(children, remote)}
         } },
         HtmlInline::Mention {
             acct: None,
             children,
+            ..
         } => rsx! { span {
             class: "mfm-mention", {render_inlines(children, remote)}
         } },

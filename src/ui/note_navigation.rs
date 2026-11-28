@@ -24,7 +24,7 @@ pub(crate) fn local_domain() -> String {
 /// app this keeps SPA navigation with column placement; public pages route to the
 /// standalone profile.
 pub(crate) fn profile_link(handle: String) -> Route {
-    if try_use_context::<NotePlacement>().is_some() {
+    if try_consume_context::<NotePlacement>().is_some() {
         Route::AppProfile { username: handle }
     } else {
         Route::ProfilePage { username: handle }
