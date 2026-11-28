@@ -1915,6 +1915,7 @@ mod tests {
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             html_emojis: occurrences,
             body: None,
+            mfm_mention_urls: Default::default(),
         }
     }
 

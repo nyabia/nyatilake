@@ -50,6 +50,7 @@ pub fn NoteBody(
     #[props(default)] embeds: bool,
     /// Author host for mention resolution in MFM bodies of remote notes.
     #[props(default)] author_host: Option<String>,
+    #[props(default)] mfm_mention_urls: std::collections::BTreeMap<String, String>,
     #[props(default)] extension_properties: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Element {
     let (mut text, mut html, mut html_emojis) = (text, html, html_emojis);
@@ -109,7 +110,7 @@ pub fn NoteBody(
             let document = document.unwrap_or_default();
             rsx! {
                 div { class: "note-body",
-                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id, author_host }
+                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id, author_host, mfm_mention_urls }
                 }
             }
         }

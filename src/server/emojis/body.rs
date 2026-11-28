@@ -43,6 +43,12 @@ async fn load(
     use federation_objects as o;
     use notes as n;
     let raw = o::raw_json;
+    let tags = || raw.retrieve_as_object("tag").nullable();
+    let project_content = || {
+        not(n::is_mfm).or((!include_text).into_sql::<Bool>()
+            .and(n::text.like("%@%"))
+            .and(tags().is_not_null()))
+    };
     n::table
         .inner_join(o::table.on(o::note_id.eq(n::id).and(o::actor_id.eq(n::author_id))))
         .inner_join(federation_actors::table.on(federation_actors::account_id.eq(n::author_id)))
@@ -56,10 +62,10 @@ async fn load(
             federation_actors::actor_uri,
             case_when(include_text.into_sql::<Bool>().or(not(n::is_mfm)), n::text).otherwise(""),
             n::is_mfm,
-            case_when(not(n::is_mfm), raw.retrieve_as_text("content")),
-            case_when(not(n::is_mfm), coalesce_text(raw.retrieve_as_text("mediaType").nullable(), "text/html")),
+            case_when(project_content(), raw.retrieve_as_text("content")),
+            case_when(project_content(), coalesce_text(raw.retrieve_as_text("mediaType").nullable(), "text/html")),
             case_when(not(n::is_mfm), o::object_uri),
-            raw.retrieve_as_object("tag").nullable(),
+            tags(),
         ))
         .load(conn)
         .await
@@ -132,6 +138,7 @@ pub(in crate::server) struct Resolved {
     pub html_emojis: Vec<EmojiOccurrence>,
     /// Typed remote HTML for a visible note body; `None` keeps the plain-text rendering.
     pub body: Option<HtmlBody>,
+    pub mfm_mention_urls: BTreeMap<String, String>,
 }
 
 pub(in crate::server) async fn by_note(
@@ -144,44 +151,49 @@ pub(in crate::server) async fn by_note(
     let Ok(local) = Url::parse(&config().public_url) else {
         return Ok(HashMap::new());
     };
-    let rows = load(conn, ids, false).await?;
+    let rows: Vec<_> = load(conn, ids, false).await?.into_iter().map(|row| {
+        let declared = row.tags.as_ref().map(MentionTags::declared).unwrap_or_default();
+        (row, declared)
+    }).collect();
     let local_host =
         local[url::Position::BeforeHost..url::Position::AfterPort].to_ascii_lowercase();
     let origin = format!("{}://{}", local.scheme(), local.authority());
 
     // One batched known-account lookup for every mention tag on the page.
-    let mut hrefs: Vec<String> = Vec::new();
-    for row in &rows {
-        if let Some(tags) = &row.tags {
-            hrefs.extend(
-                MentionTags::declared(tags)
-                    .into_iter()
-                    .map(|(href, _)| href),
-            );
-        }
-    }
+    let mut hrefs: Vec<_> = rows.iter()
+        .flat_map(|(_, declared)| declared.iter().map(|(href, _)| href.as_str()))
+        .collect();
     hrefs.sort_unstable();
     hrefs.dedup();
     let known = known_accounts_by_uri(conn, &hrefs, &origin).await?;
 
     Ok(rows
         .into_iter()
-        .map(|row| {
+        .map(|(row, declared)| {
             let names: HashSet<_> = row
                 .icons(&local)
                 .into_iter()
                 .filter_map(|(name, url)| url.map(|_| name))
                 .collect();
+            let display_html = row.content_type.as_deref().is_some_and(|kind| {
+                kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/html")
+            });
+            let mentions = || {
+                // Unqualified declarations are relative to the emitter, not to us.
+                let actor = Url::parse(&row.actor_uri).ok();
+                let author_host = actor.as_ref().map(|actor| {
+                    &actor[url::Position::BeforeHost..url::Position::AfterPort]
+                });
+                MentionTags::bind(&declared, &known, author_host, &local_host)
+            };
+            let mfm_mention_urls = if row.is_mfm && display_html && !declared.is_empty() {
+                row.html.as_deref().map(|source| mentions().mfm_profile_urls(source)).unwrap_or_default()
+            } else {
+                BTreeMap::new()
+            };
             let (html_emojis, body) = match &row.html {
-                Some(source)
-                    if row.content_type.as_deref().is_some_and(|kind| {
-                        kind.split(';')
-                            .next()
-                            .unwrap_or_default()
-                            .trim()
-                            .eq_ignore_ascii_case("text/html")
-                    }) && row.object_uri.is_some() =>
-                {
+                _ if row.is_mfm => (Vec::new(), None),
+                Some(source) if display_html && row.object_uri.is_some() => {
                     let plausible_source = row.text.rsplit_once("\n\n").is_some_and(|(_, tail)| {
                         !tail.is_empty() && !tail.contains('\n') && nyatilake_mfm::is_safe_url(tail)
                     });
@@ -195,21 +207,7 @@ pub(in crate::server) async fn by_note(
                         .object_uri
                         .as_deref()
                         .and_then(|uri| Url::parse(uri).ok())
-                        .and_then(|base| {
-                            // Mentions bind through the emitter's own tags plus the
-                            // accounts this instance already has; the author's origin
-                            // resolves unqualified declared names.
-                            let author_host = Url::parse(&row.actor_uri).ok().map(|actor| {
-                                actor[url::Position::BeforeHost..url::Position::AfterPort]
-                                    .to_ascii_lowercase()
-                            });
-
-                            let declared = row.tags.as_ref().map(MentionTags::declared).unwrap_or_default();
-                            let mentions = MentionTags::bind(
-                                &declared, &known, author_host.as_deref(), &local_host,
-                            );
-                            HtmlBody::parse(source, &base, |name| names.contains(name), &mentions)
-                        })
+                        .and_then(|base| HtmlBody::parse(source, &base, |name| names.contains(name), &mentions()))
                         .map(|mut body| {
                             if let Some(url) = quote_source {
                                 body.blocks.push(HtmlBlock::Source { url });
@@ -230,6 +228,7 @@ pub(in crate::server) async fn by_note(
                     names,
                     html_emojis,
                     body,
+                    mfm_mention_urls,
                 },
             )
         })
@@ -247,7 +246,7 @@ pub(in crate::server) async fn by_note(
 /// with no acct, so the label renders without a link.
 async fn known_accounts_by_uri(
     conn: &mut AsyncPgConnection,
-    hrefs: &[String],
+    hrefs: &[&str],
     origin: &str,
 ) -> QueryResult<BTreeMap<String, Option<String>>> {
     let mut rows = Vec::new();
@@ -488,10 +487,16 @@ mod tests {
             ("body_forged", "body_author", "local_author"),
             ("body_local", "local_author", "local_author"),
         ];
+        let mention = "@tester@mention.example";
+        let mention_html = r#"<a class="u-url mention" href="https://mention.example/@tester">@tester@mention.example</a>"#;
+        let mention_tags = json!([{
+            "type": "Mention", "name": mention, "href": "https://mention.example/users/opaque"
+        }]);
         diesel::insert_into(notes::table)
             .values(fixtures.map(|(id, author, _)| (
                 notes::id.eq(id), notes::author_id.eq(author), notes::audience_id.eq(author),
-                notes::text.eq("body fallback"), notes::request_id.eq(id), notes::visibility.eq("public"),
+                notes::text.eq(if id == "body_mfm" { mention } else { "body fallback" }),
+                notes::request_id.eq(id), notes::visibility.eq("public"),
                 notes::is_mfm.eq(id == "body_mfm"),
             )))
             .execute(&mut conn).await.unwrap();
@@ -501,7 +506,11 @@ mod tests {
             .values(fixtures.map(|(id, _, issuer)| (
                 federation_objects::object_uri.eq(format!("https://peer.example/{id}")),
                 federation_objects::note_id.eq(id), federation_objects::actor_id.eq(issuer),
-                federation_objects::raw_json.eq(json!({"content":"<p>body</p>", "tag":[]})),
+                federation_objects::raw_json.eq(if id == "body_mfm" {
+                    json!({"content": mention_html, "tag": &mention_tags})
+                } else {
+                    json!({"content": "<p>body</p>", "tag": []})
+                }),
             )))
             .execute(&mut conn).await.unwrap();
         let ids = fixtures.map(|(id, ..)| id);
@@ -515,9 +524,13 @@ mod tests {
         assert_eq!(html.object_uri.as_deref(), Some("https://peer.example/body_html"));
         assert_eq!(html.tags, Some(json!([])));
         let mfm = &rows[1];
-        assert!(mfm.text.is_empty() && mfm.html.is_none() && mfm.content_type.is_none() && mfm.object_uri.is_none());
-        assert_eq!(mfm.tags, Some(json!([])));
-        assert_eq!(load(&mut conn, &["body_mfm"], true).await.unwrap()[0].text, "body fallback");
+        assert!(mfm.text.is_empty() && mfm.object_uri.is_none());
+        assert_eq!(mfm.html.as_deref(), Some(mention_html));
+        assert_eq!(mfm.content_type.as_deref(), Some("text/html"));
+        assert_eq!(mfm.tags.as_ref(), Some(&mention_tags));
+        let icon_gate = load(&mut conn, &["body_mfm"], true).await.unwrap().pop().unwrap();
+        assert_eq!(icon_gate.text, mention);
+        assert!(icon_gate.html.is_none());
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub use note_html::MentionTags;
 pub use note_id::{note_db_id, note_path_id};
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const DEFAULT_SOFTWARE_URL: &str = "https://github.com/nyabia/nytailake";
 pub const DEFAULT_DISPLAY_TIMEZONE: &str = "UTC";
@@ -320,6 +321,9 @@ pub struct Note {
     /// notes. `None` renders `text` instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<HtmlBody>,
+    /// Original web links for declared, unindexed remote mentions in MFM.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mfm_mention_urls: BTreeMap<String, String>,
     pub cw: Option<String>,
     pub visibility: Visibility,
     pub created_at: String,

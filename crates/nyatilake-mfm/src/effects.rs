@@ -147,6 +147,43 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             "mfm-effect"
         }
 
+        "border" => {
+            // Keep federated decoration within the renderer's layout limits.
+            let width = take_number(&mut args, "width", 1.0, 0.0, 64.0)?;
+            let radius = take_number(&mut args, "radius", 0.0, 0.0, 1024.0)?;
+            let border_style = match take_value(&mut args, "style") {
+                None => "solid",
+                Some(Some(value))
+                    if matches!(
+                        value,
+                        "hidden" | "dotted" | "dashed" | "solid" | "double" | "groove"
+                            | "ridge" | "inset" | "outset"
+                    ) =>
+                {
+                    value
+                }
+                _ => return None,
+            };
+            let (prefix, color) = match take_value(&mut args, "color") {
+                None => ("", "var(--accent,#0f766e)"),
+                Some(Some(value))
+                    if matches!(value.len(), 3 | 4 | 6)
+                        && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+                {
+                    ("#", value)
+                }
+                _ => return None,
+            };
+            let noclip = take_flag(&mut args, "noclip")?;
+            style = format!(
+                "border:{width}px {border_style} {prefix}{color};border-radius:{radius}px;"
+            );
+            if !noclip {
+                style.push_str("overflow:clip;");
+            }
+            "mfm-effect"
+        }
+
         "font" => {
             if args.len() != 1 || args[0].1.is_some() {
                 return None;

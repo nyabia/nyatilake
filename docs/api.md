@@ -12,7 +12,7 @@
 | 로그인·로그아웃 | `POST /api/login`, `POST /api/logout` | 로그인은 `username`, `password`와 인증 앱이 설정된 계정의 6자리 `code`를 받는다. 웹에서는 ‘인증 앱 코드 입력’을 펼쳐 이 값을 입력한다. 같은 origin에서 세션을 생성하거나 폐기한다. |
 | 내 비밀번호 변경 | `POST /api/settings/password` | 로그인한 사용자가 같은 origin에서 `current_password`, `new_password`를 제출한다. 새 비밀번호는 12자 이상, UTF-8 기준 1,024바이트 이하다. 성공하면 모든 이전 세션을 폐기하고 응답 쿠키로 새 세션을 발급한다. 기존 SSE 연결은 30초 주기의 세션 확인에서 만료를 감지한다. 인증 앱 설정은 유지한다. |
 | 멘션 자동완성 | `GET /api/mentions/suggestions?query` | 로그인한 사용자가 이름이나 `이름@서버앞부분`으로 최대 8개 계정을 찾는다. 차단·뮤트·정지 계정과 차단된 서버를 제외하고 저장된 계정에서만 조회한다. |
-| 글 속 멘션 | `Note.html`, MFM 본문 | 선언된 `Mention`의 URL이 일치하거나 명시적인 HTML `class="mention"`의 계정 라벨이 선언 또는 해당 프로필 URL과 일치하면 로컬 프로필로 연결한다. 태그의 actor ID와 HTML의 프로필 URL이 서로 달라도 된다. 이 표시 규칙은 수신자 목록을 바꾸지 않는다. |
+| 글 속 멘션 | `Note.html`, `Note.mfm_mention_urls` | HTML 멘션은 선언된 `Mention`의 URL 또는 명시적 멘션 라벨을 저장된 계정과 대조해 연결한다. MFM은 원문을 그대로 그린다. `mfm_mention_urls`는 미등록 원격 핸들에서 원문 HTML의 웹 프로필 주소로 가는 비로그인용 대응표이며, 비었으면 생략한다. 계정명·서버가 일치하는 링크가 없으면 외부 주소를 추측하지 않는다. Actor ID와 웹 주소는 같을 필요가 없으며, 이 표시 규칙은 수신자 목록을 바꾸지 않는다. |
 | 회원 목록 | `GET /api/admin/members?after` | 관리자가 로컬 회원의 가입 시각과 상태를 확인한다. 계정명 순으로 최대 30명씩 읽는다. |
 | 작업 상태 | `GET /api/admin/queues` | 관리자 전용 읽기. 연합 발송 대기·재시도·임대·최근 실패, 이벤트 발행 대기와 두 JetStream 소비자의 상태를 반환한다. 소비자를 조회할 수 없으면 해당 값은 `null`이다. |
 | 설치한 확장 관리 | `GET /api/admin/extensions`, `POST /api/admin/extensions/state` | 관리자만 설치된 패키지의 digest, 기능 그룹, 연합 속성과 활성 상태를 본다. 상태 변경은 같은 origin에서 `id`, 조회한 `digest`, 새 `enabled` 값을 보낸다. 다른 버전을 보던 화면으로 새 버전을 켤 수 없다. |

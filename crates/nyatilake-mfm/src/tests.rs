@@ -93,6 +93,71 @@ fn effects_are_allowlisted_bounded_and_preserve_unsupported_source() {
 }
 
 #[test]
+fn misskey_border_wraps_nested_colors_inside_multiline_bold() {
+    let source = concat!(
+        "@reader@peer.example \n",
+        "**첫 줄 $[border.radius=4,width=0 $[bg.color=e2e2e2 $[fg.color=131313  표시 시험 ]]]\n\n",
+        "    $[bg.color=dd1e1e $[fg.color=fff2f2   다음 ➡️  ]]**",
+    );
+    let document = parse(source);
+    assert!(!document.limited);
+    let Some(Node::Bold(bold)) = document.nodes.last() else {
+        panic!("expected multiline bold: {document:?}");
+    };
+    let Node::Function { effect: border, children } = &bold[1] else {
+        panic!("expected border inside bold: {bold:?}");
+    };
+    assert_eq!(border.class(), "mfm-effect");
+    assert_eq!(
+        border.style(),
+        "border:0px solid var(--accent,#0f766e);border-radius:4px;overflow:clip;"
+    );
+    let [Node::Function { effect: bg, children }] = children.as_slice() else {
+        panic!("expected background inside border: {children:?}");
+    };
+    let [Node::Function { effect: fg, .. }] = children.as_slice() else {
+        panic!("expected foreground inside background: {children:?}");
+    };
+    assert_eq!(bg.style(), "background-color:#e2e2e2;");
+    assert_eq!(fg.style(), "color:#131313;");
+    assert_eq!(
+        to_html(&document),
+        "@reader@peer.example <br><strong>첫 줄  표시 시험 <br><br>      다음 ➡️  </strong>"
+    );
+}
+
+#[test]
+fn border_effect_validates_css_arguments() {
+    for (source, expected_style) in [
+        (
+            "$[border x]",
+            "border:1px solid var(--accent,#0f766e);border-radius:0px;overflow:clip;",
+        ),
+        (
+            "$[border.width=2.5,style=dashed,color=abcd,radius=8,noclip x]",
+            "border:2.5px dashed #abcd;border-radius:8px;",
+        ),
+    ] {
+        let document = parse(source);
+        let [Node::Function { effect, .. }] = document.nodes.as_slice() else {
+            panic!("expected border: {document:?}");
+        };
+        assert_eq!(effect.style(), expected_style);
+    }
+
+    for source in [
+        "$[border.width=999 x]",
+        "$[border.radius=NaN x]",
+        "$[border.style=solid;display:none x]",
+        "$[border.color=abc;background:red x]",
+        "$[border.noclip=false x]",
+        "$[border.width=1,width=2 x]",
+    ] {
+        assert_eq!(parse(source).nodes, [Node::Text(source.into())]);
+    }
+}
+
+#[test]
 fn animation_timing_and_spin_flags_follow_misskey() {
     for (name, speed) in [
         ("tada", "1s"),

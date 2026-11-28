@@ -48,6 +48,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
                         text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(),
                         html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
                         html: note.html.clone(), embeds: true, author_host: note.author.host.clone(),
+                        mfm_mention_urls: note.mfm_mention_urls.clone(),
                         extension_properties: note.author.extension_properties.clone(),
                     }
                 }

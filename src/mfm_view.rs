@@ -6,6 +6,7 @@ use crate::models::{
 use crate::ui::{local_domain, profile_link, AppState, EmojiText, Twemoji};
 use dioxus::prelude::*;
 use nyatilake_mfm::{is_safe_url, parse, Document, Node, STYLES};
+use std::collections::BTreeMap;
 
 /// Mount once at the application root, not once for every note.
 #[component]
@@ -26,7 +27,7 @@ pub fn Mfm(
     let parsed = use_memo(use_reactive(&text, |value| parse(&value)));
     let document = parsed.read().clone();
     rsx! {
-        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref(), author_host.as_deref())} }
+        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref(), author_host.as_deref(), None)} }
     }
 }
 
@@ -37,9 +38,13 @@ pub fn MfmParsed(
     #[props(default)] body_emojis: Vec<String>,
     remote_emoji_note_id: Option<String>,
     #[props(default)] author_host: Option<String>,
+    #[props(default)] mfm_mention_urls: BTreeMap<String, String>,
 ) -> Element {
+    let guest_urls = (!mfm_mention_urls.is_empty()
+        && !try_consume_context::<AppState>().is_some_and(|state| (state.account)().is_some()))
+        .then_some(&mfm_mention_urls);
     rsx! {
-        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref(), author_host.as_deref())} }
+        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref(), author_host.as_deref(), guest_urls)} }
     }
 }
 
@@ -178,7 +183,7 @@ pub fn MfmPreview(text: String) -> Element {
     });
     let images = matches().unwrap_or_default();
     rsx! {
-        div { class: "mfm", {render_nodes(&parsed.read().nodes, &images, None, None)} }
+        div { class: "mfm", {render_nodes(&parsed.read().nodes, &images, None, None, None)} }
     }
 }
 
@@ -229,9 +234,10 @@ fn render_nodes(
     images: &[String],
     remote: Option<&str>,
     author: Option<&str>,
+    guest_urls: Option<&BTreeMap<String, String>>,
 ) -> Element {
     rsx! { for (index, node) in nodes.iter().enumerate() {
-        Fragment { key: "{index}", {render_node(node, images, remote, author)} }
+        Fragment { key: "{index}", {render_node(node, images, remote, author, guest_urls)} }
     } }
 }
 
@@ -240,33 +246,40 @@ fn render_node(
     images: &[String],
     remote: Option<&str>,
     author: Option<&str>,
+    guest_urls: Option<&BTreeMap<String, String>>,
 ) -> Element {
     match node {
         Node::UnicodeEmoji(text) => rsx! { Twemoji { emoji: text.clone() } },
         Node::Text(text) | Node::Plain(text) => rsx! { EmojiText { text: text.clone() } },
         Node::Newline => rsx! { br {} },
         Node::Bold(children) => {
-            rsx! { strong { {render_nodes(children, images, remote, author)} } }
+            rsx! { strong { {render_nodes(children, images, remote, author, guest_urls)} } }
         }
-        Node::Italic(children) => rsx! { em { {render_nodes(children, images, remote, author)} } },
-        Node::Strike(children) => rsx! { del { {render_nodes(children, images, remote, author)} } },
+        Node::Italic(children) => rsx! { em { {render_nodes(children, images, remote, author, guest_urls)} } },
+        Node::Strike(children) => rsx! { del { {render_nodes(children, images, remote, author, guest_urls)} } },
         Node::Small(children) => {
-            rsx! { small { {render_nodes(children, images, remote, author)} } }
+            rsx! { small { {render_nodes(children, images, remote, author, guest_urls)} } }
         }
         Node::InlineCode(text) => rsx! { code { "{text}" } },
         Node::CodeBlock { code, language } => rsx! { pre { code {
             "data-language": language.as_deref().unwrap_or(""), "{code}"
         } } },
         Node::Quote(children) => {
-            rsx! { blockquote { {render_nodes(children, images, remote, author)} } }
+            rsx! { blockquote { {render_nodes(children, images, remote, author, guest_urls)} } }
         }
         Node::Center(children) => {
-            rsx! { div { class: "mfm-center", {render_nodes(children, images, remote, author)} } }
+            rsx! { div { class: "mfm-center", {render_nodes(children, images, remote, author, guest_urls)} } }
         }
-        // Mentions route to our own profile page for local and remote accounts alike;
-        // a malformed acct (or an unresolvable unqualified one) stays plain text.
+        // Only guests use the source's validated web link; signed-in readers can
+        // use the internal profile's explicit discovery action if needed.
         Node::Mention(acct) => match mention_acct(acct, author, &local_domain()) {
             Some(handle) => {
+                if let Some(url) = guest_urls.and_then(|urls| urls.get(&handle)) {
+                    return rsx! { a {
+                        href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer",
+                        class: "mfm-mention", "{acct}"
+                    } };
+                }
                 rsx! { Link { to: profile_link(handle), class: "mfm-mention", "{acct}" } }
             }
             None => rsx! { span { class: "mfm-mention", "{acct}" } },
@@ -283,13 +296,13 @@ fn render_node(
         } },
         Node::Url(url) => rsx! { "{url}" },
         Node::Link { url, children, .. } if is_safe_url(url) => rsx! { a {
-            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_nodes(children, images, remote, author)}
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_nodes(children, images, remote, author, guest_urls)}
         } },
-        Node::Link { children, .. } => render_nodes(children, images, remote, author),
+        Node::Link { children, .. } => render_nodes(children, images, remote, author, guest_urls),
         Node::Function { effect, children } => rsx! { span {
             class: effect.class(), style: effect.style(),
             tabindex: if effect.name() == "blur" { Some(0) } else { None },
-            {render_nodes(children, images, remote, author)}
+            {render_nodes(children, images, remote, author, guest_urls)}
         } },
     }
 }

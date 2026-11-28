@@ -314,14 +314,10 @@ pub(in crate::server) async fn hydrate(
         .into_iter()
         .collect();
 
-    let mut remote_body_sources: Vec<_> = body_emoji_names
-        .keys()
-        .map(String::as_str)
-        .chain(
-            rows.iter()
-                .filter(|row| !row.is_mfm)
-                .map(|row| row.id.as_str()),
-        )
+    let mut remote_body_sources: Vec<_> = rows
+        .iter()
+        .filter(|row| !row.is_mfm || row.text.contains('@') || body_emoji_names.contains_key(&row.id))
+        .map(|row| row.id.as_str())
         .chain(
             previews
                 .iter()
@@ -332,7 +328,7 @@ pub(in crate::server) async fn hydrate(
         .collect();
     remote_body_sources.sort_unstable();
     remote_body_sources.dedup();
-    let remote_body_icons = emojis::body::by_note(conn, &remote_body_sources)
+    let mut remote_body_icons = emojis::body::by_note(conn, &remote_body_sources)
         .await
         .map_err(db::internal)?;
 
@@ -437,6 +433,21 @@ pub(in crate::server) async fn hydrate(
             let mut reactions = reaction_map.remove(&row.id).unwrap_or_default();
             reactions.sort_by(|a, b| b.count.cmp(&a.count).then(a.emoji.cmp(&b.emoji)));
             let content = history.remove(&row.id).unwrap_or_default();
+            let remote_body = remote_body_icons.remove(&row.id);
+            let body_icons = if local_body_sources.contains(row.id.as_str()) {
+                &local_icons
+            } else {
+                remote_body.as_ref().map(|body| &body.names).unwrap_or(&no_icons)
+            };
+            let body_emojis = body_emoji_names
+                .remove(&row.id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|name| body_icons.contains(name))
+                .collect();
+            let (html, html_emojis, mfm_mention_urls) = remote_body
+                .map(|body| (body.body, body.html_emojis, body.mfm_mention_urls))
+                .unwrap_or_default();
             Ok(Note {
                 recipient_handles: recipients.remove(&row.id).unwrap_or_default(),
                 allow_quotes: row.allow_quotes,
@@ -462,20 +473,11 @@ pub(in crate::server) async fn hydrate(
                 author: author.account(following.contains(&author.id)),
 
                 text: row.text,
-                html: remote_body_icons
-                    .get(&row.id)
-                    .and_then(|body| body.body.clone()),
+                html,
                 is_mfm: row.is_mfm,
-                body_emojis: body_emoji_names
-                    .remove(&row.id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|name| body_icons(&row.id).contains(name))
-                    .collect(),
-                html_emojis: remote_body_icons
-                    .get(&row.id)
-                    .map(|body| body.html_emojis.clone())
-                    .unwrap_or_default(),
+                body_emojis,
+                html_emojis,
+                mfm_mention_urls,
                 cw: row.cw,
                 visibility: parse_visibility(&row.visibility),
                 created_at: row.created_at.to_rfc3339(),
