@@ -10,6 +10,14 @@ use crate::{
 use dioxus::prelude::*;
 use lucide_dioxus::WavesHorizontal;
 
+pub(crate) fn profile_error_message(error: &ServerFnError) -> String {
+    match error {
+        ServerFnError::ServerError { message, .. } if !message.trim().is_empty() => message.clone(),
+        ServerFnError::Request(_) => "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.".into(),
+        _ => "프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.".into(),
+    }
+}
+
 #[component]
 pub(super) fn ProfileLookupError(
     username: String,
@@ -28,8 +36,8 @@ pub(super) fn ProfileLookupError(
         });
 
     rsx! {
-        ErrorNotice { message: format!("프로필을 불러오지 못했어요. {error}") }
         if may_resolve {
+            p { class: "profile-lookup-hint", "이 서버에서 프로필을 찾지 못했어요." }
             button { class: "button", disabled: busy() || !(state.interactive)(), onclick: move |_| {
                 if busy() { return; }
                 busy.set(true);
@@ -37,11 +45,10 @@ pub(super) fn ProfileLookupError(
                 let username = username.clone();
                 let route = route.clone();
                 spawn(async move {
-                    let result = api::resolve_remote_actor(username).await;
+                    let result = api::open_mentioned_profile(username).await;
                     busy.set(false);
                     match result {
-                        Ok(account) => {
-                            let username = account.handle();
+                        Ok(username) => {
                             let target = match route {
                                 Route::AppProfile { .. } => Route::AppProfile { username },
                                 _ => Route::ProfilePage { username },
@@ -49,11 +56,14 @@ pub(super) fn ProfileLookupError(
                             if route == target { on_resolved.call(()); }
                             else { nav.replace(target); }
                         }
-                        Err(error) => failure.set(Some(error.to_string())),
+                        Err(error) => failure.set(Some(profile_error_message(&error))),
                     }
                 });
             }, "다른 서버에서 프로필 찾기" }
             if let Some(message) = failure() { ErrorNotice { message } }
+        }
+        else {
+            ErrorNotice { message: profile_error_message(&error) }
         }
     }
 }

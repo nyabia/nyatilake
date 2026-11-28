@@ -312,6 +312,24 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
     .unwrap();
     assert_eq!(stored_visibility(&mut conn, &first).await, "home");
 
+    let notices_for_author = || visible_notifications("rn_author").select(NoticeRow::as_select());
+    let rows = notices_for_author().load(&mut conn).await.unwrap();
+    let [notice]: [Notification; 1] = hydrate_notifications(&mut conn, rows, "rn_author")
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(notice.kind, "renote");
+    assert_eq!(notice.actor.id, "rn_sharer");
+    assert_eq!(notice.note_id.as_deref(), Some("rn_home"));
+    assert_eq!(notice.text, "Home original");
+    assert!(!notice.read);
+    diesel::update(notices::table.find(&notice.id))
+        .set(notices::read_at.eq(Utc::now()))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
     // The same request id replays to the same renote no matter which eligible
     // scope the client repeats.
     let replay = renote_local(
@@ -324,6 +342,25 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
     .await
     .unwrap();
     assert_eq!(replay, first);
+    let after_replay = notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap();
+    assert_eq!(after_replay.len(), 1);
+    assert_eq!(after_replay[0].id, notice.id);
+    assert!(after_replay[0].read_at.is_some());
+    let events = || outbox::table
+        .filter(outbox::object_id.eq(&notice.id))
+        .filter(outbox::event_type.eq("notification.changed"))
+        .count();
+    assert_eq!(events().get_result::<i64>(&mut conn).await.unwrap(), 1);
+
+    diesel::insert_into(renote_mutes::table)
+        .values((
+            renote_mutes::muter_id.eq("rn_author"),
+            renote_mutes::muted_id.eq("rn_sharer"),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert!(notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap().is_empty());
 
     // The original reports the share as the viewer's own renote for cancellation.
     let own = page(
@@ -361,6 +398,30 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
     .await
     .unwrap_err();
     assert!(conflict.0.to_string().contains("이미 사용"), "{conflict:?}");
+
+    diesel::delete(renote_mutes::table.find(("rn_author", "rn_sharer")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let after_unmute = notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap();
+    assert_eq!(after_unmute.len(), 1, "renotes made while muted do not notify");
+    assert_eq!(after_unmute[0].id, notice.id);
+
+    renote_local(&mut conn, "rn_author", "rn_public", Visibility::Public, "renote-local:self")
+        .await
+        .unwrap();
+    assert_eq!(notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap().len(), 1);
+
+    diesel::update(notes::table.find(&first))
+        .set(notes::deleted_at.eq(Utc::now()))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    retract_share_notice(&mut conn, &first, "rn_sharer", true, "rn_home")
+        .await
+        .unwrap();
+    assert!(notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap().is_empty());
+    assert_eq!(events().get_result::<i64>(&mut conn).await.unwrap(), 2);
 }
 
 #[tokio::test]
@@ -678,9 +739,31 @@ async fn profile_handles_match_cached_and_imported_accounts() {
             let user = read_profile_user(&mut conn, handle, domain, guest)
                 .await
                 .unwrap();
-            assert_eq!(user.as_ref().map(|user| user.id.as_str()), expected, "{handle}");
+            assert_eq!(user.ok().as_ref().map(|user| user.id.as_str()), expected, "{handle}");
         }
     }
+
+    use crate::server::schema::federation_domain_rules as rules;
+    diesel::insert_into(rules::table)
+        .values((rules::rule.eq("blocked"), rules::host.eq("imported.test")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    for (handle, expected) in [
+        ("twin@profile.test", ProfileMiss::Unavailable),
+        ("TWIN@profile.test", ProfileMiss::Unavailable),
+        ("imported@imported.test", ProfileMiss::Unavailable),
+        ("mixed_case@missing.test", ProfileMiss::Unknown),
+    ] {
+        assert_eq!(
+            read_profile_user(&mut conn, handle, domain, false).await.unwrap().err(),
+            Some(expected),
+        );
+    }
+    diesel::delete(rules::table.find(("blocked", "imported.test")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
     diesel::update(site_settings::table)
         .set(site_settings::guest_content.eq("local"))
@@ -690,9 +773,9 @@ async fn profile_handles_match_cached_and_imported_accounts() {
     assert!(read_profile_user(&mut conn, "imported@imported.test", domain, true)
         .await
         .unwrap()
-        .is_none());
+        .is_err());
     assert!(read_profile_user(&mut conn, "imported@imported.test", domain, false)
         .await
         .unwrap()
-        .is_some());
+        .is_ok());
 }

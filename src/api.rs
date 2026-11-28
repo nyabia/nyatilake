@@ -240,6 +240,12 @@ pub async fn profile(
     crate::server::posts::profile(username, before).await
 }
 
+// The hyphenated path cannot be a stored local username.
+#[post("/api/users/open-mention")]
+pub async fn open_mentioned_profile(username: String) -> Result<String, ServerFnError> {
+    crate::server::posts::open_mentioned_profile(username).await
+}
+
 #[post("/api/follow")]
 pub async fn set_follow(user_id: String, following: bool) -> Result<Account, ServerFnError> {
     crate::server::posts::follow(user_id, following).await

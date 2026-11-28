@@ -357,13 +357,14 @@ pub fn Timeline(
     shown: bool,
 ) -> Element {
     let state = use_context::<AppState>();
+    let notifications = matches!(use_route::<Route>(), Route::Notifications {});
     let first = if deck { state.deck_order.read().0[0] } else { Column::Home };
     let mut selected = use_signal(|| first);
     let mut deck_tab = use_signal(|| first);
     let mut columns = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let detail = note_id.is_some();
     let signed_in = (state.account)().is_some();
-    let display_deck = deck && signed_in;
+    let display_deck = deck && signed_in && !notifications;
     let order = if display_deck { (state.deck_order)() } else { super::deck_order::DeckOrder::default() };
     let target = placement
         .as_ref()
@@ -373,6 +374,7 @@ pub fn Timeline(
     } else {
         target
     };
+    let list_column = if notifications { Column::Notifications } else { selected() };
     use_effect(use_reactive(
         (&display_deck, &detail, &target, &shown, &order),
         move |(deck, detail, target, shown, order)| {
@@ -384,10 +386,14 @@ pub fn Timeline(
         },
     ));
     rsx! {
-        if shown && !detail {
+        if notifications {
+            document::Title { "알림 · NyatiLake" }
+        } else if shown && !detail {
             document::Title { "타임라인 · NyatiLake" }
         }
-        if !signed_in && !detail {
+        if notifications && !signed_in {
+            SignInPrompt {}
+        } else if !signed_in && !detail {
             section { class: "public-preview guest-timeline", aria_labelledby: "guest-timeline-title",
                 header { class: "preview-heading",
                     h1 { id: "guest-timeline-title", {Message::PublicPreviewTitle.text()} }
@@ -396,9 +402,9 @@ pub fn Timeline(
                 SuspenseBoundary { fallback: |_| rsx! { Loading { label: Message::PublicPreviewLoading.text() } }, PublicPreview { limit: 6 } }
             }
         } else {
-            div { class: if display_deck { "workspace deck-mode" } else { "workspace single-mode" },
+            div { class: if notifications { "workspace notifications-mode" } else if display_deck { "workspace deck-mode" } else { "workspace single-mode" },
                 style: (!shown).then_some("display:none"),
-                if signed_in && (deck || !detail) {
+                if !notifications && signed_in && (deck || !detail) {
                     nav { class: "feed-tabs", aria_label: "타임라인 선택",
                         for column in order.0 {
                             button { key: "{column.key()}",
@@ -431,7 +437,7 @@ pub fn Timeline(
                     for column in order.0 {
                         {let expanded = detail && column == target;
                         rsx! {
-                            TimelineSlot { key: "{column.key()}", column, active: display_deck || if detail { expanded } else { selected() == column },
+                            TimelineSlot { key: "{column.key()}", column, active: display_deck || if detail { expanded } else { list_column == column },
                                 signed_in,
                                 shown,
                                 note_id: if expanded { note_id.clone() } else { None },

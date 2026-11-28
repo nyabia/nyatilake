@@ -456,13 +456,13 @@ pub struct Notification {
     pub kind: String,
     pub actor: Account,
     pub note_id: Option<String>,
-    /// For `reply`/`mention`: a short excerpt of the subject note (its
-    /// content warning when it has one). For `reaction`: the emoji token
-    /// itself, as older clients render it directly; the column there links
-    /// with a fixed label instead of echoing the token twice.
+    /// For `reply`/`mention`/`renote`/`quote`: a short excerpt of the
+    /// linked note (its content warning when it has one). For `reaction`:
+    /// the emoji token itself, as older clients render it directly; the
+    /// column links with a fixed label instead of echoing the token twice.
     pub text: String,
-    /// Image positions inside a `reply`/`mention` excerpt, resolved under the
-    /// note body's rules (registered local names, a remote note's own tags).
+    /// Image positions inside a note excerpt, resolved under the note body's
+    /// rules (registered local names, a remote note's own tags).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text_emojis: Vec<EmojiOccurrence>,
     /// The excerpt's images belong to a remote note; route them through its

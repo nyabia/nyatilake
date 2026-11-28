@@ -57,6 +57,7 @@ struct Existing {
     actor_id: String,
     id: String,
     promotable: bool,
+    quoted: Option<String>,
     same_structure: bool,
 }
 
@@ -69,6 +70,7 @@ async fn existing_note(conn: &mut AsyncPgConnection, uri: &Url, raw: &Value) -> 
             federation_objects::actor_id,
             notes::id,
             notes::reference_only.and(notes::deleted_at.is_null()),
+            notes::renote_of,
             snapshot.retrieve_as_text("type").nullable().is_not_distinct_from(raw["type"].as_str())
                 .and(snapshot.retrieve_as_text("inReplyTo").nullable().is_not_distinct_from(raw["inReplyTo"].as_str())),
         ))
@@ -161,6 +163,7 @@ pub(in crate::server::federation) async fn create_note(
         }
     }
 
+    let quote_matches_storage = existing.as_ref().is_none_or(|row| row.quoted == quoted);
     let promoted = existing.is_some();
     let id = existing
         .map(|r| r.id)
@@ -221,7 +224,20 @@ pub(in crate::server::federation) async fn create_note(
     if reference {
         return Ok(());
     }
-    finish_delivery(conn, &id, &actor.account_id, reply_author.as_deref(), authorized.mentions).await
+    let quoted = quoted.as_deref().filter(|_| quote_matches_storage);
+    let quote_author = if let Some(target) = quoted {
+        let author = notes::table.find(target).select(notes::author_id).first::<String>(conn).await?;
+        posts::can_view_note_with(conn, Some(&author), &id)
+            .await
+            .map_err(|_| anyhow!(inbox::Retryable))?
+            .then_some(author)
+    } else {
+        None
+    };
+    finish_delivery(
+        conn, &id, &actor.account_id, reply_author.as_deref(), quote_author.as_deref(),
+        authorized.mentions,
+    ).await
 }
 
 async fn finish_delivery(
@@ -229,9 +245,15 @@ async fn finish_delivery(
     id: &str,
     actor_id: &str,
     reply_author: Option<&str>,
+    quote_author: Option<&str>,
     mentions: Vec<String>,
 ) -> anyhow::Result<()> {
-    if let Some(author) = reply_author {
+    if let Some(author) = quote_author {
+        posts::notify(conn, author, actor_id, "quote", Some(id), "")
+            .await
+            .map_err(|_| anyhow!(inbox::Retryable))?;
+    }
+    if let Some(author) = reply_author.filter(|author| Some(*author) != quote_author) {
         posts::notify(conn, author, actor_id, "reply", Some(id), "")
             .await
             .map_err(|_| anyhow!(inbox::Retryable))?;
@@ -247,7 +269,7 @@ async fn finish_delivery(
             .do_nothing()
             .execute(conn)
             .await?;
-        if reply_author != Some(mention.as_str()) {
+        if quote_author != Some(mention.as_str()) && reply_author != Some(mention.as_str()) {
             posts::notify(
                 conn,
                 &mention,

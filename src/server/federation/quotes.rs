@@ -17,7 +17,7 @@ use url::Url;
 #[derive(QueryableByName)]
 pub(crate) struct Target {
     #[diesel(sql_type = Text)]
-    author: String,
+    pub(crate) author: String,
     #[diesel(sql_type = Bool)]
     local: bool,
     #[diesel(sql_type = Bool)]

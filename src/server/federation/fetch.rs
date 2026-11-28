@@ -24,7 +24,7 @@ impl std::fmt::Display for Temporary {
 }
 impl std::error::Error for Temporary {}
 
-fn destination_denied(error: &reqwest_middleware::Error) -> bool {
+pub(super) fn destination_denied(error: &reqwest_middleware::Error) -> bool {
     use std::error::Error;
     let mut current: Option<&(dyn Error + 'static)> = Some(error);
     while let Some(source) = current {
@@ -53,7 +53,7 @@ impl Default for FetchBudget {
         }
     }
 }
-fn retryable_status(status: reqwest::StatusCode) -> bool {
+pub(super) fn retryable_status(status: reqwest::StatusCode) -> bool {
     status.is_server_error() || matches!(status.as_u16(), 408 | 429)
 }
 pub(super) fn supported_content_type(value: &str) -> bool {

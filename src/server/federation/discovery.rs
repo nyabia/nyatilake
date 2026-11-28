@@ -1,6 +1,9 @@
-use super::fetch::supported_content_type;
+use super::fetch::{destination_denied, retryable_status, supported_content_type, Temporary};
 use anyhow::{ensure, Context};
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::{
+    header::{ACCEPT, CONTENT_TYPE},
+    StatusCode,
+};
 use reqwest_middleware::ClientWithMiddleware;
 use serde::Deserialize;
 use url::Url;
@@ -17,6 +20,32 @@ struct Link {
     #[serde(rename = "type")]
     mime: Option<String>,
     href: Option<Url>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WebFingerFailure {
+    NotFound,
+    Denied,
+}
+
+impl std::fmt::Display for WebFingerFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotFound => "WebFinger account not found",
+            Self::Denied => "WebFinger destination rejected",
+        })
+    }
+}
+
+impl std::error::Error for WebFingerFailure {}
+
+fn check_status(status: StatusCode) -> anyhow::Result<()> {
+    match status {
+        StatusCode::NOT_FOUND | StatusCode::GONE => Err(WebFingerFailure::NotFound.into()),
+        status if retryable_status(status) => Err(Temporary.into()),
+        status if status.is_success() => Ok(()),
+        _ => anyhow::bail!("invalid discovery response status"),
+    }
 }
 
 pub(super) async fn actor_url(
@@ -70,20 +99,27 @@ pub(super) async fn actor_url(
         .get(url)
         .header(ACCEPT, "application/jrd+json, application/json")
         .send()
-        .await?;
+        .await
+        .map_err(|error| {
+            if destination_denied(&error) {
+                anyhow::Error::new(WebFingerFailure::Denied)
+            } else {
+                anyhow::Error::new(Temporary)
+            }
+        })?;
+    check_status(r.status())?;
     ensure!(
-        r.status().is_success()
-            && matches!(
-                r.headers()
-                    .get(CONTENT_TYPE)
-                    .and_then(|h| h.to_str().ok())
-                    .map(|s| s.split(';').next().unwrap_or("").trim()),
-                Some("application/jrd+json" | "application/json")
-            ),
+        matches!(
+            r.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|h| h.to_str().ok())
+                .map(|s| s.split(';').next().unwrap_or("").trim()),
+            Some("application/jrd+json" | "application/json")
+        ),
         "invalid discovery response"
     );
     let mut bytes = Vec::new();
-    while let Some(chunk) = r.chunk().await? {
+    while let Some(chunk) = r.chunk().await.map_err(|_| Temporary)? {
         ensure!(
             bytes.len().saturating_add(chunk.len()) <= 64 * 1024,
             "discovery document too large"
@@ -106,4 +142,23 @@ pub(super) async fn actor_url(
         })
         .context("missing ActivityPub actor")?;
     Ok((uri, Some(name.to_owned())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webfinger_missing_is_separate_from_temporary_and_other_failures() {
+        for status in [StatusCode::NOT_FOUND, StatusCode::GONE] {
+            assert_eq!(
+                check_status(status).unwrap_err().downcast_ref::<WebFingerFailure>(),
+                Some(&WebFingerFailure::NotFound),
+            );
+        }
+        for status in [StatusCode::TOO_MANY_REQUESTS, StatusCode::BAD_GATEWAY] {
+            assert!(check_status(status).unwrap_err().is::<Temporary>());
+        }
+        assert!(!check_status(StatusCode::FORBIDDEN).unwrap_err().is::<WebFingerFailure>());
+    }
 }

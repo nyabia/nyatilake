@@ -576,18 +576,73 @@ pub async fn profile(
     profile_as(username, before, current.as_ref().map(|u| u.id.as_str())).await
 }
 
+pub async fn open_mentioned_profile(username: String) -> Result<String, ServerFnError> {
+    let current = auth::mutation_user().await?;
+    let handle = username.trim();
+    let handle = handle.strip_prefix('@').unwrap_or(handle);
+    if !nyatilake_mfm::is_valid_acct(handle) {
+        return Err(auth::error(400, "올바른 계정 주소를 입력해 주세요."));
+    }
+
+    let origin = url::Url::parse(&super::config().public_url).map_err(db::internal)?;
+    let local_domain = &origin[url::Position::BeforeHost..url::Position::AfterPort];
+    let lookup = {
+        let mut conn = db::connection().await?;
+        read_profile_user(&mut conn, handle, local_domain, false).await.map_err(db::internal)?
+    };
+    let (username, host) = match lookup {
+        Ok(user) => (user.username, user.host),
+        Err(ProfileMiss::Unknown) if profile_handle_parts(handle, local_domain).1.is_some() => {
+            let actor = super::federation::actor::discover_remote_actor_as(handle, &current).await?;
+            let mut conn = db::connection().await?;
+            let (username, host) = accounts::table
+                .find(&actor.account_id)
+                .filter(diesel::dsl::not(accounts::is_suspended))
+                .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
+                .select((accounts::username, accounts::host))
+                .first::<(String, Option<String>)>(&mut conn)
+                .await
+                .optional()
+                .map_err(db::internal)?
+                .ok_or_else(profile_not_found)?;
+            // A remote row cannot be routed through our own local handle namespace.
+            if host.as_deref().is_some_and(|host| host.eq_ignore_ascii_case(local_domain)) {
+                return Err(profile_not_found());
+            }
+            (username, host)
+        }
+        Err(_) => return Err(profile_not_found()),
+    };
+    Ok(match host {
+        Some(host) => format!("{username}@{host}"),
+        None => username,
+    })
+}
+
+fn profile_not_found() -> ServerFnError {
+    auth::error(404, "사용자를 찾을 수 없습니다.")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProfileMiss {
+    Unknown,
+    Unavailable,
+}
+
+fn profile_handle_parts<'a>(handle: &'a str, local_domain: &str) -> (&'a str, Option<&'a str>) {
+    let handle = handle.trim_start_matches('@');
+    handle.split_once('@').map_or((handle, None), |(username, host)| {
+        (username, (!host.eq_ignore_ascii_case(local_domain)).then_some(host))
+    })
+}
+
 async fn read_profile_user(
     conn: &mut AsyncPgConnection,
     handle: &str,
     local_domain: &str,
     guest: bool,
-) -> QueryResult<Option<UserRow>> {
-    let handle = handle.trim_start_matches('@');
-    let (username, host) = handle
-        .split_once('@')
-        .map_or((handle, None), |(username, host)| {
-            (username, (!host.eq_ignore_ascii_case(local_domain)).then_some(host))
-        });
+) -> QueryResult<Result<UserRow, ProfileMiss>> {
+    let (username, host) = profile_handle_parts(handle, local_domain);
     let allowed = diesel::dsl::not(federation_has_rule(accounts::host, "blocked"))
         .and(guest_profile_visible().or::<_, Bool>(!guest));
 
@@ -609,14 +664,22 @@ async fn read_profile_user(
                 .load::<(UserRow, bool)>(conn)
                 .await?
                 .into_iter();
-            candidates.next().filter(|(user, _)| {
-                user.username == username || candidates.next().is_none()
-            })
+            let row = candidates.next();
+            if row.as_ref().is_some_and(|(user, _)| user.username != username)
+                && candidates.next().is_some()
+            {
+                return Ok(Err(ProfileMiss::Unavailable));
+            }
+            row
         }
     };
     // Choose identity before applying policy: a hidden exact match must not
     // fall through to a different account with the same folded username.
-    Ok(row.and_then(|(user, allowed)| (allowed && !user.is_suspended).then_some(user)))
+    Ok(match row {
+        Some((user, true)) if !user.is_suspended => Ok(user),
+        Some(_) => Err(ProfileMiss::Unavailable),
+        None => Err(ProfileMiss::Unknown),
+    })
 }
 
 pub async fn profile_as(
@@ -630,7 +693,7 @@ pub async fn profile_as(
     let user = read_profile_user(&mut conn, &username, local_domain, viewer.is_none())
         .await
         .map_err(db::internal)?
-        .ok_or_else(|| auth::error(404, "사용자를 찾을 수 없습니다."))?;
+        .map_err(|_| profile_not_found())?;
 
     let relationship = match viewer {
         Some(viewer) => {
@@ -741,7 +804,9 @@ pub(crate) async fn notify(
     if eligible.is_none() || relationship_blocked(conn, recipient, actor).await? {
         return Ok(());
     }
-    if diesel::select(exists(mutes::table.find((recipient, actor))))
+    let muted = exists(mutes::table.find((recipient, actor)));
+    let renote_muted = exists(renote_mutes::table.find((recipient, actor)));
+    if diesel::select(muted.or(renote_muted.and((kind == "renote").into_sql::<Bool>())))
         .get_result::<bool>(conn)
         .await
         .map_err(db::internal)?
@@ -749,7 +814,7 @@ pub(crate) async fn notify(
         return Ok(());
     }
 
-    let notification_id: String = diesel::insert_into(notices::table)
+    let insert = diesel::insert_into(notices::table)
         .values((
             notices::id.eq(Uuid::now_v7().to_string()),
             notices::account_id.eq(recipient),
@@ -763,25 +828,93 @@ pub(crate) async fn notify(
             notices::actor_id,
             notices::kind,
             notices::note_id,
-        ))
-        .do_update()
-        .set((
-            notices::detail.eq(detail),
-            notices::read_at.eq(None::<DateTime<Utc>>),
-        ))
-        .returning(notices::id)
-        .get_result(conn)
-        .await
-        .map_err(db::internal)?;
+        ));
+    let notification_id = if kind == "renote" {
+        // Distinct remote Announce IDs for the same actor and target share
+        // one notice. They must not mark that notice unread again.
+        insert
+            .do_nothing()
+            .returning(notices::id)
+            .get_result::<String>(conn)
+            .await
+            .optional()
+    } else {
+        insert
+            .do_update()
+            .set((notices::detail.eq(detail), notices::read_at.eq(None::<DateTime<Utc>>)))
+            .returning(notices::id)
+            .get_result::<String>(conn)
+            .await
+            .map(Some)
+    }
+    .map_err(db::internal)?;
+    if let Some(id) = notification_id {
+        notice_changed(conn, recipient, actor, &id).await?;
+    }
+    Ok(())
+}
 
+async fn notice_changed(
+    conn: &mut AsyncPgConnection,
+    recipient: &str,
+    actor: &str,
+    notification_id: &str,
+) -> Result<(), ServerFnError> {
     emit_event(
         conn,
         "notification.changed",
-        &notification_id,
+        notification_id,
         1,
         json!({"account_id":recipient,"actor_id":actor,"notification_id":notification_id}),
     )
     .await
+}
+
+/// Called in the deletion transaction after tombstoning the share.
+pub(crate) async fn retract_share_notice(
+    conn: &mut AsyncPgConnection,
+    share: &str,
+    actor: &str,
+    pure: bool,
+    original: &str,
+) -> Result<(), ServerFnError> {
+    let (kind, subject) = if pure {
+        // A peer can announce the same original under more than one AP ID.
+        let still_shared = diesel::select(exists(
+            notes::table
+                .filter(notes::author_id.eq(actor))
+                .filter(notes::renote_of.eq(original))
+                .filter(notes::pure_renote)
+                .filter(notes::deleted_at.is_null()),
+        ))
+        .get_result::<bool>(conn)
+        .await
+        .map_err(db::internal)?;
+        if still_shared {
+            return Ok(());
+        }
+        ("renote", original)
+    } else {
+        ("quote", share)
+    };
+    let removed = diesel::delete(
+        notices::table
+            .filter(notices::account_id.eq_any(
+                notes::table.find(original).select(notes::author_id),
+            ))
+            .filter(notices::actor_id.eq(actor))
+            .filter(notices::kind.eq(kind))
+            .filter(notices::note_id.eq(subject)),
+    )
+    .returning((notices::account_id, notices::id))
+    .get_result::<(String, String)>(conn)
+    .await
+    .optional()
+    .map_err(db::internal)?;
+    if let Some((recipient, id)) = removed {
+        notice_changed(conn, &recipient, actor, &id).await?;
+    }
+    Ok(())
 }
 
 pub async fn relationship_blocked(
@@ -809,7 +942,7 @@ async fn store_mentions(
     note_id: &str,
     author_id: &str,
     handles: &[String],
-    reply_author: Option<&str>,
+    primary_recipient: Option<&str>,
     direct: &[String],
 ) -> Result<(), ServerFnError> {
     let usernames: Vec<_> = handles
@@ -840,7 +973,7 @@ async fn store_mentions(
             .execute(conn)
             .await
             .map_err(db::internal)?;
-        if reply_author != Some(user.id.as_str()) && !direct.contains(&user.id) {
+        if primary_recipient != Some(user.id.as_str()) && !direct.contains(&user.id) {
             notify(conn, &user.id, author_id, "mention", Some(note_id), "").await?;
         }
     }
@@ -928,6 +1061,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
                 .map(|n| n.audience_id.clone())
                 .unwrap_or_else(|| user_id.clone());
             let mut quote = None;
+            let mut quote_author = None;
             if let Some(target_id) = &input.quote_id {
                 if input.reply_to.is_some() || !matches!(input.visibility, Visibility::Public | Visibility::Home) {
                     return Err(auth::error(400, "인용은 공개 또는 홈 범위의 독립 글로 작성해 주세요.").into());
@@ -937,6 +1071,7 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
                     .ok_or_else(|| auth::error(404, "인용할 수 있는 공개 글을 찾을 수 없습니다."))?;
                 if target.permits(&user_id) {
                     quote = Some(target_id.clone());
+                    quote_author = Some(target.author);
                 } else {
                     super::federation::quotes::append_link(&mut input.text, &target.link);
                     validate_note(&input)?;
@@ -1023,7 +1158,12 @@ pub async fn create_as(mut input: CreateNote, user: UserRow) -> Result<Note, Ser
                     }
                 }
             }
-            store_mentions(conn, &id, &user_id, &mentions, parent.as_ref().map(|n| n.author_id.as_str()), &recipients).await?;
+            let primary_recipient = quote_author.as_deref()
+                .or_else(|| parent.as_ref().map(|note| note.author_id.as_str()));
+            store_mentions(conn, &id, &user_id, &mentions, primary_recipient, &recipients).await?;
+            if let Some(author) = quote_author {
+                notify(conn, &author, &user_id, "quote", Some(&id), "").await?;
+            }
             super::federation::outgoing::enqueue_note_created(conn, &id).await?;
             if let Some(parent) = parent.filter(|p| input.visibility != Visibility::Specified || recipients.contains(&p.author_id)) {
                 notify(conn, &parent.author_id, &user_id, "reply", Some(&id), "").await?;
@@ -1074,6 +1214,14 @@ pub async fn renote(
         .map_err(|error| error.0)
 }
 
+async fn lock_renote_pair(
+    conn: &mut AsyncPgConnection,
+    actor: &str,
+    target: &str,
+) -> QueryResult<()> {
+    db::advisory_name_lock(conn, &format!("{actor}:{target}"), 790331).await
+}
+
 async fn renote_local(
     conn: &mut AsyncPgConnection,
     user_id: &str,
@@ -1081,17 +1229,16 @@ async fn renote_local(
     visibility: Visibility,
     request: &str,
 ) -> Result<String, TransactionError> {
-    let pair = format!("{user_id}:{target_id}");
-    db::advisory_name_lock(conn, &pair, 790331).await?;
+    lock_renote_pair(conn, user_id, target_id).await?;
 
-    let target_is_home = notes::table
+    let (target_author, target_is_home) = notes::table
         .find(target_id)
         .filter(notes::deleted_at.is_null())
         .filter(notes::visibility.eq_any(["public", "home"]))
         .filter(notes::pure_renote.eq(false))
-        .select(notes::visibility.eq("home"))
+        .select((notes::author_id, notes::visibility.eq("home")))
         .for_share()
-        .first::<bool>(conn)
+        .first::<(String, bool)>(conn)
         .await
         .optional()
         .map_err(db::internal)?
@@ -1155,6 +1302,7 @@ async fn renote_local(
         .execute(conn)
         .await
         .map_err(db::internal)?;
+    notify(conn, &target_author, user_id, "renote", Some(target_id), "").await?;
     super::federation::outgoing::enqueue_note_created(conn, &id).await?;
     emit_event(
         conn,
@@ -1162,7 +1310,7 @@ async fn renote_local(
         &id,
         1,
         json!({"note_id":id,"author_id":user_id,
-    "audience_id":user_id,"visibility":visibility_name(visibility),"author_local":true}),
+    "audience_id":user_id,"visibility":visibility_name(visibility),"author_local":true,"pure_renote":true}),
     )
     .await?;
 
@@ -1193,6 +1341,9 @@ pub async fn delete_as(id: String, user: UserRow) -> Result<(), ServerFnError> {
             if note.deleted_at.is_some() {
                 return Ok(());
             }
+            if let Some(original) = note.renote_of.as_deref().filter(|_| note.pure_renote) {
+                lock_renote_pair(conn, &user.id, original).await?;
+            }
             ensure_outbox_budget(conn).await?;
             super::federation::outgoing::enqueue_note_deleted(conn, &id).await?;
 
@@ -1206,6 +1357,9 @@ pub async fn delete_as(id: String, user: UserRow) -> Result<(), ServerFnError> {
                 .execute(conn)
                 .await
                 .map_err(db::internal)?;
+            if let Some(original) = note.renote_of.as_deref() {
+                retract_share_notice(conn, &id, &user.id, note.pure_renote, original).await?;
+            }
             super::note_history::clear(conn, &id)
                 .await
                 .map_err(db::internal)?;
@@ -1567,9 +1721,17 @@ fn visible_notifications(viewer: &str) -> notices::BoxedQuery<'static, Pg> {
             ),
         )
         .filter(
+            notices::kind.ne("renote").or(notices::actor_id.ne_all(
+                renote_mutes::table
+                    .filter(renote_mutes::muter_id.eq(viewer.to_owned()))
+                    .select(renote_mutes::muted_id),
+            )),
+        )
+        .filter(
             notices::actor_id.eq_any(
                 accounts::table
                     .filter(accounts::is_suspended.eq(false))
+                    .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
                     .select(accounts::id),
             ),
         )

@@ -758,7 +758,7 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
 
                 if let Some(page) = data() {
                     if page.items.iter().any(|item| !item.read) { button { class: "mark-read", onclick: move |_| { spawn(async move { match api::read_notifications().await { Ok(()) => fetch.call(None), Err(err) => error.set(Some(err.to_string())) } }); }, CheckCheck {} "모두 읽음으로 표시" } }
-                    if page.items.is_empty() && no_requests { EmptyState { kind: "notifications", title: "알림이 없어요", description: "답글, 리액션, 새 팔로우가 여기에 표시돼요." } }
+                    if page.items.is_empty() && no_requests { EmptyState { kind: "notifications", title: "알림이 없어요", description: "답글, 리노트, 리액션, 새 팔로우가 여기에 표시돼요." } }
                     for item in page.items { div { class: if item.read { "notification" } else { "notification unread" }, key: "{item.id}",
                         Avatar { account: item.actor.clone() }
                         div { class: "notification-content",
@@ -802,6 +802,8 @@ fn notification_action(kind: &str) -> &'static str {
         "follow" => " 님이 팔로우했어요.",
         "reply" => " 님이 답글을 남겼어요.",
         "mention" => " 님이 멘션했어요.",
+        "renote" => " 님이 리노트했어요.",
+        "quote" => " 님이 인용했어요.",
         _ => " 님이 리액션을 남겼어요.",
     }
 }

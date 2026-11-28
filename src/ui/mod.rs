@@ -14,6 +14,7 @@ mod pages;
 pub(crate) use note_navigation::{local_domain, profile_link};
 pub(crate) use shared::{EmojiText, Twemoji};
 mod profile_header;
+pub(crate) use profile_header::profile_error_message;
 mod revisions;
 use revisions::RevisionPage;
 mod public_note;
@@ -42,6 +43,8 @@ pub enum Route {
     #[layout(AppLayout)]
     #[route("/app")]
     Timeline {},
+    #[route("/app/notifications")]
+    Notifications {},
     #[route("/app/note/:id")]
     AppNote { id: String },
     #[route("/search")]

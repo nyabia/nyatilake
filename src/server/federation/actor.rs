@@ -760,11 +760,34 @@ pub async fn resolve_remote_actor_as(
     url: String,
     user: db::UserRow,
 ) -> Result<crate::models::Account, dioxus::prelude::ServerFnError> {
-    use super::super::{
-        auth,
-        schema::{accounts, follows},
-    };
-    auth::ensure_local_actor(&user)?;
+    use super::super::schema::{accounts, follows};
+
+    let actor = discover_remote_actor_as(&url, &user).await?;
+    let mut conn = db::connection().await?;
+    let row = accounts::table
+        .find(&actor.account_id)
+        .select(db::UserRow::as_select())
+        .first::<db::UserRow>(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    let following = diesel::select(diesel::dsl::exists(
+        follows::table.find((&user.id, &actor.account_id)),
+    ))
+    .get_result::<bool>(&mut conn)
+    .await
+    .map_err(db::internal)?;
+    let mut account = row.account(following);
+    apply_remote_assets(&mut conn, Some(&user.id), &mut account).await;
+    Ok(account)
+}
+
+pub(in crate::server) async fn discover_remote_actor_as(
+    url: &str,
+    user: &db::UserRow,
+) -> Result<FederatedActor, dioxus::prelude::ServerFnError> {
+    use super::super::auth;
+
+    auth::ensure_local_actor(user)?;
     if !super::super::config().federation_enabled {
         return Err(auth::error(503, "연합이 비활성화되어 있습니다."));
     }
@@ -787,11 +810,22 @@ pub async fn resolve_remote_actor_as(
         .map_err(|_| auth::error(503, "연합 연결을 준비할 수 없습니다."))?;
     let (uri, expected_name) = tokio::time::timeout(
         std::time::Duration::from_secs(8),
-        super::discovery::actor_url(&url, &client),
+        super::discovery::actor_url(url, &client),
     )
     .await
     .map_err(|_| auth::error(503, "원격 계정 조회 시간이 초과되었습니다."))?
-    .map_err(|_| auth::error(400, "원격 계정 주소를 확인할 수 없습니다."))?;
+    .map_err(|error| match error.downcast_ref::<super::discovery::WebFingerFailure>() {
+        Some(super::discovery::WebFingerFailure::NotFound) => {
+            auth::error(404, "원래 서버에서 계정을 찾을 수 없습니다.")
+        }
+        Some(super::discovery::WebFingerFailure::Denied) => {
+            auth::error(403, "이 서버에는 연합 조회를 보낼 수 없습니다.")
+        }
+        None if super::inbox::is_retryable(&error) => {
+            auth::error(503, "원격 계정 조회를 다시 시도해 주세요.")
+        }
+        None => auth::error(400, "원격 계정 주소를 확인할 수 없습니다."),
+    })?;
 
     let local = Url::parse(&super::origin())
         .map_err(|_| auth::error(500, "서버 주소가 올바르지 않습니다."))?;
@@ -824,25 +858,9 @@ pub async fn resolve_remote_actor_as(
     }
     verify_person(&person, &uri)
         .map_err(|_| auth::error(400, "원격 actor를 확인할 수 없습니다."))?;
-    let actor = store_person(raw, &uri)
+    store_person(raw, &uri)
         .await
-        .map_err(|_| auth::error(503, "원격 계정을 저장할 수 없습니다."))?;
-    let mut conn = db::connection().await?;
-    let row = accounts::table
-        .find(&actor.account_id)
-        .select(db::UserRow::as_select())
-        .first::<db::UserRow>(&mut conn)
-        .await
-        .map_err(db::internal)?;
-    let following = diesel::select(diesel::dsl::exists(
-        follows::table.find((&user.id, &actor.account_id)),
-    ))
-    .get_result::<bool>(&mut conn)
-    .await
-    .map_err(db::internal)?;
-    let mut account = row.account(following);
-    apply_remote_assets(&mut conn, Some(&user.id), &mut account).await;
-    Ok(account)
+        .map_err(|_| auth::error(503, "원격 계정을 저장할 수 없습니다."))
 }
 
 #[cfg(test)]

@@ -354,12 +354,14 @@ async fn announce(
     struct Original {
         #[diesel(sql_type=Text)]
         source_visibility: String,
+        #[diesel(sql_type=Text)]
+        author_id: String,
     }
     #[expect(
         clippy::disallowed_methods,
         reason = "FOR SHARE OF n locks only notes; Diesel locks every joined table"
     )]
-    let eligible = diesel::sql_query("SELECT n.visibility AS source_visibility FROM notes n JOIN accounts a ON n.author_id=a.id WHERE n.id=$1
+    let eligible = diesel::sql_query("SELECT n.visibility AS source_visibility, n.author_id FROM notes n JOIN accounts a ON n.author_id=a.id WHERE n.id=$1
         AND n.deleted_at IS NULL AND n.visibility IN ('public','home') AND NOT n.pure_renote AND NOT a.is_suspended
         AND NOT federation_has_rule(a.host,'blocked')
         AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((a.id,$2),($2,a.id)))
@@ -368,11 +370,8 @@ async fn announce(
             AND NOT EXISTS(SELECT FROM blocks WHERE (blocker_id,blocked_id) IN ((local.id,$2),($2,local.id),(local.id,a.id),(a.id,local.id)))))
         FOR SHARE OF n").bind::<Text,_>(&target).bind::<Text,_>(&actor.account_id)
         .get_result::<Original>(conn).await.optional()?;
-    let visibility = match eligible {
-        Some(source) if source.source_visibility == "home" => "home",
-        Some(_) => visibility,
-        None => anyhow::bail!("announced object unavailable"),
-    };
+    let source = eligible.context("announced object unavailable")?;
+    let visibility = if source.source_visibility == "home" { "home" } else { visibility };
     if let Some(existing_id) = federation_objects::table
         .inner_join(notes::table.on(notes::id.eq(federation_objects::note_id)))
         .filter(federation_objects::object_uri.eq(uri))
@@ -424,6 +423,9 @@ async fn announce(
         ))
         .execute(conn)
         .await?;
+    posts::notify(conn, &source.author_id, &actor.account_id, "renote", Some(&target), "")
+        .await
+        .map_err(|_| anyhow!(super::inbox::Retryable))?;
     live(
         conn,
         "note.created",
@@ -454,7 +456,7 @@ async fn delete_note(
         .optional()?
         .context("unknown or foreign object")?;
 
-    let changed = diesel::update(
+    let deleted = diesel::update(
         notes::table
             .filter(notes::id.eq(&id))
             .filter(notes::deleted_at.is_null()),
@@ -465,9 +467,16 @@ async fn delete_note(
         notes::cw.eq(None::<String>),
         notes::version.eq(notes::version + 1),
     ))
-    .execute(conn)
-    .await?;
-    if changed > 0 {
+    .returning((notes::pure_renote, notes::renote_of))
+    .get_result::<(bool, Option<String>)>(conn)
+    .await
+    .optional()?;
+    if let Some((pure, original)) = deleted {
+        if let Some(original) = original {
+            posts::retract_share_notice(conn, &id, &actor.account_id, pure, &original)
+                .await
+                .map_err(|_| anyhow!(super::inbox::Retryable))?;
+        }
         diesel::delete(
             federation_pending_replies::table
                 .filter(federation_pending_replies::note_id.eq(&id)),
@@ -510,6 +519,68 @@ async fn delete_note(
 mod content_tests {
     use super::*;
     use super::reaction::incoming_reaction;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn announce_notice_survives_duplicates_until_the_last_undo() {
+        use crate::server::schema::notifications as notices;
+        use clap::Parser;
+
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        diesel::insert_into(accounts::table)
+            .values([("announce_author", None), ("announce_peer", Some("peer.example"))].map(
+                |(id, host)| (
+                    accounts::id.eq(id),
+                    accounts::username.eq(id),
+                    accounts::display_name.eq(id),
+                    accounts::password_hash.eq("!"),
+                    accounts::host.eq(host),
+                ),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(notes::table)
+            .values((
+                notes::id.eq("announce_original"),
+                notes::author_id.eq("announce_author"),
+                notes::audience_id.eq("announce_author"),
+                notes::text.eq("original"),
+                notes::visibility.eq("public"),
+                notes::request_id.eq("original"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let actor = FederatedActor {
+            account_id: "announce_peer".into(),
+            uri: "https://peer.example/actor".parse().unwrap(),
+            inbox: "https://peer.example/inbox".parse().unwrap(),
+            followers: None,
+        };
+        let original = identity::note_uri("announce_original", None);
+        let [first, second] = ["https://peer.example/a/1", "https://peer.example/a/2"];
+        let notices_for_author = || notices::table.filter(notices::account_id.eq("announce_author"));
+        for uri in [first, first, second] {
+            let activity = json!({"id":uri,"type":"Announce","actor":actor.uri,"object":original,
+                "to":["https://www.w3.org/ns/activitystreams#Public"]});
+            announce(&mut conn, &actor, &activity, uri, &original, false).await.unwrap();
+            let rows = notices_for_author()
+                .select((notices::kind, notices::actor_id, notices::note_id))
+                .load::<(String, String, Option<String>)>(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(rows, [("renote".into(), actor.account_id.clone(), Some("announce_original".into()))]);
+        }
+        for (uri, remaining) in [(first, 1), (first, 1), (second, 0)] {
+            undo(&mut conn, &actor, &json!(uri), uri, false).await.unwrap();
+            assert_eq!(notices_for_author().count().get_result::<i64>(&mut conn).await.unwrap(), remaining);
+        }
+    }
 
     #[test]
     fn custom_reactions_scope_names_and_trust_only_the_issuer_icon() {

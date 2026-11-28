@@ -523,6 +523,19 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                     dismiss_more();
                 }
             },
+            if account.is_some() {
+                header { class: "mobile-app-header", inert: (state.composer_open)().then_some(""),
+                    onfocusin: move |_| more_open.set(false),
+                    Brand {}
+                    Link {
+                        to: Route::SearchPage {}, aria_label: "검색", title: "검색",
+                        class: if active == "search" { "icon-button mobile-header-search active" } else { "icon-button mobile-header-search" },
+                        aria_current: (active == "search").then_some("page"),
+                        onclick: move |_| more_open.set(false),
+                        lucide_dioxus::Search {}
+                    }
+                }
+            }
             aside { inert: (state.composer_open)().then_some(""), id: "app-sidebar", class: "sidebar", "data-more-open": more_open(),
                 div { class: "sidebar-header",
                     Brand {}
@@ -535,7 +548,8 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                 nav { class: "sidebar-nav", aria_label: "앱 메뉴",
                     Link { to: Route::Timeline {}, aria_label: "타임라인", title: "타임라인", class: if active == "home" { "nav-item active" } else { "nav-item" }, aria_current: (active == "home").then_some("page"), onclick: move |_| more_open.set(false), House {} span { "타임라인" } }
                     if account.is_some() {
-                        Link { to: Route::SearchPage {}, aria_label: "검색", title: "검색", class: if active == "search" { "nav-item active" } else { "nav-item" }, aria_current: (active == "search").then_some("page"), onclick: move |_| more_open.set(false), lucide_dioxus::Search {} span { "검색" } }
+                        Link { to: Route::SearchPage {}, aria_label: "검색", title: "검색", class: if active == "search" { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: (active == "search").then_some("page"), onclick: move |_| more_open.set(false), lucide_dioxus::Search {} span { "검색" } }
+                        Link { to: Route::Notifications {}, aria_label: "알림", title: "알림", class: if active == "notifications" { "nav-item mobile-notifications active" } else { "nav-item mobile-notifications" }, aria_current: (active == "notifications").then_some("page"), onclick: move |_| more_open.set(false), Bell {} span { "알림" } }
                     }
                     if let Some(account) = account.as_ref() {
                         Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(), class: if active == "bookmarks" { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: (active == "bookmarks").then_some("page"), onclick: move |_| more_open.set(false), Bookmark {} span { {Message::Bookmarks.text()} } }
@@ -585,7 +599,7 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                     }
                 }
             }
-            main { class: if active == "home" { "app-main timeline-main" } else { "app-main" }, aria_label: match active.as_str() { "settings" => "설정".to_owned(), "profile" => "프로필".to_owned(), "search" => "검색".to_owned(), "bookmarks" => Message::Bookmarks.text(), _ => "타임라인".to_owned() },
+            main { class: if matches!(active.as_str(), "home" | "notifications") { "app-main timeline-main" } else { "app-main" }, aria_label: match active.as_str() { "settings" => "설정".to_owned(), "profile" => "프로필".to_owned(), "search" => "검색".to_owned(), "notifications" => "알림".to_owned(), "bookmarks" => Message::Bookmarks.text(), _ => "타임라인".to_owned() },
                 onfocusin: move |_| more_open.set(false),
                 if let Some(message) = mode_error() { ErrorNotice { message } }
                 {children}

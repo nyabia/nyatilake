@@ -14,6 +14,7 @@ pub(super) fn AppLayout() -> Element {
     let active = match use_route::<super::Route>() {
         super::Route::Settings { .. } => "settings",
         super::Route::SearchPage {} => "search",
+        super::Route::Notifications {} => "notifications",
         super::Route::Bookmarks {} => "bookmarks",
         super::Route::AppProfile { .. } => "profile",
         _ => "home",
@@ -222,6 +223,7 @@ fn AppWorkspace() -> Element {
         _ => None,
     };
     let source = match route {
+        Route::Notifications {} => Workspace::Timeline,
         Route::SearchPage {} => Workspace::Search,
         Route::Bookmarks {} => Workspace::Bookmarks,
         Route::AppProfile { username } => Workspace::Profile(username),
@@ -389,6 +391,11 @@ pub fn AdminSection(section: admin::AdminSection) -> Element {
 
 #[component]
 pub fn SearchPage() -> Element {
+    rsx! {}
+}
+
+#[component]
+pub fn Notifications() -> Element {
     rsx! {}
 }
 

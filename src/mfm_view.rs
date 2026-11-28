@@ -1,9 +1,12 @@
 //! SSR and live composer preview use the same Rust AST. Dioxus escapes text and
 //! attributes; user input never enters `dangerous_inner_html`.
+use crate::api;
 use crate::models::{
     is_emoji_name, mention_acct, EmojiOccurrence, HtmlBlock, HtmlBody, HtmlInline,
 };
-use crate::ui::{local_domain, profile_link, AppState, EmojiText, Twemoji};
+use crate::ui::{
+    local_domain, profile_error_message, profile_link, AppState, EmojiText, Route, Twemoji,
+};
 use dioxus::prelude::*;
 use nyatilake_mfm::{is_safe_url, parse, Document, Node, STYLES};
 use std::collections::BTreeMap;
@@ -40,9 +43,7 @@ pub fn MfmParsed(
     #[props(default)] author_host: Option<String>,
     #[props(default)] mfm_mention_urls: BTreeMap<String, String>,
 ) -> Element {
-    let guest_urls = (!mfm_mention_urls.is_empty()
-        && !try_consume_context::<AppState>().is_some_and(|state| (state.account)().is_some()))
-        .then_some(&mfm_mention_urls);
+    let guest_urls = (!mfm_mention_urls.is_empty()).then_some(&mfm_mention_urls);
     rsx! {
         div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref(), author_host.as_deref(), guest_urls)} }
     }
@@ -143,24 +144,83 @@ fn render_inline(node: &HtmlInline, remote: Option<&str>) -> Element {
         HtmlInline::Link { url, children } => rsx! { a {
             href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_inlines(children, remote)}
         } },
-        HtmlInline::Mention { external_url: Some(url), children, .. }
-            if !try_consume_context::<AppState>().is_some_and(|state| (state.account)().is_some()) =>
-        {
-            rsx! { a {
-                href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer",
-                class: "mfm-mention", {render_inlines(children, remote)}
-            } }
+        HtmlInline::Mention { acct, external_url, children } => rsx! {
+            MentionLink { handle: acct.clone(), guest_url: external_url.clone(),
+                {render_inlines(children, remote)}
+            }
+        },
+    }
+}
+
+#[component]
+fn MentionLink(handle: Option<String>, guest_url: Option<String>, children: Element) -> Element {
+    let signed_in =
+        try_consume_context::<AppState>().is_some_and(|state| state.account.read().is_some());
+    if let Some(url) = guest_url.filter(|_| !signed_in) {
+        return rsx! { a {
+            href: url, target: "_blank", rel: "nofollow noopener noreferrer",
+            class: "mfm-mention", {children}
+        } };
+    }
+    let Some(handle) = handle else {
+        return rsx! { span { class: "mfm-mention", {children} } };
+    };
+    if signed_in && handle.contains('@') {
+        return rsx! { RemoteMentionLink { key: "{handle}", handle, {children} } };
+    }
+    rsx! { Link { to: profile_link(handle), class: "mfm-mention", {children} } }
+}
+
+#[component]
+fn RemoteMentionLink(handle: String, children: Element) -> Element {
+    let state = use_context::<AppState>();
+    let to = profile_link(handle.clone());
+    let app_profile = matches!(&to, Route::AppProfile { .. });
+    let router = router();
+    let mut pending = use_signal(|| false);
+    let mut failure = use_signal(|| None::<String>);
+
+    // Link keeps the href and delegates only unmodified primary activation
+    // (including Enter). onclick_only suppresses its immediate router push.
+    rsx! {
+        Link { to, class: "mfm-mention", aria_busy: pending().then_some("true"),
+            onclick_only: true, onclick: move |event: MouseEvent| {
+                event.stop_propagation();
+                if *pending.peek() || state.account.peek().is_none() { return; }
+                let origin = router.full_route_string();
+                let viewer = *state.viewer_revision.peek();
+                let handle = handle.clone();
+                pending.set(true);
+                failure.set(None);
+                spawn(async move {
+                    let result = api::open_mentioned_profile(handle).await;
+                    pending.set(false);
+                    if router.full_route_string() != origin || *state.viewer_revision.peek() != viewer {
+                        return;
+                    }
+                    match result {
+                        Ok(username) => {
+                            let target = if app_profile {
+                                Route::AppProfile { username }
+                            } else {
+                                Route::ProfilePage { username }
+                            };
+                            if target.to_string() != origin {
+                                router.push(target);
+                            }
+                        }
+                        Err(error) => failure.set(Some(profile_error_message(&error))),
+                    }
+                });
+            },
+            {children}
         }
-        HtmlInline::Mention { acct: Some(acct), children, .. } => rsx! { Link {
-            to: profile_link(acct.clone()), class: "mfm-mention", {render_inlines(children, remote)}
-        } },
-        HtmlInline::Mention {
-            acct: None,
-            children,
-            ..
-        } => rsx! { span {
-            class: "mfm-mention", {render_inlines(children, remote)}
-        } },
+        if pending() {
+            span { class: "mention-feedback", role: "status", "프로필 찾는 중…" }
+        }
+        if let Some(message) = failure() {
+            span { class: "mention-feedback mention-error", role: "alert", "{message}" }
+        }
     }
 }
 
@@ -270,20 +330,11 @@ fn render_node(
         Node::Center(children) => {
             rsx! { div { class: "mfm-center", {render_nodes(children, images, remote, author, guest_urls)} } }
         }
-        // Only guests use the source's validated web link; signed-in readers can
-        // use the internal profile's explicit discovery action if needed.
-        Node::Mention(acct) => match mention_acct(acct, author, &local_domain()) {
-            Some(handle) => {
-                if let Some(url) = guest_urls.and_then(|urls| urls.get(&handle)) {
-                    return rsx! { a {
-                        href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer",
-                        class: "mfm-mention", "{acct}"
-                    } };
-                }
-                rsx! { Link { to: profile_link(handle), class: "mfm-mention", "{acct}" } }
-            }
-            None => rsx! { span { class: "mfm-mention", "{acct}" } },
-        },
+        Node::Mention(acct) => {
+            let handle = mention_acct(acct, author, &local_domain());
+            let guest_url = handle.as_ref().and_then(|handle| guest_urls?.get(handle)).cloned();
+            rsx! { MentionLink { handle, guest_url, "{acct}" } }
+        }
         Node::Hashtag(tag) => rsx! { span { class: "mfm-hashtag", "#{tag}" } },
         Node::CustomEmoji(name) if images.iter().any(|image| image == name) => {
             rsx! { InlineCustomEmoji { key: "{name}", name: name.clone(), remote_emoji_note_id: remote.map(str::to_owned) } }
