@@ -37,11 +37,10 @@ pub(super) fn PollEditor(
     poll: Signal<Option<PollDraft>>,
     disabled: bool,
     error: Signal<Option<String>>,
-    request_id: Signal<Option<String>>,
+    invalidate: Callback<()>,
 ) -> Element {
     let mut poll = poll;
     let mut error = error;
-    let mut request_id = request_id;
     let Some(current) = poll() else {
         return rsx! {};
     };
@@ -59,7 +58,7 @@ pub(super) fn PollEditor(
                                     draft.choices[index] = event.value();
                                 }
                                 error.set(None);
-                                request_id.set(None);
+                                invalidate.call(());
                             },
                         }
                     }
@@ -72,7 +71,7 @@ pub(super) fn PollEditor(
                                 if let Some(draft) = poll.write().as_mut() {
                                     draft.choices.push(String::new());
                                 }
-                                request_id.set(None);
+                                invalidate.call(());
                             },
                             Plus {}
                             "선택지 추가"
@@ -85,7 +84,7 @@ pub(super) fn PollEditor(
                                     draft.choices.pop();
                                 }
                                 error.set(None);
-                                request_id.set(None);
+                                invalidate.call(());
                             },
                             "마지막 선택지 삭제"
                         }
@@ -99,7 +98,7 @@ pub(super) fn PollEditor(
                                 if let Some(draft) = poll.write().as_mut() {
                                     draft.multiple = event.checked();
                                 }
-                                request_id.set(None);
+                                invalidate.call(());
                             },
                         }
                         "복수 선택"
@@ -111,7 +110,7 @@ pub(super) fn PollEditor(
                                 if let Some(draft) = poll.write().as_mut() {
                                     draft.expires_in_seconds = event.value().parse::<i64>().ok().filter(|seconds| *seconds > 0);
                                 }
-                                request_id.set(None);
+                                invalidate.call(());
                             },
                             for &(seconds, label) in &POLL_DURATIONS {
                                 option {
