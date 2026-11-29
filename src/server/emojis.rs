@@ -2,6 +2,7 @@ mod admin;
 pub(super) mod body;
 mod catalog;
 mod icons;
+pub(crate) mod known_remote;
 pub(super) mod name;
 mod publication;
 mod remote_import;

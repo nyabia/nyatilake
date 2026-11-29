@@ -1,0 +1,336 @@
+use super::{
+    emit_event, ensure_outbox_budget, hydrate, lock_renote_pair, notify, redraft, retract_share_notice,
+    store_mentions, validate_note, visibility_name, visible_row,
+};
+use crate::{
+    models::{mention_handles, CreateNote, Note, Visibility},
+    server::{
+        auth,
+        db::{self, MediaRow, NoteRow, TransactionError, UserRow},
+        direct, federation, note_history, polls, profile_images,
+        schema::{accounts, media, notes, reactions},
+        text_plugin,
+    },
+};
+use chrono::Utc;
+use diesel::prelude::*;
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use dioxus::prelude::ServerFnError;
+use serde_json::json;
+use uuid::Uuid;
+
+pub async fn create_as(input: CreateNote, user: UserRow) -> Result<Note, ServerFnError> {
+    auth::ensure_local_actor(&user)?;
+    let prepared = prepare(input, &user).await?;
+    let mut conn = db::connection().await?;
+    let id = (*conn)
+        .transaction::<_, TransactionError, _>(async |conn| {
+            lock_author(conn, &user.id).await?;
+            if let Some((id, deleted_at)) = notes::table
+                .filter(notes::author_id.eq(&user.id))
+                .filter(notes::request_id.eq(&prepared.input.request_id))
+                .select((notes::id, notes::deleted_at))
+                .first::<(String, Option<chrono::DateTime<Utc>>)>(conn)
+                .await
+                .optional()?
+            {
+                if deleted_at.is_some() {
+                    return Err(auth::error(409, "이미 삭제된 작성 요청입니다.").into());
+                }
+                return Ok(id);
+            }
+            create_locked(conn, &user.id, prepared, None).await
+        })
+        .await
+        .map_err(|error| error.0)?;
+    read_created(&mut conn, &user.id, &id).await
+}
+
+pub(super) struct Prepared {
+    pub(super) input: CreateNote,
+    pub(super) mentions: Vec<String>,
+    pub(super) execution: Option<text_plugin::Execution>,
+}
+
+pub(super) async fn prepare(
+    mut input: CreateNote,
+    user: &UserRow,
+) -> Result<Prepared, ServerFnError> {
+    validate_note(&input)?;
+    let execution = text_plugin::prepare(user, &mut input.text).await?;
+    if execution.as_ref().is_some_and(text_plugin::Execution::applied) {
+        validate_note(&input)?;
+    }
+    let mut mentions = mention_handles(&input.text);
+    direct::normalize_handles(&mut mentions);
+    if mentions.len() > 32 {
+        return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다."));
+    }
+    if input.visibility == Visibility::Specified {
+        if input.recipient_handles.is_empty() {
+            input.recipient_handles.clone_from(&mentions);
+        } else {
+            direct::normalize_handles(&mut input.recipient_handles);
+        }
+        direct::resolve_handles(&mut input.recipient_handles, user).await?;
+    }
+    Ok(Prepared { input, mentions, execution })
+}
+
+pub(super) async fn lock_author(conn: &mut AsyncPgConnection, user_id: &str) -> QueryResult<()> {
+    // Serializes the author's request replay and media claims with ordinary publication.
+    accounts::table.find(user_id).for_update().select(accounts::id).first::<String>(conn).await?;
+    Ok(())
+}
+
+pub(super) async fn read_created(
+    conn: &mut AsyncPgConnection,
+    user_id: &str,
+    id: &str,
+) -> Result<Note, ServerFnError> {
+    let row = visible_row(conn, Some(user_id), id).await?;
+    hydrate(conn, vec![row], Some(user_id))
+        .await?
+        .pop()
+        .ok_or_else(|| auth::error(500, "저장한 글을 읽을 수 없습니다."))
+}
+
+pub(super) async fn create_locked(
+    conn: &mut AsyncPgConnection,
+    user_id: &str,
+    prepared: Prepared,
+    original: Option<&NoteRow>,
+) -> Result<String, TransactionError> {
+    let Prepared { mut input, mentions, execution } = prepared;
+    text_plugin::check_publication(conn, user_id, execution).await?;
+    ensure_outbox_budget(conn).await?;
+    let parent = if let Some(parent) = &input.reply_to {
+        Some(visible_row(conn, Some(user_id), parent).await?)
+    } else {
+        None
+    };
+    let direct_parent = parent.as_ref().filter(|n| n.visibility == "specified");
+    if direct_parent.is_some() && input.visibility != Visibility::Specified {
+        return Err(auth::error(403, "다이렉트 글의 공개 범위를 넓힐 수 없습니다.").into());
+    }
+    let recipients = if input.visibility == Visibility::Specified {
+        direct::select(conn, user_id, &input.recipient_handles, direct_parent.map(|n| n.id.as_str())).await?
+    } else {
+        Vec::new()
+    };
+
+    if parent.as_ref().is_some_and(|n| n.visibility == "followers")
+        && input.visibility != Visibility::Followers
+    {
+        return Err(auth::error(400, "팔로워 공개 글의 답글은 원글의 공개 범위를 유지해야 합니다.").into());
+    }
+    let audience = parent
+        .as_ref()
+        .filter(|n| n.visibility == "followers")
+        .map_or(user_id, |n| n.audience_id.as_str());
+    if let Some(source) = original {
+        redraft::check_audience(conn, source, input.visibility, audience, &recipients).await?;
+    }
+    let (quote, quote_author) = if let Some(target_id) = &input.quote_id {
+        if input.reply_to.is_some() || !matches!(input.visibility, Visibility::Public | Visibility::Home) {
+            return Err(auth::error(400, "인용은 공개 또는 홈 범위의 독립 글로 작성해 주세요.").into());
+        }
+        let target = federation::quotes::target(conn, target_id, user_id)
+            .await?
+            .ok_or_else(|| auth::error(404, "인용할 수 있는 공개 글을 찾을 수 없습니다."))?;
+        if target.permits(user_id) {
+            (Some(target_id.as_str()), Some(target.author))
+        } else {
+            federation::quotes::append_link(&mut input.text, &target.link);
+            validate_note(&input)?;
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    let source_id = original.map(|source| source.id.as_str());
+    let attached = claimable(conn, user_id, source_id, &input.attachment_ids).await?;
+    if let Some(source) = original {
+        redraft::verify_attachments(conn, source, &attached).await?;
+    }
+    let id = Uuid::now_v7().to_string();
+    diesel::insert_into(notes::table)
+        .values((
+            notes::id.eq(&id),
+            notes::author_id.eq(user_id),
+            notes::local_author.eq(true),
+            notes::audience_id.eq(audience),
+            notes::text.eq(&input.text),
+            notes::cw.eq(input.cw.filter(|cw| !cw.is_empty())),
+            notes::visibility.eq(visibility_name(input.visibility)),
+            notes::reply_to.eq(&input.reply_to),
+            notes::request_id.eq(if original.is_some() { &id } else { &input.request_id }),
+            notes::renote_of.eq(quote),
+            notes::allow_quotes.eq(input.allow_quotes && input.visibility == Visibility::Public),
+        ))
+        .execute(conn)
+        .await?;
+    if let Some(poll) = &input.poll {
+        polls::create(conn, &id, poll).await?;
+    }
+    store_attachments(conn, user_id, &id, source_id, &input.attachment_ids, &input.sensitive_attachment_ids, input.attachment_alts).await?;
+    if !recipients.is_empty() {
+        direct::store(conn, &id, &recipients).await?;
+        for recipient in &recipients {
+            if !parent.as_ref().is_some_and(|p| p.author_id == *recipient) {
+                notify(conn, recipient, user_id, "mention", Some(&id), "").await?;
+            }
+        }
+    }
+    let primary_recipient = quote_author.as_deref().or_else(|| parent.as_ref().map(|note| note.author_id.as_str()));
+    store_mentions(conn, &id, user_id, &mentions, Some((primary_recipient, &recipients))).await?;
+    if let Some(author) = quote_author {
+        notify(conn, &author, user_id, "quote", Some(&id), "").await?;
+    }
+    federation::outgoing::enqueue_note_created(conn, &id).await?;
+    if let Some(parent) = parent.as_ref().filter(|p| input.visibility != Visibility::Specified || recipients.contains(&p.author_id)) {
+        notify(conn, &parent.author_id, user_id, "reply", Some(&id), "").await?;
+    }
+
+    emit_event(
+        conn,
+        "note.created",
+        &id,
+        1,
+        json!({"note_id":id,"author_id":user_id,"audience_id":audience,
+            "visibility":visibility_name(input.visibility),"reply_to":input.reply_to,"author_local":true}),
+    )
+    .await?;
+    Ok(id)
+}
+
+pub(super) async fn claimable(
+    conn: &mut AsyncPgConnection,
+    owner: &str,
+    source_id: Option<&str>,
+    ids: &[String],
+) -> Result<Vec<MediaRow>, ServerFnError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let attached = media::table
+        .filter(media::id.eq_any(ids))
+        .filter(media::owner_id.eq(owner))
+        .filter(profile_images::unclaimed())
+        .filter(media::note_id.is_null().or(media::note_id.is_not_distinct_from(source_id)))
+        .order(media::id.asc())
+        .for_update()
+        .select(MediaRow::as_select())
+        .load::<MediaRow>(conn)
+        .await
+        .map_err(db::internal)?;
+    if attached.len() != ids.len() {
+        return Err(auth::error(400, "첨부 파일을 사용할 수 없습니다."));
+    }
+    Ok(attached)
+}
+
+async fn store_attachments(
+    conn: &mut AsyncPgConnection,
+    owner: &str,
+    id: &str,
+    source_id: Option<&str>,
+    ids: &[String],
+    sensitive: &[String],
+    alts: std::collections::BTreeMap<String, String>,
+) -> Result<(), TransactionError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    use diesel::{dsl::array_position, sql_types::{Array, Text}};
+    let position = array_position::<Array<Text>, Text, _, _>(ids, media::id);
+    let claimed = diesel::update(
+        media::table
+            .filter(media::id.eq_any(ids))
+            .filter(media::owner_id.eq(owner))
+            .filter(profile_images::unclaimed())
+            .filter(media::note_id.is_null().or(media::note_id.is_not_distinct_from(source_id))),
+    )
+    .set((media::note_id.eq(id), media::note_position.eq(position), media::sensitive.eq(media::id.eq_any(sensitive))))
+    .execute(conn)
+    .await?;
+    if claimed != ids.len() {
+        return Err(auth::error(409, "첨부 파일이 변경되었습니다. 다시 시도해 주세요.").into());
+    }
+    for (attachment_id, alt) in alts {
+        diesel::update(media::table.find(attachment_id)
+            .filter(media::owner_id.eq(owner))
+            .filter(media::note_id.eq(id)))
+            .set(media::alt.eq(alt))
+            .execute(conn)
+            .await?;
+    }
+    Ok(())
+}
+
+pub async fn delete_as(id: String, user: UserRow) -> Result<(), ServerFnError> {
+    auth::ensure_local_actor(&user)?;
+    let mut conn = db::connection().await?;
+    (*conn)
+        .transaction::<_, TransactionError, _>(async |conn| {
+            let note = notes::table
+                .find(&id)
+                .for_update()
+                .select(NoteRow::as_select())
+                .first::<NoteRow>(conn)
+                .await
+                .optional()?
+                .ok_or_else(|| auth::error(404, "글을 찾을 수 없습니다."))?;
+            if note.author_id != user.id {
+                return Err(auth::error(403, "본인의 글만 삭제할 수 있습니다.").into());
+            }
+            if note.deleted_at.is_some() {
+                return Ok(());
+            }
+            delete_locked(conn, &note).await
+        })
+        .await
+        .map_err(|error| error.0)
+}
+
+pub(super) async fn delete_locked(
+    conn: &mut AsyncPgConnection,
+    note: &NoteRow,
+) -> Result<(), TransactionError> {
+    let id = &note.id;
+    let author = &note.author_id;
+    if let Some(original) = note.renote_of.as_deref().filter(|_| note.pure_renote) {
+        lock_renote_pair(conn, author, original).await?;
+    }
+    ensure_outbox_budget(conn).await?;
+    federation::outgoing::enqueue_note_deleted(conn, id).await?;
+
+    diesel::update(notes::table.find(id))
+        .set((
+            notes::deleted_at.eq(Utc::now()),
+            notes::text.eq(""),
+            notes::cw.eq(None::<String>),
+            notes::version.eq(note.version + 1),
+        ))
+        .execute(conn)
+        .await?;
+    if let Some(original) = note.renote_of.as_deref() {
+        retract_share_notice(conn, id, author, note.pure_renote, original).await?;
+    }
+    note_history::clear(conn, id).await?;
+    diesel::delete(reactions::table.filter(reactions::note_id.eq(id)))
+        .execute(conn)
+        .await?;
+
+    emit_event(
+        conn,
+        "note.deleted",
+        id,
+        note.version + 1,
+        json!({"note_id":id,"author_id":author,"audience_id":note.audience_id,
+            "visibility":note.visibility,"reply_to":note.reply_to,"author_local":true}),
+    )
+    .await?;
+    Ok(())
+}

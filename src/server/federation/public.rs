@@ -1,5 +1,5 @@
 use super::{db, identity, origin};
-use crate::server::schema::{accounts, follows, media, misskey_note_attachments, notes};
+use crate::server::schema::{accounts, follows, notes};
 use crate::server::sql::federation_has_rule;
 use diesel::{dsl::not, prelude::*};
 use diesel_async::RunQueryDsl;
@@ -31,14 +31,6 @@ struct Note {
     visibility: String,
     reply_to: Option<String>,
     created_at: chrono::DateTime<chrono::Utc>,
-}
-#[derive(Queryable)]
-struct Attachment {
-    sensitive: bool,
-    id: String,
-    mime_type: String,
-    alt: String,
-    storage_key: String,
 }
 async fn public_object_uri(
     conn: &mut diesel_async::AsyncPgConnection,
@@ -92,16 +84,8 @@ pub async fn note(Path(id): Path<String>) -> Response {
     let result=async {
         let mut conn=db::connection().await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
         let n=local_note(&mut conn, &id).await?;
-        let attachments = media::table
-            .left_join(misskey_note_attachments::table.on(misskey_note_attachments::media_id.eq(media::id)))
-            .filter(media::note_id.eq(&id))
-            .order((misskey_note_attachments::position.nullable().asc().nulls_last(), media::id))
-            .select((media::sensitive, media::id, media::mime_type, media::alt, media::storage_key))
-            .load::<Attachment>(&mut conn)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let sensitive=attachments.iter().any(|a|a.sensitive);
-        let attachments:Vec<_>=attachments.into_iter().map(|a|Ok(json!({"type":"Document","mediaType":a.mime_type,"url":super::ap_media_url(&a.id,&a.storage_key).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?,"name":a.alt,"sensitive":a.sensitive}))).collect::<Result<Vec<_>,StatusCode>>()?;
+        let (attachments, sensitive) = super::outgoing::attachments(&mut conn, &id, &n.visibility)
+            .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let reply=public_object_uri(&mut conn, n.reply_to.as_deref()).await?;
         let public="https://www.w3.org/ns/activitystreams#Public";
         let author=identity::actor(&mut conn,&n.author_id).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.uri;
@@ -114,6 +98,9 @@ pub async fn note(Path(id): Path<String>) -> Response {
             "to":to,"cc":cc,"summary":n.cw.map(|s|if n.is_mfm { nyatilake_mfm::to_html(&nyatilake_mfm::parse(&s)) } else { super::outgoing::html_text(&s) }),
             "inReplyTo":reply,"attachment":attachments,"sensitive":sensitive});
         super::note_content::set(&mut object, &n.text, document.as_ref());
+        let parent = n.reply_to.as_deref().filter(|_| reply.is_some());
+        super::note_content::set_mentions(&mut conn, &mut object, &id, &n.author_id, parent, None)
+            .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         if let Some((_, at)) = crate::server::posts::revisions::latest(&mut conn, &id).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
             object["updated"] = json!(at.to_rfc3339());
         }

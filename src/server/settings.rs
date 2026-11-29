@@ -32,15 +32,20 @@ pub async fn used_bytes(
     conn: &mut diesel_async::AsyncPgConnection,
     owner_id: &str,
 ) -> Result<i64, ServerFnError> {
-    use diesel::sql_types::{Nullable, Numeric};
+    use diesel::sql_types::{BigInt, Nullable, Numeric};
 
     diesel::define_sql_function! {
-        fn int8(value: Nullable<Numeric>) -> Nullable<diesel::sql_types::BigInt>;
+        fn int8(value: Nullable<Numeric>) -> Nullable<BigInt>;
+    }
+    diesel::define_sql_function! {
+        fn coalesce(value: Nullable<BigInt>, fallback: BigInt) -> BigInt;
     }
 
     media::table
         .filter(media::owner_id.eq(owner_id))
-        .select(int8(diesel::dsl::sum(media::size_bytes)))
+        .select(int8(diesel::dsl::sum(
+            media::size_bytes + coalesce(media::preview_size_bytes, 0_i64),
+        )))
         .get_result::<Option<i64>>(conn)
         .await
         .map(|bytes| bytes.unwrap_or_default())
@@ -380,6 +385,32 @@ mod tests {
     use crate::server::schema::{account_appearance, accounts, outbox};
     use clap::Parser;
     use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn quota_counts_both_objects_but_attachment_size_is_the_download() {
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(url.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        let owner = "rendition_quota";
+        diesel::insert_into(accounts::table)
+            .values((accounts::id.eq(owner), accounts::username.eq(owner),
+                accounts::display_name.eq(owner), accounts::password_hash.eq("!")))
+            .execute(&mut conn).await.unwrap();
+
+        for (id, size, preview) in [("large_image", 103_i64, Some(21_i64)), ("legacy_image", 47, None)] {
+            let row = diesel::insert_into(media::table)
+                .values((media::id.eq(id), media::owner_id.eq(owner), media::storage_key.eq(id),
+                    media::mime_type.eq("image/webp"), media::size_bytes.eq(size),
+                    media::preview_storage_key.eq(preview.map(|_| "large_preview")),
+                    media::preview_size_bytes.eq(preview)))
+                .returning(db::MediaRow::as_returning())
+                .get_result::<db::MediaRow>(&mut conn).await.unwrap();
+            assert_eq!(row.attachment().size_bytes, Some(size));
+        }
+        assert_eq!(used_bytes(&mut conn, owner).await.unwrap(), 171);
+    }
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]

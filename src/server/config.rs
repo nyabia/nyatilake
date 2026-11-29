@@ -53,6 +53,18 @@ pub struct Config {
     pub upload_limit_bytes: u64,
     #[arg(long, env = "MEDIA_MAX_DIMENSION", default_value_t = 2560)]
     pub media_max_dimension: u32,
+    /// Opt-in high-quality note attachment viewer long edge.
+    #[arg(long, env = "NOTE_ATTACHMENT_HQ_MAX_EDGE", default_value_t = 8192)]
+    pub note_attachment_hq_max_edge: u32,
+    /// Opt-in high-quality note attachment viewer output cap.
+    #[arg(long, env = "NOTE_ATTACHMENT_HQ_MAX_BYTES", default_value_t = 12 * 1024 * 1024)]
+    pub note_attachment_hq_max_bytes: u64,
+    /// Timeline preview long edge for every note attachment.
+    #[arg(long, env = "NOTE_ATTACHMENT_PREVIEW_EDGE", default_value_t = 960)]
+    pub note_attachment_preview_edge: u32,
+    /// Timeline preview output cap for every note attachment.
+    #[arg(long, env = "NOTE_ATTACHMENT_PREVIEW_MAX_BYTES", default_value_t = 512 * 1024)]
+    pub note_attachment_preview_max_bytes: u64,
     #[arg(long, env = "MISSKEY_EMOJI_PROXY_PATH")]
     pub misskey_emoji_proxy_path: Option<String>,
     #[arg(long, env = "SESSION_DAYS", default_value_t = 30)]
@@ -114,6 +126,9 @@ pub enum ExtensionCommand {
         /// Approve groups newly requested by this version.
         #[arg(long)]
         approve_new_capabilities: bool,
+        /// Approve a new or changed attachment editor destination for this package.
+        #[arg(long)]
+        approve_editor_destination: bool,
     },
     /// Enable the specified installed digest without changing its approvals.
     Enable { id: String, digest: String },
@@ -182,6 +197,22 @@ impl Config {
             "MEDIA_MAX_DIMENSION must be between 64 and 4096"
         );
         anyhow::ensure!(
+            (64..=16_384).contains(&self.note_attachment_hq_max_edge),
+            "NOTE_ATTACHMENT_HQ_MAX_EDGE must be between 64 and 16384"
+        );
+        anyhow::ensure!(
+            (1024..=64 * 1024 * 1024).contains(&self.note_attachment_hq_max_bytes),
+            "NOTE_ATTACHMENT_HQ_MAX_BYTES must be between 1 KiB and 64 MiB"
+        );
+        anyhow::ensure!(
+            (64..=4096).contains(&self.note_attachment_preview_edge),
+            "NOTE_ATTACHMENT_PREVIEW_EDGE must be between 64 and 4096"
+        );
+        anyhow::ensure!(
+            (1024..=16 * 1024 * 1024).contains(&self.note_attachment_preview_max_bytes),
+            "NOTE_ATTACHMENT_PREVIEW_MAX_BYTES must be between 1 KiB and 16 MiB"
+        );
+        anyhow::ensure!(
             (1..=365).contains(&self.session_days),
             "SESSION_DAYS must be between 1 and 365"
         );
@@ -234,6 +265,29 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::MediaBase;
+
+    #[test]
+    fn note_attachment_limits_default_and_validate() {
+        use clap::Parser;
+        let config = super::Config::parse_from(["test"]);
+        assert_eq!(config.note_attachment_hq_max_edge, 8192);
+        assert_eq!(config.note_attachment_hq_max_bytes, 12 * 1024 * 1024);
+        assert_eq!(config.note_attachment_preview_edge, 960);
+        assert_eq!(config.note_attachment_preview_max_bytes, 512 * 1024);
+        assert!(config.validate().is_ok());
+
+        let too_wide =
+            super::Config::parse_from(["test", "--note-attachment-hq-max-edge", "16385"]);
+        assert!(too_wide.validate().is_err());
+
+        let huge_preview =
+            super::Config::parse_from(["test", "--note-attachment-preview-edge", "4097"]);
+        assert!(huge_preview.validate().is_err());
+
+        let empty_preview_cap =
+            super::Config::parse_from(["test", "--note-attachment-preview-max-bytes", "512"]);
+        assert!(empty_preview_cap.validate().is_err());
+    }
 
     #[test]
     fn public_base_knob_and_rejected_inputs() {

@@ -1,221 +1,207 @@
-use super::attachments::MAX_ATTACHMENTS;
-use crate::ui::shared::bytes_label;
+use super::{attachments::MAX_ATTACHMENTS, DraftState};
+use crate::{extensions::AttachmentAction, ui::AppState};
 use dioxus::prelude::*;
+use dioxus_primitives::dialog::DialogTitle;
 use lucide_dioxus::*;
-use serde::Deserialize;
 
-const NYATIDRAW_MANIFEST: &str = include_str!("../../../plugins/nyatidraw/manifest.json");
-// The adapter and the vendored upstream SDK are both host assets: the SDK is
-// served unminified exactly as reviewed, and its module namespace is passed to
-// the adapter, so no third-party origin is executed inside the composer.
-const NYATIDRAW_ADAPTER: Asset =
-    asset!("/plugins/nyatidraw/adapter.js", AssetOptions::js().with_module(true));
-const NYATIDRAW_SDK: Asset = asset!(
-    "/plugins/nyatidraw/nyatidraw.js",
-    AssetOptions::js().with_module(true).with_minify(false)
-);
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+mod broker;
 
-#[allow(dead_code)]
-#[derive(Clone, PartialEq, Deserialize)]
-pub(super) struct AttachmentPluginManifest {
-    pub(super) id: String,
-    pub(super) name: String,
-    pub(super) description: String,
-    pub(super) icon: String,
-    pub(super) adapter: String,
-    pub(super) license: String,
-    pub(super) homepage: String,
-    pub(super) editor: String,
-    pub(super) config: serde_json::Value,
-    pub(super) sdk: PluginSdk,
+const UNAVAILABLE: &str = "그림 편집 확장을 사용할 수 없어요.";
+
+#[derive(Clone, Copy, PartialEq)]
+struct Revision {
+    viewer: u64,
+    extensions: u64,
+    draft: u64,
 }
 
-#[allow(dead_code)]
-#[derive(Clone, PartialEq, Deserialize)]
-pub(super) struct PluginSdk {
-    pub(super) file: String,
-    pub(super) version: String,
-    pub(super) license: String,
-    pub(super) sha256: String,
+#[derive(Clone, PartialEq)]
+pub(super) struct Invocation {
+    action: AttachmentAction,
+    session: uuid::Uuid,
+    revision: Revision,
 }
 
-#[derive(Clone)]
-pub(super) struct AttachmentPlugin {
-    pub(super) manifest: AttachmentPluginManifest,
-    pub(super) adapter: Asset,
-    pub(super) sdk: Asset,
+type Catalog = (u64, u64, Vec<AttachmentAction>);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct AttachmentActions {
+    pub(super) active: Signal<Option<Invocation>>,
+    pub(super) cancel: Callback<()>,
+    catalog: Resource<Option<Catalog>>,
+    open: Callback<AttachmentAction>,
+    error: Signal<Option<String>>,
+    draft: DraftState,
+    modal_open: Option<Signal<bool>>,
+    pub(super) invalidate: Callback<()>,
 }
 
-pub(super) fn attachment_plugins() -> Vec<AttachmentPlugin> {
-    [NYATIDRAW_MANIFEST]
-        .into_iter()
-        .filter_map(|json| serde_json::from_str::<AttachmentPluginManifest>(json).ok())
-        .map(|manifest| AttachmentPlugin {
-            manifest,
-            adapter: NYATIDRAW_ADAPTER,
-            sdk: NYATIDRAW_SDK,
-        })
-        .collect()
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+impl AttachmentActions {
+    fn is_current(self, state: AppState, invocation: &Invocation) -> bool {
+        self.active.peek().as_ref() == Some(invocation)
+            && self.modal_open.is_none_or(|open| *open.peek())
+            && state.account.peek().is_some()
+            && invocation.revision == current_revision(state, self.draft)
+    }
+}
+
+fn current_revision(state: AppState, draft: DraftState) -> Revision {
+    Revision {
+        viewer: *state.viewer_revision.peek(),
+        extensions: *state.extension_revision.peek(),
+        draft: *draft.generation.peek(),
+    }
+}
+
+pub(super) fn use_attachment_actions(
+    draft: DraftState,
+    modal_open: Option<Signal<bool>>,
+    error: Signal<Option<String>>,
+    busy: Signal<bool>,
+    invalidate: Callback<()>,
+) -> AttachmentActions {
+    let state = use_context::<AppState>();
+    let mut active = use_signal(|| None::<Invocation>);
+    let catalog = use_resource(move || {
+        let viewer = (state.viewer_revision)();
+        let extensions = (state.extension_revision)();
+        let ready = (state.interactive)()
+            && state.account.read().is_some()
+            && modal_open.is_none_or(|open| open());
+        async move {
+            if !ready {
+                return None;
+            }
+            let actions = crate::api::attachment_actions().await.ok()?;
+            Some((viewer, extensions, actions))
+        }
+    });
+
+    let mut report = error;
+    let open = use_callback(move |action: AttachmentAction| {
+        if *busy.peek()
+            || active.peek().is_some()
+            || state.account.peek().is_none()
+            || !action.is_supported()
+        {
+            return;
+        }
+        if draft.files.peek().len() >= MAX_ATTACHMENTS {
+            report.set(Some(attachment_limit_error()));
+            return;
+        }
+        report.set(None);
+        active.set(Some(Invocation {
+            action,
+            session: uuid::Uuid::new_v4(),
+            revision: current_revision(state, draft),
+        }));
+    });
+    let cancel = use_callback(move |()| {
+        if active.peek().is_some() {
+            active.set(None);
+        }
+    });
+    use_effect(move || {
+        let revision = Revision {
+            viewer: (state.viewer_revision)(),
+            extensions: (state.extension_revision)(),
+            draft: (draft.generation)(),
+        };
+        let shown = modal_open.is_none_or(|open| open());
+        let opened = active.read().as_ref().map(|invocation| invocation.revision);
+        if let Some(opened) = opened.filter(|opened| !shown || *opened != revision) {
+            cancel.call(());
+            if shown && opened.extensions != revision.extensions {
+                report.set(Some(UNAVAILABLE.into()));
+            }
+        }
+    });
+    AttachmentActions {
+        active,
+        cancel,
+        catalog,
+        open,
+        error,
+        draft,
+        modal_open,
+        invalidate,
+    }
 }
 
 #[component]
-fn PluginIcon(name: String) -> Element {
-    match name.as_str() {
+pub(super) fn AttachmentActionButtons(actions: AttachmentActions, disabled: bool) -> Element {
+    let state = use_context::<AppState>();
+    let catalog = actions.catalog.read();
+    let Some((viewer, extensions, entries)) = catalog.as_ref().and_then(Option::as_ref) else {
+        return rsx! {};
+    };
+    if *viewer != (state.viewer_revision)() || *extensions != (state.extension_revision)() {
+        return rsx! {};
+    }
+    let open = actions.open;
+    rsx! {
+        for action in entries.iter().filter(|action| action.is_supported()) {
+            if let Some(icon) = action_icon(&action.icon) {
+                button {
+                    key: "{action.id}",
+                    class: "icon-button attachment-plugin-button",
+                    r#type: "button",
+                    "data-attachment-action": "{action.id}",
+                    aria_label: "{action.label}",
+                    title: "{action.label} · {action.url}",
+                    disabled,
+                    onclick: {
+                        let action = action.clone();
+                        move |_| open.call(action.clone())
+                    },
+                    {icon}
+                }
+            }
+        }
+    }
+}
+
+fn action_icon(name: &str) -> Option<Element> {
+    Some(match name {
         "pencil" => rsx! { Pencil {} },
         "brush" => rsx! { Brush {} },
         "palette" => rsx! { Palette {} },
         "image-plus" => rsx! { ImagePlus {} },
-        _ => rsx! { Pencil {} },
-    }
+        _ => return None,
+    })
 }
 
 #[component]
-pub(super) fn AttachmentPluginButton(
-    manifest: AttachmentPluginManifest,
-    disabled: bool,
-    open: bool,
-    on_click: EventHandler<()>,
-) -> Element {
-    let label = if open {
-        format!("{} 취소", manifest.name)
-    } else {
-        format!("{} · {}", manifest.name, manifest.description)
-    };
+pub(super) fn AttachmentEditor(actions: AttachmentActions, invocation: Invocation) -> Element {
     rsx! {
-        button {
-            class: if open { "icon-button attachment-plugin-button active" } else { "icon-button attachment-plugin-button" },
-            r#type: "button",
-            title: "{label}",
-            aria_label: "{label}",
-            aria_pressed: open,
-            disabled,
-            onclick: move |_| on_click.call(()),
-            if open {
-                LoaderCircle { class: "loading-icon" }
-            } else {
-                PluginIcon { name: manifest.icon.clone() }
+        section { class: "attachment-editor",
+            header {
+                div {
+                    DialogTitle { class: "composer-title", "{invocation.action.label}" }
+                    small { class: "attachment-editor-destination", title: "{invocation.action.url}",
+                        "{invocation.action.url}"
+                    }
+                }
+                button { class: "button", r#type: "button", "data-attachment-editor-cancel": "",
+                    onmounted: move |event| {
+                        spawn(async move { let _ = event.data().set_focus(true).await; });
+                    },
+                    onclick: move |_| actions.cancel.call(()), X {} "편집 닫기"
+                }
+            }
+            {
+                #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                { rsx! { broker::Frame { actions, invocation: invocation.clone() } } }
+                #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+                { rsx! {} }
             }
         }
     }
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum PluginMessage {
-    Opened,
-    Complete {
-        base64: String,
-        width: u32,
-        height: u32,
-    },
-    Cancelled,
-    Error {
-        message: String,
-        #[serde(default)]
-        fatal: bool,
-    },
-    Closed {
-        reason: String,
-    },
-}
-
-pub(super) fn decode_png(
-    base64: &str,
-    max_bytes: u64,
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>, String> {
-    use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64.as_bytes())
-        .map_err(|_| "그림 데이터를 읽지 못했어요.".to_string())?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(format!(
-            "파일당 {}까지 첨부할 수 있어요.",
-            bytes_label(max_bytes as i64)
-        ));
-    }
-    if bytes.len() < 33
-        || !bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])
-        || &bytes[12..16] != b"IHDR"
-    {
-        return Err("PNG 그림이 아니에요.".into());
-    }
-    let actual_width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-    let actual_height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-    if actual_width != width || actual_height != height {
-        return Err("PNG 크기 정보가 맞지 않아요.".into());
-    }
-    Ok(bytes)
-}
-
-pub(super) fn open_script(plugin: &AttachmentPlugin) -> String {
-    let adapter = serde_json::to_string(&plugin.adapter.to_string())
-        .unwrap_or_else(|_| "\"\"".into());
-    let sdk = serde_json::to_string(&plugin.sdk.to_string()).unwrap_or_else(|_| "\"\"".into());
-    let editor = serde_json::to_string(&plugin.manifest.editor).unwrap_or_else(|_| "\"\"".into());
-    let config = serde_json::to_string(&plugin.manifest.config).unwrap_or_else(|_| "{}".into());
-    r#"
-const adapter = await import(__ADAPTER__);
-const sdk = await import(__SDK__);
-let session = null;
-let pendingComplete = null;
-let closedResolve = null;
-const closed = new Promise(resolve => { closedResolve = resolve; });
-const send = (message) => dioxus.send(message);
-try {
-    session = adapter.openNyati(sdk, {
-        editorUrl: __EDITOR__,
-        config: __CONFIG__,
-        onComplete: async (result) => {
-            const decision = new Promise((resolve, reject) => { pendingComplete = { resolve, reject }; });
-            send({ type: "complete", base64: result.base64, width: result.width, height: result.height });
-            const reply = await decision;
-            if (reply.type !== "accepted") {
-                throw new Error(reply.message || "첨부를 추가하지 못했어요.");
-            }
-        },
-        onCancel: () => send({ type: "cancelled" }),
-        onError: (error) => send({
-            type: "error",
-            fatal: false,
-            message: error instanceof Error ? error.message : String(error),
-        }),
-        onClose: ({ reason }) => {
-            send({ type: "closed", reason });
-            closedResolve();
-        },
-    });
-    await session.ready;
-    send({ type: "opened" });
-    while (true) {
-        const command = await Promise.race([dioxus.recv(), closed]);
-        if (command === undefined || command.type === "closed") break;
-        if (command.type === "cancel") {
-            session.dispose();
-            break;
-        }
-        if ((command.type === "accepted" || command.type === "rejected") && pendingComplete) {
-            const pending = pendingComplete;
-            pendingComplete = null;
-            pending.resolve(command);
-        }
-    }
-} catch (error) {
-    send({
-        type: "error",
-        fatal: true,
-        message: error instanceof Error ? error.message : String(error),
-    });
-    try { session?.dispose(); } catch (_) {}
-}
-"#
-    .replace("__ADAPTER__", &adapter)
-    .replace("__SDK__", &sdk)
-    .replace("__EDITOR__", &editor)
-    .replace("__CONFIG__", &config)
-}
-
-pub(super) fn attachment_limit_error() -> String {
+fn attachment_limit_error() -> String {
     format!("파일은 한 글에 {MAX_ATTACHMENTS}개까지 첨부할 수 있어요.")
 }

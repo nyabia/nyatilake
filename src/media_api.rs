@@ -7,9 +7,12 @@ use crate::models::Attachment;
 use dioxus::fullstack::FileStream;
 use dioxus::prelude::*;
 
-#[post("/api/media/upload")]
-pub async fn upload_media(file: FileStream) -> Result<Attachment, ServerFnError> {
-    crate::server::media::upload(file).await
+#[post("/api/media/upload?high_quality")]
+pub async fn upload_media(
+    high_quality: Option<bool>,
+    file: FileStream,
+) -> Result<Attachment, ServerFnError> {
+    crate::server::media::upload(file, high_quality.unwrap_or(false)).await
 }
 
 #[post("/api/admin/emojis/{name}?category&aliases&license&sensitive&local_only&allowed_roles")]

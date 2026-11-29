@@ -4,6 +4,13 @@ pub(crate) mod profile_extensions;
 use crate::models::*;
 use dioxus::prelude::*;
 
+#[get("/api/extensions/attachment-actions")]
+pub async fn attachment_actions() -> Result<Vec<crate::extensions::AttachmentAction>, ServerFnError> {
+    use crate::server::{auth, extensions};
+    auth::ensure_local_actor(&auth::require_user().await?)?;
+    extensions::attachment_actions().await
+}
+
 #[get("/api/site")]
 pub async fn site_info() -> Result<SiteInfo, ServerFnError> {
     crate::server::site::info().await
@@ -146,6 +153,28 @@ pub async fn create_note(input: CreateNote) -> Result<Note, ServerFnError> {
     crate::server::posts::create(input).await
 }
 
+#[get("/api/notes/{original_id}/redraft")]
+pub async fn redraft_seed(original_id: String) -> Result<RedraftSeed, ServerFnError> {
+    crate::server::posts::redraft::seed(original_id).await
+}
+
+#[post("/api/notes/redraft/delete-original")]
+pub async fn delete_redraft_original(
+    original_id: String,
+    request_id: String,
+) -> Result<(), ServerFnError> {
+    crate::server::posts::redraft::delete_original(original_id, request_id).await
+}
+
+#[post("/api/notes/redraft")]
+pub async fn publish_redraft(
+    original_id: String,
+    input: CreateNote,
+    original_deleted: bool,
+) -> Result<Note, ServerFnError> {
+    crate::server::posts::redraft::publish(original_id, input, original_deleted).await
+}
+
 #[get("/api/notes/{id}/history?before")]
 pub async fn note_revisions(id: String, before: Option<i32>) -> Result<NoteRevisions, ServerFnError> {
     crate::server::posts::revisions::history(id, before).await
@@ -202,6 +231,28 @@ pub async fn admin_emojis(
     q: Option<String>,
 ) -> Result<EmojiAdminPage, ServerFnError> {
     crate::server::emojis::admin_list(after, q).await
+}
+
+#[get("/api/admin/emojis/known-remote?q&before")]
+pub async fn known_remote_emojis(
+    q: Option<String>,
+    before: Option<String>,
+) -> Result<RemoteEmojiPage, ServerFnError> {
+    crate::server::emojis::known_remote::list(q, before).await
+}
+
+#[get("/api/admin/emojis/known-remote/detail?host&name")]
+pub async fn known_remote_emoji(host: String, name: String) -> Result<EmojiImport, ServerFnError> {
+    crate::server::emojis::known_remote::detail(host, name).await
+}
+
+#[post("/api/admin/emojis/known-remote/import")]
+pub async fn import_known_emoji(
+    host: String,
+    name: String,
+    input: EmojiImport,
+) -> Result<EmojiMetadata, ServerFnError> {
+    crate::server::emojis::known_remote::import(host, name, input).await
 }
 
 #[post("/api/admin/emojis/remote-detail")]

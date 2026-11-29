@@ -1,11 +1,11 @@
-mod appearance;
-pub(crate) mod cat_display;
-mod deck_order;
 mod admin;
 mod app_profile;
+mod appearance;
 mod areas;
 mod bookmarks;
+pub(crate) mod cat_display;
 mod composer;
+mod deck_order;
 mod feed;
 mod i18n;
 mod legal;
@@ -37,6 +37,13 @@ const PWA: Asset = asset!("/assets/pwa", AssetOptions::folder());
 const TAILWIND: Asset = asset!("/assets/tailwind.css");
 const STYLES: Asset = asset!("/assets/app.css");
 const EXTENSION_AVATAR: Asset = asset!("/assets/extension-avatar.css");
+/// Served inside the attachment-editor broker page; declared here so the
+/// client build emits it even though only server code renders the page.
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+pub(crate) const ATTACHMENT_EDITOR_BRIDGE: Asset = asset!(
+    "/assets/attachment-editor.js",
+    AssetOptions::js().with_minify(false)
+);
 
 #[derive(Debug, Clone, Routable, PartialEq)]
 pub enum Route {
@@ -94,6 +101,7 @@ pub struct AppState {
     pub viewer_revision: Signal<u64>,
     pub revision: Signal<u64>,
     pub incoming: Signal<u64>,
+    extension_revision: Signal<u64>,
     pub home_incoming: Signal<u64>,
     pub local_incoming: Signal<u64>,
     pub notifications_incoming: Signal<u64>,
@@ -112,6 +120,17 @@ pub struct AppState {
     reply_draft: composer::DraftState,
     pub composer_trigger: Signal<Option<std::rc::Rc<MountedData>>>,
     pub composer_draft: composer::DraftState,
+    /// Open redraft of the viewer's own note, kept across dialog close.
+    pub redraft: Signal<Option<composer::RedraftSession>>,
+    /// Whether the composer currently shows the redraft draft instead of the
+    /// ordinary new-note draft. The two drafts never overwrite each other.
+    pub composer_redraft: Signal<bool>,
+    pub redraft_draft: composer::DraftState,
+    /// Redraft sessions and their unsent writing per original, preserved when
+    /// switching notes so no draft is silently overwritten.
+    redraft_saved: Signal<HashMap<String, (composer::RedraftSession, composer::DraftValues)>>,
+    /// Last successful early deletion receipt, used to avoid a second prompt.
+    redraft_deleted: Signal<Option<(String, String)>>,
     emoji_catalog: Signal<shared::EmojiCatalogCache>,
     search_submission: Signal<Option<(String, SearchKind)>>,
     pub max_upload_bytes: Signal<u64>,
@@ -145,6 +164,11 @@ impl AppState {
                 self.reply_draft.clear();
                 self.reply_draft_target.set(None);
                 self.reply_drafts.write().clear();
+                self.redraft.set(None);
+                self.composer_redraft.set(false);
+                self.redraft_draft.clear();
+                self.redraft_saved.write().clear();
+                self.redraft_deleted.set(None);
                 self.composer_parent.set(None);
                 self.composer_trigger.set(None);
                 self.composer_open.set(false);
@@ -154,9 +178,13 @@ impl AppState {
     }
 
     fn open_composer(mut self, parent: Option<Note>, trigger: Option<std::rc::Rc<MountedData>>) {
-        if (self.composer_open)() {
+        if (self.composer_open)() && !(self.composer_redraft)() {
             return;
         }
+        // Switching from a redraft to an ordinary reply/new note keeps both
+        // drafts: the redraft session and its signals stay intact, only the
+        // view switches back to the ordinary draft.
+        self.composer_redraft.set(false);
         if let Some(note) = &parent {
             let previous = self.reply_draft_target.peek().clone();
             if previous.as_deref() != Some(note.id.as_str()) {
@@ -180,6 +208,393 @@ impl AppState {
         self.composer_parent.set(parent);
         self.composer_trigger.set(trigger);
         self.composer_open.set(true);
+    }
+
+    /// Starts (or resumes) a redraft of one of the viewer's own notes. An
+    /// existing redraft of another note is kept: the caller must not silently
+    /// overwrite unsent writing, and only the note currently being edited is
+    /// allowed to reuse the composer.
+    pub fn open_redraft(mut self, note: Note, trigger: Option<std::rc::Rc<MountedData>>) {
+        let same = self
+            .redraft
+            .peek()
+            .as_ref()
+            .is_some_and(|session| session.original.id == note.id);
+        // A reply draft the composer is currently showing must be stored before
+        // the view switches to the redraft, otherwise it would be dropped.
+        if let Some(previous) = self.reply_draft_target.peek().clone() {
+            let draft = self.reply_draft.snapshot();
+            if draft.has_content() {
+                self.reply_drafts.write().insert(previous, draft);
+            }
+        }
+        self.composer_parent.set(None);
+        self.reply_draft_target.set(None);
+        if !same {
+            self.composer_redraft.set(false);
+            // A redraft that is currently hidden behind an ordinary reply draft
+            // still holds the latest writing; store it before switching.
+            if let Some(live) = self.redraft.peek().as_ref().cloned() {
+                let draft = self.redraft_draft.snapshot();
+                self.redraft_saved
+                    .write()
+                    .insert(live.original.id.clone(), (live, draft));
+            }
+            let owner = self
+                .account
+                .peek()
+                .as_ref()
+                .map(|account| account.id.clone());
+            let stored = self.redraft_saved.write().remove(&note.id);
+            let mut draft = self.redraft_draft;
+            draft.redraft.set(true);
+            let (mut session, fresh) = match stored {
+                Some((session, values)) => {
+                    draft.load(Some(values), session.original.visibility, owner);
+                    (session, false)
+                }
+                None => {
+                    draft.load(None, note.visibility, owner);
+                    (
+                        composer::RedraftSession {
+                            original: note,
+                            seed: None,
+                            loading: true,
+                            error: None,
+                            deleted: false,
+                            deleting: false,
+                            delete_error: None,
+                            stale_seed: false,
+                        },
+                        true,
+                    )
+                }
+            };
+            // A fresh session must fetch even though it starts in the loading
+            // state; a stored session refetches after a failed attempt or when
+            // the server reported that the original changed elsewhere.
+            let stale = session.seed.is_some() && session.stale_seed;
+            let fetch = fresh || stale || (session.seed.is_none() && !session.loading);
+            if fetch && !fresh {
+                // Disable the fields again until the new seed lands; a stale
+                // refresh keeps the existing writing.
+                session.loading = true;
+                session.error = None;
+            }
+            let original_id = session.original.id.clone();
+            self.redraft.set(Some(session));
+            if fetch {
+                self.fetch_redraft(original_id);
+            }
+        } else {
+            let stale = self.redraft.peek().as_ref().is_some_and(|session| {
+                session.seed.is_some() && session.stale_seed
+            });
+            let retry = self
+                .redraft
+                .peek()
+                .as_ref()
+                .is_some_and(|session| session.seed.is_none() && !session.loading);
+            if stale {
+                self.refresh_redraft_seed();
+            } else if retry {
+                self.retry_redraft();
+            }
+        }
+        self.composer_redraft.set(true);
+        self.composer_trigger.set(trigger);
+        self.composer_open.set(true);
+    }
+
+    /// Closing the dialog keeps the session, seed request id, and unsent
+    /// writing, so reopening the same note resumes exactly where it stopped.
+    pub fn close_redraft(self) {
+        self.close_composer();
+    }
+
+    /// Hides the replaced original everywhere without treating it as a user
+    /// deletion of unrelated notes.
+    pub fn mark_original_gone(mut self, original_id: &str) {
+        let mut changed = self.changed_notes.write();
+        if changed.len() >= 200 {
+            changed.clear();
+        }
+        changed.remove(original_id);
+        let mut deleted = self.deleted_notes.write();
+        if deleted.len() >= 200 {
+            deleted.clear();
+        }
+        deleted.insert(original_id.to_owned());
+    }
+
+    pub fn finish_redraft(mut self, original_id: &str) {
+        self.redraft_saved.write().remove(original_id);
+        // A publish can finish after the viewer switched to another note's
+        // redraft; only clear the live draft when it is the replaced one.
+        let current = self
+            .redraft
+            .peek()
+            .as_ref()
+            .is_some_and(|session| session.original.id == original_id);
+        let showing_redraft = (self.composer_redraft)();
+        if current {
+            self.redraft.set(None);
+            self.composer_redraft.set(false);
+            self.redraft_draft.clear();
+            // If the viewer already switched to an ordinary reply while this
+            // publish was in flight, that view owns parent/target now.
+            if showing_redraft {
+                self.composer_parent.set(None);
+                self.reply_draft_target.set(None);
+            }
+        }
+        // Clear the early-deletion receipt for the replaced note; a receipt
+        // belonging to another note is left alone.
+        if self
+            .redraft_deleted
+            .peek()
+            .as_ref()
+            .is_some_and(|(id, _)| id == original_id)
+        {
+            self.redraft_deleted.set(None);
+        }
+    }
+
+    /// Fetches the seed outside the composer's scope so closing the dialog
+    /// (which unmounts it on public/detail layouts) cannot strand it loading.
+    fn fetch_redraft(self, original_id: String) {
+        dioxus::core::spawn_forever(async move {
+            match crate::api::redraft_seed(original_id.clone()).await {
+                Ok(seed) => self.apply_redraft_seed(&original_id, seed),
+                Err(err) => self.fail_redraft_seed(
+                    &original_id,
+                    format!("원글을 불러오지 못했어요. {err}"),
+                ),
+            }
+        });
+    }
+
+    pub fn apply_redraft_seed(mut self, original_id: &str, seed: RedraftSeed) {
+        let owner = self
+            .account
+            .peek()
+            .as_ref()
+            .map(|account| account.id.clone());
+        let visibility = seed.input.visibility;
+        let current = self
+            .redraft
+            .peek()
+            .as_ref()
+            .is_some_and(|session| session.original.id == original_id);
+        if current {
+            let seeded = self
+                .redraft
+                .peek()
+                .as_ref()
+                .is_some_and(|session| session.seed.is_some());
+            if seeded {
+                let refreshing = self
+                    .redraft
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|session| session.loading);
+                if !refreshing {
+                    return;
+                }
+                // Revision conflict refresh: adopt the new receipt while
+                // keeping everything the writer already typed.
+                let request_id = seed.input.request_id.clone();
+                let old = self.redraft.peek().as_ref().and_then(|session| session.seed.as_ref()).map(|seed| {
+                    (seed.input.visibility, seed.input.allow_quotes)
+                });
+                let mut draft = self.redraft_draft;
+                draft.redraft.set(true);
+                draft.request_id.set(Some(request_id));
+                if let Some((old_visibility, old_allow_quotes)) = old {
+                    if *draft.visibility.peek() == old_visibility {
+                        draft.visibility.set(seed.input.visibility);
+                    }
+                    if *draft.allow_quotes.peek() == old_allow_quotes {
+                        draft.allow_quotes.set(seed.input.allow_quotes);
+                    }
+                }
+                self.redraft.with_mut(|session| {
+                    if let Some(session) = session.as_mut() {
+                        session.original.visibility = seed.input.visibility;
+                        session.seed = Some(seed);
+                        session.loading = false;
+                        session.error = None;
+                        session.stale_seed = false;
+                    }
+                });
+                return;
+            }
+            let mut draft = self.redraft_draft;
+            draft.redraft.set(true);
+            draft.load(
+                Some(composer::DraftValues::from_seed(&seed)),
+                visibility,
+                owner,
+            );
+            self.redraft.with_mut(|session| {
+                if let Some(session) = session.as_mut() {
+                    session.seed = Some(seed);
+                    session.loading = false;
+                    session.error = None;
+                    session.stale_seed = false;
+                }
+            });
+            return;
+        }
+        // While a seed loads the fields are disabled, so replacing the stored
+        // values with the seed cannot drop user edits.
+        if let Some((session, stored)) = self.redraft_saved.write().get_mut(original_id) {
+            if session.seed.is_none() {
+                *stored = composer::DraftValues::from_seed(&seed);
+                session.seed = Some(seed);
+                session.loading = false;
+                session.error = None;
+                session.stale_seed = false;
+            } else if session.loading {
+                // Revision conflict refresh: keep the stored writing, adopt
+                // the fresh receipt and any seed value the writer never changed.
+                if let Some(old) = session.seed.as_ref() {
+                    stored.adopt_seed_metadata(
+                        old.input.visibility,
+                        old.input.allow_quotes,
+                        seed.input.visibility,
+                        seed.input.allow_quotes,
+                    );
+                }
+                stored.adopt_request_id(seed.input.request_id.clone());
+                session.original.visibility = seed.input.visibility;
+                session.seed = Some(seed);
+                session.loading = false;
+                session.error = None;
+                session.stale_seed = false;
+            }
+        }
+    }
+
+    fn update_redraft(mut self, id: &str, update: impl FnOnce(&mut composer::RedraftSession)) {
+        if let Some(session) = self.redraft.write().as_mut().filter(|s| s.original.id == id) {
+            update(session);
+        } else if let Some((session, _)) = self.redraft_saved.write().get_mut(id) {
+            update(session);
+        }
+    }
+
+    pub fn fail_redraft_seed(self, original_id: &str, message: String) {
+        self.update_redraft(original_id, |session| {
+            if session.loading {
+                session.loading = false;
+                session.error = Some(message);
+            }
+        });
+    }
+
+    pub fn retry_redraft(mut self) {
+        let original_id = self
+            .redraft
+            .peek()
+            .as_ref()
+            .map(|session| session.original.id.clone());
+        // A refresh retries in place: the existing seed and writing stay until
+        // the new seed lands, so the fields are disabled only by `loading`.
+        self.redraft.with_mut(|session| {
+            if let Some(session) = session.as_mut() {
+                session.loading = true;
+                session.error = None;
+            }
+        });
+        if let Some(original_id) = original_id {
+            self.fetch_redraft(original_id);
+        }
+    }
+
+    pub fn begin_redraft_delete(self, original_id: &str) {
+        self.update_redraft(original_id, |session| {
+            session.deleting = true;
+            session.delete_error = None;
+        });
+    }
+
+    pub fn fail_redraft_delete(self, original_id: &str, message: String) {
+        self.update_redraft(original_id, |session| {
+            session.deleting = false;
+            session.delete_error = Some(message);
+        });
+    }
+
+    pub fn mark_redraft_stale(mut self, original_id: &str) {
+        self.redraft.with_mut(|session| {
+            if let Some(session) = session.as_mut() {
+                if session.original.id == original_id {
+                    session.stale_seed = true;
+                }
+            }
+        });
+        if let Some((session, _)) = self.redraft_saved.write().get_mut(original_id) {
+            session.stale_seed = true;
+        }
+    }
+
+    /// Refetches a stale seed for the live session while keeping the draft.
+    fn refresh_redraft_seed(mut self) {
+        let original_id = self
+            .redraft
+            .peek()
+            .as_ref()
+            .map(|session| session.original.id.clone());
+        self.redraft.with_mut(|session| {
+            if let Some(session) = session.as_mut() {
+                session.loading = true;
+                session.error = None;
+            }
+        });
+        if let Some(original_id) = original_id {
+            self.fetch_redraft(original_id);
+        }
+    }
+
+    pub fn mark_redraft_deleted(mut self, original_id: &str, request_id: &str) {
+        if self
+            .redraft
+            .peek()
+            .as_ref()
+            .is_some_and(|session| session.original.id == original_id)
+        {
+            self.redraft.with_mut(|session| {
+                if let Some(session) = session.as_mut() {
+                    session.deleted = true;
+                    session.deleting = false;
+                    session.delete_error = None;
+                }
+            });
+        }
+        // A composer unmounted by public/detail navigation keeps its session in
+        // the saved map; the deletion receipt must travel with it.
+        if let Some((session, _)) = self.redraft_saved.write().get_mut(original_id) {
+            if session.request_id() == Some(request_id) {
+                session.deleted = true;
+                session.deleting = false;
+                session.delete_error = None;
+            }
+        }
+        self.redraft_deleted
+            .set(Some((original_id.to_owned(), request_id.to_owned())));
+        let mut deleted = self.deleted_notes.write();
+        if deleted.len() >= 200 {
+            deleted.clear();
+        }
+        deleted.insert(original_id.to_owned());
+    }
+
+    pub fn redraft_already_deleted(&self, original_id: &str, request_id: &str) -> bool {
+        self.redraft_deleted
+            .peek()
+            .as_ref()
+            .is_some_and(|(id, request)| id == original_id && request == request_id)
     }
 
     pub fn close_composer(mut self) {
@@ -321,6 +736,7 @@ pub fn App() -> Element {
         display: cat_display::Session::new(),
         viewer_revision: Signal::new(0),
         revision: Signal::new(0),
+        extension_revision: Signal::new(0),
 
         incoming: Signal::new(0),
         home_incoming: Signal::new(0),
@@ -343,6 +759,11 @@ pub fn App() -> Element {
         reply_draft: composer::DraftState::new(Visibility::Public),
         composer_trigger: Signal::new(None),
         composer_draft: composer::DraftState::new(Visibility::Public),
+        redraft: Signal::new(None),
+        composer_redraft: Signal::new(false),
+        redraft_draft: composer::DraftState::new(Visibility::Public),
+        redraft_saved: Signal::new(HashMap::new()),
+        redraft_deleted: Signal::new(None),
         emoji_catalog: Signal::new(shared::EmojiCatalogCache::default()),
         search_submission: Signal::new(None),
 
@@ -435,6 +856,7 @@ fn LiveUpdates(account_id: String) -> Element {
                                     if event.changed_since(&mut revision) {
                                         if event.extensions || event.reset {
                                             cat_display::invalidate();
+                                            state.extension_revision += 1;
                                         }
                                         if event.reset {
                                             state.changed_notes.write().clear();

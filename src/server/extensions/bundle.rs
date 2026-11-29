@@ -111,6 +111,19 @@ mod tests {
     }
 
     #[test]
+    fn nyatidraw_directory_is_a_standalone_declarative_package() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/nyatidraw"));
+        let installed = Bundle::from_dir(root).unwrap();
+        assert_eq!(installed.manifest.id, "io.github.nyabia.nyatidraw");
+        assert!(installed.artifacts.is_empty());
+        assert!(installed.server_digest().is_none());
+        assert!(installed.web_digest().is_none());
+        // The directory ships the real attachment contract, not just an id.
+        let action = installed.manifest.attachment().unwrap();
+        assert_eq!(action.editor().unwrap().as_str(), "https://nyabia.github.io/nyatidraw/draw/");
+    }
+
+    #[test]
     fn built_in_package_validates_both_roles_on_one_artifact() {
         let bundle = Bundle::builtin().unwrap();
         assert_eq!(bundle.manifest.id, "io.github.nyabia.iscat");

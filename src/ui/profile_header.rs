@@ -72,6 +72,7 @@ pub(super) fn ProfileLookupError(
 pub(super) fn ProfileHeader(
     user: Account,
     relationship: Option<Relationship>,
+    #[props(default)] mention_icons: std::collections::BTreeMap<String, String>,
     #[props(default)] on_change: EventHandler<()>,
 ) -> Element {
     let state = use_context::<AppState>();
@@ -110,7 +111,7 @@ pub(super) fn ProfileHeader(
             div { class: "profile-details",
                 div { class: "profile-top", Avatar { account: account.clone(), large: true } }
                 h1 { DisplayName { account: account.clone() } } p { class: "profile-username", "@{account.handle()}" }
-                if !account.bio.is_empty() { div { class: "profile-bio", if account.host.is_some() { "{account.bio}" } else { Mfm { text: account.bio } } } }
+                if !account.bio.is_empty() { div { class: "profile-bio", if account.host.is_some() { "{account.bio}" } else { Mfm { text: account.bio, mention_icons } } } }
                 if let Some(me) = (state.account)() {
                     if me.id == account.id { Link { to: Route::Settings { section: super::SettingsSection::Profile }, class: "button profile-edit", "프로필 수정" } }
                     else if let Some(rel) = relationship {

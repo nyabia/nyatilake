@@ -1,4 +1,4 @@
-use super::storage::install;
+use super::storage::{install, install_new};
 use crate::{
     models::{is_emoji_name, EmojiAdminPage, EmojiImport, EmojiMetadata, EmojiMetadataUpdate},
     server::{
@@ -107,6 +107,26 @@ pub async fn import(input: EmojiImport) -> Result<EmojiMetadata, ServerFnError> 
     }
     let url = direct_https_url(&input.url)
         .ok_or_else(|| auth::error(400, "HTTPS 이미지 주소를 입력해 주세요."))?;
+    import_image(input, url).await
+}
+
+/// Shared tail of both import paths: `url` is already the validated image
+/// source, `input.name` is the editable destination shortcode. Never
+/// overwrites an existing local row or a local legacy asset.
+pub(super) async fn import_image(
+    input: EmojiImport,
+    url: url::Url,
+) -> Result<EmojiMetadata, ServerFnError> {
+    if !is_emoji_name(&input.name) {
+        return Err(auth::error(
+            400,
+            "이름은 영문자·숫자·밑줄 1~100자로 입력해 주세요.",
+        ));
+    }
+    {
+        let mut conn = db::connection().await?;
+        super::storage::ensure_name_free(&mut conn, &input.name).await?;
+    }
     let metadata = import_metadata(&input)?;
     let limit = (config().upload_limit_bytes as usize).min(network_media::ICON_BYTES);
     let (bytes, _http) = network_media::download(
@@ -118,7 +138,7 @@ pub async fn import(input: EmojiImport) -> Result<EmojiMetadata, ServerFnError> 
     .await
     .map_err(|status| auth::error(status.as_u16(), "원격 이모지 이미지를 받지 못했습니다."))?;
     let mime = media::emoji_mime(&bytes)?;
-    install(&input.name, metadata, bytes, mime).await?;
+    install_new(&input.name, metadata, bytes, mime).await?;
     let mut conn = db::connection().await?;
     metadata_for(&mut conn, &input.name)
         .await

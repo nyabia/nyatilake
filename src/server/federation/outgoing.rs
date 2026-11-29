@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 mod activity;
 mod audience;
+pub(super) use activity::attachments;
 
 #[derive(Queryable)]
 struct Remote {
@@ -25,7 +26,7 @@ struct Remote {
     inbox_uri: String,
 }
 #[diesel::dsl::auto_type]
-fn blocked_by_either<'a>(author: &'a str) -> _ {
+pub(super) fn blocked_by_either<'a>(author: &'a str) -> _ {
     exists(
         blocks::table.filter(
             blocks::blocker_id.eq(author).and(blocks::blocked_id.eq(accounts::id))

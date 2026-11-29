@@ -8,6 +8,8 @@ mod disclosure;
 mod display_name;
 mod emoji;
 mod emoji_picker;
+mod mobile_navigation;
+pub(super) use mobile_navigation::{LogoutButton, MobileColumns};
 mod note_heading;
 pub use disclosure::Disclosure;
 pub(super) use display_name::DisplayName;
@@ -49,8 +51,10 @@ pub fn NoteBody(
     #[props(default)] html: Option<HtmlBody>,
     #[props(default)] embeds: bool,
     /// Author host for mention resolution in MFM bodies of remote notes.
-    #[props(default)] author_host: Option<String>,
+    #[props(default)]
+    author_host: Option<String>,
     #[props(default)] mfm_mention_urls: std::collections::BTreeMap<String, String>,
+    #[props(default)] mention_icons: std::collections::BTreeMap<String, String>,
     #[props(default)] extension_properties: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Element {
     let (mut text, mut html, mut html_emojis) = (text, html, html_emojis);
@@ -76,16 +80,28 @@ pub fn NoteBody(
         &extension_properties,
         || {
             let mut fragments = Vec::new();
-            super::cat_display::rewrite(&mut text, &mut html, &mut document, &mut html_emojis, |fragment| {
-                fragments.push(fragment.to_owned());
-                None
-            });
+            super::cat_display::rewrite(
+                &mut text,
+                &mut html,
+                &mut document,
+                &mut html_emojis,
+                |fragment| {
+                    fragments.push(fragment.to_owned());
+                    None
+                },
+            );
             fragments
         },
     );
     if let Some(replacements) = replacements {
         let mut replacements = replacements.into_iter();
-        super::cat_display::rewrite(&mut text, &mut html, &mut document, &mut html_emojis, |_| replacements.next());
+        super::cat_display::rewrite(
+            &mut text,
+            &mut html,
+            &mut document,
+            &mut html_emojis,
+            |_| replacements.next(),
+        );
     }
     let urls = if embeds {
         match (&html, is_mfm) {
@@ -103,19 +119,18 @@ pub fn NoteBody(
     let body = match (html, is_mfm) {
         (Some(body), _) => rsx! {
             div { class: "note-body",
-                crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id }
+                crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, mention_icons }
             }
         },
         (None, true) => {
             let document = document.unwrap_or_default();
             rsx! {
                 div { class: "note-body",
-                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id, author_host, mfm_mention_urls }
+                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id, author_host, mfm_mention_urls, mention_icons }
                 }
             }
         }
-        (None, false) if source_link.is_some() =>
-        {
+        (None, false) if source_link.is_some() => {
             let (_, link) = source_link.expect("checked source link");
             rsx! { div { class: "note-body", style: "white-space: pre-wrap",
                 crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id }
@@ -463,6 +478,9 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
 
     let mut more_open = use_signal(|| false);
     let mut more_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let current = use_signal(|| super::note_navigation::Column::Home);
+    let requested = use_signal(|| None);
+    use_context_provider(|| MobileColumns { current, requested });
     use_effect(use_reactive((&active,), move |_| more_open.set(false)));
 
     let mut dismiss_more = move || {
@@ -523,17 +541,15 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                     dismiss_more();
                 }
             },
-            if account.is_some() {
-                header { class: "mobile-app-header", inert: (state.composer_open)().then_some(""),
-                    onfocusin: move |_| more_open.set(false),
-                    Brand {}
-                    Link {
-                        to: Route::SearchPage {}, aria_label: "검색", title: "검색",
-                        class: if active == "search" { "icon-button mobile-header-search active" } else { "icon-button mobile-header-search" },
-                        aria_current: (active == "search").then_some("page"),
-                        onclick: move |_| more_open.set(false),
-                        lucide_dioxus::Search {}
-                    }
+            header { class: "mobile-app-header", inert: (state.composer_open)().then_some(""),
+                button { class: "icon-button mobile-menu-trigger", r#type: "button", aria_label: "메뉴", title: "메뉴",
+                    aria_expanded: more_open(), aria_controls: "app-more",
+                    onmounted: move |event| more_button.set(Some(event.data())),
+                    onclick: move |_| more_open.toggle(), Menu {}
+                }
+                Brand {}
+                if account.is_some() {
+                    mobile_navigation::ColumnShortcuts {}
                 }
             }
             aside { inert: (state.composer_open)().then_some(""), id: "app-sidebar", class: "sidebar", "data-more-open": more_open(),
@@ -546,6 +562,7 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                     div { class: "mobile-more-backdrop", aria_hidden: "true", onclick: move |_| dismiss_more() }
                 }
                 nav { class: "sidebar-nav", aria_label: "앱 메뉴",
+                    if let Some(account) = account.as_ref() { mobile_navigation::AccountMenu { account: account.clone() } }
                     Link { to: Route::Timeline {}, aria_label: "타임라인", title: "타임라인", class: if active == "home" { "nav-item active" } else { "nav-item" }, aria_current: (active == "home").then_some("page"), onclick: move |_| more_open.set(false), House {} span { "타임라인" } }
                     if account.is_some() {
                         Link { to: Route::SearchPage {}, aria_label: "검색", title: "검색", class: if active == "search" { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: (active == "search").then_some("page"), onclick: move |_| more_open.set(false), lucide_dioxus::Search {} span { "검색" } }
@@ -555,14 +572,17 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                         Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(), class: if active == "bookmarks" { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: (active == "bookmarks").then_some("page"), onclick: move |_| more_open.set(false), Bookmark {} span { {Message::Bookmarks.text()} } }
                         Link { to: Route::AppProfile { username: account.username.clone() }, aria_label: "내 프로필", title: "내 프로필", class: if own_profile { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: own_profile.then_some("page"), onclick: move |_| more_open.set(false), UserRound {} span { "내 프로필" } }
                     }
-                    button { class: if active == "settings" { "nav-item mobile-more active" } else { "nav-item mobile-more" }, r#type: "button", aria_expanded: more_open(), aria_controls: "app-more",
-                        onmounted: move |event| more_button.set(Some(event.data())),
-                        onclick: move |_| more_open.toggle(), Ellipsis {} span { "더보기" }
-                    }
                     div { id: "app-more", class: "sidebar-secondary",
-                        if let Some(account) = account.as_ref() {
+                        if account.is_some() {
+                            if matches!(current_route, Route::AppNote { .. }) {
+                                button { class: "nav-item mobile-secondary", r#type: "button", onclick: move |_| {
+                                    more_open.set(false);
+                                    let nav = navigator();
+                                    if nav.can_go_back() { nav.go_back(); } else { nav.replace(Route::Timeline {}); }
+                                }, ArrowLeft {} span { "뒤로" } }
+                            }
+                            Link { to: Route::SearchPage {}, aria_label: "검색", title: "검색", class: if active == "search" { "nav-item mobile-secondary active" } else { "nav-item mobile-secondary" }, aria_current: (active == "search").then_some("page"), onclick: move |_| more_open.set(false), lucide_dioxus::Search {} span { "검색" } }
                             Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(), class: if active == "bookmarks" { "nav-item mobile-secondary active" } else { "nav-item mobile-secondary" }, aria_current: (active == "bookmarks").then_some("page"), onclick: move |_| more_open.set(false), Bookmark {} span { {Message::Bookmarks.text()} } }
-                            Link { to: Route::AppProfile { username: account.username.clone() }, aria_label: "내 프로필", title: "내 프로필", class: if own_profile { "nav-item mobile-secondary active" } else { "nav-item mobile-secondary" }, aria_current: own_profile.then_some("page"), onclick: move |_| more_open.set(false), UserRound {} span { "내 프로필" } }
                             p { class: "connection-status", role: "status", title: "{state.live}",
                                 span { class: if (state.live)() == "실시간 연결됨" { "status-dot connected" } else { "status-dot" } }
                                 span { "{state.live}" }
@@ -674,8 +694,21 @@ pub fn bytes_label(bytes: i64) -> String {
 #[component]
 pub fn NoteAttachment(attachment: crate::models::Attachment) -> Element {
     let mut reveal = use_signal(|| false);
-    let mut failed = use_signal(|| None::<String>);
+    let mut viewer_open = use_signal(|| false);
+    let mut trigger = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let visible = !attachment.sensitive || reveal();
+    // A remembered address rather than a flag: a failed thumbnail falls back to
+    // an explicit "open image" action in the same button, and a re-served
+    // rendition under a new URL is tried again. The viewer bytes are requested
+    // only when the user clicks, never as an automatic thumbnail retry.
+    let mut broken = use_signal(|| None::<String>);
+    let preview = attachment.preview_url.as_deref().filter(|url| !url.is_empty() && *url != attachment.url);
+    let source = preview.unwrap_or(&attachment.url).to_owned();
+    let fallback = if preview.is_some() { "미리보기를 불러올 수 없어요 · 이미지 열기" } else { "이미지를 불러올 수 없어요 · 이미지 열기" };
+    let mark_broken = {
+        let source = source.clone();
+        use_callback(move |()| broken.set(Some(source.clone())))
+    };
     rsx! {
         div { class: "note-attachment",
             if attachment.sensitive {
@@ -684,12 +717,31 @@ pub fn NoteAttachment(attachment: crate::models::Attachment) -> Element {
                 }
             }
             if visible {
-                if attachment.unavailable || failed.read().as_deref() == Some(attachment.url.as_str()) {
+                if attachment.unavailable || attachment.url.is_empty() {
                     span { if attachment.alt.is_empty() { "첨부를 볼 수 없습니다." } else { "{attachment.alt} · 첨부를 볼 수 없습니다." } }
                 } else if attachment.mime_type.starts_with("image/") {
-                    a { href:"{attachment.url}", target:"_blank", rel:"noopener noreferrer", class:"attachment-link",
-                        img { src:"{attachment.url}", alt:"{attachment.alt}", width:attachment.width, height:attachment.height, loading:"lazy", decoding:"async", referrerpolicy:"no-referrer",
-                            onerror: move |_| failed.set(Some(attachment.url.clone()))
+                    button { r#type:"button", class:"attachment-link", aria_label: if attachment.alt.is_empty() { "첨부 그림 크게 보기" } else { "첨부 그림 크게 보기 · {attachment.alt}" },
+                        aria_haspopup: "dialog",
+                        onmounted: move |event| trigger.set(Some(event.data())),
+                        onclick: move |_| viewer_open.set(true),
+                        if broken.read().as_deref() == Some(source.as_str()) {
+                            span { class:"attachment-open-fallback", "{fallback}" }
+                        } else {
+                            img { src:"{source}", alt:"{attachment.alt}",
+                                width:attachment.width, height:attachment.height, loading:"lazy", decoding:"async", referrerpolicy:"no-referrer",
+                                onmounted: move |_event| {
+                                    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                                    {
+                                        use web_sys::wasm_bindgen::JsCast;
+                                        if _event.data().downcast::<web_sys::Element>()
+                                            .and_then(|e| e.dyn_ref::<web_sys::HtmlImageElement>())
+                                            .is_some_and(|img| img.complete() && img.natural_width() == 0) {
+                                            mark_broken.call(());
+                                        }
+                                    }
+                                },
+                                onerror: move |_| mark_broken.call(())
+                            }
                         }
                     }
                 } else {
@@ -699,6 +751,88 @@ pub fn NoteAttachment(attachment: crate::models::Attachment) -> Element {
                         audio { src:"{attachment.url}", controls:true, preload:"none", aria_label:"첨부 오디오" }
                     }
                     a { href:"{attachment.url}", download:"", rel:"noopener noreferrer", class:"text-button", if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" } }
+                }
+            }
+            if viewer_open() && attachment.mime_type.starts_with("image/") && !attachment.unavailable {
+                AttachmentViewer { attachment,
+                    on_close: move |_| {
+                        viewer_open.set(false);
+                        if let Some(button) = trigger.peek().clone() {
+                            spawn(async move {
+                                #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                                gloo_timers::future::TimeoutFuture::new(0).await;
+                                let _ = button.set_focus(true).await;
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Full-size attachment viewer. The timeline keeps showing the small preview;
+/// this loads the viewer rendition only after the user opens it. A native
+/// modal `<dialog>` puts it in the top layer, so it is not clipped by the
+/// note's container query or the feed's overflow, and Escape closes it.
+#[component]
+fn AttachmentViewer(attachment: crate::models::Attachment, on_close: EventHandler<()>) -> Element {
+    let title = if attachment.alt.is_empty() {
+        "첨부 그림".to_string()
+    } else {
+        attachment.alt.clone()
+    };
+    let mut failed = use_signal(|| false);
+    let id = format!("attachment-viewer-{}", attachment.id);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let mut native = use_signal(|| None::<web_sys::HtmlDialogElement>);
+    let close = use_callback(move |()| {
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        if let Some(dialog) = native.peek().as_ref() {
+            dialog.close();
+        }
+        on_close.call(());
+    });
+    rsx! {
+        dialog { id: "{id}", class: "attachment-viewer-backdrop", aria_label: "{title}",
+            // Open through the DOM element itself: no remote string is ever
+            // formatted into JavaScript source.
+            onmounted: move |event| {
+                #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                {
+                    use web_sys::wasm_bindgen::JsCast;
+                    if let Some(dialog) = event
+                        .data()
+                        .downcast::<web_sys::Element>()
+                        .and_then(|element| element.dyn_ref::<web_sys::HtmlDialogElement>())
+                    {
+                        let _ = dialog.show_modal();
+                        native.set(Some(dialog.clone()));
+                    }
+                }
+                #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+                let _ = &event;
+            },
+            oncancel: move |event: Event<CancelData>| {
+                event.prevent_default();
+                close.call(());
+            },
+            onclick: move |_| close.call(()),
+            div { class: "attachment-viewer",
+                onclick: move |event| event.stop_propagation(),
+                figure { class: "attachment-viewer-figure",
+                    if failed() {
+                        p { class: "attachment-viewer-caption", role: "status", "원본 그림을 불러오지 못했어요." }
+                    } else {
+                        img { class: "attachment-viewer-image", src: "{attachment.url}", alt: "{attachment.alt}", decoding: "async", referrerpolicy: "no-referrer",
+                            onerror: move |_| failed.set(true)
+                        }
+                    }
+                    if !attachment.alt.is_empty() { figcaption { class: "attachment-viewer-caption", "{attachment.alt}" } }
+                }
+                div { class: "attachment-viewer-actions",
+                    a { class: "button", href: "{attachment.url}", target: "_blank", rel: "noopener noreferrer", "새 탭에서 열기" }
+                    button { class: "button button-primary", r#type: "button", autofocus: true, onclick: move |_| close.call(()), X {} "닫기" }
                 }
             }
         }

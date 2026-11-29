@@ -37,7 +37,7 @@ fn manifest_rejects_unapproved_surface_and_path_escape() {
         ("capabilities", json!(["profile", "profile"])), ("capabilities", json!(["profile", "network"])),
         ("capabilities", json!([])),
         ("license", json!("not-an-spdx-license")),
-        ("webapp", json!({"actions": []})),
+        ("webapp", json!({"script": "pack.js"})),
     ] {
         let mut manifest = fixture();
         manifest[field] = value;
@@ -50,6 +50,59 @@ fn manifest_rejects_unapproved_surface_and_path_escape() {
         assert!(parse(&manifest).is_err(), "accepted invalid path {path}");
     }
     assert!(Manifest::parse(&vec![b' '; MAX_MANIFEST_BYTES + 1]).is_err());
+}
+
+#[test]
+fn attachment_action_requires_a_supported_point_capability_and_editor() {
+    let bundled: Value = serde_json::from_slice(include_bytes!("../../../plugins/nyatidraw/manifest.json")).unwrap();
+    let manifest = parse(&bundled).unwrap();
+    assert!(manifest.server.is_none());
+    assert!(manifest.webapp.as_ref().unwrap().module.is_none());
+    assert!(manifest.attachment().unwrap().editor().is_some());
+    for (field, value) in [
+        ("point", json!("composer.submit/v1")),
+        ("protocol", json!("attachment-editor/v2")),
+        ("label", json!("  ")),
+        ("icon", json!("package.svg")),
+        ("url", json!("http://draw.example.org/editor")),
+        ("url", json!("https://draw.example.org@not-the-editor.org/")),
+        ("url", json!("https://@draw.example.org/")),
+        ("url", json!("https:///draw.example.org/")),
+        ("url", json!("https://127.0.0.1/editor")),
+        ("script", json!("adapter.js")),
+    ] {
+        let mut invalid = bundled.clone();
+        invalid["webapp"]["actions"][0][field] = value;
+        assert!(parse(&invalid).is_err(), "accepted invalid {field}: {invalid}");
+    }
+
+    let mut invalid = bundled.clone();
+    invalid["capabilities"] = json!(["presentation"]);
+    assert!(parse(&invalid).is_err());
+    invalid = bundled;
+    let actions = invalid["webapp"]["actions"].as_array_mut().unwrap();
+    actions.push(actions[0].clone());
+    assert!(parse(&invalid).is_err());
+}
+
+#[test]
+fn site_separation_uses_icann_and_private_suffixes() {
+    use crate::extensions::separate_site;
+    use url::Url;
+
+    for (app, editor, separate) in [
+        ("https://app.example.co.uk", "https://draw.example.co.uk:8443", false),
+        ("https://app.example.co.uk", "https://draw.other.co.uk", true),
+        ("https://app.example.co.uk", "https://APP.example.co.uk.", false),
+        ("https://app.alice.github.io", "https://draw.alice.github.io", false),
+        ("https://app.alice.github.io", "https://bob.github.io", true),
+        ("https://app.alice.github.io", "https://github.io", false),
+        ("http://localhost:8080", "https://bob.github.io", true),
+        ("https://app.example.org", "http://draw.example.net", false),
+        ("https://app.example.org", "https://user@draw.example.net", false),
+    ] {
+        assert_eq!(separate_site(&Url::parse(app).unwrap(), &Url::parse(editor).unwrap()), separate, "{app}: {editor}");
+    }
 }
 
 #[test]

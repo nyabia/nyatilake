@@ -96,6 +96,10 @@ pub(super) async fn compose(
         note_content::set(&mut object, &note.text, document.as_ref());
         if note.visibility == "specified" {
             object["tag"] = json!(to.iter().map(|uri| json!({"type":"Mention","href":uri})).collect::<Vec<_>>());
+        } else {
+            let followers_of = (note.visibility == "followers").then_some(note.audience_id.as_str());
+            note_content::set_mentions(conn, &mut object, note_id, &note.author_id, note.reply_to.as_deref(), followers_of)
+                .await.map_err(internal)?;
         }
 
         let mut history = note_history::read(conn, &[note_id.to_owned()], None).await.map_err(internal)?;
@@ -124,15 +128,17 @@ pub(super) async fn compose(
     Ok((id, payload))
 }
 
-async fn attachments(
+pub(in crate::server::federation) async fn attachments(
     conn: &mut AsyncPgConnection,
     note_id: &str,
     visibility: &str,
 ) -> Result<(Vec<Value>, bool), ServerFnError> {
     let files = media::table
-        .left_join(misskey_note_attachments::table.on(misskey_note_attachments::media_id.eq(media::id)))
+        .left_join(misskey_note_attachments::table.on(misskey_note_attachments::media_id.eq(media::id)
+            .and(misskey_note_attachments::note_id.nullable().eq(media::note_id))))
         .filter(media::note_id.eq(note_id))
-        .order((misskey_note_attachments::position.nullable().asc().nulls_last(), media::id))
+        .order((media::note_position.asc().nulls_last(), misskey_note_attachments::position.nullable().asc().nulls_last(),
+            media::created_at, media::id))
         .select((media::id, media::mime_type, media::alt, media::sensitive, media::storage_key))
         .load::<(String, String, String, bool, String)>(conn)
         .await

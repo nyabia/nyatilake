@@ -4,7 +4,7 @@ mod mutations;
 use super::db;
 use crate::{
     api::extension_admin::Package,
-    extensions::{Manifest, PropertyCondition, WebDescriptor, COMPOSER, PRESENTATION, PROFILE},
+    extensions::{separate_site, AttachmentAction, Manifest, PropertyCondition, WebDescriptor, COMPOSER, PRESENTATION, PROFILE},
 };
 use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -116,6 +116,8 @@ pub(crate) async fn list_installed(conn: &mut AsyncPgConnection) -> Result<Vec<P
         .select(Installed::as_select()).load::<Installed>(conn).await.map_err(db::internal)?;
     rows.into_iter().map(|row| {
         let manifest = decode(row.manifest)?;
+        let attachment = manifest.webapp.and_then(|web| web.actions.into_iter().next())
+            .map(|action| action.into_action(row.id.clone()));
         Ok(Package {
             id: row.id,
             name: manifest.name,
@@ -124,8 +126,42 @@ pub(crate) async fn list_installed(conn: &mut AsyncPgConnection) -> Result<Vec<P
             enabled: row.enabled,
             capabilities: row.approved,
             properties: manifest.federation.properties.into_iter().map(|p| p.iri).collect(),
+            attachment,
         })
     }).collect()
+}
+
+pub(crate) async fn attachment_actions() -> Result<Vec<AttachmentAction>, ServerFnError> {
+    let app = url::Url::parse(&super::config().public_url).map_err(db::internal)?;
+    let mut conn = db::connection().await?;
+    active_attachment_actions(&mut conn, &app).await
+}
+
+async fn active_attachment_actions(
+    conn: &mut AsyncPgConnection,
+    app: &url::Url,
+) -> Result<Vec<AttachmentAction>, ServerFnError> {
+    lock_catalog(conn).await?;
+    let rows = extension_packages::table
+        .filter(extension_packages::enabled.eq(true))
+        .filter(extension_packages::approved.contains([COMPOSER].as_slice()))
+        .order(extension_packages::id)
+        .select((extension_packages::id, extension_packages::manifest))
+        .load::<(String, Value)>(conn).await.map_err(db::internal)?;
+    let mut actions = Vec::new();
+    for (id, json) in rows {
+        let manifest = decode(json)?;
+        if !manifest.grants(COMPOSER) {
+            continue;
+        }
+        let Some(action) = manifest.webapp.and_then(|web| web.actions.into_iter().next()) else {
+            continue;
+        };
+        if action.editor().is_some_and(|editor| separate_site(app, &editor)) {
+            actions.push(action.into_action(id));
+        }
+    }
+    Ok(actions)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

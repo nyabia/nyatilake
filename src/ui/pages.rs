@@ -358,14 +358,22 @@ pub fn Timeline(
 ) -> Element {
     let state = use_context::<AppState>();
     let notifications = matches!(use_route::<Route>(), Route::Notifications {});
-    let first = if deck { state.deck_order.read().0[0] } else { Column::Home };
+    let first = if deck {
+        state.deck_order.read().0[0]
+    } else {
+        Column::Home
+    };
     let mut selected = use_signal(|| first);
     let mut deck_tab = use_signal(|| first);
     let mut columns = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let detail = note_id.is_some();
     let signed_in = (state.account)().is_some();
     let display_deck = deck && signed_in && !notifications;
-    let order = if display_deck { (state.deck_order)() } else { super::deck_order::DeckOrder::default() };
+    let order = if display_deck {
+        (state.deck_order)()
+    } else {
+        super::deck_order::DeckOrder::default()
+    };
     let target = placement
         .as_ref()
         .map_or(Column::Home, |place| place.column);
@@ -374,7 +382,12 @@ pub fn Timeline(
     } else {
         target
     };
-    let list_column = if notifications { Column::Notifications } else { selected() };
+    let list_column = if notifications {
+        Column::Notifications
+    } else {
+        selected()
+    };
+    let mut mobile = use_context::<MobileColumns>();
     use_effect(use_reactive(
         (&display_deck, &detail, &target, &shown, &order),
         move |(deck, detail, target, shown, order)| {
@@ -382,6 +395,27 @@ pub fn Timeline(
                 let column = if detail { target } else { *selected.peek() };
                 deck_tab.set(column);
                 scroll_deck_to(columns(), order.position(column));
+            }
+        },
+    ));
+    use_effect(use_reactive(
+        (&shown, &detail, &notifications, &display_deck),
+        move |(shown, detail, notices, deck)| {
+            if !shown || detail || notices {
+                return;
+            }
+            if let Some(column) = (mobile.requested)() {
+                selected.set(column);
+                if deck {
+                    deck_tab.set(column);
+                    scroll_deck_to(columns(), state.deck_order.read().position(column));
+                }
+                mobile.requested.set(None);
+            } else {
+                let active = if deck { deck_tab() } else { selected() };
+                if *mobile.current.peek() != active {
+                    mobile.current.set(active);
+                }
             }
         },
     ));
@@ -408,6 +442,7 @@ pub fn Timeline(
                     nav { class: "feed-tabs", aria_label: "타임라인 선택",
                         for column in order.0 {
                             button { key: "{column.key()}",
+                                aria_label: column.label(), title: column.label(),
                                 class: if (if deck { deck_tab() } else { selected() }) == column { "selected" } else { "" },
                                 aria_pressed: (if deck { deck_tab() } else { selected() }) == column,
                                 onclick: move |_| {
@@ -723,7 +758,7 @@ fn ProfileDetail(username: String) -> Element {
             document::Meta { name: "description", content: profile.user.bio.clone() }
             document::Meta { property: "og:title", content: format!("{} (@{}) · NyatiLake", profile.user.display_name, profile.user.handle()) }
             document::Meta { property: "og:description", content: profile.user.bio.clone() }
-            ProfileHeader { user: profile.user, relationship: profile.relationship.clone(), on_change: move |_| relation_revision += 1 }
+            ProfileHeader { user: profile.user, relationship: profile.relationship.clone(), mention_icons: profile.mention_icons, on_change: move |_| relation_revision += 1 }
             h2 { class: "detail-section-heading", "작성한 글" }
             if checking_access {
                 Loading {}

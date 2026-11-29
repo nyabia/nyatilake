@@ -47,7 +47,7 @@ fn AppProfileDetail(username: String) -> Element {
     let blocked = profile.relationship.as_ref().is_some_and(|rel| rel.blocked);
     rsx! {
         document::Title { "{profile.user.display_name} (@{profile.user.handle()}) · NyatiLake" }
-        ProfileHeader { user: profile.user, relationship: profile.relationship }
+        ProfileHeader { user: profile.user, relationship: profile.relationship, mention_icons: profile.mention_icons }
         h2 { class: "detail-section-heading", "작성한 글" }
         if verified != version() {
             Loading {}

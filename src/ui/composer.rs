@@ -1,4 +1,4 @@
-use super::{shared::*, AppState};
+use super::{shared::*, AppState, Route};
 use crate::{api, mfm_view::MfmPreview, models::*};
 use dioxus::core::current_scope_id;
 mod attachments;
@@ -13,7 +13,7 @@ use autocomplete::*;
 use caret::*;
 use dioxus::prelude::*;
 use dioxus_primitives::dialog::{DialogContent, DialogDescription, DialogRoot, DialogTitle};
-pub use draft::{DraftState, DraftValues};
+pub use draft::{DraftState, DraftValues, RedraftSession};
 use lucide_dioxus::*;
 use plugin::*;
 use poll::*;
@@ -29,11 +29,28 @@ pub fn Composer(
     #[props(default)] on_posted: EventHandler<Note>,
 ) -> Element {
     let state = use_context::<AppState>();
+    let route = use_route::<Route>();
+    let nav = navigator();
+    let redraft_session = if modal_open.is_some() && (state.composer_redraft)() {
+        (state.redraft)()
+    } else {
+        None
+    };
+    let redraft_active = redraft_session.is_some();
     let reply_to = parent.as_ref().map(|note| note.id.clone());
-    let parent_visibility = parent
+    let parent_visibility = redraft_session
         .as_ref()
-        .map_or(Visibility::Public, |note| note.visibility);
+        .map_or_else(
+            || parent.as_ref().map_or(Visibility::Public, |note| note.visibility),
+            |session| session.original.visibility,
+        );
     let local = use_hook(|| DraftState::new(parent_visibility));
+    let draft = match (modal_open, &parent) {
+        (Some(_), Some(_)) => state.reply_draft,
+        (Some(_), None) if redraft_active => state.redraft_draft,
+        (Some(_), None) => state.composer_draft,
+        (None, _) => local,
+    };
     let DraftState {
         mut text,
         mut cw,
@@ -45,41 +62,83 @@ pub fn Composer(
         mut request_id,
         mut preview,
         mut owner,
-    } = match (modal_open, &parent) {
-        (Some(_), Some(_)) => state.reply_draft,
-        (Some(_), None) => state.composer_draft,
-        (None, _) => local,
-    };
+        ..
+    } = draft;
 
     let mut busy = use_signal(|| false);
     let mut progress = use_signal(String::new);
     let mut error = use_signal(|| None::<String>);
+    let mut confirm = use_signal(|| None::<RedraftConfirm>);
+    // The dialog is reused when switching between ordinary and redraft views;
+    // this tracks the shown draft so per-draft transient state resets.
+    let mut previous_redraft = use_signal(|| {
+        (
+            redraft_active,
+            redraft_session
+                .as_ref()
+                .map(|session| session.original.id.clone()),
+        )
+    });
+    // Redraft submissions replay with the seed request id; editing text,
+    // poll, attachments, or visibility must not mint a new one.
+    let invalidate_request = use_callback(move |()| {
+        if !*draft.redraft.peek() {
+            request_id.set(None);
+        }
+    });
+    let attachment_actions = use_attachment_actions(draft, modal_open, error, busy, invalidate_request);
+    use_effect(move || {
+        // Switching views or redraft targets reuses this component; errors and
+        // prompts from the previous draft must not leak into the next one.
+        let key = (
+            (state.composer_redraft)(),
+            (state.redraft)()
+                .as_ref()
+                .map(|session| session.original.id.clone()),
+        );
+        if *previous_redraft.peek() != key {
+            previous_redraft.set(key);
+            error.set(None);
+            confirm.set(None);
+            progress.set(String::new());
+            // Attachment plugin sessions belong to the draft they were opened
+            // for; switching drafts must not carry them over.
+            attachment_actions.cancel.call(());
+        }
+    });
+    // Seed loading, retry, and stale-revision refresh all disable the editor;
+    // the seed's request id must be final before submission.
+    let redraft_not_ready = redraft_session
+        .as_ref()
+        .is_some_and(|session| !session.ready());
+    let redraft_deleting = redraft_session
+        .as_ref()
+        .is_some_and(|session| session.deleting);
+    let input_disabled = busy() || redraft_not_ready || redraft_deleting;
+    let limited_visibility = quote_id.is_some()
+        || redraft_session
+            .as_ref()
+            .and_then(|session| session.seed.as_ref())
+            .is_some_and(|seed| seed.input.quote_id.is_some());
     let mut preview_revealed = use_signal(|| false);
     let mut focus_cw = use_signal(|| false);
     let mut editor = use_signal(|| None::<Rc<MountedData>>);
+    let refocus = use_callback(move |()| {
+        if let Some(editor) = editor.peek().clone() {
+            spawn(async move {
+                // Let the closing dialog's focus trap restore first, then move
+                // focus back into the composer.
+                #[cfg(feature = "web")]
+                gloo_timers::future::TimeoutFuture::new(0).await;
+                let _ = editor.set_focus(true).await;
+            });
+        }
+    });
     let mut completion = use_signal(|| None::<Completion>);
     let mut selected = use_signal(|| None::<usize>);
     let mut anchor = use_signal(|| None::<CaretAnchor>);
     let mut dragging = use_signal(|| false);
-    let mut plugin_open = use_signal(|| None::<String>);
-    let mut plugin_eval = use_signal(|| None::<document::Eval>);
-    let mut plugin_generation = use_signal(|| 0_u64);
     let completion_id = format!("composer-suggestions-{}", current_scope_id().0);
-
-    let cancel_plugin = use_callback(move |()| {
-        let Some(eval) = *plugin_eval.peek() else { return };
-        plugin_generation.with_mut(|value| *value += 1);
-        let _ = eval.send(serde_json::json!({"type": "cancel"}));
-        plugin_open.set(None);
-        plugin_eval.set(None);
-        progress.set(String::new());
-    });
-    use_drop(move || {
-        plugin_generation.with_mut(|value| *value += 1);
-        if let Some(eval) = *plugin_eval.peek() {
-            let _ = eval.send(serde_json::json!({"type": "cancel"}));
-        }
-    });
 
     let suggestions = use_resource(move || {
         let query = completion();
@@ -123,21 +182,28 @@ pub fn Composer(
         }
         suggestion_dismiss(completion, selected);
         anchor.set(None);
-        request_id.set(None);
+        invalidate_request.call(());
     });
 
     use_effect(move || {
-        if modal_open.is_some_and(|open| !open()) {
+        if modal_open.is_some_and(|open| !open()) || attachment_actions.active.read().is_some() {
             suggestion_dismiss(completion, selected);
             anchor.set(None);
             editor.set(None);
-            cancel_plugin.call(());
         }
     });
 
     use_effect(move || {
         let account = (state.account)().map(|account| account.id);
         if *owner.peek() != account {
+            // A redraft draft belongs to its stored session, not to the
+            // composer's ordinary draft; a viewer change clears the session in
+            // `AppState`, so only adopt the owner here instead of wiping seed
+            // text that already loaded.
+            if *draft.redraft.peek() {
+                owner.set(account);
+                return;
+            }
             text.set(String::new());
             cw.set(String::new());
             cw_open.set(false);
@@ -148,121 +214,266 @@ pub fn Composer(
             busy.set(false);
             progress.set(String::new());
             error.set(None);
-            request_id.set(None);
+            invalidate_request.call(());
             preview.set(false);
             anchor.set(None);
-            cancel_plugin.call(());
             owner.set(account);
         }
-    });
-
-    let open_plugin = use_callback(move |plugin: AttachmentPlugin| {
-        if busy() || plugin_open().is_some() {
-            return;
-        }
-        if files.peek().len() >= MAX_ATTACHMENTS {
-            error.set(Some(attachment_limit_error()));
-            return;
-        }
-        let opened_owner = owner
-            .peek()
-            .clone()
-            .or_else(|| (state.account)().map(|account| account.id));
-        let plugin_name = plugin.manifest.name.clone();
-        plugin_generation.set(plugin_generation() + 1);
-        let generation = plugin_generation();
-        plugin_open.set(Some(plugin.manifest.id.clone()));
-        error.set(None);
-        progress.set(format!("{plugin_name} 여는 중"));
-        let script = open_script(&plugin);
-        let mut eval = document::eval(&script);
-        plugin_eval.set(Some(eval));
-        spawn(async move {
-            loop {
-                let Ok(message) = eval.recv::<PluginMessage>().await else {
-                    break;
-                };
-                if plugin_generation() != generation {
-                    if matches!(message, PluginMessage::Complete { .. }) {
-                        let _ = eval.send(serde_json::json!({
-                            "type": "rejected",
-                            "message": "그림 편집 세션이 바뀌었어요.",
-                        }));
-                    }
-                    continue;
-                }
-                match message {
-                    PluginMessage::Opened => {
-                        progress.set(format!("{plugin_name}에서 그림을 그리는 중"));
-                    }
-                    PluginMessage::Complete {
-                        base64,
-                        width,
-                        height,
-                    } => {
-                        let result = if *owner.peek() != opened_owner {
-                            Err("작성 중인 글이 바뀌어 그림을 추가하지 못했어요.".to_string())
-                        } else if files.peek().len() >= MAX_ATTACHMENTS {
-                            Err(attachment_limit_error())
-                        } else {
-                            decode_png(&base64, (state.max_upload_bytes)(), width, height)
-                        };
-                        match result {
-                            Ok(bytes) => {
-                                let data_url = format!("data:image/png;base64,{base64}");
-                                files.write().push(PendingFile::png(
-                                    format!("nyatidraw-{}.png", uuid::Uuid::new_v4()),
-                                    bytes,
-                                    data_url,
-                                ));
-                                request_id.set(None);
-                                let _ = eval.send(serde_json::json!({"type": "accepted"}));
-                            }
-                            Err(message) => {
-                                error.set(Some(message.clone()));
-                                let _ = eval.send(
-                                    serde_json::json!({"type": "rejected", "message": message}),
-                                );
-                            }
-                        }
-                    }
-                    PluginMessage::Cancelled => progress.set(String::new()),
-                    PluginMessage::Error { message, fatal } => {
-                        error.set(Some(format!("{plugin_name}: {message}")));
-                        if fatal {
-                            plugin_open.set(None);
-                            plugin_eval.set(None);
-                            progress.set(String::new());
-                        }
-                    }
-                    PluginMessage::Closed { reason } => {
-                        plugin_open.set(None);
-                        plugin_eval.set(None);
-                        progress.set(String::new());
-                        if reason == "window-closed" {
-                            error.set(Some(format!("{plugin_name} 창이 닫혔어요.")));
-                        }
-                    }
-                }
-            }
-            if plugin_generation() == generation {
-                plugin_open.set(None);
-                plugin_eval.set(None);
-                progress.set(String::new());
-            }
-        });
     });
 
     let count = text.read().chars().count();
     let submit_reply = reply_to.clone();
     let submit_quote = quote_id.clone();
+
+    // Publishing a redraft atomically replaces the original. The seed request
+    // id is the replay/deletion receipt; never regenerate it.
+    let publish = use_callback(move |()| {
+        if busy() || attachment_actions.active.peek().is_some() {
+            return;
+        }
+        let redraft = if *draft.redraft.peek() {
+            (state.redraft)()
+        } else {
+            None
+        };
+        if let Some(session) = &redraft {
+            if !session.ready() || session.deleting {
+                return;
+            }
+        }
+        let draft_text = text.peek().clone();
+        let draft_poll = poll.peek().clone();
+        let draft_visibility = visibility();
+        let draft_cw = if cw_open() {
+            cw.peek().clone()
+        } else {
+            String::new()
+        };
+        // The server stores this only for public notes; the checkbox is only
+        // shown there and already preloads the original choice.
+        let allow = draft_visibility == Visibility::Public && allow_quotes();
+        let selected_files: Vec<_> = files
+            .peek()
+            .iter()
+            .cloned()
+            .enumerate()
+            .filter(|(_, file)| !file.unavailable())
+            .collect();
+        let reply_to = submit_reply.clone();
+        let quote_id = submit_quote.clone();
+        let id = match &redraft {
+            Some(session) => match session.request_id() {
+                Some(id) => id.to_owned(),
+                None => {
+                    error.set(Some("원글을 아직 불러오는 중이에요.".into()));
+                    return;
+                }
+            },
+            None => request_id
+                .peek()
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        };
+        if redraft.is_none() {
+            request_id.set(Some(id.clone()));
+        }
+        busy.set(true);
+        error.set(None);
+        let route = route.clone();
+        let nav = nav.clone();
+        let original_deleted = redraft.as_ref().is_some_and(|session| {
+            session.deleted
+                || session
+                    .request_id()
+                    .is_some_and(|request| state.redraft_already_deleted(&session.original.id, request))
+        });
+
+        spawn(async move {
+            let mut attachment_ids = Vec::new();
+            let mut attachment_alts = BTreeMap::new();
+            let mut sensitive_attachment_ids = Vec::new();
+            for (index, selected) in selected_files.iter() {
+                let attachment = match &selected.source {
+                    PendingSource::Stored(attachment) => attachment.clone(),
+                    PendingSource::Local {
+                        uploaded: Some(attachment),
+                        ..
+                    } => attachment.clone(),
+                    PendingSource::Local {
+                        file,
+                        uploaded: None,
+                    } => {
+                        progress.set(format!(
+                            "첨부 업로드 중 · {} / {}",
+                            *index + 1,
+                            selected_files.len()
+                        ));
+                        let high_quality = selected.high_quality.then_some(true);
+                        match crate::media_api::upload_media(high_quality, file.clone().into()).await
+                        {
+                            Ok(attachment) => {
+                                if let Some(file) = files.write().get_mut(*index) {
+                                    file.set_uploaded(attachment.clone());
+                                }
+                                attachment
+                            }
+                            Err(err) => {
+                                error.set(Some(format!("파일을 올리지 못했어요. {err}")));
+                                busy.set(false);
+                                progress.set(String::new());
+                                return;
+                            }
+                        }
+                    }
+                };
+
+                if selected.sensitive {
+                    sensitive_attachment_ids.push(attachment.id.clone());
+                }
+                attachment_alts.insert(attachment.id.clone(), selected.alt.clone());
+                attachment_ids.push(attachment.id);
+            }
+            progress.set("글을 올리는 중".into());
+            let input = CreateNote {
+                recipient_handles: if draft_visibility == Visibility::Specified {
+                    redraft.as_ref().map_or_else(Vec::new, |session| {
+                        session.seed.as_ref().map_or_else(Vec::new, |seed| seed.input.recipient_handles.clone())
+                    })
+                } else {
+                    Vec::new()
+                },
+                text: draft_text,
+                quote_id: redraft
+                    .as_ref()
+                    .and_then(|session| session.seed.as_ref())
+                    .map_or(quote_id, |seed| seed.input.quote_id.clone()),
+                allow_quotes: allow,
+                poll: draft_poll,
+                cw: if draft_cw.trim().is_empty() {
+                    None
+                } else {
+                    Some(draft_cw)
+                },
+                visibility: draft_visibility,
+                reply_to: redraft
+                    .as_ref()
+                    .and_then(|session| session.seed.as_ref())
+                    .map_or(reply_to, |seed| seed.input.reply_to.clone()),
+                attachment_ids,
+                attachment_alts,
+                sensitive_attachment_ids,
+                request_id: id,
+            };
+
+            let result = match &redraft {
+                Some(session) => {
+                    api::publish_redraft(session.original.id.clone(), input, original_deleted)
+                        .await
+                }
+                None => api::create_note(input).await,
+            };
+            match result {
+                Ok(note) => {
+                    let close_composer;
+                    if let Some(session) = &redraft {
+                        let original = session.original.clone();
+                        // If the viewer already switched to another draft while
+                        // this publish was in flight, leave that draft open.
+                        close_composer = (state.composer_redraft)()
+                            && state
+                                .redraft
+                                .peek()
+                                .as_ref()
+                                .is_some_and(|current| current.original.id == original.id);
+                        // Hiding the original is only needed while it can still
+                        // be rendered; an early delete already recorded it.
+                        state.mark_original_gone(&original.id);
+                        state.finish_redraft(&original.id);
+                        // Only follow the replacement when the viewer is looking
+                        // at the note that was replaced; otherwise stay put.
+                        if close_composer
+                            && (matches!(&route, Route::AppNote { id } if note_db_id(id) == original.id)
+                                || matches!(&route, Route::NotePage { id } if id == &original.public_id))
+                        {
+                            let target = match &route {
+                                Route::AppNote { .. } => Route::AppNote {
+                                    id: note_path_id(&note.id),
+                                },
+                                _ => Route::NotePage {
+                                    id: note.public_id.clone(),
+                                },
+                            };
+                            let _ = nav.replace(target);
+                        }
+                    } else {
+                        close_composer = true;
+                        text.set(String::new());
+                        allow_quotes.set(false);
+                        cw.set(String::new());
+                        cw_open.set(false);
+                        files.set(Vec::new());
+                        poll.set(None);
+                        request_id.set(None);
+                        preview.set(false);
+                    }
+                    state.note_changed(note.clone());
+                    state.refresh();
+                    if close_composer {
+                        on_posted.call(note);
+                    }
+                }
+                Err(err) => {
+                    let message = err.to_string();
+                    if let Some(session) = &redraft {
+                        // A 409 from publish means the original changed or was
+                        // deleted elsewhere; refetch the seed on the next open
+                        // while keeping everything typed here.
+                        if server_status(&err) == Some(409) {
+                            state.mark_redraft_stale(&session.original.id);
+                        }
+                    }
+                    error.set(Some(if redraft.is_some() {
+                        format!("다시 쓰지 못했어요. 작성한 내용은 그대로 남아 있어요. {message}")
+                    } else {
+                        format!("글을 올리지 못했어요. 작성한 내용은 그대로 남아 있어요. {message}")
+                    }));
+                }
+            }
+            busy.set(false);
+            progress.set(String::new());
+        });
+    });
+
     let submit = use_callback(move |()| {
-        if busy() || plugin_open().is_some() {
+        if busy() || attachment_actions.active.peek().is_some() {
+            return;
+        }
+        let redraft = if *draft.redraft.peek() {
+            (state.redraft)()
+        } else {
+            None
+        };
+        if redraft.as_ref().is_some_and(|session| session.deleting) {
+            return;
+        }
+        if redraft.as_ref().is_some_and(|session| session.error.is_some()) {
+            error.set(Some(
+                "원글을 아직 불러오지 못했어요. 위의 '다시 불러오기'를 눌러 주세요.".into(),
+            ));
+            return;
+        }
+        // Also covers a seed refresh in flight (stale revision): the request id
+        // is about to change, so submitting now would replay the old one.
+        if redraft.as_ref().is_some_and(|session| !session.ready()) {
             return;
         }
         let draft_text = text.peek().clone();
         let draft_poll = poll.peek().clone();
-        if draft_text.trim().is_empty() && files.peek().is_empty() && draft_poll.is_none() {
+        let usable_files = files
+            .peek()
+            .iter()
+            .any(|file| !file.unavailable());
+        if draft_text.trim().is_empty() && !usable_files && draft_poll.is_none() {
             error.set(Some("글을 쓰거나 파일을 첨부해 주세요.".into()));
             return;
         }
@@ -279,6 +490,11 @@ pub fn Composer(
             return;
         }
         let draft_visibility = visibility();
+        // A redraft keeps the original visibility, so its direct recipients
+        // come from the seed rather than from body mentions.
+        // Choosing Specified on a redraft of a public/home original needs
+        // mentions just like an ordinary note; a specified original is locked
+        // and reuses its stored recipients.
         if draft_visibility == Visibility::Specified
             && parent_visibility != Visibility::Specified
             && mention_handles(&draft_text).is_empty()
@@ -288,104 +504,67 @@ pub fn Composer(
             ));
             return;
         }
-        busy.set(true);
-        error.set(None);
-
-        let id = request_id
-            .peek()
-            .clone()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        request_id.set(Some(id.clone()));
-        let draft_cw = if cw_open() {
-            cw.peek().clone()
+        // Only the ordinary replacement needs the destructive warning; an
+        // early deletion already told the writer the original is gone.
+        let needs_warning = redraft.as_ref().is_some_and(|session| {
+            !session.deleted
+                && !session.request_id().is_some_and(|request| {
+                    state.redraft_already_deleted(&session.original.id, request)
+                })
+        });
+        if needs_warning {
+            confirm.set(Some(RedraftConfirm::Publish));
         } else {
-            String::new()
+            publish.call(());
+        }
+    });
+
+    let delete_now = use_callback(move |()| {
+        if busy() {
+            return;
+        }
+        let Some(session) = (state.redraft)() else {
+            return;
         };
-        let reply_to = submit_reply.clone();
-        let quote_id = submit_quote.clone();
-        let allow = allow_quotes() && draft_visibility == Visibility::Public;
-        let selected_files = files.peek().clone();
-
-        spawn(async move {
-            let mut attachment_ids = Vec::new();
-            let mut attachment_alts = BTreeMap::new();
-            let mut sensitive_attachment_ids = Vec::new();
-            for (index, selected) in selected_files.iter().enumerate() {
-                let attachment = if let Some(uploaded) = &selected.uploaded {
-                    uploaded.clone()
-                } else {
-                    progress.set(format!(
-                        "첨부 업로드 중 · {} / {}",
-                        index + 1,
-                        selected_files.len()
-                    ));
-                    match crate::media_api::upload_media(selected.file.clone().into()).await {
-                        Ok(attachment) => {
-                            if let Some(file) = files.write().get_mut(index) {
-                                file.uploaded = Some(attachment.clone());
-                            }
-                            attachment
-                        }
-                        Err(err) => {
-                            error.set(Some(format!("파일을 올리지 못했어요. {err}")));
-                            busy.set(false);
-                            progress.set(String::new());
-                            return;
-                        }
+        if session.deleted {
+            return;
+        }
+        let Some(request_id) = session.request_id().map(str::to_owned) else {
+            return;
+        };
+        if session.deleting {
+            return;
+        }
+        let original_id = session.original.id.clone();
+        error.set(None);
+        state.begin_redraft_delete(&original_id);
+        // Public/detail layouts unmount the composer as soon as the dialog
+        // closes, so the receipt and failure both live in `AppState`; a local
+        // signal would be dropped with the composer.
+        dioxus::core::spawn_forever(async move {
+            match api::delete_redraft_original(original_id.clone(), request_id.clone()).await {
+                Ok(()) => state.mark_redraft_deleted(&original_id, &request_id),
+                Err(err) => {
+                    let message = err.to_string();
+                    if server_status(&err) == Some(409) {
+                        state.mark_redraft_stale(&original_id);
                     }
-                };
-
-                if selected.sensitive {
-                    sensitive_attachment_ids.push(attachment.id.clone());
+                    state.fail_redraft_delete(
+                        &original_id,
+                        format!("원글을 지우지 못했어요. 작성한 내용은 그대로 남아 있어요. {message}"),
+                    );
                 }
-                attachment_alts.insert(attachment.id.clone(), selected.alt.clone());
-                attachment_ids.push(attachment.id);
             }
-            progress.set("글을 올리는 중".into());
-            let input = CreateNote {
-                recipient_handles: Vec::new(),
-                text: draft_text,
-                quote_id,
-                allow_quotes: allow,
-                poll: draft_poll,
-                cw: if draft_cw.trim().is_empty() {
-                    None
-                } else {
-                    Some(draft_cw)
-                },
-                visibility: draft_visibility,
-                reply_to,
-                attachment_ids,
-                attachment_alts,
-                sensitive_attachment_ids,
-                request_id: id,
-            };
-
-            match api::create_note(input).await {
-                Ok(note) => {
-                    text.set(String::new());
-                    allow_quotes.set(false);
-                    cw.set(String::new());
-                    cw_open.set(false);
-                    files.set(Vec::new());
-                    poll.set(None);
-                    request_id.set(None);
-                    preview.set(false);
-                    state.note_changed(note.clone());
-                    state.refresh();
-                    on_posted.call(note);
-                }
-                Err(err) => error.set(Some(format!(
-                    "글을 올리지 못했어요. 작성한 내용은 그대로 남아 있어요. {err}"
-                ))),
-            }
-            busy.set(false);
-            progress.set(String::new());
         });
     });
 
+    let cancel_confirm = use_callback(move |()| {
+        confirm.set(None);
+        refocus.call(());
+    });
+
     let paste = move |event: ClipboardEvent| {
-        if busy() || plugin_open().is_some() {
+        if input_disabled || attachment_actions.active.peek().is_some() {
             return;
         }
         let Some((selected_files, has_text)) = paste_files(&event) else {
@@ -401,13 +580,13 @@ pub fn Composer(
             selected_files,
             files,
             error,
-            request_id,
+            invalidate_request,
             (state.max_upload_bytes)(),
         );
     };
 
     let drag_enter = move |event: DragEvent| {
-        if busy() || plugin_open().is_some() {
+        if input_disabled || attachment_actions.active.peek().is_some() {
             return;
         }
         if drag_has_files(&event) {
@@ -416,7 +595,7 @@ pub fn Composer(
         }
     };
     let drag_over = move |event: DragEvent| {
-        if busy() || plugin_open().is_some() {
+        if input_disabled || attachment_actions.active.peek().is_some() {
             return;
         }
         if drag_has_files(&event) {
@@ -430,7 +609,7 @@ pub fn Composer(
         }
     };
     let on_drop = move |event: DragEvent| {
-        if busy() || plugin_open().is_some() {
+        if input_disabled || attachment_actions.active.peek().is_some() {
             dragging.set(false);
             return;
         }
@@ -445,7 +624,7 @@ pub fn Composer(
             selected_files,
             files,
             error,
-            request_id,
+            invalidate_request,
             (state.max_upload_bytes)(),
         );
     };
@@ -463,7 +642,7 @@ pub fn Composer(
             if modal_open.is_some() {
                 header { class: "composer-header",
                     DialogTitle { class: "composer-title",
-                        if parent.is_some() { "답글 쓰기" } else { "새 글 쓰기" }
+                        if redraft_active { "지우고 다시쓰기" } else if parent.is_some() { "답글 쓰기" } else { "새 글 쓰기" }
                     }
                     button { class: "text-button composer-preview-toggle", r#type: "button",
                         aria_pressed: preview(),
@@ -474,6 +653,9 @@ pub fn Composer(
             }
 
             if let Some(note) = parent.as_ref() { ReplyContext { note: note.clone() } }
+            if let Some(session) = redraft_session.as_ref() {
+                RedraftContext { session: session.clone(), retry: EventHandler::new(move |_| state.retry_redraft()) }
+            }
             div { class: if preview() { "composer-panes preview-open" } else { "composer-panes" },
                 div {
                     class: if dragging() { "composer-editor drag-active" } else { "composer-editor" },
@@ -486,7 +668,11 @@ pub fn Composer(
                     }
                     if visibility() == Visibility::Specified {
                         p { class: "composer-direct-hint",
-                            if parent_visibility == Visibility::Specified {
+                            if redraft_active && parent_visibility == Visibility::Specified {
+                                "원글의 다이렉트 수신자를 그대로 유지합니다."
+                            } else if redraft_active {
+                                "본문의 @멘션으로 수신자를 지정합니다."
+                            } else if parent_visibility == Visibility::Specified {
                                 "대화 참여자에게 답장합니다. 본문의 @멘션으로 수신자를 지정할 수 있어요."
                             } else {
                                 "본문에 @계정 또는 @계정@서버를 입력해 수신자를 지정하세요."
@@ -494,7 +680,7 @@ pub fn Composer(
                         }
                     }
                     if cw_open() {
-                        input { class: "cw-title-input", aria_label: "내용 경고 제목", placeholder: "내용 경고 제목", maxlength: "200", value: "{cw}", disabled: busy(),
+                        input { class: "cw-title-input", aria_label: "내용 경고 제목", placeholder: "내용 경고 제목", maxlength: "200", value: "{cw}", disabled: input_disabled,
                             onmounted: move |event| {
                                 if focus_cw() {
                                     focus_cw.set(false);
@@ -504,7 +690,7 @@ pub fn Composer(
                             oninput: move |event| {
                                 cw.set(event.value());
                                 preview_revealed.set(false);
-                                request_id.set(None);
+                                invalidate_request.call(());
                             }
                         }
                     }
@@ -512,9 +698,9 @@ pub fn Composer(
                     div { class: "composer-input-wrap",
                         textarea {
                             class: if poll.read().is_some() || !files.read().is_empty() { "composer-input with-extras" } else { "composer-input" },
-                            aria_label: if reply_to.is_some() { "답글 내용" } else if quote_id.is_some() { "인용 내용" } else { "새 글 내용" },
-                            placeholder: if reply_to.is_some() { "답글을 입력하세요." } else { "무슨 생각을 하고 있나요?" },
-                            value: "{text}", rows: "3", disabled: busy(),
+                            aria_label: if redraft_active { "다시 쓸 글 내용" } else if reply_to.is_some() { "답글 내용" } else if quote_id.is_some() { "인용 내용" } else { "새 글 내용" },
+                            placeholder: if redraft_active { "원글을 고쳐 새로 써 보세요." } else if reply_to.is_some() { "답글을 입력하세요." } else { "무슨 생각을 하고 있나요?" },
+                            value: "{text}", rows: "3", disabled: input_disabled,
                             onmounted: move |event| {
                                 let mounted = event.data();
                                 editor.set(Some(mounted.clone()));
@@ -527,7 +713,7 @@ pub fn Composer(
                             aria_autocomplete: "list",
                             aria_controls: current_suggestions(completion, suggestions).map(|_| completion_id.clone()),
                             aria_activedescendant: active_suggestion_id(&completion_id, completion, suggestions, selected),
-                            oninput: move |event| { text.set(event.value()); request_id.set(None); suggest.call(()); },
+                            oninput: move |event| { text.set(event.value()); invalidate_request.call(()); suggest.call(()); },
                             onclick: move |_| suggest.call(()),
                             onpaste: paste,
                             onscroll: move |_| refresh_anchor.call(()),
@@ -562,12 +748,12 @@ pub fn Composer(
                         }
                     }
 
-                    PollEditor { poll, disabled: busy(), error, request_id }
+                    PollEditor { poll, disabled: input_disabled, error, invalidate: invalidate_request }
 
                     if !files.read().is_empty() {
                         div { class: "pending-files",
                             for (index, selected) in files().into_iter().enumerate() {
-                                div { class: "pending-file", key: "{index}-{selected.file.name()}",
+                                div { class: "pending-file", key: "{index}-{selected.name()}",
                                     div { class: "pending-file-media", aria_hidden: "true",
                                         if let Some(url) = &selected.preview {
                                             FilePreview { key: "{url.0}", kind: selected.kind, url: url.0.clone(), name: String::new(), compact: true }
@@ -577,19 +763,37 @@ pub fn Composer(
                                     }
 
                                     div { class: "pending-file-detail",
-                                        strong { title: "{selected.file.name()} · {bytes_label(selected.file.size() as i64)}", "{selected.file.name()}" }
-                                        input { aria_label: "첨부 설명 · {selected.file.name()}", placeholder: "첨부 설명 (선택)", value: "{selected.alt}", maxlength: "1500", disabled: busy(),
-                                            oninput: move |event| { if let Some(file) = files.write().get_mut(index) { file.alt = event.value(); } request_id.set(None); }
+                                        strong { title: "{selected.name()}",
+                                            "{selected.name()}"
+                                            if let Some(size) = selected.size_label() {
+                                                span { class: "pending-file-size", " · {size}" }
+                                            }
                                         }
-                                        label { class: "composer-checkbox sensitive-choice",
-                                            input { r#type: "checkbox", checked: selected.sensitive, disabled: busy(), aria_label: "민감한 미디어로 표시 · {selected.file.name()}", onchange: move |event| {
-                                                if let Some(file) = files.write().get_mut(index) { file.sensitive = event.checked(); }
-                                                request_id.set(None);
-                                            } }
-                                            "민감한 미디어"
+                                        if selected.unavailable() {
+                                            small { class: "muted", role: "status", "이 서버에서 원본 첨부를 다시 쓸 수 없어요. 빼고 게시합니다." }
+                                        } else {
+                                            input { aria_label: "첨부 설명 · {selected.name()}", placeholder: "첨부 설명 (선택)", value: "{selected.alt}", maxlength: "1500", disabled: input_disabled,
+                                                oninput: move |event| { if let Some(file) = files.write().get_mut(index) { file.alt = event.value(); } invalidate_request.call(()); }
+                                            }
+                                            label { class: "composer-checkbox sensitive-choice",
+                                                input { r#type: "checkbox", checked: selected.sensitive, disabled: input_disabled, aria_label: "민감한 미디어로 표시 · {selected.name()}", onchange: move |event| {
+                                                    if let Some(file) = files.write().get_mut(index) { file.sensitive = event.checked(); }
+                                                    invalidate_request.call(());
+                                                } }
+                                                "민감한 미디어"
+                                            }
+                                            if selected.supports_high_quality() {
+                                                label { class: "composer-checkbox high-quality-choice",
+                                                    input { r#type: "checkbox", checked: selected.high_quality, disabled: input_disabled, aria_label: "고화질 원본으로 저장 · {selected.name()}", onchange: move |event| {
+                                                        if let Some(file) = files.write().get_mut(index) { file.set_high_quality(event.checked()); }
+                                                        invalidate_request.call(());
+                                                    } }
+                                                    "고화질 원본"
+                                                }
+                                            }
                                         }
                                     }
-                                    button { class: "icon-button", r#type: "button", aria_label: "첨부 제거 · {selected.file.name()}", disabled: busy(), onclick: move |_| { files.write().remove(index); request_id.set(None); }, X {} }
+                                    button { class: "icon-button", r#type: "button", aria_label: "첨부 제거 · {selected.name()}", disabled: input_disabled, onclick: move |_| { files.write().remove(index); invalidate_request.call(()); }, X {} }
                                 }
                             }
                         }
@@ -610,7 +814,7 @@ pub fn Composer(
                             if !files.read().is_empty() {
                                 div { class: "note-attachments", "data-count": "{files.read().len()}",
                                     for (index, selected) in files().into_iter().enumerate() {
-                                        DraftAttachment { key: "{index}-{selected.file.name()}", selected }
+                                        DraftAttachment { key: "{index}-{selected.name()}", selected }
                                     }
                                 }
                             }
@@ -622,10 +826,10 @@ pub fn Composer(
             if let Some(message) = error() { ErrorNotice { message } }
             if visibility() == Visibility::Public {
                 label { class: "composer-checkbox quote-permission",
-                    input { r#type: "checkbox", checked: allow_quotes(), disabled: busy(),
+                    input { r#type: "checkbox", checked: allow_quotes(), disabled: input_disabled,
                         onchange: move |event| {
                             allow_quotes.set(event.checked());
-                            request_id.set(None);
+                            invalidate_request.call(());
                         },
                     }
                     "다른 사람의 인용 허용"
@@ -634,10 +838,10 @@ pub fn Composer(
 
             div { class: "composer-footer",
                 div { class: "composer-tools",
-                    label { class: if busy() || files.read().len() >= MAX_ATTACHMENTS { "file-picker disabled" } else { "file-picker" }, title: "이미지·동영상·오디오 첨부 · {bytes_label((state.max_upload_bytes)() as i64)}까지",
+                    label { class: if input_disabled || files.read().len() >= MAX_ATTACHMENTS { "file-picker disabled" } else { "file-picker" }, title: "이미지·동영상·오디오 첨부 · {bytes_label((state.max_upload_bytes)() as i64)}까지",
                         ImagePlus {}
                         span { class: "sr-only", "미디어 첨부" }
-                        input { r#type: "file", accept: MEDIA_ACCEPT, multiple: true, aria_label: "미디어 첨부 · 파일당 {bytes_label((state.max_upload_bytes)() as i64)}까지", disabled: busy() || files.read().len() >= MAX_ATTACHMENTS,
+                        input { r#type: "file", accept: MEDIA_ACCEPT, multiple: true, aria_label: "미디어 첨부 · 파일당 {bytes_label((state.max_upload_bytes)() as i64)}까지", disabled: input_disabled || files.read().len() >= MAX_ATTACHMENTS,
                             onchange: move |event| {
                                 let selected = event.files();
                                 #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -649,46 +853,25 @@ pub fn Composer(
                                     }
                                 }
 
-                                add_files(selected, files, error, request_id, (state.max_upload_bytes)());
+                                add_files(selected, files, error, invalidate_request, (state.max_upload_bytes)());
                             }
                         }
                     }
 
-                    for plugin in attachment_plugins() {
-                        {
-                            let manifest = plugin.manifest.clone();
-                            let id = manifest.id.clone();
-                            let key = id.clone();
-                            rsx! {
-                                AttachmentPluginButton {
-                                    key: "{key}",
-                                    manifest,
-                                    disabled: busy() || (files.read().len() >= MAX_ATTACHMENTS && plugin_open() != Some(id.clone())),
-                                    open: plugin_open() == Some(id.clone()),
-                                    on_click: move |_| {
-                                        if plugin_open() == Some(id.clone()) {
-                                            cancel_plugin.call(());
-                                        } else {
-                                            open_plugin.call(plugin.clone());
-                                        }
-                                    },
-                                }
-                            }
-                        }
-                    }
+                    AttachmentActionButtons { actions: attachment_actions, disabled: input_disabled || files.read().len() >= MAX_ATTACHMENTS }
 
-                    button { class: if cw_open() { "icon-button active" } else { "icon-button" }, r#type: "button", aria_label: "내용 경고", title: "내용 경고", aria_pressed: cw_open(), disabled: busy(),
+                    button { class: if cw_open() { "icon-button active" } else { "icon-button" }, r#type: "button", aria_label: "내용 경고", title: "내용 경고", aria_pressed: cw_open(), disabled: input_disabled,
                         onclick: move |_| {
                             let opening = !cw_open();
                             focus_cw.set(opening);
                             cw_open.set(opening);
                             preview_revealed.set(false);
-                            request_id.set(None);
+                            invalidate_request.call(());
                         },
                         EyeOff {}
                     }
                     button { class: if poll.read().is_some() { "icon-button active" } else { "icon-button" }, r#type: "button", title: "투표", aria_label: "투표 추가 또는 제거",
-                        aria_pressed: poll.read().is_some(), disabled: busy(),
+                        aria_pressed: poll.read().is_some(), disabled: input_disabled,
                         onclick: move |_| {
                             let next = poll.peek().is_none().then(|| PollDraft {
                                 choices: vec![String::new(), String::new()],
@@ -696,30 +879,91 @@ pub fn Composer(
                             });
                             poll.set(next);
                             error.set(None);
-                            request_id.set(None);
+                            invalidate_request.call(());
                         },
                         ListChecks {}
                     }
 
-                    ComposerEmojiPicker { disabled: busy(), on_pick: move |shortcode| pick.call((shortcode, None)) }
+                    ComposerEmojiPicker { disabled: input_disabled, on_pick: move |shortcode| pick.call((shortcode, None)) }
                     if modal_open.is_none() {
                         button { class: "icon-button", r#type: "button", title: "미리보기", aria_label: "미리보기",
                             aria_pressed: preview(), onclick: move |_| preview.toggle(), PanelsTopLeft {} }
                     }
                 }
+                if let Some(session) = redraft_session.as_ref() {
+                    if session.deleted {
+                        small { class: "redraft-status", role: "status", "원글을 지웠어요 · 게시하면 새 글로 남아요" }
+                    } else if session.deleting {
+                        small { class: "redraft-status", role: "status", "원글을 지우는 중이에요 · 작성한 내용은 그대로예요" }
+                    } else if session.ready() {
+                        button { class: "text-button danger redraft-delete", r#type: "button", disabled: busy(),
+                            onclick: move |_| confirm.set(Some(RedraftConfirm::Delete)),
+                            Trash {} "먼저 지우기"
+                        }
+                    }
+                    if let Some(message) = session.delete_error.as_ref() {
+                        small { class: "redraft-delete-error", role: "alert", "{message}" }
+                    }
+                }
                 div { class: "composer-submit",
-                    VisibilityPicker { value: visibility(), disabled: busy() || matches!(parent_visibility, Visibility::Followers | Visibility::Specified),
-                        limited: quote_id.is_some(), on_select: move |value| { visibility.set(value); request_id.set(None); }
+                    VisibilityPicker { value: visibility(),
+                        // The server forbids widening a followers/direct original,
+                        // and a home original cannot become public.
+                        disabled: input_disabled || matches!(parent_visibility, Visibility::Followers | Visibility::Specified),
+                        limited: limited_visibility,
+                        no_public: redraft_active && parent_visibility == Visibility::Home,
+                        on_select: move |value| { visibility.set(value); invalidate_request.call(()); }
                     }
                     small { class: if count > 5000 { "character-count over" } else { "character-count" }, "{count} / 5,000" }
-                    button { class: "button button-primary", r#type: "submit", disabled: busy() || plugin_open().is_some() || (text.read().trim().is_empty() && files.read().is_empty() && poll.read().is_none()) || count > 5000,
-                        if busy() { LoaderCircle { class: "loading-icon" } "올리는 중" } else { "게시", ArrowUp {} }
+                    button { class: "button button-primary", r#type: "submit", disabled: input_disabled || (text.read().trim().is_empty() && !files.read().iter().any(|file| !file.unavailable()) && poll.read().is_none()) || count > 5000,
+                        if busy() { LoaderCircle { class: "loading-icon" } if redraft_active { "다시 쓰는 중" } else { "올리는 중" } } else { if redraft_active { "다시 쓰기" } else { "게시" }, ArrowUp {} }
                     }
                 }
             }
-            if busy() || plugin_open().is_some() { p { class: "upload-progress", role: "status", "{progress}" } }
+            if busy() { p { class: "upload-progress", role: "status", "{progress}" } }
         }
     };
+    let confirm_dialog = confirm().map(|kind| {
+        let (title, description, action) = match kind {
+            RedraftConfirm::Publish => (
+                "원글을 지우고 다시 쓸까요?",
+                "게시하면 원글이 삭제되고 새 글이 남습니다.",
+                "지우고 다시 쓰기",
+            ),
+            RedraftConfirm::Delete => (
+                "원글을 먼저 지울까요?",
+                "원글만 삭제하고 작성 중인 내용은 그대로 남겨 둡니다. 나중에 게시하면 새 글이 돼요.",
+                "원글 지우기",
+            ),
+        };
+        rsx! {
+            DialogTitle { class: "redraft-confirm-title", "{title}" }
+            DialogDescription { class: "redraft-confirm-description", "{description}" }
+            div { class: "redraft-confirm-actions",
+                button { class: "button", r#type: "button", autofocus: true, disabled: busy(),
+                    onclick: move |_| cancel_confirm.call(()), "계속 작성"
+                }
+                button { class: "button button-primary", r#type: "button", disabled: busy(),
+                    onclick: move |_| {
+                        confirm.set(None);
+                        match kind {
+                            RedraftConfirm::Publish => publish.call(()),
+                            RedraftConfirm::Delete => delete_now.call(()),
+                        }
+                        refocus.call(());
+                    },
+                    "{action}"
+                }
+            }
+        }
+    });
+    let confirming = confirm_dialog.is_some();
+    let external_editor = (attachment_actions.active)().map(|invocation| {
+        rsx! {
+            AttachmentEditor { actions: attachment_actions, invocation }
+        }
+    });
+    let editor_open = external_editor.is_some();
 
     if let Some(mut open) = modal_open {
         rsx! {
@@ -728,18 +972,46 @@ pub fn Composer(
                 on_open_change: move |value| {
                     if value {
                         open.set(true);
+                    } else if confirm.peek().is_some() {
+                        cancel_confirm.call(());
+                    } else if editor_open {
+                        attachment_actions.cancel.call(());
                     } else if completion.peek().is_some() {
                         suggestion_dismiss(completion, selected);
                     } else if !busy() {
-                        state.close_composer();
+                        if redraft_active {
+                            state.close_redraft();
+                        } else {
+                            state.close_composer();
+                        }
                     }
                 },
-                class: "composer-dialog-backdrop",
+                class: if confirming { "redraft-confirm-backdrop" } else { "composer-dialog-backdrop" },
                 inert: (!open()).then_some(""),
-                DialogContent { class: if preview() { "composer-dialog preview-open" } else { "composer-dialog" },
-                    DialogDescription { class: "sr-only", "글과 첨부 파일을 게시합니다. 닫아도 작성 중인 내용은 남아 있어요." }
-                    {content}
-                    button { class: "icon-button composer-dialog-close", r#type: "button", aria_label: "작성창 닫기", title: "닫기 · Escape", disabled: busy(), onclick: move |_| state.close_composer(), X {} }
+                DialogContent { class: if confirming { "redraft-confirm" } else if editor_open { "composer-dialog attachment-editor-dialog" } else if preview() { "composer-dialog preview-open" } else { "composer-dialog" },
+                    if let Some(warning) = confirm_dialog {
+                        {warning}
+                    } else if let Some(editor) = external_editor {
+                        DialogDescription { class: "sr-only", "외부 편집기에서 완료한 그림을 작성 중인 글에 첨부합니다." }
+                        {editor}
+                    } else {
+                        DialogDescription { class: "sr-only", if redraft_active { "원글을 지우고 다시 씁니다. 닫아도 작성 중인 내용은 남아 있어요." } else { "글과 첨부 파일을 게시합니다. 닫아도 작성 중인 내용은 남아 있어요." } }
+                        {content}
+                        button { class: "icon-button composer-dialog-close", r#type: "button", aria_label: "작성창 닫기", title: "닫기 · Escape", disabled: busy(),
+                            onclick: move |_| if redraft_active { state.close_redraft(); } else { state.close_composer(); }, X {} }
+                    }
+                }
+            }
+        }
+    } else if let Some(editor) = external_editor {
+        rsx! {
+            DialogRoot {
+                class: "composer-dialog-backdrop",
+                open: true,
+                on_open_change: move |value: bool| if !value { attachment_actions.cancel.call(()); },
+                DialogContent { class: "composer-dialog attachment-editor-dialog",
+                    DialogDescription { class: "sr-only", "외부 편집기에서 완료한 그림을 작성 중인 글에 첨부합니다." }
+                    {editor}
                 }
             }
         }
@@ -748,16 +1020,92 @@ pub fn Composer(
     }
 }
 
+/// The HTTP status of a server-function error, for revision/deletion conflicts.
+fn server_status(err: &ServerFnError) -> Option<u16> {
+    match err {
+        ServerFnError::ServerError { code, .. } => Some(*code),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RedraftConfirm {
+    Publish,
+    Delete,
+}
+
+#[component]
+fn RedraftContext(session: RedraftSession, retry: EventHandler<()>) -> Element {
+    let reveal = use_signal(|| false);
+    let original = session.original;
+    let attachment_count = original.attachments.len();
+    rsx! {
+        section { class: "composer-reply-context redraft-context", aria_label: "다시 쓸 원글", tabindex: "0",
+            div { class: "composer-reply-author",
+                Avatar { account: original.author.clone() }
+                span { strong { "{original.author.display_name}" } small { "@{original.author.handle()}" } }
+                VisibilityIcon { value: original.visibility }
+                small { class: if session.deleted { "redraft-badge deleted" } else { "redraft-badge" },
+                    if session.deleted { "삭제됨 · 새 글로 남아요" } else { "원글 · 게시하면 교체돼요" }
+                }
+            }
+            if session.loading {
+                p { class: "redraft-hint", role: "status", "원글 내용을 불러오는 중이에요." }
+            } else if let Some(message) = session.error.as_ref() {
+                div { class: "redraft-error", role: "alert",
+                    p { "{message}" }
+                    button { class: "text-button", r#type: "button", onclick: move |_| retry.call(()), "다시 불러오기" }
+                }
+            } else if session.stale_seed {
+                div { class: "redraft-error", role: "alert",
+                    p { "원글이 다른 곳에서 바뀌었어요. 작성한 내용은 그대로 두고 원글 정보만 다시 불러옵니다." }
+                    button { class: "text-button", r#type: "button", onclick: move |_| retry.call(()), "원글 정보 새로 고침" }
+                }
+            } else {
+                if let Some(title) = original.cw.as_ref() {
+                    ContentWarning { title: title.clone(), revealed: reveal }
+                }
+                if original.cw.is_none() || reveal() {
+                    if !original.text.is_empty() || original.html.is_some() {
+                        NoteBody {
+                            text: original.text, is_mfm: original.is_mfm, body_emojis: original.body_emojis,
+                            html_emojis: original.html_emojis, remote_emoji_note_id: original.author.host.as_ref().map(|_| original.id.clone()),
+                            html: original.html, author_host: original.author.host.clone(),
+                            mfm_mention_urls: original.mfm_mention_urls,
+                            mention_icons: original.mention_icons,
+                            extension_properties: original.author.extension_properties,
+                        }
+                    }
+                    if attachment_count > 0 {
+                        div { class: "note-attachments", "data-count": "{attachment_count}",
+                            for attachment in original.attachments {
+                                NoteAttachment { key: "{attachment.id}", attachment }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn VisibilityPicker(
     value: Visibility,
     disabled: bool,
     limited: bool,
+    #[props(default)] no_public: bool,
     on_select: EventHandler<Visibility>,
 ) -> Element {
     let id = format!("composer-visibility-{}", current_scope_id().0);
-    let scopes = if limited {
-        &[Visibility::Public, Visibility::Home][..]
+    let scopes: &[Visibility] = if limited {
+        if no_public {
+            &[Visibility::Home]
+        } else {
+            &[Visibility::Public, Visibility::Home]
+        }
+    } else if no_public {
+        &[Visibility::Home, Visibility::Followers, Visibility::Specified]
     } else {
         &[
             Visibility::Public,
@@ -818,6 +1166,7 @@ fn ReplyContext(note: Note) -> Element {
                         html_emojis: note.html_emojis, remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
                         html: note.html, author_host: note.author.host.clone(),
                         mfm_mention_urls: note.mfm_mention_urls,
+                        mention_icons: note.mention_icons,
                         extension_properties: note.author.extension_properties,
                     }
                 }

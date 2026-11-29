@@ -4,7 +4,11 @@ use dioxus::prelude::*;
 
 #[component]
 pub(super) fn Extensions() -> Element {
-    let mut packages = use_server_future(extension_admin::list)?;
+    let state = use_context::<crate::ui::AppState>();
+    let mut packages = use_server_future(move || {
+        let _ = (state.extension_revision)();
+        extension_admin::list()
+    })?;
     rsx! {
         h2 { {Message::AdminExtensions.text()} }
         p { {Message::ExtensionInstallHint.text()} }
@@ -33,8 +37,12 @@ fn PackageCard(package: Package, reload: EventHandler<()>) -> Element {
             h3 { "{package.name} · {package.version}" }
             p { code { "{package.id}" } }
             dl { class: "storage-details",
+                div { dt { "SHA-256" } dd { code { "{package.digest}" } } }
                 div { dt { {Message::ExtensionState.text()} } dd { {if enabled {Message::ExtensionActive} else {Message::ExtensionInactive}.text()} } }
                 div { dt { {Message::ExtensionCapabilities.text()} } dd { {package.capabilities.join(", ")} } }
+                if let Some(action) = package.attachment {
+                    div { dt { "{action.label}" } dd { code { "{action.url}" } } }
+                }
                 if !package.properties.is_empty() {
                     div { dt { {Message::PublicProfileFields.text()} } dd { for iri in package.properties { div { "{iri}" } } } }
                 }

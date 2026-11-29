@@ -1,3 +1,4 @@
+mod attachment_editor;
 pub mod auth;
 pub mod bookmarks;
 pub mod config;
@@ -79,7 +80,9 @@ pub fn launch() {
         let router = dioxus::server::router(crate::ui::App)
             .route("/launch", get(launch_page))
             .route("/extensions/wasm/{digest}", get(extensions::serve_web))
+            .route("/extensions/attachment-editor/{id}/{session}", get(attachment_editor::frame))
             .route("/media/{id}", get(media::serve))
+            .route("/media/{id}/preview", get(media::serve_preview))
             .route("/avatar/{account}", get(profile_images::avatar))
             .route("/identicon/{account}", get(profile_images::identicon))
             .route("/site-icons/{host}", get(federation::site_profile::icon))
@@ -98,6 +101,10 @@ pub fn launch() {
             .route(
                 "/remote-name-emoji-icons/{account}/{name}",
                 get(emojis::name::icon),
+            )
+            .route(
+                "/known-remote-emoji-icons/{host}/{name}",
+                get(emojis::known_remote::preview),
             );
 
         let router = if config().federation_enabled {
@@ -212,6 +219,17 @@ async fn private_responses(
     mut response: dioxus::server::axum::response::Response,
 ) -> dioxus::server::axum::response::Response {
     use dioxus::server::axum::http::{header, HeaderValue};
+    let html = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/html"));
+    if html {
+        response.headers_mut().append(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'self'"),
+        );
+    }
     let private = response
         .headers()
         .get(header::CONTENT_TYPE)

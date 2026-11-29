@@ -20,6 +20,13 @@ pub(super) struct ActorId {
     pub key: String,
 }
 
+pub(super) fn local_actor_uri(id: &str, legacy: Option<&str>) -> String {
+    match legacy {
+        Some(old) => format!("{}/users/{old}", origin()),
+        None => format!("{}/ap/actors/{id}", origin()),
+    }
+}
+
 pub(super) async fn actor(conn: &mut AsyncPgConnection, id: &str) -> QueryResult<ActorId> {
     let imported = federation_local_keys::table
         .filter(federation_local_keys::account_id.eq(id))
@@ -33,11 +40,11 @@ pub(super) async fn actor(conn: &mut AsyncPgConnection, id: &str) -> QueryResult
         .optional()?;
     let (uri, suffix) = match imported {
         Some((misskey_id, misskey_key_suffix)) => (
-            format!("{}/users/{}", origin(), misskey_id),
+            local_actor_uri(id, Some(&misskey_id)),
             misskey_key_suffix,
         ),
         None => (
-            format!("{}/ap/actors/{id}", origin()),
+            local_actor_uri(id, None),
             "#main-key".to_owned(),
         ),
     };

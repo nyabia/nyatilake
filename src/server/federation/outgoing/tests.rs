@@ -132,6 +132,7 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
     assert_eq!(shared.0, personal.0);
     assert_eq!(shared.3, personal.3);
     assert_eq!(shared.3["object"]["content"], "original");
+    assert!(shared.3["object"].get("tag").is_none());
     assert_eq!(shared.1, "https://peer.example/shared");
     assert_eq!(personal.1, "https://peer.example/moved/inbox");
     assert!(shared.2);
@@ -154,4 +155,44 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
     assert_eq!(deleted_first.3, deleted_second.3);
     assert_eq!(deleted_first.3["type"], "Delete");
     assert_eq!(deleted_first.3["object"]["id"], shared.3["object"]["id"]);
+
+    use crate::server::schema::note_mentions;
+    diesel::insert_into(notes::table).values((
+        notes::id.eq("explicit_mention"), notes::author_id.eq("edit_sender"),
+        notes::audience_id.eq("edit_sender"), notes::text.eq("@edit_stays@peer.example hello"),
+        notes::is_mfm.eq(true), notes::visibility.eq("home"),
+        notes::request_id.eq("explicit_mention"), notes::local_author.eq(true),
+    )).execute(&mut conn).await.unwrap();
+    diesel::insert_into(note_mentions::table)
+        .values((note_mentions::note_id.eq("explicit_mention"), note_mentions::account_id.eq("edit_stays")))
+        .execute(&mut conn).await.unwrap();
+    use crate::server::schema::media;
+    diesel::insert_into(media::table).values([("image_a", 2), ("image_z", 1)].map(|(id, position)| (
+        media::id.eq(id), media::owner_id.eq("edit_sender"), media::storage_key.eq(id),
+        media::mime_type.eq("image/webp"), media::size_bytes.eq(1_i64), media::alt.eq(id),
+        media::note_id.eq("explicit_mention"), media::note_position.eq(position),
+    ))).execute(&mut conn).await.unwrap();
+    enqueue_note_created(&mut conn, "explicit_mention").await.unwrap();
+    let delivered = sent::table
+        .filter(sent::activity_uri.eq(identity::create_uri("explicit_mention", None)))
+        .filter(sent::inbox_uri.eq("https://peer.example/stays/inbox"))
+        .select(sent::activity).first::<Value>(&mut conn).await.unwrap();
+    let mentions = json!([{"type":"Mention","href":"https://peer.example/stays","name":"@edit_stays@peer.example"}]);
+    assert_eq!(delivered["type"], "Create");
+    let files = delivered["object"]["attachment"].as_array().unwrap();
+    assert_eq!(files.iter().map(|f| f["name"].as_str().unwrap()).collect::<Vec<_>>(), ["image_z", "image_a"]);
+    assert_eq!(delivered["object"]["tag"], mentions);
+    assert!(delivered["object"]["cc"].as_array().unwrap().contains(&json!("https://peer.example/stays")));
+
+    // A plain reply addresses its parent author without an @handle in its text.
+    diesel::update(notes::table.find("edit_note")).set(notes::author_id.eq("edit_stays"))
+        .execute(&mut conn).await.unwrap();
+    let mut reply = json!({});
+    super::super::note_content::set_mentions(&mut conn, &mut reply, "other", "edit_sender", Some("edit_note"), None)
+        .await.unwrap();
+    assert_eq!(reply["tag"], mentions);
+    let mut restricted = json!({});
+    super::super::note_content::set_mentions(&mut conn, &mut restricted, "other", "edit_sender", Some("edit_note"), Some("edit_new"))
+        .await.unwrap();
+    assert!(restricted.get("tag").is_none());
 }

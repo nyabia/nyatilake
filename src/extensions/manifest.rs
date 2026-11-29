@@ -1,4 +1,4 @@
-use super::{PropertyCondition, PropertyKind};
+use super::{label, supported_editor, AttachmentAction, PropertyCondition, PropertyKind};
 use anyhow::{bail, ensure, Context};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -8,6 +8,7 @@ const CAT_IRI: &str = "https://misskey-hub.net/ns#isCat";
 pub(crate) const COMPOSER: &str = "composer";
 pub(crate) const PRESENTATION: &str = "presentation";
 pub(crate) const PROFILE: &str = "profile";
+const ATTACHMENT_POINT: &str = "composer.attachment/v1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +50,31 @@ pub(crate) struct Webapp {
     pub when: Option<PropertyCondition>,
     #[serde(default)]
     pub avatar_ears: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<WebAction>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WebAction {
+    point: String,
+    label: String,
+    icon: String,
+    pub url: String,
+    protocol: String,
+}
+
+impl WebAction {
+    pub fn editor(&self) -> Option<url::Url> {
+        if self.point != ATTACHMENT_POINT {
+            return None;
+        }
+        supported_editor(&self.label, &self.icon, &self.protocol, &self.url)
+    }
+
+    pub fn into_action(self, id: String) -> AttachmentAction {
+        AttachmentAction { id, label: self.label, icon: self.icon, url: self.url, protocol: self.protocol }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +112,10 @@ impl Manifest {
         self.capabilities.iter().any(|name| name == capability)
     }
 
+    pub fn attachment(&self) -> Option<&WebAction> {
+        self.webapp.as_ref()?.actions.first()
+    }
+
     fn validate(&self) -> anyhow::Result<()> {
         ensure!(self.manifest_version == 1, "unsupported manifest_version");
         ensure!(package_id(&self.id), "expected a lowercase reverse-DNS ID");
@@ -120,7 +150,14 @@ impl Manifest {
             self.validate_condition(server.when.as_ref())?;
         }
         if let Some(web) = &self.webapp {
-            ensure!(web.module.is_some() || web.avatar_ears || !iris.is_empty(), "empty webapp requires Person declarations");
+            ensure!(web.module.is_some() || web.avatar_ears || !iris.is_empty() || !web.actions.is_empty(),
+                "empty webapp requires an action or Person declarations");
+            ensure!(web.actions.len() <= 1, "only one attachment action is supported per package");
+            if let Some(action) = web.actions.first() {
+                ensure!(self.grants(COMPOSER), "attachment actions require the composer capability");
+                ensure!(action.point == ATTACHMENT_POINT, "unsupported webapp action point");
+                ensure!(action.editor().is_some(), "invalid attachment action label, icon, protocol, or HTTPS URL");
+            }
             if let Some(path) = &web.module {
                 ensure!(module_path(path), "invalid web module path");
             }
@@ -145,10 +182,6 @@ impl Manifest {
             _ => bail!("condition has the wrong type or size for {}", property.iri),
         }
     }
-}
-
-fn label(text: &str) -> bool {
-    !text.trim().is_empty() && text.chars().count() <= 100 && !text.chars().any(char::is_control)
 }
 
 fn package_id(id: &str) -> bool {

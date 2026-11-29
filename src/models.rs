@@ -3,7 +3,9 @@ mod monitoring;
 pub use monitoring::{ConsumerSnapshot, QueueSnapshot};
 mod note_html;
 mod note_id;
-pub use mentions::mention_handles;
+pub use mentions::{inline_label, mention_handles, mention_logo_host, mention_parts, plain_label};
+#[cfg(feature = "server")]
+pub use mentions::{html_mention_logo_hosts, mfm_mention_logo_hosts};
 pub use note_html::{HtmlBlock, HtmlBody, HtmlInline, mention_acct};
 #[cfg(feature = "server")]
 pub use note_html::MentionTags;
@@ -210,7 +212,11 @@ pub enum FeedKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
     pub id: String,
+    /// Full viewer URL for the image (or the media file for audio/video).
     pub url: String,
+    /// Smaller timeline image, when the server stored a separate preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
     pub mime_type: String,
     pub width: Option<i32>,
     pub height: Option<i32>,
@@ -324,6 +330,10 @@ pub struct Note {
     /// Original web links for declared, unindexed remote mentions in MFM.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mfm_mention_urls: BTreeMap<String, String>,
+    /// Same-origin logo source for each resolved mention handle whose peer has a
+    /// cached site icon. Absent handles render without a logo.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mention_icons: BTreeMap<String, String>,
     pub cw: Option<String>,
     pub visibility: Visibility,
     pub created_at: String,
@@ -419,11 +429,20 @@ pub struct CreateNote {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedraftSeed {
+    pub input: CreateNote,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileView {
     pub user: Account,
     #[serde(default)]
     pub relationship: Option<Relationship>,
     pub notes: FeedPage,
+    /// Same-origin logo source per peer domain mentioned in the bio.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mention_icons: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -540,6 +559,24 @@ pub struct EmojiMetadata {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmojiAdminPage {
     pub emojis: Vec<EmojiMetadata>,
+    pub next_cursor: Option<String>,
+}
+
+/// One canonical remote emoji the server has already observed, grouped by
+/// `(host, name)`. `preview_url` is a same-origin route, never a peer URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteEmojiItem {
+    pub host: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteEmojiPage {
+    pub items: Vec<RemoteEmojiItem>,
     pub next_cursor: Option<String>,
 }
 

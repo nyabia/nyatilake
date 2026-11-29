@@ -1,8 +1,9 @@
 use super::{ActionPopover, NoteAction, Route};
 use crate::ui::{i18n::Message, note_navigation::use_note_link};
+use crate::models::Note;
 use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
-use lucide_dioxus::EllipsisVertical;
+use lucide_dioxus::{EllipsisVertical, PencilLine};
 
 #[derive(Clone, PartialEq)]
 enum CopyFeedback {
@@ -18,6 +19,10 @@ pub(in crate::ui) fn NoteMenu(
     source_url: Option<String>,
     interactive: bool,
     on_delete: Option<EventHandler<()>>,
+    /// The note itself when it can be redrafted (the viewer's own local,
+    /// non-pure-renote note). Opening the composer must not delete it.
+    on_redraft: Option<EventHandler<Note>>,
+    redraft_note: Option<Note>,
 ) -> Element {
     let id = format!("note-more-{}", current_scope_id().0);
     let path = Route::NotePage {
@@ -71,6 +76,13 @@ pub(in crate::ui) fn NoteMenu(
             }
             button { r#type: "button", class: "action-popover-option", "popovertarget": &id, "popovertargetaction": "hide",
                 onclick: open, {Message::NoteActionThread.text()}
+            }
+            if let (Some(on_redraft), Some(note)) = (on_redraft, redraft_note) {
+                button { r#type: "button", class: "action-popover-option", "data-action": "redraft",
+                    "popovertarget": &id, "popovertargetaction": "hide",
+                    onclick: move |_| on_redraft.call(note.clone()),
+                    PencilLine {} {Message::NoteActionRedraft.text()}
+                }
             }
             Link { class: "action-popover-option", to: Route::RevisionPage { id: public_id },
                 {if on_delete.is_some() { Message::NoteEditHistory } else { Message::NoteRevisions }.text()}

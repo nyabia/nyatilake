@@ -50,6 +50,25 @@ pub(super) async fn install(
     bytes: Vec<u8>,
     mime: &str,
 ) -> Result<(), ServerFnError> {
+    install_inner(name, metadata, bytes, mime, true).await
+}
+
+pub(super) async fn install_new(
+    name: &str,
+    metadata: MetadataInput,
+    bytes: Vec<u8>,
+    mime: &str,
+) -> Result<(), ServerFnError> {
+    install_inner(name, metadata, bytes, mime, false).await
+}
+
+async fn install_inner(
+    name: &str,
+    metadata: MetadataInput,
+    bytes: Vec<u8>,
+    mime: &str,
+    replace: bool,
+) -> Result<(), ServerFnError> {
     let key = format!("emojis/originals/{}", uuid::Uuid::new_v4());
     let mut conn = db::connection().await?;
     diesel::insert_into(emoji_object_cleanup::table)
@@ -65,6 +84,9 @@ pub(super) async fn install(
             return Err(auth::error(503, "이모지 등록을 다시 시도해 주세요.").into());
         }
         lock_name(conn, name).await?;
+        if !replace {
+            ensure_name_free(conn, name).await?;
+        }
         let write = media::storage().write_with(&key, bytes).content_type(mime);
         tokio::time::timeout(std::time::Duration::from_secs(60), write)
             .await.map_err(db::internal)?.map_err(db::internal)?;
@@ -78,9 +100,69 @@ pub(super) async fn install(
             ),)))
             .into_columns((emoji_object_cleanup::storage_key,))
             .execute(conn).await?;
-        upsert(conn, name, mime, &key, &metadata).await?;
+        if replace {
+            upsert(conn, name, mime, &key, &metadata).await?;
+        } else {
+            insert_new(conn, name, mime, &key, &metadata).await?;
+        }
         Ok(())
     }).await.map_err(|e| e.0)
+}
+
+pub(super) async fn ensure_name_free(
+    conn: &mut AsyncPgConnection,
+    name: &str,
+) -> Result<(), ServerFnError> {
+    let taken: bool = diesel::select(
+        diesel::dsl::exists(custom_emojis::table.find(name)).or(diesel::dsl::exists(
+            misskey_emoji_assets::table
+                .filter(misskey_emoji_assets::host.is_null())
+                .filter(misskey_emoji_assets::name.eq(name)),
+        )),
+    )
+    .get_result(conn)
+    .await
+    .map_err(db::internal)?;
+    if taken {
+        return Err(name_collision());
+    }
+    Ok(())
+}
+
+fn name_collision() -> ServerFnError {
+    auth::error(409, "이미 같은 이름의 로컬 이모지가 있습니다.")
+}
+
+async fn insert_new(
+    conn: &mut AsyncPgConnection,
+    name: &str,
+    mime: &str,
+    key: &str,
+    metadata: &MetadataInput,
+) -> Result<(), ServerFnError> {
+    use custom_emojis as c;
+    let inserted = diesel::insert_into(c::table)
+        .values((
+            c::name.eq(name),
+            c::mime_type.eq(mime),
+            c::storage_key.eq(key),
+            c::archive_override.eq(true),
+            c::category.eq(metadata.category.as_deref()),
+            c::license.eq(metadata.license.as_deref()),
+            c::aliases.eq(metadata.aliases.as_deref().unwrap_or_default()),
+            c::sensitive.eq(metadata.sensitive.unwrap_or_default()),
+            c::local_only.eq(metadata.local_only.unwrap_or_default()),
+            c::allowed_roles.eq(metadata.allowed_roles.as_deref().unwrap_or_default()),
+        ))
+        .on_conflict(c::name)
+        .do_nothing()
+        .execute(conn)
+        .await
+        .map_err(db::internal)?;
+    if inserted == 0 {
+        return Err(name_collision());
+    }
+    Ok(())
 }
 
 pub(super) async fn upsert(

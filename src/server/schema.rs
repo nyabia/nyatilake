@@ -69,6 +69,16 @@ diesel::table! {
     }
 }
 diesel::table! {
+    note_redrafts (source_id) {
+        source_id -> Text,
+        request_id -> Text,
+        replacement_id -> Nullable<Text>,
+        keep_media_until -> Nullable<Timestamptz>,
+    }
+}
+diesel::allow_tables_to_appear_in_same_query!(note_redrafts, notes);
+diesel::allow_tables_to_appear_in_same_query!(note_redrafts, media);
+diesel::table! {
     media (id) {
         id -> Text,
         owner_id -> Text,
@@ -81,6 +91,11 @@ diesel::table! {
         alt -> Text,
         created_at -> Timestamptz,
         note_id -> Nullable<Text>,
+        note_position -> Nullable<Int4>,
+        preview_storage_key -> Nullable<Text>,
+        preview_size_bytes -> Nullable<BigInt>,
+        preview_width -> Nullable<Int4>,
+        preview_height -> Nullable<Int4>,
     }
 }
 diesel::table! {
@@ -269,6 +284,24 @@ diesel::table! {
         reaction_key -> Text,
         icon_id -> Text,
         icon_url -> Text,
+    }
+}
+
+diesel::table! {
+    known_remote_emojis (page_key) {
+        page_key -> Text,
+        host -> Text,
+        name -> Text,
+        icon_url -> Text,
+        category -> Nullable<Text>,
+        alias_text -> Text,
+        aliases -> Array<Text>,
+        license -> Nullable<Text>,
+        sensitive -> Bool,
+        local_only -> Bool,
+        allowed_roles -> Array<Text>,
+        source_rank -> Int2,
+        source_id -> Text,
     }
 }
 

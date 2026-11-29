@@ -112,6 +112,7 @@ pub async fn append(
     for row in rows {
         notes.entry(row.note_id).or_default().push(Attachment {
             url: format!("/remote-media/{}", row.id),
+            preview_url: None,
             id: row.id,
             mime_type: attachment_format::normalized(&row.declared_mime).to_owned(),
             sensitive: row.sensitive,

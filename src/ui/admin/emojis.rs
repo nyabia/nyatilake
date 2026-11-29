@@ -10,9 +10,50 @@ use crate::{
 use dioxus::prelude::*;
 use lucide_dioxus::Check;
 
+mod catalog;
+mod editor;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Remote,
+    Local,
+    Upload,
+    Manual,
+}
+
 #[component]
 pub(super) fn EmojiAdmin() -> Element {
-    rsx! { EmojiRegistration {} EmojiImportForm {} EmojiMetadataForm {} EmojiMetadataList {} }
+    let mut section = use_signal(|| Section::Remote);
+    rsx! {
+        nav { class: "emoji-admin-nav", aria_label: Message::EmojiCatalog.text(),
+            for (target, label) in [
+                (Section::Remote, Message::EmojiRemoteCatalog), (Section::Local, Message::EmojiLocalCatalog),
+                (Section::Upload, Message::EmojiRegister), (Section::Manual, Message::EmojiManualImport)
+            ] {
+                button { r#type: "button", class: "button button-small",
+                    aria_pressed: section() == target, onclick: move |_| section.set(target), {label.text()} }
+            }
+        }
+        match section() {
+            Section::Remote => rsx! { RemoteCatalog {} },
+            Section::Local => rsx! { LocalCatalog {} },
+            Section::Upload => rsx! { EmojiRegistration {} },
+            Section::Manual => rsx! { EmojiImportForm {} },
+        }
+    }
+}
+
+// Separate component types so switching tabs replaces the scope instead of
+// reusing it. `Catalog` reads `remote` when its resource is first mounted, so a
+// reused scope would keep the old tab's query, page cursor, selection, and rows.
+#[component]
+fn RemoteCatalog() -> Element {
+    rsx! { catalog::Catalog { remote: true } }
+}
+
+#[component]
+fn LocalCatalog() -> Element {
+    rsx! { catalog::Catalog { remote: false } }
 }
 
 #[component]
@@ -48,7 +89,7 @@ fn EmojiRegistration() -> Element {
                 if upload.is_ok() {
                     catalog.write().invalidate();
                 }
-                result.set(Some(upload.map(|_| name).map_err(|e| e.to_string())));
+                result.set(Some(upload.map(|_| name).map_err(|err| error_text(&err))));
                 busy.set(false);
             });
         },
@@ -118,7 +159,7 @@ fn EmojiImportForm() -> Element {
                 if imported.is_ok() {
                     catalog.write().invalidate();
                 }
-                result.set(Some(imported.map(|metadata| metadata.name).map_err(|e| e.to_string())));
+                result.set(Some(imported.map(|metadata| metadata.name).map_err(|err| error_text(&err))));
                 busy.set(false);
             });
         },
@@ -142,7 +183,7 @@ fn EmojiImportForm() -> Element {
                                 sensitive.set(item.sensitive); local_only.set(item.local_only);
                                 allowed_roles.set(item.allowed_roles.join(", "));
                             }
-                            Err(err) => result.set(Some(Err(err.to_string()))),
+                            Err(err) => result.set(Some(Err(error_text(&err)))),
                         }
                         busy.set(false);
                     });
@@ -164,99 +205,6 @@ fn EmojiImportForm() -> Element {
                 }
                 button { r#type: "submit", class: "button button-primary", disabled: busy(),
                     if busy() { {Message::EmojiImporting.text()} } else { {Message::EmojiImport.text()} }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn EmojiMetadataForm() -> Element {
-    let mut catalog = use_context::<AppState>().emoji_catalog;
-    let mut name = use_signal(String::new);
-    let mut loaded = use_signal(String::new);
-    let category = use_signal(String::new);
-    let aliases = use_signal(String::new);
-    let license = use_signal(String::new);
-    let allowed_roles = use_signal(String::new);
-    let sensitive = use_signal(|| false);
-    let local_only = use_signal(|| false);
-    let mut busy = use_signal(|| false);
-    let mut result = use_signal(|| None::<Result<String, String>>);
-    rsx! {
-        form { class: "settings-card emoji-metadata", oninput: move |_| result.set(None), onsubmit: move |event| {
-            event.prevent_default();
-            if busy() || loaded().is_empty() || loaded() != name() { return; }
-            busy.set(true);
-            let target = name();
-            let input = EmojiMetadataUpdate {
-                category: (!category().trim().is_empty()).then_some(category()),
-                aliases: split_list(&aliases()),
-                license: (!license().trim().is_empty()).then_some(license()),
-                sensitive: sensitive(),
-                local_only: local_only(),
-                allowed_roles: split_list(&allowed_roles()),
-            };
-            spawn(async move {
-                let updated = api::update_emoji_metadata(target.clone(), input).await;
-                if updated.is_ok() {
-                    catalog.write().invalidate();
-                }
-                result.set(Some(updated.map(|metadata| metadata.name).map_err(|e| e.to_string())));
-                busy.set(false);
-            });
-        },
-            h2 { {Message::EmojiMetadata.text()} }
-            label { r#for: "emoji-metadata-name", {Message::EmojiMetadataName.text()} }
-            div { class: "emoji-metadata-lookup",
-                input { id: "emoji-metadata-name", maxlength: "100", pattern: "[A-Za-z0-9_]+", required: true,
-                    placeholder: Message::EmojiNameHint.text(), disabled: busy(), value: "{name}",
-                    oninput: move |e| { name.set(e.value()); loaded.set(String::new()); } }
-                button { r#type: "button", class: "button button-small", disabled: busy() || name().is_empty(),
-                    onclick: {
-                        let mut category = category;
-                        let mut aliases = aliases;
-                        let mut license = license;
-                        let mut allowed_roles = allowed_roles;
-                        let mut sensitive = sensitive;
-                        let mut local_only = local_only;
-                        move |_| {
-                            let target = name();
-                            if busy() { return; }
-                            busy.set(true);
-                            spawn(async move {
-                                match api::emoji_metadata(target).await {
-                                    Ok(item) => {
-                                        category.set(item.category.unwrap_or_default());
-                                        aliases.set(item.aliases.join(", "));
-                                        license.set(item.license.unwrap_or_default());
-                                        allowed_roles.set(item.allowed_roles.join(", "));
-                                        sensitive.set(item.sensitive);
-                                        local_only.set(item.local_only);
-                                        loaded.set(item.name);
-                                        result.set(None);
-                                    }
-                                    Err(error) => result.set(Some(Err(error.to_string()))),
-                                }
-                                busy.set(false);
-                            });
-                        }
-                    }, {Message::EmojiMetadataLoad.text()} }
-                if !loaded().is_empty() { span { class: "emoji-metadata-loaded", "{loaded()}" } }
-            }
-            EmojiMetadataFields {
-                prefix: "emoji-metadata", disabled: busy(), category, aliases, license,
-                allowed_roles, sensitive, local_only,
-            }
-            p { class: "section-description", {Message::EmojiMetadataHint.text()} }
-            div { class: "settings-save",
-                match result() {
-                    Some(Ok(saved)) => rsx! { span { class: "save-success", role: "status", Check {} {i18n::emoji_metadata_saved(&saved)} } },
-                    Some(Err(message)) => rsx! { ErrorNotice { message } },
-                    None => rsx! {},
-                }
-                button { r#type: "submit", class: "button button-primary", disabled: busy() || loaded().is_empty() || loaded() != name(),
-                    {Message::EmojiMetadataUpdate.text()}
                 }
             }
         }
@@ -305,55 +253,6 @@ fn EmojiMetadataFields(
     }
 }
 
-#[component]
-fn EmojiMetadataList() -> Element {
-    let mut query = use_signal(String::new);
-    let mut cursor = use_signal(|| None::<String>);
-    let catalog = use_context::<AppState>().emoji_catalog;
-    let resource = use_resource(move || async move {
-        drop(catalog.read());
-        api::admin_emojis(cursor(), (!query().trim().is_empty()).then_some(query())).await
-    });
-    rsx! {
-        section { class: "settings-card emoji-metadata-list", aria_label: Message::EmojiMetadata.text(),
-            h2 { {Message::EmojiMetadataList.text()} }
-            input { r#type: "search", aria_label: Message::EmojiPickerSearchLabel.text(),
-                placeholder: Message::EmojiPickerSearchPlaceholder.text(), maxlength: "100", value: "{query}",
-                oninput: move |event| { query.set(event.value()); cursor.set(None); } }
-            match resource() {
-                None => rsx! { p { class: "section-description", role: "status", {Message::EmojiLoading.text()} } },
-                Some(Err(error)) => rsx! { ErrorNotice { message: error.to_string() } },
-                Some(Ok(page)) => rsx! {
-                    if page.emojis.is_empty() {
-                        p { class: "section-description", {Message::EmojiCustomEmpty.text()} }
-                    } else {
-                        ul { class: "emoji-metadata-items",
-                            for item in page.emojis {
-                                li { key: "{item.name}", class: "emoji-metadata-item",
-                                    img { class: "emoji-catalog-image", src: "/emoji-icons/{item.name}", alt: "", loading: "lazy" }
-                                    div { class: "emoji-metadata-detail",
-                                        strong { ":{item.name}:" }
-                                        if let Some(category) = item.category { span { {Message::EmojiCategory.text()} ": " "{category}" } }
-                                        if let Some(license) = item.license { span { {Message::EmojiLicense.text()} ": " "{license}" } }
-                                        if !item.aliases.is_empty() { span { {Message::EmojiAliases.text()} ": " {item.aliases.join(", ")} } }
-                                        if !item.allowed_roles.is_empty() { span { {Message::EmojiAllowedRoles.text()} ": " {item.allowed_roles.join(", ")} } }
-                                        if item.sensitive { span { {Message::EmojiSensitive.text()} } }
-                                        if item.local_only { span { {Message::EmojiLocalOnly.text()} } }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(next) = page.next_cursor {
-                        button { r#type: "button", class: "button button-small", disabled: cursor().as_deref() == Some(next.as_str()),
-                            onclick: move |_| cursor.set(Some(next.clone())), {Message::EmojiNext.text()} }
-                    }
-                },
-            }
-        }
-    }
-}
-
 fn split_list(value: &str) -> Vec<String> {
     value
         .split(',')
@@ -361,4 +260,11 @@ fn split_list(value: &str) -> Vec<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+fn error_text(err: &ServerFnError) -> String {
+    match err {
+        ServerFnError::ServerError { message, .. } if !message.is_empty() => message.clone(),
+        _ => Message::EmojiRequestFailed.text(),
+    }
 }

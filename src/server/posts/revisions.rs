@@ -3,7 +3,7 @@ use crate::server::{
     auth,
     db::{self, NoteRow, TransactionError},
     federation::outgoing,
-    schema::{media, note_polls, note_revisions as rev, notes},
+    schema::{media, note_mentions, note_polls, note_revisions as rev, notes},
     text_plugin,
 };
 use chrono::{DateTime, Utc};
@@ -230,6 +230,15 @@ pub(crate) async fn edit(
             let at = Utc::now();
             let is_mfm = note.is_mfm || body != note.text;
             replace_locked(conn, &note, prior, at, &body, cw.as_deref(), is_mfm).await?;
+            if body != note.text {
+                let mut handles = crate::models::mention_handles(&body);
+                crate::server::direct::normalize_handles(&mut handles);
+                if handles.len() > 32 {
+                    return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다.").into());
+                }
+                diesel::delete(note_mentions::table.filter(note_mentions::note_id.eq(&id))).execute(conn).await?;
+                super::store_mentions(conn, &id, &user.id, &handles, None).await?;
+            }
             outgoing::enqueue_edited(conn, &id, at).await?;
             Ok(())
         })

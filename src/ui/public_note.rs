@@ -49,6 +49,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
                         html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
                         html: note.html.clone(), embeds: true, author_host: note.author.host.clone(),
                         mfm_mention_urls: note.mfm_mention_urls.clone(),
+                        mention_icons: note.mention_icons.clone(),
                         extension_properties: note.author.extension_properties.clone(),
                     }
                 }
@@ -78,7 +79,8 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
             div { class: "note-actions",
                 Link { to: Route::NotePage { id: note.public_id.clone() }, class: "note-action", title: "답글 보기", aria_label: "답글 {note.reply_count}개 보기", MessageCircle {} span { "{note.reply_count}" } }
                 div { class: "note-secondary-actions",
-                    super::feed::NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive }
+                    super::feed::NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive,
+                        on_redraft: None, redraft_note: None }
                 }
             }
         }

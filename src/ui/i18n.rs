@@ -98,6 +98,7 @@ messages! {
     NoteActionUnbookmark => "note-action-unbookmark",
     NoteActionMore => "note-action-more",
     NoteActionCopy => "note-action-copy",
+    NoteActionRedraft => "note-action-redraft",
     NoteActionCopied => "note-action-copied",
     NoteActionSelect => "note-action-select",
     NoteActionThread => "note-action-thread",
@@ -194,6 +195,18 @@ messages! {
     EmojiSensitive => "emoji-sensitive",
     EmojiLocalOnly => "emoji-local-only",
     EmojiImport => "emoji-import",
+    EmojiRemoteCatalog => "emoji-remote-catalog",
+    EmojiLocalCatalog => "emoji-local-catalog",
+    EmojiManualImport => "emoji-manual-import",
+    EmojiRemoteHint => "emoji-remote-hint",
+    EmojiRemoteEmpty => "emoji-remote-empty",
+    EmojiCatalogSearch => "emoji-catalog-search",
+    EmojiCatalogReturn => "emoji-catalog-return",
+    EmojiDestination => "emoji-destination",
+    EmojiReviewImport => "emoji-review-import",
+    EmojiSource => "emoji-source",
+    EmojiEdit => "emoji-edit",
+    EmojiRequestFailed => "emoji-request-failed",
     EmojiOrigin => "emoji-origin",
     EmojiFetchDetail => "emoji-fetch-detail",
     EmojiImportUrl => "emoji-import-url",
@@ -201,10 +214,6 @@ messages! {
     EmojiImporting => "emoji-importing",
     EmojiMetadata => "emoji-metadata",
     EmojiMetadataUpdate => "emoji-metadata-update",
-    EmojiMetadataHint => "emoji-metadata-hint",
-    EmojiMetadataName => "emoji-metadata-name",
-    EmojiMetadataLoad => "emoji-metadata-load",
-    EmojiMetadataList => "emoji-metadata-list",
     ReactionAdd => "reaction-add",
     ReactionChoose => "reaction-choose",
     EmojiLoading => "emoji-loading",
@@ -277,7 +286,14 @@ pub(super) fn note_age(seconds: i64) -> Option<String> {
 pub(super) fn deck_move_label(column: &str, earlier: bool) -> String {
     let mut args = FluentArgs::new();
     args.set("column", column);
-    format_message(if earlier { "deck-move-earlier" } else { "deck-move-later" }, Some(&args))
+    format_message(
+        if earlier {
+            "deck-move-earlier"
+        } else {
+            "deck-move-later"
+        },
+        Some(&args),
+    )
 }
 
 pub(super) fn admin_member_joined(date: String) -> String {

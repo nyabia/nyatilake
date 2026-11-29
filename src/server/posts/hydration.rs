@@ -21,6 +21,7 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
+use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 
 diesel::define_sql_function! { #[sql_name = "left"] fn text_prefix(value: Text, length: Integer) -> Text; }
@@ -53,7 +54,7 @@ async fn blocked_renotes(
         .map(|rows: Vec<String>| rows.into_iter().collect())
 }
 
-async fn recipient_handles(
+pub(super) async fn recipient_handles(
     conn: &mut AsyncPgConnection,
     ids: &[&str],
 ) -> diesel::QueryResult<HashMap<String, Vec<String>>> {
@@ -316,7 +317,9 @@ pub(in crate::server) async fn hydrate(
 
     let mut remote_body_sources: Vec<_> = rows
         .iter()
-        .filter(|row| !row.is_mfm || row.text.contains('@') || body_emoji_names.contains_key(&row.id))
+        .filter(|row| {
+            !row.is_mfm || row.text.contains('@') || body_emoji_names.contains_key(&row.id)
+        })
         .map(|row| row.id.as_str())
         .chain(
             previews
@@ -331,6 +334,56 @@ pub(in crate::server) async fn hydrate(
     let mut remote_body_icons = emojis::body::by_note(conn, &remote_body_sources)
         .await
         .map_err(db::internal)?;
+
+    // Mention logos: one batch of resolved mention domains per note, then one
+    // batched cache lookup for the distinct peer hosts. The logo belongs to the
+    // mentioned account's own domain, not the note author's or the whole badge.
+    let local_domain = url::Url::parse(&crate::server::config().public_url)
+        .map(|url| url[url::Position::BeforeHost..url::Position::AfterPort].to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut note_mention_hosts: HashMap<String, Vec<String>> = HashMap::new();
+    for row in &rows {
+        let author_host = user_map
+            .get(&row.author_id)
+            .and_then(|author| author.host.as_deref());
+        let mut hosts = if row.is_mfm {
+            mfm_mention_logo_hosts(&row.text, author_host, &local_domain)
+        } else {
+            Vec::new()
+        };
+        if let Some(body) = remote_body_icons
+            .get(&row.id)
+            .and_then(|body| body.body.as_ref())
+        {
+            hosts.extend(html_mention_logo_hosts(body));
+        }
+        hosts.sort_unstable();
+        hosts.dedup();
+        if !hosts.is_empty() {
+            note_mention_hosts.insert(row.id.clone(), hosts);
+        }
+    }
+    let mut mention_hosts: Vec<String> = note_mention_hosts.values().flatten().cloned().collect();
+    mention_hosts.sort_unstable();
+    mention_hosts.dedup();
+    let mention_host_refs: Vec<&str> = mention_hosts.iter().map(String::as_str).collect();
+    let mention_profiles = federation::site_profile::labels(conn, &mention_host_refs)
+        .await
+        .map_err(db::internal)?;
+    let mention_icons: HashMap<String, BTreeMap<String, String>> = note_mention_hosts
+        .into_iter()
+        .map(|(id, hosts)| {
+            let icons = hosts
+                .into_iter()
+                .filter(|host| mention_profiles.get(host).is_some_and(|site| site.has_icon))
+                .map(|host| {
+                    let src = format!("/site-icons/{host}");
+                    (host, src)
+                })
+                .collect();
+            (id, icons)
+        })
+        .collect();
 
     let no_icons = HashSet::new();
     let body_icons = |id: &str| {
@@ -437,7 +490,10 @@ pub(in crate::server) async fn hydrate(
             let body_icons = if local_body_sources.contains(row.id.as_str()) {
                 &local_icons
             } else {
-                remote_body.as_ref().map(|body| &body.names).unwrap_or(&no_icons)
+                remote_body
+                    .as_ref()
+                    .map(|body| &body.names)
+                    .unwrap_or(&no_icons)
             };
             let body_emojis = body_emoji_names
                 .remove(&row.id)
@@ -478,6 +534,7 @@ pub(in crate::server) async fn hydrate(
                 body_emojis,
                 html_emojis,
                 mfm_mention_urls,
+                mention_icons: mention_icons.get(&row.id).cloned().unwrap_or_default(),
                 cw: row.cw,
                 visibility: parse_visibility(&row.visibility),
                 created_at: row.created_at.to_rfc3339(),

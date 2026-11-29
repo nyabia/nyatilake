@@ -1,70 +1,70 @@
-# NyatiDraw attachment plugin
+# NyatiDraw attachment extension
 
-This folder contains a small, independently licensed attachment extension for
-NyatiLake's composer. It is not part of the AGPL-covered host; it interacts with
-the host only through the documented attachment extension manifest and the
-composer's existing media upload pipeline.
+This webapp-only package adds a drawing action to NyatiLake's composer. The
+package contains no executable code: `manifest.json` is the only file the
+installation command needs. The independent package is licensed under
+[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE).
 
-- Manifest: `manifest.json`
-- Adapter: `adapter.js`
-- License: `MIT OR Apache-2.0` (see `LICENSE-MIT` and `LICENSE-APACHE`)
+NyatiLake does **not** install this package automatically. Startup seeding is
+limited to isCat, whose existing installs depend on its Person property. A new
+attachment-action manifest is not readable by an older server build, so seeding
+it at startup would break a rolling replacement; install it explicitly once
+every replica runs the same build. Installation never replaces an installed
+version or re-enables a disabled one. Manage it under **Admin → Extensions** or
+with:
 
-## Manifest
-
-The host reads a manifest with these fields:
-
-| Field | Meaning |
-| --- | --- |
-| `schema` | Manifest schema version. |
-| `id` | Stable plugin id used for button state and draft ownership. |
-| `name`, `description` | Button label and tooltip. |
-| `icon` | Lucide icon name selected by the host (currently `pencil`, `brush`, `palette`, `image-plus`). |
-| `adapter` | ES module filename next to the manifest. |
-| `license`, `homepage` | Attribution shown in package documentation. |
-| `editor` | Trusted HTTPS editor URL passed to the adapter. |
-| `config` | Initial NyatiDraw editor config. |
-| `sdk` | Pinned upstream SDK file, version, license, and sha256 for attribution. |
-
-## Pinned upstream SDK
-
-The upstream NyatiDraw web embedding SDK v1 is vendored verbatim in this folder
-at the pinned tag `v0.1.0-alpha.24`:
-
-```text
-plugins/nyatidraw/nyatidraw.js
-sha256 4c5befbda823feb002079c1a5e799a515351a3fe62aba8f9ac9e88ae25012575
+```sh
+nyatilake extensions list
+nyatilake extensions disable io.github.nyabia.nyatidraw <digest>
+nyatilake extensions enable io.github.nyabia.nyatidraw <digest>
 ```
 
-It was fetched from
-`https://raw.githubusercontent.com/nyabia/nyatidraw/v0.1.0-alpha.24/web-integration/nyatidraw.js`
-and is byte-identical to the jsDelivr copy of the same tag. Upstream repository:
-<https://github.com/nyabia/nyatidraw>. The SDK is dual-licensed
-`MIT OR Apache-2.0`; the adapter keeps the same license and attribution (see
-`LICENSE-MIT` and `LICENSE-APACHE`). The editor itself is the deployed
-<https://nyabia.github.io/nyatidraw/draw/> build.
+To install another compatible editor without rebuilding NyatiLake, put its
+`manifest.json` in its own directory, give it a distinct reverse-DNS `id`, and
+run `nyatilake extensions install <directory>`. To replace an installed version,
+bump its SemVer `version` and run `nyatilake extensions update <directory>`.
+Adding or changing an editor URL on an installed package requires
+`--approve-editor-destination`.
 
-Both files are declared in the host as same-origin hashed ES-module assets: the
-SDK is served unminified exactly as reviewed, the adapter imports nothing from
-the network, and the host passes the SDK module namespace to
-`openNyati(sdk, options)`. Opening the composer therefore never fetches
-third-party JavaScript from a CDN; the only remote origin involved is the
-editor popup itself. To roll the SDK forward, replace `nyatidraw.js` with the
-new pinned tag, update `manifest.json`'s `sdk.version`/`sdk.sha256` and this
-README, and the host picks up the new hashed asset path automatically.
+### Rollout order across replicas
 
-## Behavior
+An older server build cannot decode a newer manifest's `webapp.actions`, and
+`active_manifests`-based paths then fail with 503 until the package is disabled
+or that build is gone (this affects remote account storage, for example). Because
+startup no longer seeds this package, installing it is always an explicit step:
 
-- Opens the NyatiDraw editor in a popup from the composer button immediately to
-  the right of the media attach button.
-- The user draws and presses **Done**; the editor returns a validated PNG.
-- The adapter converts the PNG to base64 and hands it to the host.
-- The host applies the same attachment limits, size checks, preview, error, and
-  upload path as picked or pasted files. The PNG is added to the draft, not
-  uploaded separately.
-- Cancel, close, startup failure, acceptance failure, and stale-draft results
-  are surfaced through the composer's error/progress UI. Closing or switching
-  the draft disposes the editor session.
-- No drawing state or user content is sent to NyatiLake until the PNG is
-  accepted; the editor runs at the deployed HTTPS origin.
-- The editor needs WebGPU; without a WebGPU adapter it reports a startup error
-  and leaves the composer draft untouched.
+1. Verify the running image digest on **every web and worker replica**. A
+   successful health probe is not a build identifier. Keep the package
+   uninstalled while rollback to a pre-action build is required.
+2. `./server extensions install plugins/nyatidraw` from the release image (the
+   directory and `manifest.json` ship in it), or `update` with
+   `--approve-editor-destination` for a URL change.
+3. Confirm the action appears in **Admin → Extensions** and that one drawing
+   round-trip still attaches to the draft.
+
+Rollback is not symmetric, because the two failure modes differ:
+
+- **Before installing:** an older replica ignores the absent row entirely; just
+  roll back the images.
+- **After installing:** prefer a rollback build that understands the manifest.
+  If an emergency rollback to an older build is necessary, disable the package
+  **using the newer build first**. This restores operations that read only
+  enabled packages, including remote account storage. The older admin catalog
+  and `extensions list` still decode disabled rows and may fail. Do not leave
+  the package enabled or manually delete registry rows to work around this.
+
+## Composer action
+
+The v1 package manifest allows one `webapp.actions` entry at
+`composer.attachment/v1`. It requires approval for the `composer` capability.
+`label` is the button's accessible name; `icon` is a supported Lucide name
+(`pencil`, `brush`, `palette`, or `image-plus`). `url` must be HTTPS, without
+credentials, on a different registrable site from the app, including private
+public suffix rules. A sibling subdomain on the same site is not sufficient.
+
+`attachment-editor/v1` uses the embedding messages of
+[NyatiDraw](https://github.com/nyabia/nyatidraw) to return one PNG to the current
+draft. NyatiLake opens the declared URL in an isolated frame only after the user
+selects the action. The editor can see what the user draws there, but does not
+receive the app's session, draft, or existing attachments. The returned PNG
+uses the same attachment and publication path as a picked or pasted file.

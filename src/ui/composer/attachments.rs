@@ -1,10 +1,7 @@
 use crate::{models::Attachment, ui::shared::bytes_label};
-use dioxus::{
-    html::{bytes::Bytes, FileData, NativeFileData},
-    prelude::*,
-};
+use dioxus::{html::FileData, prelude::*};
 use lucide_dioxus::*;
-use std::{future::Future, path::PathBuf, pin::Pin, rc::Rc};
+use std::rc::Rc;
 
 pub(super) const MAX_ATTACHMENTS: usize = 4;
 pub(super) const MEDIA_ACCEPT: &str = ".png,.apng,.jpeg,.jpg,.webp,.gif,.mp4,.mov,.mkv,.webm,.ogg,.oga,.opus,.mp3,image/png,image/apng,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,video/x-matroska,audio/ogg,audio/opus,audio/mpeg";
@@ -18,7 +15,11 @@ pub(super) enum PreviewKind {
 
 impl PreviewKind {
     fn for_file(file: &FileData) -> Option<Self> {
-        match file.content_type().as_deref().unwrap_or("") {
+        Self::for_media(file.content_type().as_deref().unwrap_or(""), &file.name())
+    }
+
+    fn for_media(mime: &str, name: &str) -> Option<Self> {
+        match mime {
             "image/png" | "image/apng" | "image/jpeg" | "image/webp" | "image/gif" => {
                 Some(Self::Image)
             }
@@ -26,7 +27,6 @@ impl PreviewKind {
             | "video/webm" => Some(Self::Video),
             "audio/ogg" | "audio/opus" | "audio/mpeg" | "audio/mp3" => Some(Self::Audio),
             "" | "application/octet-stream" | "application/ogg" | "application/x-matroska" => {
-                let name = file.name();
                 match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
                     "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" => Some(Self::Image),
                     "mp4" | "mov" | "mkv" | "webm" => Some(Self::Video),
@@ -37,6 +37,19 @@ impl PreviewKind {
             _ => None,
         }
     }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum PendingSource {
+    /// A file picked in this composer. Its bytes are still local until the
+    /// first successful upload; `uploaded` then avoids uploading it again.
+    Local {
+        file: FileData,
+        uploaded: Option<Attachment>,
+    },
+    /// An attachment already stored by the server (redraft seed). It has no
+    /// local bytes and must never be uploaded again.
+    Stored(Attachment),
 }
 
 #[derive(PartialEq)]
@@ -54,15 +67,23 @@ impl PreviewUrl {
         None
     }
 
-    fn data_url(data_url: String) -> Rc<Self> {
-        Rc::new(Self(data_url))
+    /// Server URLs are stable, so only blob URLs created here are revoked.
+    fn for_attachment(attachment: &Attachment) -> Option<Rc<Self>> {
+        let url = attachment
+            .preview_url
+            .as_ref()
+            .filter(|url| !url.is_empty())
+            .unwrap_or(&attachment.url);
+        (!url.is_empty()).then(|| Rc::new(Self(url.clone())))
     }
 }
 
 impl Drop for PreviewUrl {
     fn drop(&mut self) {
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        let _ = web_sys::Url::revoke_object_url(&self.0);
+        if self.0.starts_with("blob:") {
+            let _ = web_sys::Url::revoke_object_url(&self.0);
+        }
     }
 }
 
@@ -96,130 +117,130 @@ pub(super) fn FilePreview(
 
 #[derive(Clone, PartialEq)]
 pub(super) struct PendingFile {
-    pub(super) file: FileData,
+    pub(super) source: PendingSource,
     pub(super) kind: PreviewKind,
     pub(super) preview: Option<Rc<PreviewUrl>>,
     pub(super) sensitive: bool,
+    /// Per-image opt-in for the larger viewer rendition. Only meaningful for
+    /// files picked locally: stored attachments keep their stored rendition.
+    pub(super) high_quality: bool,
     pub(super) alt: String,
-    pub(super) uploaded: Option<Attachment>,
 }
 
 impl PendingFile {
-    fn new(file: FileData) -> Option<Self> {
+    fn local(file: FileData) -> Option<Self> {
         Some(Self {
             kind: PreviewKind::for_file(&file)?,
             preview: PreviewUrl::for_file(&file),
-            file,
+            source: PendingSource::Local {
+                file,
+                uploaded: None,
+            },
             sensitive: false,
+            high_quality: false,
             alt: String::new(),
-            uploaded: None,
         })
     }
 
-    pub(super) fn png(name: String, bytes: Vec<u8>, data_url: String) -> Self {
-        #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        {
-            if let Some(pending) = Self::browser_png(&name, &bytes) {
-                return pending;
-            }
-        }
+    /// Rebuilds an existing server attachment so the composer can keep it
+    /// without uploading it again. Unavailable imports stay visible but are
+    /// excluded from the submitted attachment list.
+    pub(super) fn stored(attachment: Attachment) -> Self {
+        let kind = PreviewKind::for_media(&attachment.mime_type, &attachment.url)
+            .unwrap_or(PreviewKind::Image);
+        let preview = (!attachment.unavailable)
+            .then(|| PreviewUrl::for_attachment(&attachment))
+            .flatten();
         Self {
-            file: FileData::new(InMemoryFile {
-                name,
-                bytes: bytes.into(),
-                content_type: "image/png",
-            }),
-            kind: PreviewKind::Image,
-            preview: Some(PreviewUrl::data_url(data_url)),
-            sensitive: false,
-            alt: String::new(),
-            uploaded: None,
+            kind,
+            preview,
+            sensitive: attachment.sensitive,
+            high_quality: false,
+            alt: attachment.alt.clone(),
+            source: PendingSource::Stored(attachment),
+        }
+    }
+
+    pub(super) fn name(&self) -> String {
+        match &self.source {
+            PendingSource::Local { file, .. } => file.name(),
+            PendingSource::Stored(attachment) => stored_name(attachment),
+        }
+    }
+
+    /// Human-readable size. Stored attachments may not know their size, in
+    /// which case nothing is shown instead of a fake "0 B".
+    pub(super) fn size_label(&self) -> Option<String> {
+        let size = match &self.source {
+            PendingSource::Local { file, .. } => Some(file.size()),
+            PendingSource::Stored(attachment) => {
+                attachment.size_bytes.map(|size| size.max(0) as u64)
+            }
+        }?;
+        Some(bytes_label(size as i64))
+    }
+
+    pub(super) fn local_file(&self) -> Option<&FileData> {
+        match &self.source {
+            PendingSource::Local { file, .. } => Some(file),
+            PendingSource::Stored(_) => None,
+        }
+    }
+
+    pub(super) fn stored_attachment(&self) -> Option<&Attachment> {
+        match &self.source {
+            PendingSource::Stored(attachment) => Some(attachment),
+            PendingSource::Local { .. } => None,
+        }
+    }
+
+    pub(super) fn unavailable(&self) -> bool {
+        self.stored_attachment().is_some_and(|file| file.unavailable)
+    }
+
+    pub(super) fn supports_high_quality(&self) -> bool {
+        self.kind == PreviewKind::Image && self.local_file().is_some()
+    }
+
+    pub(super) fn set_high_quality(&mut self, value: bool) {
+        if let PendingSource::Local { uploaded, .. } = &mut self.source {
+            self.high_quality = value;
+            // A quality change must re-upload the local bytes.
+            *uploaded = None;
+        }
+    }
+
+    pub(super) fn set_uploaded(&mut self, attachment: Attachment) {
+        if let PendingSource::Local { uploaded, .. } = &mut self.source {
+            *uploaded = Some(attachment);
         }
     }
 
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    fn browser_png(name: &str, bytes: &[u8]) -> Option<Self> {
-        use web_sys::wasm_bindgen::JsCast;
-
-        let parts = web_sys::js_sys::Array::new();
-        parts.push(&web_sys::js_sys::Uint8Array::from(bytes));
-        let options = web_sys::FilePropertyBag::new();
-        options.set_type("image/png");
-        let file =
-            web_sys::File::new_with_u8_array_sequence_and_options(&parts, name, &options).ok()?;
-        let preview = file
-            .dyn_ref::<web_sys::Blob>()
-            .and_then(|blob| web_sys::Url::create_object_url_with_blob(blob).ok())
-            .map(|url| Rc::new(PreviewUrl(url)));
+    pub(super) fn browser_png(file: web_sys::File) -> Option<Self> {
         let reader = web_sys::FileReader::new().ok()?;
+        let preview = web_sys::Url::create_object_url_with_blob(&file)
+            .ok()
+            .map(|url| Rc::new(PreviewUrl(url)));
         Some(Self {
-            file: FileData::new(dioxus::web::WebFileData::new(file, reader)),
+            source: PendingSource::Local {
+                file: FileData::new(dioxus::web::WebFileData::new(file, reader)),
+                uploaded: None,
+            },
             kind: PreviewKind::Image,
             preview,
             sensitive: false,
+            high_quality: false,
             alt: String::new(),
-            uploaded: None,
         })
     }
 }
 
-#[derive(Clone)]
-struct InMemoryFile {
-    name: String,
-    bytes: Bytes,
-    content_type: &'static str,
-}
-
-impl NativeFileData for InMemoryFile {
-    fn name(&self) -> String {
-        self.name.clone()
-    }
-
-    fn size(&self) -> u64 {
-        self.bytes.len() as u64
-    }
-
-    fn last_modified(&self) -> u64 {
-        0
-    }
-
-    fn path(&self) -> PathBuf {
-        PathBuf::from(&self.name)
-    }
-
-    fn content_type(&self) -> Option<String> {
-        Some(self.content_type.to_string())
-    }
-
-    fn read_bytes(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<Bytes, dioxus::core::CapturedError>> + 'static>> {
-        let bytes = self.bytes.clone();
-        Box::pin(async move { Ok(bytes) })
-    }
-
-    fn byte_stream(
-        &self,
-    ) -> Pin<
-        Box<
-            dyn futures_util::Stream<Item = Result<Bytes, dioxus::core::CapturedError>>
-                + Send
-                + 'static,
-        >,
-    > {
-        let bytes = self.bytes.clone();
-        Box::pin(futures_util::stream::once(async move { Ok(bytes) }))
-    }
-
-    fn read_string(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<String, dioxus::core::CapturedError>> + 'static>> {
-        let bytes = self.bytes.clone();
-        Box::pin(async move { Ok(String::from_utf8_lossy(&bytes).into_owned()) })
-    }
-
-    fn inner(&self) -> &dyn std::any::Any {
-        self
+fn stored_name(attachment: &Attachment) -> String {
+    if attachment.alt.is_empty() {
+        format!("첨부 {}", attachment.id)
+    } else {
+        attachment.alt.clone()
     }
 }
 
@@ -238,10 +259,10 @@ pub(super) fn DraftAttachment(selected: PendingFile) -> Element {
                 if let Some(url) = &selected.preview {
                     FilePreview {
                         key: "{url.0}", kind: selected.kind, url: url.0.clone(),
-                        name: selected.alt.clone(),
+                        name: selected.name(),
                     }
                 } else {
-                    span { "{selected.file.name()}" }
+                    span { "{selected.name()}" }
                 }
             }
         }
@@ -252,7 +273,7 @@ pub(super) fn add_files(
     selected: Vec<FileData>,
     mut files: Signal<Vec<PendingFile>>,
     mut error: Signal<Option<String>>,
-    mut request_id: Signal<Option<String>>,
+    invalidate: Callback<()>,
     max_upload_bytes: u64,
 ) {
     error.set(None);
@@ -269,7 +290,7 @@ pub(super) fn add_files(
             )));
             continue;
         }
-        let Some(pending) = PendingFile::new(file) else {
+        let Some(pending) = PendingFile::local(file) else {
             error.set(Some(
                 "PNG·JPEG·WebP·GIF, MP4·MOV·MKV·WebM, Ogg·Opus·MP3 파일을 선택해 주세요.".into(),
             ));
@@ -277,5 +298,5 @@ pub(super) fn add_files(
         };
         files.write().push(pending);
     }
-    request_id.set(None);
+    invalidate.call(());
 }

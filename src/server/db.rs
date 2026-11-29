@@ -151,6 +151,10 @@ pub struct MediaRow {
     pub sensitive: bool,
     pub alt: String,
     pub note_id: Option<String>,
+    pub preview_storage_key: Option<String>,
+    pub preview_size_bytes: Option<i64>,
+    pub preview_width: Option<i32>,
+    pub preview_height: Option<i32>,
 }
 
 impl MediaRow {
@@ -158,6 +162,10 @@ impl MediaRow {
         crate::models::Attachment {
             id: self.id.clone(),
             url: format!("/media/{}", self.id),
+            preview_url: self
+                .preview_storage_key
+                .as_ref()
+                .map(|_| format!("/media/{}/preview", self.id)),
             mime_type: self.mime_type.clone(),
             width: self.width,
             height: self.height,

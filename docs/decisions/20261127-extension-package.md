@@ -21,7 +21,7 @@
   "name": "NyatiDraw", "version": "0.1.0", "license": "MIT OR Apache-2.0",
   "webapp": {"actions": [{
     "point": "composer.attachment/v1", "label": "그림 그리기",
-    "icon": {"light": "icons/pen-light.svg", "dark": "icons/pen-dark.svg"},
+    "icon": "pencil",
     "protocol": "attachment-editor/v1", "url": "https://nyabia.github.io/nyatidraw/draw/"
   }]},
   "capabilities": ["composer"]
@@ -30,7 +30,9 @@
 
 브라우저 애드온에서 빌리는 것은 **아이콘·이름이 있는 액션과 사용자의 클릭**이지, 버튼마다 확장 HTML 문서를 띄울 권한이 아니다. 호스트가 첨부 버튼 옆에 일반 버튼을 렌더링하고 위치·포커스·키보드 조작·접근 가능한 이름(`label`)을 책임진다. 편집기가 진행 중이면 같은 자리에서 취소할 수 있다. 화면을 열거나 버튼을 그리는 것만으로 외부 요청을 보내지 않는다.
 
-`icon`은 호스트가 지원하는 Lucide 이름(예: `"pencil"`) **또는** 위와 같은 테마별 패키지 상대 경로다. 임의의 Lucide 이름이 빌드에 포함된다고 가정하지 않는다. 등록 시 모르는 이름·누락된 변형은 오류로 알린다. 실행 중에는 OS 설정이 아니라 앱의 현재 테마로 변형을 선택한다. SVG는 장식용 **정적 이미지 입력**이다. 스크립트·이벤트 속성·외부 참조·`foreignObject`·애니메이션 없는 제한된 도형만 허용한다. 설치 시 외부 I/O를 끈 제한된 렌더러로 크기·복잡도 예산 안에서 래스터화하고, 브라우저에는 파생 이미지만 제공한다. 원본 SVG를 DOM에 붙이거나 앱 origin에서 탐색 가능한 문서로 제공하지 않는다.
+현재 구현은 패키지당 첨부 액션 하나와 호스트가 제공하는 Lucide 이름을 지원한다. 아래의 테마별 SVG 수용 조건은 설계이며, 아직 지원하지 않는 이미지 입력을 설치할 수 있다는 뜻은 아니다.
+
+향후 `icon`에 `{"light":"icons/light.svg","dark":"icons/dark.svg"}` 형태의 테마별 패키지 상대 경로를 지원하려면 두 변형이 모두 있어야 한다. 실행 중에는 OS 설정이 아니라 앱의 현재 테마로 고른다. SVG는 장식용 **정적 이미지 입력**이다. 스크립트·이벤트 속성·외부 참조·`foreignObject`·애니메이션 없는 제한된 도형만 허용한다. 설치 시 외부 I/O를 끈 렌더러로 크기·복잡도 예산 안에서 래스터화하며, 원본 SVG를 DOM에 붙이거나 앱 origin에서 탐색 가능한 문서로 제공하지 않는다.
 
 **관리자가 패키지를 신뢰하는 것과 편집기 페이지가 사용자의 로그인 권한을 갖는 것은 다르다.** 앱과 같은 origin의 페이지는 경로가 달라도 같은 `localStorage`를 쓸 수 있다. `HttpOnly`는 JS가 세션 쿠키 값을 읽는 것만 막지, 브라우저가 그 쿠키를 실어 앱 API를 호출하는 것까지 막지 않는다. `noopener`도 같은 origin을 별도 권한 영역으로 만들지 않는다. v1에는 `popup.html`·임의 웹페이지 슬롯·앱 origin의 패키지 HTML 호스팅을 두지 않는다.
 
@@ -38,7 +40,7 @@
 
 자동 연동 채택 전에는 호스트의 프레임 허용 정책으로 목적지를 제한하고 앱 문서로의 재탐색도 차단해야 한다. 프레임에는 필요한 기능만 허용하며 상위 창 탐색·임의 팝업·폼 권한은 주지 않는다. 메시지는 정확한 origin·창·프로토콜 버전·일회성 세션·요청 ID가 일치할 때만 받는다. 취소·초안 전환 후 도착한 결과나 중복 완료는 첨부를 만들지 않는다. PNG의 크기·형식·픽셀·첨부 한도를 확인하며, 업로드와 게시는 기존 경로를 쓴다. 앱 API의 Origin/CSRF 검사도 그대로 적용한다.
 
-현재 [NyatiDraw SDK](../../plugins/nyatidraw/nyatidraw.js)는 자체 채널과 초기화 규약을 쓴다. 별도 사이트·임베딩 정책·WebGPU·PNG 왕복이 실제 브라우저에서 확인되기 전까지 위 URL만으로 호환된다고 보지 않는다. 임베딩을 허용하지 않는 편집기는 독립 탭(`noopener`, `noreferrer`)에서 PNG를 내보내 일반 파일 첨부로 넣는 편이 낫다. 이 경로는 자동 반환을 약속하지 않는다. 동작시키려고 앱 origin에 편집기나 JS 어댑터를 올리지 않는다.
+NyatiDraw 편집기는 [업스트림의 자체 채널과 초기화 규약](https://github.com/nyabia/nyatidraw/tree/v0.1.0-alpha.24/web-integration)을 쓴다. 이 규약은 호스트가 소유한 중개 화면에서 처리하고 패키지에는 실행할 JS를 싣지 않는다. 별도 사이트에 있는 편집기만 격리된 프레임 안에서 연다. 편집기를 앱 origin으로 역프록시해 임베딩 제약을 우회하지 않는다.
 
 **양쪽에서 계산하는 패키지:** [배포하는 isCat 매니페스트](../../plugins/iscat/manifest.json)는 공개 프로필 불리언, 서버의 `composer`, 웹의 `presentation`을 선언한다. 자기 역할의 `on_start`에서 서버는 `compose-text/v1`, 웹은 `display-text/v1`을 등록한다. 두 모듈의 메모리·권한·수명은 공유되지 않는다. `server.run: "inline"`은 게시를 확정하기 전에 호출한다는 뜻이지 어느 복제본에 배치하라는 뜻이 아니다.
 
@@ -133,7 +135,7 @@ AP 문서의 인라인 `@context`가 `nyatilake`를 `https://example.org/nyatila
 - [Mattermost 매니페스트](https://docs.mattermost.com/developers/integrate/plugins/manifest-reference): 선택적인 `server`·`webapp`을 한 배포 단위로 둔다. OS별 실행 파일 대신 WASM을 쓴다.
 - [PeerTube 확장 지점](https://docs.joinpeertube.org/contribute/plugins#hooks): 값을 바꾸는 훅과 사건을 관찰하는 훅을 구별하고 필요한 화면에서만 로드한다. 서버 JS·임의 라우터를 허용하는 모델은 채택하지 않는다.
 
-[isCat 서버 빌드](../../build.rs)는 첫 전환에서 기존 사용자를 위해 설치할 게스트를 제공한다. 추가 패키지는 같은 호스트를 다시 빌드하지 않고 설치한다. [브라우저 표시 코드](../../src/ui/cat_display.rs)는 앱에 링크한 냥체 함수 대신 설치한 웹 게스트를 사용한다. 반면 [NyatiDraw](../../src/ui/composer/plugin.rs)는 기존 JS 어댑터와 SDK를 쓰며 아직 이 로더로 설치하는 패키지가 아니다. [플러그인 라이선스 예외](../../PLUGIN-EXCEPTION.md)는 미구현 훅의 제공을 보장하지 않는다.
+[isCat 서버 빌드](../../build.rs)는 첫 전환에서 기존 사용자를 위해 설치할 게스트를 제공한다. 이후 신뢰하는 패키지는 호스트 재빌드 없이 설치한다. [브라우저 표시 코드](../../src/ui/cat_display.rs)는 설치된 웹 게스트에서 냥체를 변환한다. [NyatiDraw](../../plugins/nyatidraw/README.md)는 같은 설치 목록에서 관리하는 선언형 작성창 액션으로, 서버·웹 WASM 모듈이 없다. [플러그인 라이선스 예외](../../PLUGIN-EXCEPTION.md)는 미구현 훅의 제공을 보장하지 않는다.
 
 웹 액션의 채택 기준은 실제 브라우저에서 확인한다. 앱 테마 전환 시 아이콘과 접근 가능한 이름이 유지되고 클릭 전 외부 요청이 없어야 한다. 앱과 같은 사이트의 편집기·원시 SVG·다른 창의 응답은 거부해야 한다. 허용된 외부 편집기의 정상 PNG만 한 번 첨부되고 취소 시 기존 초안이 남아야 한다. 서버 SDK는 승인 밖 구독의 원자적 실패, 처리 중 등록·해제 거부, 비정상 종료 후 재시작, 중복 작업·권한 철회를 별도로 확인한다. 복제본별 배포 시험은 배치 정책을 정한 뒤에 정의한다.
 

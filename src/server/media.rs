@@ -1,3 +1,4 @@
+pub(super) mod note_attachment;
 pub(super) mod revalidate;
 
 use super::{
@@ -5,12 +6,13 @@ use super::{
     db::{self, MediaRow, UserRow},
     posts,
     schema::{
-        accounts, media, misskey_media_files, misskey_note_attachments, notes, outbox,
-        remote_attachments, sessions,
+        accounts, media, misskey_media_files, misskey_note_attachments, note_redrafts, notes,
+        outbox, remote_attachments, sessions,
     },
     sql::coalesce_text,
 };
 use crate::models::Attachment;
+use note_attachment::{NoteAttachmentQuality, process_note_attachment};
 use chrono::{Duration as ChronoDuration, Utc};
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -187,6 +189,7 @@ pub async fn append_imported(
         items.push(Attachment {
             id: row.id,
             url: String::new(),
+            preview_url: None,
             mime_type: row.mime,
             alt: row.alt,
             width: None,
@@ -227,37 +230,48 @@ pub(super) async fn read_upload(
     Ok((bytes, permit))
 }
 
-pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
+pub async fn upload(file: FileStream, high_quality: bool) -> Result<Attachment, ServerFnError> {
+    let quality = if high_quality {
+        NoteAttachmentQuality::High
+    } else {
+        NoteAttachmentQuality::Standard
+    };
     let user = auth::mutation_user().await?;
     let (bytes, permit) = read_upload(file).await?;
-    let limit = super::config().upload_limit_bytes as usize;
-    let dimension = super::config().media_max_dimension;
-
     let (processed, _permit) =
-        tokio::task::spawn_blocking(move || (process_upload(bytes, dimension, limit), permit))
+        tokio::task::spawn_blocking(move || (process_note_attachment(bytes, quality), permit))
             .await
             .map_err(db::internal)?;
-    let Upload {
-        bytes,
-        mime,
-        dimensions,
-    } = processed?;
+    let note_attachment::ProcessedNoteAttachment { viewer, preview } = processed?;
 
     let id = Uuid::new_v4().to_string();
     let key = format!("attachments/{id}.webp");
-    let size = bytes.len() as i64;
+    let preview_key = preview.as_ref().map(|_| format!("attachments/{id}-preview.webp"));
+    let size = viewer.bytes.len() as i64;
+    let preview_size = preview.as_ref().map(|p| p.bytes.len() as i64);
     let row = MediaRow {
         id: id.clone(),
         owner_id: user.id.clone(),
         storage_key: key.clone(),
-        mime_type: mime.into(),
+        mime_type: viewer.mime.into(),
         size_bytes: size,
-        width: dimensions.map(|(w, _)| w as i32),
-        height: dimensions.map(|(_, h)| h as i32),
+        width: viewer.dimensions.map(|(w, _)| w as i32),
+        height: viewer.dimensions.map(|(_, h)| h as i32),
         sensitive: false,
         alt: String::new(),
         note_id: None,
+        preview_storage_key: preview_key.clone(),
+        preview_size_bytes: preview_size,
+        preview_width: preview
+            .as_ref()
+            .and_then(|p| p.dimensions)
+            .map(|(w, _)| w as i32),
+        preview_height: preview
+            .as_ref()
+            .and_then(|p| p.dimensions)
+            .map(|(_, h)| h as i32),
     };
+    let charged = size + preview_size.unwrap_or_default();
 
     // Reserve the metadata before writing bytes so an interrupted upload remains discoverable for cleanup.
     {
@@ -274,7 +288,7 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
 
                 if let Some(limit) = super::settings::effective_quota(conn, &current).await? {
                     let used = super::settings::used_bytes(conn, &user.id).await?;
-                    if size > limit.saturating_sub(used) {
+                    if charged > limit.saturating_sub(used) {
                         return Err(auth::error(
                             413,
                             "관리자가 지정한 첨부 용량 한도에 도달했습니다.",
@@ -293,6 +307,10 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
                         media::width.eq(row.width),
                         media::height.eq(row.height),
                         media::alt.eq(&row.alt),
+                        media::preview_storage_key.eq(&row.preview_storage_key),
+                        media::preview_size_bytes.eq(row.preview_size_bytes),
+                        media::preview_width.eq(row.preview_width),
+                        media::preview_height.eq(row.preview_height),
                     ))
                     .execute(conn)
                     .await
@@ -308,7 +326,7 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
     // answers with the same type the proxy would, whatever `.webp` in the
     // key may disguise.
     let write = storage()
-        .write_with(&key, bytes)
+        .write_with(&key, viewer.bytes)
         .content_type(&row.mime_type);
     match tokio::time::timeout(Duration::from_secs(60), write).await {
         Ok(Ok(_)) => {}
@@ -322,6 +340,22 @@ pub async fn upload(file: FileStream) -> Result<Attachment, ServerFnError> {
                 503,
                 "첨부 저장이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.",
             ));
+        }
+    }
+    if let (Some(preview), Some(preview_key)) = (preview, preview_key) {
+        let write = storage().write_with(&preview_key, preview.bytes).content_type("image/webp");
+        match tokio::time::timeout(Duration::from_secs(60), write).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                let _ = schedule_removal(&id).await;
+                return Err(db::internal(error));
+            }
+            Err(_) => {
+                return Err(auth::error(
+                    503,
+                    "첨부 미리보기 저장이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.",
+                ));
+            }
         }
     }
     Ok(row.attachment())
@@ -453,8 +487,9 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Response {
     }
 }
 
-async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnError> {
-    let viewer = auth::current_user_from_headers(&headers).await?;
+async fn load(id: String, headers: &HeaderMap) -> Result<(MediaRow, bool, bool), ServerFnError> {
+    let viewer = auth::current_user_from_headers(headers).await?;
+    let anonymous = viewer.is_none();
     let row: MediaRow = {
         let mut conn = db::connection().await?;
         media::table
@@ -467,7 +502,26 @@ async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnEr
     let mut profile = false;
     let viewer_id = viewer.as_ref().map(|user| user.id.as_str());
     let allowed = match &row.note_id {
-        Some(note) => posts::can_view_note(viewer_id, note).await?,
+        Some(note) => {
+            if posts::can_view_note(viewer_id, note).await? {
+                true
+            } else if viewer_id == Some(row.owner_id.as_str()) {
+                let mut conn = db::connection().await?;
+                let held = diesel::select(diesel::dsl::exists(
+                    notes::table
+                        .find(note)
+                        .filter(notes::author_id.eq(&row.owner_id))
+                        .filter(notes::deleted_at.is_not_null())
+                        .filter(notes::id.eq_any(active_redrafts().select(note_redrafts::source_id))),
+                ))
+                .get_result::<bool>(&mut conn)
+                .await
+                .map_err(db::internal)?;
+                held
+            } else {
+                false
+            }
+        }
         None => {
             profile = super::profile_images::visible(&row.id, viewer_id).await?;
             profile || viewer_id == Some(row.owner_id.as_str())
@@ -476,10 +530,41 @@ async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnEr
     if !allowed {
         return Err(auth::error(404, "첨부를 찾을 수 없습니다."));
     }
+    Ok((row, profile, anonymous))
+}
+
+pub async fn serve_preview(Path(id): Path<String>, headers: HeaderMap) -> Response {
+    match preview_response(id, headers).await {
+        Ok(response) => response,
+        Err(_) => (StatusCode::NOT_FOUND, "첨부 미리보기를 찾을 수 없습니다.").into_response(),
+    }
+}
+
+async fn preview_response(id: String, headers: HeaderMap) -> Result<Response, ServerFnError> {
+    let (row, profile, anonymous) = load(id, &headers).await?;
+    let (Some(key), Some(size)) = (&row.preview_storage_key, row.preview_size_bytes) else {
+        return Err(auth::error(404, "첨부 미리보기가 없습니다."));
+    };
     if super::config().uses_public_media() {
         let public_scope = match &row.note_id {
             Some(note) => public_note_media(note).await?,
-            None if viewer_id.is_none() => profile,
+            None if anonymous => profile,
+            None => profile && super::profile_images::visible(&row.id, None).await?,
+        };
+        if public_scope {
+            let url = public_object_url(key).map_err(db::internal)?;
+            return Ok(redirect_to_object(url));
+        }
+    }
+    revalidate::stored(key, "image/webp", size as u64, &headers).await
+}
+
+async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnError> {
+    let (row, profile, anonymous) = load(id, &headers).await?;
+    if super::config().uses_public_media() {
+        let public_scope = match &row.note_id {
+            Some(note) => public_note_media(note).await?,
+            None if anonymous => profile,
             None => profile && super::profile_images::visible(&row.id, None).await?,
         };
         if public_scope {
@@ -615,14 +700,16 @@ async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
             .map_err(db::internal)?;
 
             if let Some(row) = row {
-                posts::emit_event(
-                    conn,
-                    "media.delete",
-                    &row.id,
-                    1,
-                    serde_json::json!({"storage_key": row.storage_key}),
-                )
-                .await?;
+                for key in std::iter::once(row.storage_key.clone()).chain(row.preview_storage_key.clone()) {
+                    posts::emit_event(
+                        conn,
+                        "media.delete",
+                        &row.id,
+                        1,
+                        serde_json::json!({"storage_key": key}),
+                    )
+                    .await?;
+                }
             }
             Ok(())
         })
@@ -630,14 +717,37 @@ async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
         .map_err(|error| error.0)
 }
 
+/// Attachment object keys carry the media id; the optional `-preview`
+/// suffix marks the timeline rendition. Both belong to the same row.
+fn attachment_id_from_key(key: &str) -> Option<&str> {
+    let stem = key.strip_prefix("attachments/")?.strip_suffix(".webp")?;
+    let id = stem.strip_suffix("-preview").unwrap_or(stem);
+    Uuid::parse_str(id).ok().map(|_| id)
+}
+
 pub async fn delete_object(key: &str) -> anyhow::Result<()> {
-    let id = key
-        .strip_prefix("attachments/")
-        .and_then(|v| v.strip_suffix(".webp"))
+    let id = attachment_id_from_key(key)
         .ok_or_else(|| anyhow::anyhow!("invalid attachment key"))?;
     Uuid::parse_str(id)?;
     storage().delete(key).await?;
     Ok(())
+}
+
+#[diesel::dsl::auto_type]
+fn active_redrafts() -> _ {
+    let now: chrono::DateTime<Utc> = Utc::now();
+    note_redrafts::table
+        .filter(note_redrafts::replacement_id.is_null())
+        .filter(note_redrafts::keep_media_until.gt(now))
+}
+
+#[diesel::dsl::auto_type]
+pub(super) fn collectible_note_media() -> _ {
+    notes::table
+        .filter(notes::deleted_at.is_not_null())
+        .filter(notes::author_id.ne(media::owner_id)
+            .or(notes::id.ne_all(active_redrafts().select(note_redrafts::source_id))))
+        .select(notes::id.nullable())
 }
 
 pub async fn cleanup() -> Result<(), ServerFnError> {
@@ -673,13 +783,7 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
     // A deleted note makes its attachments unavailable immediately; reclaim bytes through durable jobs.
 
     let removed: Vec<MediaRow> = media::table
-        .filter(
-            media::note_id.eq_any(
-                notes::table
-                    .filter(notes::deleted_at.is_not_null())
-                    .select(notes::id.nullable()),
-            ),
-        )
+        .filter(media::note_id.eq_any(collectible_note_media()))
         .limit(50)
         .select(MediaRow::as_select())
         .load(&mut conn)
@@ -690,20 +794,26 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
         (*conn)
             .transaction::<(), db::TransactionError, _>(async |conn| {
                 posts::ensure_outbox_budget(conn).await?;
-                if diesel::delete(media::table.find(&row.id))
+                if diesel::delete(
+                    media::table.find(&row.id)
+                        .filter(media::note_id.eq(row.note_id.as_deref()))
+                        .filter(media::note_id.eq_any(collectible_note_media())),
+                )
                     .execute(conn)
                     .await
                     .map_err(db::internal)?
                     > 0
                 {
-                    posts::emit_event(
-                        conn,
-                        "media.delete",
-                        &row.id,
-                        1,
-                        serde_json::json!({"storage_key":row.storage_key}),
-                    )
-                    .await?;
+                    for key in std::iter::once(row.storage_key.clone()).chain(row.preview_storage_key.clone()) {
+                        posts::emit_event(
+                            conn,
+                            "media.delete",
+                            &row.id,
+                            1,
+                            serde_json::json!({"storage_key": key}),
+                        )
+                        .await?;
+                    }
                 }
                 Ok(())
             })
@@ -758,6 +868,8 @@ impl Upload {
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 pub(super) fn process_upload(
     bytes: Vec<u8>,
     max_dimension: u32,

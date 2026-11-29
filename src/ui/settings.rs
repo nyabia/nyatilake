@@ -135,7 +135,6 @@ fn SaveSettings(busy: bool, saved: bool) -> Element {
     }
 }
 
-
 #[component]
 fn ThemeSettings() -> Element {
     let mut state = use_context::<AppState>();
@@ -470,34 +469,11 @@ fn ChangePasswordForm(username: String) -> Element {
 
 #[component]
 fn SessionSettings(account: Account) -> Element {
-    let state = use_context::<AppState>();
-    let nav = navigator();
-    let mut busy = use_signal(|| false);
-    let mut error = use_signal(|| None::<String>);
     let data = use_resource(api::settings);
     rsx! {
         div { class: "settings-card session-card",
             div { h3 { "로그인한 계정" } p { "@{account.username}" } }
-            button { r#type: "button", class: "button button-quiet", disabled: busy(),
-                onclick: move |_| {
-                    busy.set(true);
-                    error.set(None);
-                    spawn_forever(async move {
-                        match api::logout().await {
-                            Ok(()) => {
-                                state.set_account(None);
-                                nav.push(Route::Login {});
-                            }
-                            Err(err) => {
-                                if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
-                                if let Ok(mut busy) = busy.try_write() { *busy = false; }
-                            }
-                        }
-                    });
-                },
-                LogOut {} if busy() { "로그아웃 중" } else { "로그아웃" }
-            }
-            if let Some(message) = error() { ErrorNotice { message } }
+            super::shared::LogoutButton {}
         }
         if data.read().as_ref().is_some_and(|result| result.as_ref().is_ok_and(|settings| settings.federation_enabled)) {
             RemoteProfileLookup {}
@@ -537,7 +513,7 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
         spawn_forever(async move {
             let result = async {
                 let id = match file {
-                    Some(file) => Some(crate::media_api::upload_media(file.into()).await?.id),
+                    Some(file) => Some(crate::media_api::upload_media(None, file.into()).await?.id),
                     None => None,
                 };
                 if !state

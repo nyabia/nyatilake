@@ -61,6 +61,12 @@ pub(super) async fn local_attachments(
 ) -> Result<HashMap<String, Vec<Attachment>>, ServerFnError> {
     let attachments = media::table
         .filter(media::note_id.eq_any(ids))
+        .order((
+            media::note_id,
+            media::note_position.asc().nulls_last(),
+            media::created_at,
+            media::id,
+        ))
         .select(MediaRow::as_select())
         .load::<MediaRow>(conn)
         .await
@@ -84,6 +90,13 @@ pub(super) async fn local_attachments(
                 attachment.url = crate::server::media::public_object_url(&row.storage_key)
                     .map_err(db::internal)?
                     .into();
+                if let Some(key) = &row.preview_storage_key {
+                    attachment.preview_url = Some(
+                        crate::server::media::public_object_url(key)
+                            .map_err(db::internal)?
+                            .into(),
+                    );
+                }
             }
             by_note.entry(id).or_default().push(attachment);
         }

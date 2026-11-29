@@ -1,3 +1,4 @@
+use crate::extensions::AttachmentAction;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,7 @@ pub struct Package {
     pub enabled: bool,
     pub capabilities: Vec<String>,
     pub properties: Vec<String>,
+    pub attachment: Option<AttachmentAction>,
 }
 
 #[get("/api/admin/extensions")]

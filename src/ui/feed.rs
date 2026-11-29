@@ -61,6 +61,12 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
         && !note.pure_renote)
         .then_some(note.visibility);
     let shared = note.my_renote_id.is_some();
+    // Server `seed` requires a local author and rejects pure renotes.
+    let redraftable = note.is_mine
+        && !note.pure_renote
+        && note.author.host.is_none()
+        && signed_in
+        && interactive;
 
     let share_note = note.clone();
     let share = use_callback(move |visibility: Option<Visibility>| {
@@ -151,6 +157,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                         html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
                         html: note.html.clone(), embeds: true, author_host: note.author.host.clone(),
                         mfm_mention_urls: note.mfm_mention_urls.clone(),
+                        mention_icons: note.mention_icons.clone(),
                         extension_properties: note.author.extension_properties.clone(),
                     }
                 }
@@ -238,7 +245,11 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                         }
                     }
                     NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive,
-                        on_delete: note.is_mine.then(|| EventHandler::new(move |_| deleting.set(true))) }
+                        on_delete: note.is_mine.then(|| EventHandler::new(move |_| deleting.set(true))),
+                        on_redraft: redraftable.then(|| EventHandler::new(move |note: Note| {
+                            state.open_redraft(note, None);
+                        })),
+                        redraft_note: redraftable.then(|| note.clone()) }
                 }
             }
 

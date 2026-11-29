@@ -4,7 +4,7 @@ use super::{
     extension_version_pins as pins, extension_wasm as wasm, Installed,
 };
 use crate::{
-    extensions::{Manifest, PropertyKind},
+    extensions::{separate_site, Manifest, PropertyKind},
     server::{auth, config::ExtensionCommand, db, posts},
 };
 use anyhow::Context;
@@ -15,11 +15,11 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 
-const BUILTIN: &str = "io.github.nyabia.iscat";
+const BUILTIN_ISCAT: &str = "io.github.nyabia.iscat";
 
 enum Action<'a> {
     Install { approve: &'a [String] },
-    Update { approve_new: bool },
+    Update { approve_new: bool, approve_editor_destination: bool },
     Provision,
 }
 
@@ -132,7 +132,7 @@ fn approved<'a>(manifest: &'a Manifest, existing: Option<(&Installed, &Manifest)
             Ok(requested.iter().filter(|group| approve.contains(group)).map(String::as_str).collect())
         }
         Action::Install { .. } | Action::Provision => Ok(requested.iter().map(String::as_str).collect()),
-        Action::Update { approve_new } => {
+        Action::Update { approve_new, .. } => {
             let (row, previous) = existing.ok_or_else(|| missing(&manifest.id))?;
             let mut active = Vec::new();
             for group in requested {
@@ -150,7 +150,12 @@ fn approved<'a>(manifest: &'a Manifest, existing: Option<(&Installed, &Manifest)
     }
 }
 
-async fn install(conn: &mut AsyncPgConnection, bundle: &Bundle, action: Action<'_>) -> Result<(), ServerFnError> {
+async fn install(
+    conn: &mut AsyncPgConnection,
+    bundle: &Bundle,
+    action: Action<'_>,
+    app: &url::Url,
+) -> Result<(), ServerFnError> {
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
         lock_writer(conn).await?;
         let manifest = &bundle.manifest;
@@ -165,6 +170,16 @@ async fn install(conn: &mut AsyncPgConnection, bundle: &Bundle, action: Action<'
             _ => {}
         }
 
+        if let Some(attachment) = manifest.attachment() {
+            if !attachment.editor().is_some_and(|editor| separate_site(app, &editor)) {
+                if matches!(action, Action::Provision) {
+                    tracing::warn!(extension = id.as_str(), "built-in attachment editor must be on a separate HTTPS site; not provisioning");
+                    return Ok(());
+                }
+                return Err(auth::error(400, "attachment editor must be on a separate HTTPS site").into());
+            }
+        }
+
         let pinned = pins::table.find((id, &manifest.version)).select(pins::digest)
             .first::<String>(conn).await.optional()?;
         if pinned.as_ref().is_some_and(|digest| digest != &bundle.digest) {
@@ -172,6 +187,16 @@ async fn install(conn: &mut AsyncPgConnection, bundle: &Bundle, action: Action<'
         }
 
         let previous = row.as_ref().map(|row| Manifest::deserialize(&row.manifest).map_err(db::internal)).transpose()?;
+        if let (Action::Update { approve_editor_destination: false, .. }, Some(attachment)) =
+            (&action, manifest.attachment())
+        {
+            if previous.as_ref().and_then(Manifest::attachment).is_none_or(|old| old.url != attachment.url) {
+                return Err(conflict(format!(
+                    "editor destination {} requires --approve-editor-destination",
+                    attachment.url
+                )).into());
+            }
+        }
         let approved = approved(manifest, row.as_ref().zip(previous.as_ref()), &action)?;
         let enabled = row.as_ref().is_none_or(|row| row.enabled);
         pin_schema(conn, manifest).await?;
@@ -198,21 +223,27 @@ async fn install(conn: &mut AsyncPgConnection, bundle: &Bundle, action: Action<'
         } else {
             diesel::insert_into(packages::table).values((packages::id.eq(id), fields)).execute(conn).await?;
         }
-        if enabled {
-            changed(conn, id).await?;
-        }
+        changed(conn, id).await?;
         Ok(())
     }).await.map_err(|e| e.0)
 }
 
+// Only isCat is seeded. Existing installs depend on its Person property, and it
+// predates the package registry. NyatiDraw declares the newer attachment-action
+// manifest shape: an older replica cannot decode that row, and its
+// `active_manifests` paths fail while the row is present, so seeding it at
+// startup would break a rolling replacement. It is installed explicitly with
+// `extensions install plugins/nyatidraw` once every replica understands it.
 pub(crate) async fn provision() -> anyhow::Result<()> {
     let mut conn = db::connection().await?;
-    let exists = diesel::select(diesel::dsl::exists(packages::table.find(BUILTIN)))
+    let app = url::Url::parse(&crate::server::config().public_url)?;
+    let exists = diesel::select(diesel::dsl::exists(packages::table.find(BUILTIN_ISCAT)))
         .get_result::<bool>(&mut conn).await.map_err(db::internal)?;
     if !exists {
-        let bundle = tokio::task::spawn_blocking(Bundle::builtin).await?.context("validate built-in isCat package")?;
-        anyhow::ensure!(bundle.manifest.id == BUILTIN, "unexpected built-in isCat package ID");
-        install(&mut conn, &bundle, Action::Provision).await?;
+        let bundle = tokio::task::spawn_blocking(Bundle::builtin).await?
+            .context("validate built-in extension io.github.nyabia.iscat")?;
+        anyhow::ensure!(bundle.manifest.id == BUILTIN_ISCAT, "unexpected built-in extension ID: {}", bundle.manifest.id);
+        install(&mut conn, &bundle, Action::Provision, &app).await?;
     }
     Ok(())
 }
@@ -225,10 +256,14 @@ pub(crate) async fn run_cli(command: &ExtensionCommand) -> anyhow::Result<()> {
             let bundle = tokio::task::spawn_blocking(move || Bundle::from_dir(&directory)).await??;
             let action = match command {
                 ExtensionCommand::Install { approve, .. } => Action::Install { approve },
-                ExtensionCommand::Update { approve_new_capabilities, .. } => Action::Update { approve_new: *approve_new_capabilities },
+                ExtensionCommand::Update { approve_new_capabilities, approve_editor_destination, .. } => Action::Update {
+                    approve_new: *approve_new_capabilities,
+                    approve_editor_destination: *approve_editor_destination,
+                },
                 _ => unreachable!(),
             };
-            install(&mut conn, &bundle, action).await?;
+            let app = url::Url::parse(&crate::server::config().public_url)?;
+            install(&mut conn, &bundle, action, &app).await?;
             println!("{} {} {}", bundle.manifest.id, bundle.manifest.version, bundle.digest);
         }
         ExtensionCommand::Enable { id, digest } | ExtensionCommand::Disable { id, digest } => {

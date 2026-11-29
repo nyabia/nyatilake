@@ -709,10 +709,15 @@
     flex:1;
     min-width:0;
   }
+  .pending-file-detail .high-quality-choice {margin-top:0.125rem;}
   .pending-file-detail strong {
     font-size:0.8em;
     display:block;
     overflow-wrap:anywhere;
+  }
+  .pending-file-size {
+    color:var(--muted);
+    font-weight:400;
   }
   .pending-file-detail input:not([type="checkbox"]) {
     font-size:0.875em;
@@ -956,6 +961,7 @@
   .note-body .mfm.html-body p:last-child { margin:0; }
   .note-body .mfm.html-body ul,.note-body .mfm.html-body ol { margin:.25em 0 .45em; padding-inline-start:1.5em; }
   .note-body .mfm.html-body .note-source-link { margin:.45em 0 0; }
+
   .profile-avatar-image, .profile-banner-image {width:100%;height:100%;object-fit:cover;display:block;}
   .profile-avatar-image {border-radius:inherit;}
   .reaction-emoji { inline-size:auto; block-size:1.5em; max-inline-size:min(8em,45vw); object-fit:contain; }
@@ -1463,8 +1469,113 @@
   .note-attachment video,.note-attachment audio { display: block; max-width: 100%; }
   .attachment-link {
     display:block;
+    inline-size:100%;
+    padding:0;
+    border:0;
     background:var(--surface-sunken);
     overflow:hidden;
+    cursor:zoom-in;
+  }
+  .attachment-link:focus-visible {
+    outline:2px solid var(--focus-ring);
+    outline-offset:-2px;
+  }
+  /* A failed thumbnail keeps the same button usable: the explicit open action
+     replaces the image instead of retrying the viewer bytes automatically. */
+  .attachment-open-fallback {
+    display:grid;
+    place-items:center;
+    min-block-size:8rem;
+    padding:1rem;
+    color:var(--muted);
+    font-size:0.85em;
+    text-align:center;
+    text-decoration:underline;
+  }
+  .attachment-viewer-backdrop {
+    position:fixed;
+    inset:0;
+    inline-size:100%;
+    block-size:100%;
+    max-inline-size:none;
+    max-block-size:none;
+    margin:0;
+    padding:clamp(0.75rem,4vw,2rem);
+    border:0;
+    background:var(--overlay);
+    overflow:auto;
+    overscroll-behavior:contain;
+  }
+  .attachment-viewer-backdrop[open] {
+    display:grid;
+    place-items:center;
+  }
+  .attachment-viewer-backdrop::backdrop {
+    background:transparent;
+  }
+  .attachment-viewer {
+    display:grid;
+    gap:0.75rem;
+    inline-size:min(100%,72rem);
+    margin:auto;
+    max-block-size:calc(100dvh - 2 * clamp(0.75rem,4vw,2rem));
+    padding:0.75rem;
+    background:var(--surface);
+    border:1px solid var(--border);
+    border-radius:var(--radius-surface);
+    box-shadow:var(--shadow-dialog);
+  }
+  .attachment-viewer-figure {
+    display:grid;
+    gap:0.5rem;
+    margin:0;
+    min-block-size:0;
+    overflow:auto;
+    overscroll-behavior:contain;
+    background:var(--surface-sunken);
+    border-radius:var(--radius-control);
+  }
+  .attachment-viewer-image {
+    display:block;
+    inline-size:100%;
+    block-size:auto;
+    max-block-size:calc(100dvh - 12rem);
+    object-fit:contain;
+    margin:auto;
+  }
+  .attachment-viewer-caption {
+    padding:0 0.25rem 0.5rem;
+    color:var(--muted);
+    font-size:0.8125rem;
+    overflow-wrap:anywhere;
+  }
+  .attachment-viewer-actions {
+    display:flex;
+    flex-wrap:wrap;
+    justify-content:flex-end;
+    gap:0.5rem;
+  }
+  @media (width < 47.5em) {
+    .attachment-viewer {
+      inline-size:100%;
+      max-block-size:none;
+      align-self:stretch;
+      padding:0.5rem;
+      border-radius:var(--radius-control);
+    }
+    .attachment-viewer-image {
+      max-block-size:none;
+    }
+    .attachment-viewer-actions {
+      position:sticky;
+      inset-block-end:0;
+      justify-content:stretch;
+      background:var(--surface);
+    }
+    .attachment-viewer-actions .button {
+      flex:1 1 8rem;
+      min-height:2.75rem;
+    }
   }
   .attachment-link img {
     display:block;
@@ -1473,6 +1584,9 @@
     max-height:20.625rem;
     object-fit:cover;
     aspect-ratio:1.4;
+  }
+  .attachment-link:hover img {
+    filter:brightness(1.04);
   }
   .note-attachments[data-count="1"] img {
     aspect-ratio:auto;
@@ -2363,6 +2477,37 @@
   .composer-dialog .composer-preview {
     min-height:8.25rem;
   }
+  .composer-dialog.attachment-editor-dialog {
+    width:min(76rem,100%);
+  }
+  .attachment-editor {
+    display:grid;
+    grid-template-rows:auto minmax(0,1fr) auto;
+    block-size:min(56rem,calc(var(--composer-dialog-max-height) - 2px));
+  }
+  .attachment-editor header {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:0.625rem;
+    padding:0.5rem 0.75rem;
+  }
+  .attachment-editor header .button {flex:none;}
+  .attachment-editor-destination {
+    color:var(--muted);
+    overflow-wrap:anywhere;
+  }
+  .attachment-editor-broker {
+    display:block;
+    inline-size:100%;
+    block-size:100%;
+    border:0;
+    background:#25252a;
+  }
+  .attachment-editor-status {
+    padding:0.375rem 0.75rem;
+    color:var(--muted);
+  }
   .composer-preview:has(>.content-warning[aria-expanded="false"]) {
     min-height:0;
   }
@@ -2468,7 +2613,7 @@
   }
   @media(width < 47.5em) {
     .app-layout {
-      --app-nav-height:calc(3.5rem + env(safe-area-inset-bottom));
+      --app-nav-height:calc(3rem + env(safe-area-inset-bottom));
       --app-header-height:0rem;
       --app-safe-top:env(safe-area-inset-top);
       --app-chrome-height:calc(var(--app-nav-height) + var(--app-header-height) + var(--app-safe-top));
@@ -2486,10 +2631,6 @@
       padding:env(safe-area-inset-top) max(0.75rem,env(safe-area-inset-right)) 0 max(0.75rem,env(safe-area-inset-left));
       border-bottom:1px solid var(--border);
       background:var(--surface-alt);
-    }
-    .mobile-app-header .mobile-header-search {
-      width:2.75rem;
-      height:2.75rem;
     }
     .app-main {
       --app-block-space:var(--app-chrome-height);
@@ -2534,7 +2675,7 @@
       min-width:0;
       min-height:0;
       display:flex;
-      flex-direction:column;
+      flex-direction:row;
       justify-content:center;
       gap:0.25rem;
       margin:0;
@@ -2981,14 +3122,18 @@
     font-size:0.875rem;
   }
   .emoji-registration .save-success {word-break:keep-all;overflow-wrap:anywhere;}
-  .emoji-metadata-lookup {display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem;margin-block-start:0.375rem;}
-  .emoji-metadata-lookup input {flex:1 1 12rem;min-inline-size:0;}
-  .emoji-metadata-loaded {color:var(--muted);font-size:0.8125rem;overflow-wrap:anywhere;}
-  .emoji-metadata-list input {inline-size:100%;min-inline-size:0;margin-block-start:0.375rem;}
-  .emoji-metadata-items {display:grid;gap:0.375rem;margin:0.5rem 0;padding:0;list-style:none;}
-  .emoji-metadata-item {display:flex;align-items:center;gap:0.5rem;padding:0.375rem;border-block-end:1px solid var(--border);}
-  .emoji-metadata-detail {display:flex;flex-wrap:wrap;gap:0.25rem 0.75rem;font-size:0.8125rem;overflow-wrap:anywhere;}
-  .emoji-metadata-detail strong {font-size:0.875rem;}
+  .emoji-admin-nav, .emoji-pagination {display:flex;flex-wrap:wrap;gap:0.5rem;}
+  .emoji-admin-nav {margin-block-end:1rem;}
+  .emoji-admin-nav [aria-pressed=true] {background:var(--teal-soft);color:var(--teal);font-weight:650;}
+  .emoji-browser input[type=search] {inline-size:100%;min-inline-size:0;}
+  .emoji-results {margin:0.5rem 0;padding:0;list-style:none;}
+  .emoji-result {display:flex;align-items:center;gap:0.75rem;width:100%;min-height:3.5rem;padding:0.5rem 0.25rem;border:0;border-block-end:1px solid var(--border);background:none;color:inherit;text-align:start;cursor:pointer;}
+  .emoji-result:hover, .emoji-result:focus-visible {background:var(--teal-soft);}
+  .emoji-result-name {display:grid;min-inline-size:0;overflow-wrap:anywhere;}
+  .emoji-result small, .emoji-source {color:var(--muted);}
+  .emoji-result-action {margin-inline-start:auto;display:inline-flex;align-items:center;gap:0.25rem;color:var(--teal);font-size:0.8125rem;white-space:nowrap;}
+  .emoji-result-action svg {width:1rem;}
+  .emoji-back {margin-block-end:0.75rem;}
   .site-policies {
     margin-top:0.75rem;
     border-block:1px solid var(--border);
@@ -3019,6 +3164,46 @@
     padding-inline:0.8125rem;
   }
 
+}
+
+/* Mentions: a converted mention is a profile link, not a text link. Keep the
+   keyboard focus outline; the account name and its own domain are separate,
+   and the domain is a slightly darker shade of the accent that stays readable
+   against the note surface in both themes. The peer logo is decorative,
+   same-origin, and sits right after the label. Unlayered on purpose so the MFM
+   stylesheet's `.mfm a` underline cannot win. */
+.mfm .mfm-mention,
+.mfm .mfm-mention:hover,
+.mfm .mfm-mention:focus-visible,
+.mfm .mfm-mention:active {
+  text-decoration:none;
+}
+.mfm .mfm-mention-name {
+  color:var(--accent);
+}
+/* 82% accent + 18% black keeps the default light accent above 7:1 on white
+   while reading as a darker shade of the same hue. */
+.mfm .mfm-mention-domain {
+  color:color-mix(in srgb, var(--accent) 82%, #000);
+  font-weight:500;
+}
+/* The dark accent is light, so 80% still clears 5:1 on the dark surface and
+   stays visibly darker than the account name. */
+html[data-theme="dark"] .mfm .mfm-mention-domain {
+  color:color-mix(in srgb, var(--accent) 80%, #000);
+}
+.mfm .mfm-mention-suffix {
+  color:var(--muted);
+}
+.mfm .mfm-mention-icon {
+  display:inline-block;
+  flex:none;
+  inline-size:1em;
+  block-size:1em;
+  margin-inline-start:0.3em;
+  border-radius:0.2em;
+  object-fit:contain;
+  vertical-align:-0.14em;
 }
 
 .search-content {
@@ -3157,7 +3342,7 @@
 }
 .workspace.notifications-mode { --feed-extra:0rem; }
 .notifications-mode .feed-slot { flex:1; }
-.mobile-secondary { display:none; }
+.mobile-secondary, .mobile-account-trigger { display:none; }
 @media (width < 47.5em) {
   .sidebar-secondary .mobile-secondary { display:flex; }
 }
@@ -3179,7 +3364,38 @@
 .app-note-origin::before { content:"|"; margin-inline:0.25rem 0.5rem; color:var(--border); }
 @media (width < 47.5em) {
   .sidebar-nav > .compose-launch { margin:0; }
-  .workspace .feed-tabs button { font-size:0.9375rem; }
+  .app-layout .workspace { --feed-extra:0rem; }
+  .app-layout .workspace .feed-tabs,
+  .app-layout .notifications-mode .column-heading,
+  .app-layout:has(.mobile-column-shortcuts) .app-note-header { display:none; }
+  .mobile-app-header { justify-content:flex-start; gap:0.125rem; padding-inline:max(0.25rem,env(safe-area-inset-left)) max(0.25rem,env(safe-area-inset-right)); }
+  .mobile-app-header:has([aria-expanded="true"]) { position:relative; z-index:31; }
+  .mobile-app-header :is(.brand,.icon-button) {
+    display:grid; place-items:center; flex:none; width:2.75rem; height:2.75rem; margin:0; padding:0;
+  }
+  .mobile-column-shortcuts { display:flex; align-self:stretch; min-width:0; }
+  .mobile-column-shortcuts button { padding-inline:0.5rem; min-width:2.5rem; white-space:nowrap; }
+  .mobile-column-shortcuts [aria-pressed="true"] { color:var(--teal); box-shadow:inset 0 -2px currentColor; }
+  .sidebar-nav > .mobile-account-trigger { display:grid; place-items:center; }
+  /* Bottom bar: profile · timeline · notifications · compose. Desktop-only
+     entries (search, bookmarks, own profile) stay hidden; search lives in
+     the top menu. */
+  .sidebar-nav > .mobile-notifications { display:flex; }
+  .mobile-account-trigger .avatar { width:1.875rem; height:1.875rem; font-size:0.875rem; }
+  #mobile-account-menu:popover-open {
+    position:fixed; inset:auto auto calc(var(--app-nav-height) + 0.25rem) max(0.375rem,env(safe-area-inset-left));
+    display:grid; margin:0; padding:0.25rem; background:var(--surface-alt); color:var(--fg);
+    border:1px solid var(--border); border-radius:var(--radius-control);
+  }
+  #mobile-account-menu button { justify-content:flex-start; min-height:2.75rem; }
+  .sidebar-secondary {
+    position:fixed; inset:var(--app-header-height) auto auto max(0.25rem,env(safe-area-inset-left));
+  }
+  .sidebar-nav > :is(.nav-item,.compose-launch) { flex-wrap:nowrap; white-space:nowrap; }
+}
+@media (width < 34em) {
+  .sidebar-nav > :is(.nav-item,.compose-launch) > span { display:none; }
+  .mobile-column-shortcuts button { min-width:0; padding-inline:0.35rem; }
 }
 @media (pointer:fine) {
   @container note (max-width:19rem) {
@@ -3566,4 +3782,90 @@ html[data-theme="dark"] .youtube-embed-cover {
 }
 html[data-theme="dark"] .youtube-embed-cover:hover {
   background:#1a201f;
+}
+
+/* Redraft: keep the original visible, warn only at submission, and let the
+   writer delete it first without losing the draft. */
+.redraft-context .composer-reply-author {
+  flex-wrap: wrap;
+}
+.redraft-badge {
+  margin-inline-start: auto;
+  color: var(--teal);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  word-break: keep-all;
+}
+.redraft-badge.deleted {
+  color: var(--muted);
+}
+.redraft-hint,
+.redraft-error p {
+  margin: 0.375rem 0 0;
+  color: var(--muted);
+  font-size: 0.8125em;
+  word-break: keep-all;
+}
+.redraft-error .text-button {
+  margin-top: 0.25rem;
+  padding-inline: 0;
+}
+.redraft-status {
+  color: var(--muted);
+  font-size: 0.6875rem;
+  word-break: keep-all;
+  align-self: center;
+}
+.redraft-delete {
+  white-space: nowrap;
+}
+.redraft-delete-error {
+  flex-basis: 100%;
+  color: var(--danger);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+.redraft-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: var(--overlay);
+}
+.redraft-confirm {
+  width: min(28rem, 100%);
+  display: grid;
+  gap: 0.75rem;
+  padding: 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  box-shadow: var(--shadow-dialog);
+}
+.redraft-confirm-title {
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+.redraft-confirm-description {
+  color: var(--muted);
+  font-size: 0.875em;
+  line-height: 1.6;
+  word-break: keep-all;
+}
+.redraft-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+@media (max-width: 40em) {
+  .redraft-delete {
+    order: -1;
+  }
+  .redraft-confirm-actions .button {
+    flex: 1;
+  }
 }
