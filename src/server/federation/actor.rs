@@ -139,16 +139,14 @@ pub(super) async fn lock_person(conn: &mut AsyncPgConnection, uri: &str) -> anyh
 }
 pub(crate) async fn store_person_in(
     conn: &mut AsyncPgConnection,
-    raw: serde_json::Value,
+    raw: &serde_json::Value,
     expected: &Url,
 ) -> anyhow::Result<FederatedActor> {
-    super::context::validate(&raw)?;
-    let person: Person = serde_json::from_value(raw.clone())?;
+    // The document was already capped and parsed at intake, so this borrows the
+    // parsed value instead of cloning and re-serializing it for a size check.
+    super::context::validate(raw)?;
+    let person = Person::deserialize(raw)?;
     verify_person(&person, expected)?;
-    ensure!(
-        serde_json::to_vec(&raw)?.len() <= 204_800,
-        "actor document too large"
-    );
 
     let uri = person.id.to_string();
     let host = match person.id.port() {
@@ -234,7 +232,7 @@ pub(crate) async fn store_person_in(
             federation_actors::public_key_id.eq(Some(person.public_key.id.as_str())),
             federation_actors::public_key.eq(Some(person.public_key.public_key_pem.as_str())),
             federation_actors::followers_uri.eq(followers.as_deref()),
-            federation_actors::raw_json.eq(&raw),
+            federation_actors::raw_json.eq(raw),
         ))
         .on_conflict(federation_actors::account_id)
         .do_update()
@@ -272,7 +270,7 @@ pub(crate) async fn store_person_in(
 }
 
 pub async fn store_person(
-    raw: serde_json::Value,
+    raw: &serde_json::Value,
     expected: &Url,
 ) -> anyhow::Result<FederatedActor> {
     let mut conn = db::connection()
@@ -848,7 +846,7 @@ pub(in crate::server) async fn discover_remote_actor_as(
             }
         })?;
 
-    let person: Person = serde_json::from_value(raw.clone())
+    let person = Person::deserialize(&raw)
         .map_err(|_| auth::error(400, "원격 actor 형식이 올바르지 않습니다."))?;
     if expected_name.is_some_and(|name| !person.preferred_username.eq_ignore_ascii_case(&name)) {
         return Err(auth::error(
@@ -858,7 +856,7 @@ pub(in crate::server) async fn discover_remote_actor_as(
     }
     verify_person(&person, &uri)
         .map_err(|_| auth::error(400, "원격 actor를 확인할 수 없습니다."))?;
-    store_person(raw, &uri)
+    store_person(&raw, &uri)
         .await
         .map_err(|_| auth::error(503, "원격 계정을 저장할 수 없습니다."))
 }

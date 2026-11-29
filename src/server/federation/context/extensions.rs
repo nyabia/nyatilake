@@ -25,7 +25,7 @@ const REJECTED: &str = "unsupported or redefined context term";
 pub(super) fn check_entry(context: &Value) -> anyhow::Result<()> {
     match context {
         Value::String(uri) if TRUSTED_CONTEXTS.contains(&uri.as_str()) => Ok(()),
-        Value::Object(map) if map.len() <= 64 => {
+        Value::Object(map) => {
             for (key, value) in map {
                 ensure!(plain_name(key), "{REJECTED}");
                 match TABLE.terms.get(key) {

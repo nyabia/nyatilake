@@ -11,8 +11,10 @@ use url::Url;
 
 const MAX_FETCHES: usize = 4;
 const MAX_DEPTH: usize = 2;
-const MAX_TOTAL_BYTES: usize = 512 * 1024;
 use super::context::MAX_DOCUMENT_BYTES;
+/// Reference fetches share one byte budget instead of a separate quota: at most
+/// `MAX_FETCHES` documents at the per-document wire cap.
+const MAX_TOTAL_BYTES: usize = MAX_FETCHES * MAX_DOCUMENT_BYTES;
 const MAX_ELAPSED: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
@@ -166,6 +168,14 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+
+    #[test]
+    fn reference_budget_is_derived_from_the_document_cap() {
+        assert_eq!(MAX_FETCHES, 4);
+        assert_eq!(MAX_TOTAL_BYTES, MAX_FETCHES * MAX_DOCUMENT_BYTES);
+        assert_eq!(MAX_TOTAL_BYTES, 40 * 1024 * 1024);
+        assert!(MAX_DOCUMENT_BYTES >= 10 * 1024 * 1024);
+    }
 
     #[test]
     fn retry_only_transient_http_statuses() {

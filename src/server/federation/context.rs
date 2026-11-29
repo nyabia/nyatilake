@@ -12,33 +12,35 @@ use std::fmt;
 
 pub(super) mod extensions;
 
-pub const MAX_DOCUMENT_BYTES: usize = 200 * 1024;
+/// Per-document wire cap shared by the shared inbox, reference fetches and
+/// actor retrieval. Misskey's signed `GET` sends accept responses up to 10 MiB
+/// by default, so an ordinary peer actor or note document fits with room for
+/// extension properties.
+pub const MAX_DOCUMENT_BYTES: usize = 10 * 1024 * 1024;
 const ACTIVITYSTREAMS_CONTEXT: &str = "https://www.w3.org/ns/activitystreams";
-const MAX_DEPTH: usize = 32;
-const MAX_NODES: usize = 10_000;
+/// serde_json refuses documents nested deeper than its own recursion limit
+/// (128) before the stack grows. This walk guard is deliberately looser so it
+/// never rejects a document the parser accepted, while still bounding our own
+/// recursion for programmatically built values.
+const MAX_NESTING_DEPTH: usize = 256;
 
 // Let serde_json parse JSON, but reject duplicate names before they disappear
 // into Value's map. Every consumer then sees the same unambiguous document.
-struct ValueSeed<'a> {
-    depth: usize,
-    nodes: &'a mut usize,
-}
-impl<'de> DeserializeSeed<'de> for ValueSeed<'_> {
+// There is no node, depth or inline-map quota: only the wire byte cap bounds a
+// document, and serde_json's recursion limit keeps the parser stack safe.
+struct ValueSeed;
+impl<'de> DeserializeSeed<'de> for ValueSeed {
     type Value = Value;
 
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-        if self.depth > MAX_DEPTH || *self.nodes >= MAX_NODES {
-            return Err(de::Error::custom("JSON structure limit exceeded"));
-        }
-        *self.nodes += 1;
         deserializer.deserialize_any(self)
     }
 }
-impl<'de> Visitor<'de> for ValueSeed<'_> {
+impl<'de> Visitor<'de> for ValueSeed {
     type Value = Value;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("an unambiguous, bounded JSON value")
+        formatter.write_str("an unambiguous JSON value")
     }
     fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
         Ok(Value::Null)
@@ -65,10 +67,7 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Value, A::Error> {
         let mut values = Vec::new();
-        while let Some(value) = sequence.next_element_seed(ValueSeed {
-            depth: self.depth + 1,
-            nodes: &mut *self.nodes,
-        })? {
+        while let Some(value) = sequence.next_element_seed(ValueSeed)? {
             values.push(value);
         }
         Ok(Value::Array(values))
@@ -79,10 +78,7 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
             if values.contains_key(&key) {
                 return Err(de::Error::custom("duplicate JSON object key"));
             }
-            let value = object.next_value_seed(ValueSeed {
-                depth: self.depth + 1,
-                nodes: &mut *self.nodes,
-            })?;
+            let value = object.next_value_seed(ValueSeed)?;
             values.insert(key, value);
         }
         Ok(Value::Object(values))
@@ -97,12 +93,7 @@ pub fn parse(body: &[u8]) -> anyhow::Result<Value> {
         "federation document too large"
     );
     let mut deserializer = serde_json::Deserializer::from_slice(body);
-    let mut nodes = 0;
-    let value = ValueSeed {
-        depth: 0,
-        nodes: &mut nodes,
-    }
-    .deserialize(&mut deserializer)?;
+    let value = ValueSeed.deserialize(&mut deserializer)?;
     deserializer.end()?;
     validate(&value)?;
     Ok(value)
@@ -126,10 +117,8 @@ fn check_context(context: &Value, require_activitystreams: bool) -> anyhow::Resu
     }
     Ok(())
 }
-fn inspect(value: &Value, depth: usize, nodes: &mut usize, in_context: bool) -> anyhow::Result<()> {
-    ensure!(depth <= MAX_DEPTH, "JSON nesting limit exceeded");
-    *nodes += 1;
-    ensure!(*nodes <= MAX_NODES, "JSON node limit exceeded");
+fn inspect(value: &Value, depth: usize, in_context: bool) -> anyhow::Result<()> {
+    ensure!(depth <= MAX_NESTING_DEPTH, "JSON nesting limit exceeded");
     match value {
         Value::Object(map) => {
             for (key, value) in map {
@@ -139,7 +128,7 @@ fn inspect(value: &Value, depth: usize, nodes: &mut usize, in_context: bool) -> 
                     // extension definitions are permitted at every depth;
                     // resets and arbitrary scopes remain invalid.
                     "@context" if !in_context => {
-                        inspect(value, depth + 1, nodes, true)?;
+                        inspect(value, depth + 1, true)?;
                         check_context(value, depth == 0)?;
                     }
                     // A keyword ignored here could change an embedded raw
@@ -147,13 +136,13 @@ fn inspect(value: &Value, depth: usize, nodes: &mut usize, in_context: bool) -> 
                     key if !in_context && key.starts_with('@') => {
                         bail!("unsupported JSON-LD directive")
                     }
-                    _ => inspect(value, depth + 1, nodes, in_context)?,
+                    _ => inspect(value, depth + 1, in_context)?,
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                inspect(item, depth + 1, nodes, in_context)?;
+                inspect(item, depth + 1, in_context)?;
             }
         }
         _ => {}
@@ -169,8 +158,7 @@ pub fn validate(value: &Value) -> anyhow::Result<()> {
         root.contains_key("@context"),
         "missing ActivityStreams context"
     );
-    let mut count = 0;
-    inspect(value, 0, &mut count, false)
+    inspect(value, 0, false)
 }
 
 #[cfg(test)]
@@ -191,14 +179,80 @@ mod tests {
     }
 
     #[test]
-    fn counts_context_entries_against_the_document_node_budget() {
-        let context = vec![ACTIVITYSTREAMS_CONTEXT; MAX_NODES - 2];
-        validate(&json!({"@context": context})).unwrap();
-        let document = json!({"@context": context, "type": "Note"});
+    fn accepts_wide_documents_without_a_node_quota() {
+        // Far beyond the old 10,000-node quota, still one small document.
+        let wide = json!({
+            "@context": ACTIVITYSTREAMS_CONTEXT,
+            "object": vec![Value::Null; 50_000]
+        });
+        assert!(parse(&serde_json::to_vec(&wide).unwrap()).is_ok());
+        let context = vec![ACTIVITYSTREAMS_CONTEXT; 50_000];
+        assert!(parse(&serde_json::to_vec(&json!({"@context": context})).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn accepts_large_inline_context_maps() {
+        let mut definitions = serde_json::Map::new();
+        for index in 0..500 {
+            definitions.insert(
+                format!("term{index}"),
+                json!(format!("https://independent.example/vocab#term{index}")),
+            );
+        }
+        let document = json!({
+            "@context": [ACTIVITYSTREAMS_CONTEXT, definitions],
+            "type": "Note"
+        });
+        assert!(parse(&serde_json::to_vec(&document).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn accepts_documents_at_the_wire_cap_and_rejects_one_byte_more() {
+        let prefix = r#"{"@context":"https://www.w3.org/ns/activitystreams","type":"Note","padding":""#;
+        let suffix = r#""}"#;
+        let pad = MAX_DOCUMENT_BYTES - prefix.len() - suffix.len();
+        let mut body = String::with_capacity(MAX_DOCUMENT_BYTES + 1);
+        body.push_str(prefix);
+        body.push_str(&"x".repeat(pad));
+        body.push_str(suffix);
+        assert_eq!(body.len(), MAX_DOCUMENT_BYTES);
+        assert!(parse(body.as_bytes()).is_ok());
+        body.push(' ');
+        assert_eq!(body.len(), MAX_DOCUMENT_BYTES + 1);
         assert_eq!(
-            validate(&document).unwrap_err().to_string(),
-            "JSON node limit exceeded"
+            parse(body.as_bytes()).unwrap_err().to_string(),
+            "federation document too large"
         );
+    }
+
+    #[test]
+    fn keeps_the_parser_recursion_limit_as_stack_protection() {
+        // 100 nested arrays are accepted by serde_json and by the walk.
+        let mut shallow = json!("end");
+        for _ in 0..100 {
+            shallow = json!([shallow]);
+        }
+        let accepted = json!({"@context": ACTIVITYSTREAMS_CONTEXT, "object": shallow});
+        assert!(parse(&serde_json::to_vec(&accepted).unwrap()).is_ok());
+
+        // Deeper than serde_json's 128 limit fails before recursing further.
+        let mut deep = json!("end");
+        for _ in 0..200 {
+            deep = json!([deep]);
+        }
+        let refused = json!({"@context": ACTIVITYSTREAMS_CONTEXT, "object": deep});
+        assert!(parse(&serde_json::to_vec(&refused).unwrap()).is_err());
+
+        // A programmatically built value deeper than the walk guard is refused
+        // without growing the stack further.
+        let mut programmatic = json!("end");
+        for _ in 0..MAX_NESTING_DEPTH + 1 {
+            programmatic = json!([programmatic]);
+        }
+        assert!(validate(
+            &json!({"@context": ACTIVITYSTREAMS_CONTEXT, "object": programmatic})
+        )
+        .is_err());
     }
 
     #[test]
@@ -282,22 +336,5 @@ mod tests {
                 assert!(parse(&serde_json::to_vec(&envelope).unwrap()).is_err());
             }
         }
-    }
-
-    #[test]
-    fn limits_structure_before_consuming_activity_fields() {
-        let mut value = json!("end");
-        for _ in 0..MAX_DEPTH {
-            value = json!([value]);
-        }
-        let nested = json!({"@context":"https://www.w3.org/ns/activitystreams","object":value});
-        assert!(parse(&serde_json::to_vec(&nested).unwrap()).is_err());
-        let wide = json!({"@context":"https://www.w3.org/ns/activitystreams","object":vec![Value::Null; MAX_NODES]});
-        assert!(parse(&serde_json::to_vec(&wide).unwrap()).is_err());
-        let ordinary = json!({"@context":"https://www.w3.org/ns/activitystreams","object":{"content":"한글","extension":[null,true,-1,1.5]}});
-        assert_eq!(
-            parse(&serde_json::to_vec(&ordinary).unwrap()).unwrap(),
-            ordinary
-        );
     }
 }

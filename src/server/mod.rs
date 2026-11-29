@@ -169,20 +169,28 @@ async fn launch_page(
     )
 }
 
+/// Wire cap for one ActivityPub document request. The shared inbox, the
+/// per-user inbox routes and every `/ap/` route carry ActivityStreams JSON, so
+/// they all share the one document cap. Other routes keep their own limits.
+fn request_limit(path: &str) -> usize {
+    let ap_document = path.starts_with("/ap/")
+        || path == "/inbox"
+        || path.strip_prefix("/users/").is_some_and(|rest| rest.ends_with("/inbox"));
+    if ap_document {
+        federation::context::MAX_DOCUMENT_BYTES
+    } else if path == "/api/media/upload" || path.starts_with("/api/admin/emojis/") {
+        config().upload_limit_bytes as usize
+    } else {
+        128 * 1024
+    }
+}
+
 async fn request_limits(
     mut request: dioxus::server::axum::extract::Request,
     next: dioxus::server::axum::middleware::Next,
 ) -> dioxus::server::axum::response::Response {
     let unversioned_asset = request.uri().path().starts_with("/wasm/");
-    let limit = if request.uri().path().starts_with("/ap/") {
-        federation::context::MAX_DOCUMENT_BYTES
-    } else if request.uri().path() == "/api/media/upload"
-        || request.uri().path().starts_with("/api/admin/emojis/")
-    {
-        config().upload_limit_bytes as usize
-    } else {
-        128 * 1024
-    };
+    let limit = request_limit(request.uri().path());
     dioxus::server::axum::extract::DefaultBodyLimit::max(limit).apply(&mut request);
     // FileStream's upstream extractor logs Request at INFO, including header Debug values.
     for value in request.headers_mut().values_mut() {
@@ -304,4 +312,39 @@ async fn run_cli() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activitypub_intake_shares_the_document_cap() {
+        crate::server::CONFIG.get_or_init(|| Config::parse_from(["test"]));
+        let cap = federation::context::MAX_DOCUMENT_BYTES;
+        assert_eq!(cap, 10 * 1024 * 1024);
+        for path in [
+            "/inbox",
+            "/ap/inbox",
+            "/users/alice/inbox",
+            "/ap/actors/1/inbox",
+            "/ap/notes/1",
+            "/ap/actors/1",
+        ] {
+            assert_eq!(request_limit(path), cap, "{path}");
+        }
+    }
+
+    #[test]
+    fn non_activitypub_routes_keep_their_own_limits() {
+        crate::server::CONFIG.get_or_init(|| Config::parse_from(["test"]));
+        assert_eq!(
+            request_limit("/api/media/upload"),
+            config().upload_limit_bytes as usize
+        );
+        assert_eq!(request_limit("/api/admin/emojis/cat"), config().upload_limit_bytes as usize);
+        assert_eq!(request_limit("/api/notes"), 128 * 1024);
+        assert_eq!(request_limit("/media/abc"), 128 * 1024);
+        assert_eq!(request_limit("/api/users/alice/inbox"), 128 * 1024);
+    }
 }

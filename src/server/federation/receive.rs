@@ -40,7 +40,21 @@ async fn record(
     activity: &Value,
     id: &str,
 ) -> anyhow::Result<bool> {
-    let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(serde_json::to_vec(activity)?));
+    // Hash the canonical serialization without materializing it: a valid
+    // document can approach the wire cap and the bytes are never used again.
+    struct HashWriter(Sha256);
+    impl std::io::Write for HashWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut hasher = HashWriter(Sha256::new());
+    serde_json::to_writer(&mut hasher, activity)?;
+    let digest = data_encoding::HEXLOWER.encode(&hasher.0.finalize());
     let inserted = diesel::insert_into(federation_receipts::table)
         .values((
             federation_receipts::activity_uri.eq(id),
@@ -125,7 +139,7 @@ pub(super) async fn receive(
                     super::actor::lock_person(conn, fetched.owner.as_str()).await?;
                 }
             }
-            let actor = super::actor::store_person_in(conn, raw_actor.clone(), actor_uri).await?;
+            let actor = super::actor::store_person_in(conn, raw_actor, actor_uri).await?;
             super::policy::resume_responsive_peer(conn, actor_uri).await?;
             let pair_undo = follow::misskey_pair_undo(&actor.uri, activity);
             if !record(conn, &actor, activity, id.as_str()).await? {

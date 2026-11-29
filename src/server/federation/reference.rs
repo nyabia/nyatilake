@@ -9,6 +9,7 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use reqwest_middleware::ClientWithMiddleware;
+use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
@@ -73,7 +74,7 @@ impl Missing {
             None
         } else {
             let raw = budget.canonical(client, &owner, 2, signer).await?;
-            actor::verify_person(&serde_json::from_value(raw.clone())?, &owner)?;
+            actor::verify_person(&actor::Person::deserialize(&raw)?, &owner)?;
             Some(raw)
         };
         Ok(Fetched {
@@ -121,7 +122,7 @@ pub(super) async fn store(
         "reference origin blocked"
     );
     let owner = match &fetched.person {
-        Some(raw) => actor::store_person_in(conn, raw.clone(), &fetched.owner).await?,
+        Some(raw) => actor::store_person_in(conn, raw, &fetched.owner).await?,
         None => sender.clone(),
     };
 

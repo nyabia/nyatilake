@@ -13,6 +13,7 @@ use dioxus::server::axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Response},
 };
+use serde::Deserialize;
 use std::sync::OnceLock;
 use tokio::sync::Semaphore;
 use url::Url;
@@ -111,7 +112,7 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
     let mut budget = FetchBudget::default();
     let signer = super::instance::InstanceActor::get().await?;
     let raw = budget.canonical(&client, &actor_uri, 0, signer).await?;
-    let person: Person = serde_json::from_value(raw.clone())?;
+    let person = Person::deserialize(&raw)?;
     actor::verify_person(&person, &actor_uri)?;
     signature::verify(
         &sig,

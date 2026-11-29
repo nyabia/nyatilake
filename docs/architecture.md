@@ -85,7 +85,7 @@ WebFinger로 actor를 발견하고, actor 문서에서 서명 키와 배달 주�
 | [Misskey 서명 검사 우회](https://github.com/misskey-dev/misskey/security/advisories/GHSA-grwc-c762-gcvp) | 필수 signed header와 원문 bytes의 digest·서명을 모두 확인한 뒤 계정·receipt·작업을 저장. HTTP 인증과 객체 변경 권한을 별도로 검사 |
 | [Mastodon 식별자·키 권위 위조](https://github.com/mastodon/mastodon/security/advisories/GHSA-288h-6j8h-6x5j) | canonical ID와 redirect 없이 조회한 URL 일치, actor·key owner·origin 연결. 표시용 URL이나 일반 첨부 JSON은 증명이 아님 |
 | [Misskey JSON-LD 의미 불일치](https://github.com/misskey-dev/misskey/security/advisories/GHSA-38jx-423m-g387) | remote context를 가져오지 않고 해석을 고정. 소비 필드 재정의·중복 JSON 키·미지원 graph/scoped context 거부 |
-| [Mastodon 비싼 처리 전 자원 제한 누락](https://github.com/mastodon/mastodon/security/advisories/GHSA-cf49-73r7-rxj6) | 바이트·JSON 깊이/노드·동시 실행량을 비싼 처리 전에 제한. 참조 조회의 방문 집합·횟수·깊이·누적 바이트·전체 기한을 함께 제한 |
+| [Mastodon 비싼 처리 전 자원 제한 누락](https://github.com/mastodon/mastodon/security/advisories/GHSA-cf49-73r7-rxj6) | 문서 바이트와 동시 실행량을 비싼 처리 전에 제한하고 JSON 파서의 스택 보호를 유지한다. 참조 조회는 방문 집합·횟수·참조 깊이·누적 바이트·전체 기한을 함께 제한한다. |
 | [Misskey 타인 객체 수정](https://github.com/misskey-dev/misskey/security/advisories/GHSA-5h8r-gq97-xv69) · [Mastodon 비공개 audience 확대](https://github.com/mastodon/mastodon/security/advisories/GHSA-xjvf-fm67-4qc3) | Delete는 저장된 소유자, Undo는 원래 행위자, Accept는 pending Follow 대상과 연결. 중복 Create의 공개 범위 확대를 거부하고 송신 직전 차단·정지·취소 재검사 |
 
 이관된 로컬 글은 삭제할 때 기존 수신자 목록을 보완한다. 지정 글은 원래 명시 수신자, 팔로워 전용 글은 명시 수신자와 글보다 오래 유지된 팔로우에 한한다. 공개·홈 글에는 원래 멘션·답글 대상과 반응·답글을 남긴 원격 계정도 포함한다. Misskey 덤프에는 과거 배달 로그가 없어 이미 팔로우를 취소하고 다른 흔적이 없는 피어의 수신 여부는 알 수 없다. [삭제 전달 대상](../src/server/federation/imported_delete_recipients.sql)
