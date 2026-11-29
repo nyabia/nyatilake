@@ -88,8 +88,7 @@ fn check_extension(value: &Value, map: &Map<String, Value>) -> anyhow::Result<()
     Ok(())
 }
 
-// Accepts a plain IRI string or an inert `@id` definition whose only extra
-// keys are `"@type": "@id"` and `"@container": "@list"` or `"@set"`.
+// A field-local @json type describes a literal; it never enables JSON-LD expansion.
 fn inert_target(value: &Value) -> Option<&str> {
     match value {
         Value::String(target) => Some(target),
@@ -99,7 +98,7 @@ fn inert_target(value: &Value) -> Option<&str> {
                 .iter()
                 .all(|(key, value)| match key.as_str() {
                     "@id" => true,
-                    "@type" => value.as_str() == Some("@id"),
+                    "@type" => matches!(value.as_str(), Some("@id" | "@json")),
                     "@container" => matches!(value.as_str().unwrap_or(""), "@list" | "@set"),
                     _ => false,
                 })

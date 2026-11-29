@@ -184,6 +184,23 @@ fn inert_container_definitions_are_accepted() {
 }
 
 #[test]
+fn actor_with_json_literal_chat_extension_keeps_its_profile() {
+    let mut actor = json!({
+        "@context": [AS, {
+            "misskey": "https://misskey-hub.net/ns#",
+            "_misskey_chatChannels": {"@id": "misskey:_misskey_chatChannels", "@type": "@json"}
+        }],
+        "type": "Person",
+        "preferredUsername": "reader",
+        "_misskey_chatChannels": [{"name": "chat"}]
+    });
+    assert_eq!(parse(&serde_json::to_vec(&actor).unwrap()).unwrap(), actor);
+
+    actor["@context"][1]["_misskey_chatChannels"]["@id"] = json!("https://w3id.org/security#owner");
+    assert!(validate(&actor).is_err());
+}
+
+#[test]
 fn known_extension_aliases_and_unsafe_shapes_stay_refused() {
     for (key, definition) in [
         // Aliases of exact recognized extension semantics, full IRI form...
