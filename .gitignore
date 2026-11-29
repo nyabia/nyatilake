@@ -29,3 +29,6 @@ dumps/
 /.local/
 /node_modules/
 /_workspace/
+
+# Per-checkout development preferences
+/USER_DEV_POLICY.md
