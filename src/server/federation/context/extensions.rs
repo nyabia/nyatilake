@@ -22,12 +22,28 @@ const CORE_NAMESPACES: [&str; 3] = [
 ];
 const REJECTED: &str = "unsupported or redefined context term";
 
-pub(super) fn check_entry(context: &Value) -> anyhow::Result<()> {
+pub(super) fn known_term(key: &str) -> bool {
+    TABLE.reserved.contains(key) || TABLE.terms.contains_key(key)
+}
+
+pub(super) fn check_entry(
+    context: &Value,
+    uses_type: &dyn Fn(&str) -> bool,
+    depth: usize,
+) -> anyhow::Result<()> {
     match context {
         Value::String(uri) if TRUSTED_CONTEXTS.contains(&uri.as_str()) => Ok(()),
         Value::Object(map) => {
             for (key, value) in map {
                 ensure!(plain_name(key), "{REJECTED}");
+                if let Some(scope) = value.get("@context") {
+                    if uses_type(key) {
+                        super::check_context(scope, false, uses_type, depth + 1)?;
+                    }
+                    if TABLE.reserved.contains(key) && canonical_type_definition(key, value, map) {
+                        continue;
+                    }
+                }
                 match TABLE.terms.get(key) {
                     Some(definitions) if definitions.contains(value) => {}
                     Some(definitions) => {
@@ -43,6 +59,18 @@ pub(super) fn check_entry(context: &Value) -> anyhow::Result<()> {
         }
         _ => bail!("unsupported JSON-LD context"),
     }
+}
+
+// A scoped definition of a reserved class must still name that exact AS class.
+fn canonical_type_definition(key: &str, value: &Value, map: &Map<String, Value>) -> bool {
+    let Some(target) = value.get("@id").and_then(Value::as_str) else {
+        return false;
+    };
+    key.starts_with(|c: char| c.is_ascii_uppercase())
+        && value.as_object().is_some_and(|object| object.len() == 2)
+        && (target.strip_prefix(CORE_NAMESPACES[0]) == Some(key)
+            || target.strip_prefix("as:") == Some(key)
+                && declared_namespace(map, "as") == Some(CORE_NAMESPACES[0]))
 }
 
 fn matches_compact(definitions: &[Value], value: &Value, map: &Map<String, Value>) -> bool {
@@ -63,7 +91,16 @@ fn matches_compact(definitions: &[Value], value: &Value, map: &Map<String, Value
 }
 
 fn check_extension(value: &Value, map: &Map<String, Value>) -> anyhow::Result<()> {
-    let target = inert_target(value).ok_or_else(|| anyhow!(REJECTED))?;
+    let target = match value {
+        Value::String(target) => target.as_str(),
+        Value::Null => return Ok(()),
+        Value::Object(entry) => match (entry.get("@id"), entry.get("@reverse")) {
+            (None, None) | (Some(Value::Null), None) => return Ok(()),
+            (Some(target), None) | (None, Some(target)) => target.as_str().ok_or_else(|| anyhow!(REJECTED))?,
+            _ => bail!("{REJECTED}"),
+        },
+        _ => bail!("{REJECTED}"),
+    };
     if absolute_http(target) {
         ensure!(
             !core_protected(target, "") && !TABLE.protects_iri(target),
@@ -86,26 +123,6 @@ fn check_extension(value: &Value, map: &Map<String, Value>) -> anyhow::Result<()
         "{REJECTED}"
     );
     Ok(())
-}
-
-// A field-local @json type describes a literal; it never enables JSON-LD expansion.
-fn inert_target(value: &Value) -> Option<&str> {
-    match value {
-        Value::String(target) => Some(target),
-        Value::Object(entry) => {
-            let target = entry.get("@id").and_then(Value::as_str)?;
-            entry
-                .iter()
-                .all(|(key, value)| match key.as_str() {
-                    "@id" => true,
-                    "@type" => matches!(value.as_str(), Some("@id" | "@json")),
-                    "@container" => matches!(value.as_str().unwrap_or(""), "@list" | "@set"),
-                    _ => false,
-                })
-                .then_some(target)
-        }
-        _ => None,
-    }
 }
 
 // Checks the expansion `namespace + suffix` (a full absolute IRI passes
@@ -135,7 +152,12 @@ pub(in crate::server::federation) fn declared_namespace<'a>(
     map: &'a Map<String, Value>,
     prefix: &str,
 ) -> Option<&'a str> {
-    let value = map.get(prefix)?.as_str()?;
+    let definition = map.get(prefix)?;
+    let value = match definition {
+        Value::String(value) => value.as_str(),
+        Value::Object(entry) if entry.get("@prefix") == Some(&Value::Bool(true)) => entry.get("@id")?.as_str()?,
+        _ => return None,
+    };
     (value.ends_with(['#', '/']) && absolute_http(value)).then_some(value)
 }
 

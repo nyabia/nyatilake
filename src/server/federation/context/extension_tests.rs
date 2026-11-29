@@ -156,9 +156,9 @@ fn unseen_terms_in_known_vocabularies_are_inert() {
     );
 }
 
-// `@container: "@list"` / `"@set"`, each optionally combined with
-// `"@type": "@id"`, is a definition shape peers emit for ordered or boxed
-// extension values and must not alter acceptance of the document.
+// `@container: "@list"` / `"@set"` / `"@graph"`, each optionally combined
+// with `"@type": "@id"`, is a definition shape peers emit for ordered or
+// boxed extension values and must not alter acceptance of the document.
 #[test]
 fn inert_container_definitions_are_accepted() {
     let document = json!({
@@ -166,6 +166,7 @@ fn inert_container_definitions_are_accepted() {
             "indep": EXT,
             "orderedTags": {"@id": "indep:orderedTags", "@container": "@list"},
             "tagSet": {"@id": "https://independent.example/vocab#tagSet", "@container": "@set"},
+            "graphBox": {"@id": "indep:graphBox", "@container": "@graph"},
             "referenceList": {"@id": "indep:referenceList", "@type": "@id", "@container": "@list"},
             "referenceSet": {"@id": "indep:referenceSet", "@type": "@id", "@container": "@set"}
         }],
@@ -173,13 +174,78 @@ fn inert_container_definitions_are_accepted() {
         "type": "Note",
         "orderedTags": ["one", "two", "three"],
         "tagSet": {"opaque": [1, null, true]},
+        "graphBox": {"@graph": [{"@id": "https://independent.example/a"}]},
         "referenceList": ["https://independent.example/a", "https://independent.example/b"],
         "referenceSet": "https://independent.example/c"
     });
     assert_eq!(
         parse(&serde_json::to_vec(&document).unwrap()).unwrap(),
         document,
-        "inert @list/@set definitions must preserve raw values"
+        "inert @list/@set/@graph definitions must preserve raw values"
+    );
+}
+
+// Independent terms may carry the remaining ordinary JSON-LD definition keys:
+// a language, a typed literal, a reverse property, or a property-scoped
+// context. None reaches core semantics, so an otherwise ordinary Person stays
+// readable and its raw values are untouched.
+#[test]
+fn benign_independent_definition_shapes_are_accepted() {
+    let document = json!({
+        "@context": [AS, SECURITY, {
+            "indep": EXT,
+            "demoTag": "indep:demoTag",
+            "demoLang": {"@id": "indep:demoLang", "@language": "en"},
+            "oldExtension": null,
+            "localLanguageMap": {"@container": "@language"},
+            "demoTyped": {"@id": "indep:demoTyped", "@type": "http://www.w3.org/2001/XMLSchema#string"},
+            "demoReverse": {"@reverse": "indep:demoTag"},
+            "demoScoped": {"@id": "indep:demoScoped", "@context": {"@vocab": EXT}}
+        }],
+        "id": "https://independent.example/users/1",
+        "type": "Person",
+        "preferredUsername": "someone",
+        "inbox": "https://independent.example/users/1/inbox",
+        "publicKey": {"id": "https://independent.example/users/1#main-key", "owner": "https://independent.example/users/1", "publicKeyPem": "-----BEGIN PUBLIC KEY-----\npeer\n-----END PUBLIC KEY-----\n"},
+        "demoLang": "bonjour",
+        "demoTyped": "value",
+        "demoReverse": ["https://independent.example/tagged"],
+        "demoScoped": {"demoTag": "opaque"}
+    });
+    assert_eq!(
+        parse(&serde_json::to_vec(&document).unwrap()).unwrap(),
+        document,
+        "benign definition shapes must preserve raw values"
+    );
+}
+
+// A value the core does not consume is never recursively interpreted. Nested
+// JSON-LD keywords, including a remote context, stay as opaque data.
+#[test]
+fn opaque_nested_json_ld_oddities_do_not_block_person() {
+    let document = json!({
+        "@context": [AS, {
+            "indep": EXT,
+            "demoTag": "indep:demoTag"
+        }],
+        "id": "https://independent.example/users/1",
+        "type": "Person",
+        "preferredUsername": "someone",
+        "inbox": "https://independent.example/users/1/inbox",
+        "demoTag": {
+            "@context": "https://remote.example/context",
+            "@id": "https://independent.example/thing",
+            "@type": "indep:Thing",
+            "@graph": [{"@id": "https://independent.example/a", "@value": "x", "@language": "en"}],
+            "@list": [1, null],
+            "@reverse": {"demoTag": "https://independent.example/b"}
+        },
+        "undeclaredExtension": {"@graph": [], "@value": "still opaque"}
+    });
+    assert_eq!(
+        parse(&serde_json::to_vec(&document).unwrap()).unwrap(),
+        document,
+        "opaque nested keywords must not be rejected or rewritten"
     );
 }
 
@@ -227,29 +293,8 @@ fn known_extension_aliases_and_unsafe_shapes_stay_refused() {
             "alias",
             json!("https://www.w3.org/ns/activitystreams#neverSeenTerm"),
         ),
-        // Definitions of fresh independent IRIs that reach beyond inert data.
-        (
-            "demoGraph",
-            json!({"@id": "indep:demoGraph", "@container": "@graph"}),
-        ),
-        (
-            "demoScoped",
-            json!({"@id": "indep:demoScoped", "@container": "@list", "@prefix": true}),
-        ),
-        (
-            "demoLang",
-            json!({"@id": "https://independent.example/vocab#demoLang", "@container": "@set", "@language": "en"}),
-        ),
-        (
-            "demoTyped",
-            json!({"@id": "indep:demoTyped", "@type": "http://www.w3.org/2001/XMLSchema#string"}),
-        ),
-        (
-            "demoReverse",
-            json!({"@id": "indep:demoReverse", "@reverse": "indep:demoTag"}),
-        ),
-        // Known keys stay pinned to their original forms; the new inert
-        // container shapes only apply to keys the vocabulary does not know.
+        // Known keys stay pinned to their original forms; container shapes
+        // the bundled vocabulary does not declare for them stay refused.
         (
             "featured",
             json!({"@id": "toot:featured", "@type": "@id", "@container": "@list"}),
@@ -295,7 +340,12 @@ fn known_extension_aliases_and_unsafe_shapes_stay_refused() {
             "attributionDomains": {"@id": "toot:attributionDomains", "@container": "@set"},
             "listDef": {"@id": "indep:listDef", "@container": "@list"},
             "setDef": {"@id": "indep:setDef", "@container": "@set"},
-            "idListDef": {"@id": "indep:idListDef", "@type": "@id", "@container": "@list"}
+            "graphDef": {"@id": "indep:graphDef", "@container": "@graph"},
+            "idListDef": {"@id": "indep:idListDef", "@type": "@id", "@container": "@list"},
+            "langDef": {"@id": "indep:langDef", "@language": "ko"},
+            "typedDef": {"@id": "indep:typedDef", "@type": "http://www.w3.org/2001/XMLSchema#string"},
+            "reverseDef": {"@reverse": "indep:demoTag"},
+            "scopedDef": {"@id": "indep:scopedDef", "@context": {"inner": "https://independent.example/vocab#inner"}}
         }],
         "type": "Note"
     });
@@ -330,10 +380,7 @@ fn protected_semantics_stay_refused_alongside_extensions() {
         ("alias", json!("https://www.w3.org/ns/activitystreams#to")),
         ("alias", json!("https://w3id.org/security#publicKeyPem")),
         ("alias", json!("@id")),
-        (
-            "alias",
-            json!({"@id": "indep:demo", "@context": {"@vocab": EXT}}),
-        ),
+        ("alias", json!({"@reverse": "as:actor"})),
         ("sec", json!(EXT)),
         ("fedibird", json!(EXT)),
         ("quoteUri", json!("fedibird:quoteUri")),
@@ -355,4 +402,90 @@ fn protected_semantics_stay_refused_alongside_extensions() {
                          {"toot": EXT}]
     });
     assert!(validate(&rebound).is_err());
+}
+
+// A type-scoped context is active for the document's own type. It may declare
+// independent terms, but must not rewrite core semantics the core consumes.
+#[test]
+fn type_scoped_contexts_keep_core_semantics() {
+    let person = json!({
+        "@context": [AS, {
+            "as": "https://www.w3.org/ns/activitystreams#",
+            "indep": EXT,
+            "Person": {"@id": "as:Person", "@context": {"indepNote": "https://independent.example/vocab#indepNote"}}
+        }],
+        "id": "https://independent.example/users/1",
+        "type": "Person",
+        "preferredUsername": "someone",
+        "inbox": "https://independent.example/users/1/inbox",
+        "indepNote": "opaque"
+    });
+    assert_eq!(
+        parse(&serde_json::to_vec(&person).unwrap()).unwrap(),
+        person,
+        "independent type-scoped declaration must stay readable"
+    );
+
+    for scoped in [
+        json!({"inbox": "indep:inbox"}),
+        json!({"preferredUsername": "indep:preferredUsername"}),
+        json!({"@vocab": EXT}),
+    ] {
+        let document = json!({
+            "@context": [AS, {
+                "as": "https://www.w3.org/ns/activitystreams#",
+                "indep": EXT,
+                "Person": {"@id": "as:Person", "@context": scoped}
+            }],
+            "type": "Person",
+            "inbox": "https://independent.example/users/1/inbox"
+        });
+        assert!(
+            validate(&document).is_err(),
+            "Person-scoped context rewrote core semantics: {scoped}"
+        );
+    }
+
+    let retyped = json!({
+        "@context": [AS, {"indep": EXT, "Person": "indep:Person"}],
+        "type": "Person"
+    });
+    assert!(validate(&retyped).is_err());
+}
+
+// The consumed objects a Person profile relies on stay under the same
+// protection: global directives and context hijacks inside them are refused,
+// while an independent opaque value beside them is untouched.
+#[test]
+fn consumed_objects_refuse_directives_and_context_hijacks() {
+    for (field, value) in [
+        ("endpoints", json!({"sharedInbox": "https://independent.example/inbox", "@graph": []})),
+        ("publicKey", json!({"id": "https://independent.example/users/1#main-key", "owner": "https://independent.example/users/1", "publicKeyPem": "-----BEGIN PUBLIC KEY-----\npeer\n-----END PUBLIC KEY-----\n", "@graph": []})),
+        ("endpoints", json!({"sharedInbox": "https://independent.example/inbox", "@context": {"sharedInbox": "https://independent.example/vocab#sharedInbox"}})),
+        ("publicKey", json!({"id": "https://independent.example/users/1#main-key", "owner": "https://independent.example/users/1", "publicKeyPem": "-----BEGIN PUBLIC KEY-----\npeer\n-----END PUBLIC KEY-----\n", "@context": {"publicKeyPem": "https://independent.example/vocab#publicKeyPem"}})),
+    ] {
+        let mut document = json!({
+            "@context": [AS, {"indep": EXT, "demoTag": "indep:demoTag"}],
+            "type": "Person",
+            "preferredUsername": "someone",
+            "inbox": "https://independent.example/users/1/inbox",
+            "demoTag": {"@graph": [], "@value": "opaque"}
+        });
+        document[field] = value;
+        assert!(validate(&document).is_err(), "{field}: {}", document[field]);
+    }
+
+    let embedded = json!({
+        "@context": AS,
+        "type": "Create",
+        "object": {"type": "Note", "@graph": []}
+    });
+    assert!(validate(&embedded).is_err());
+
+    let inherited_type_scope = json!({
+        "@context": [AS, {"peerType": {"@id": "https://peer.example/types#peerType",
+            "@context": {"attributedTo": "https://peer.example/vocab#unrelated"}}}],
+        "type": "Create", "object": {"type": "peerType", "attributedTo": "https://peer.example/user"}
+    });
+    assert!(validate(&inherited_type_scope).is_err());
 }

@@ -40,6 +40,22 @@ fn declared_scalars_use_iris_not_remote_key_spelling() {
 }
 
 #[test]
+fn active_person_scope_controls_only_its_declared_scalar() {
+    let mut actor = json!({
+        "@context": [AS, {
+            "as": "https://www.w3.org/ns/activitystreams#", "alias": FLAG,
+            "Person": {"@id": "as:Person", "@context": {"alias": LABEL}}
+        }],
+        "type": "Person", "alias": "visible"
+    });
+    context::validate(&actor).unwrap();
+    assert_eq!(Value::Object(extract(&actor, &declarations())), json!({(LABEL): "visible"}));
+    actor["@context"][1]["Person"]["@context"]["alias"] = json!({"@id": LABEL, "@type": "@json"});
+    context::validate(&actor).unwrap();
+    assert!(extract(&actor, &declarations()).is_empty());
+}
+
+#[test]
 fn full_refresh_removes_absent_or_invalid_declared_values_only() {
     let stored = json!({(LABEL): "old", (FLAG): false, (DORMANT): "retained", (CAT_IRI): true});
     let mut actor = json!({

@@ -78,6 +78,10 @@ pub(crate) fn public_projection(stored: &Value) -> BTreeMap<String, Value> {
         .collect()
 }
 
+fn context_entries(context: &Value) -> &[Value] {
+    context.as_array().map_or_else(|| std::slice::from_ref(context), Vec::as_slice)
+}
+
 /// Only invoked after the profile's context and the canonical actor have been
 /// verified. Definitions are taken from the inline context, never the network.
 fn extract(raw: &Value, declared: &Declarations) -> Map<String, Value> {
@@ -87,12 +91,12 @@ fn extract(raw: &Value, declared: &Declarations) -> Map<String, Value> {
     if declared.is_empty() || raw["type"] != "Person" {
         return Map::new();
     }
-    let context = &raw["@context"];
-    let entries = context
-        .as_array()
-        .map_or_else(|| std::slice::from_ref(context), Vec::as_slice);
+    let entries = context_entries(&raw["@context"]);
+    let person_scope = entries.iter().rev().find_map(|entry| entry.get("Person"))
+        .and_then(|definition| definition.get("@context"));
+    let maps = entries.iter().chain(person_scope.into_iter().flat_map(context_entries));
     let mut definitions = HashMap::new();
-    for map in entries.iter().filter_map(Value::as_object) {
+    for map in maps.filter_map(Value::as_object) {
         for (term, value) in map {
             definitions.insert(term.as_str(), (value, map));
         }

@@ -8,7 +8,7 @@
 use anyhow::{bail, ensure};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
-use std::fmt;
+use std::{cell::LazyCell, collections::HashSet, fmt};
 
 pub(super) mod extensions;
 
@@ -99,7 +99,13 @@ pub fn parse(body: &[u8]) -> anyhow::Result<Value> {
     Ok(value)
 }
 
-fn check_context(context: &Value, require_activitystreams: bool) -> anyhow::Result<()> {
+fn check_context(
+    context: &Value,
+    require_activitystreams: bool,
+    uses_type: &dyn Fn(&str) -> bool,
+    depth: usize,
+) -> anyhow::Result<()> {
+    ensure!(depth <= MAX_NESTING_DEPTH, "JSON nesting limit exceeded");
     let entries = match context {
         Value::Array(entries) => entries.as_slice(),
         entry => std::slice::from_ref(entry),
@@ -113,36 +119,60 @@ fn check_context(context: &Value, require_activitystreams: bool) -> anyhow::Resu
         );
     }
     for entry in entries {
-        extensions::check_entry(entry)?;
+        extensions::check_entry(entry, uses_type, depth)?;
     }
     Ok(())
 }
-fn inspect(value: &Value, depth: usize, in_context: bool) -> anyhow::Result<()> {
+
+fn collect_types<'a>(value: &'a Value, depth: usize, types: &mut HashSet<&'a str>) {
+    if depth > MAX_NESTING_DEPTH {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            if let Some(kind) = map.get("type") {
+                if let Some(name) = kind.as_str() {
+                    types.insert(name);
+                } else if let Some(names) = kind.as_array() {
+                    types.extend(names.iter().filter_map(Value::as_str));
+                }
+            }
+            for (key, child) in map {
+                if extensions::known_term(key) {
+                    collect_types(child, depth + 1, types);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| collect_types(item, depth + 1, types)),
+        _ => {}
+    }
+}
+
+fn inspect(value: &Value, depth: usize) -> anyhow::Result<()> {
     ensure!(depth <= MAX_NESTING_DEPTH, "JSON nesting limit exceeded");
     match value {
         Value::Object(map) => {
-            for (key, value) in map {
+            for (key, child) in map {
                 match key.as_str() {
-                    // Embedded originals in Accept/Undo commonly repeat their
-                    // trusted context. Fixed definitions and inert
-                    // extension definitions are permitted at every depth;
-                    // resets and arbitrary scopes remain invalid.
-                    "@context" if !in_context => {
-                        inspect(value, depth + 1, true)?;
-                        check_context(value, depth == 0)?;
+                    "@context" => {
+                        // Only a term-scoped definition needs to know whether its
+                        // spelling is also used as a type on a consumed node.
+                        let types = LazyCell::new(|| {
+                            let mut types = HashSet::new();
+                            collect_types(value, depth, &mut types);
+                            types
+                        });
+                        check_context(child, depth == 0, &|key| types.contains(key), depth)?;
                     }
-                    // A keyword ignored here could change an embedded raw
-                    // object's meaning when a peer interprets JSON-LD.
-                    key if !in_context && key.starts_with('@') => {
-                        bail!("unsupported JSON-LD directive")
-                    }
-                    _ => inspect(value, depth + 1, in_context)?,
+                    key if key.starts_with('@') => bail!("unsupported JSON-LD directive"),
+                    key if extensions::known_term(key) => inspect(child, depth + 1)?,
+                    _ => {}
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                inspect(item, depth + 1, in_context)?;
+                inspect(item, depth + 1)?;
             }
         }
         _ => {}
@@ -158,7 +188,7 @@ pub fn validate(value: &Value) -> anyhow::Result<()> {
         root.contains_key("@context"),
         "missing ActivityStreams context"
     );
-    inspect(value, 0, false)
+    inspect(value, 0)
 }
 
 #[cfg(test)]
