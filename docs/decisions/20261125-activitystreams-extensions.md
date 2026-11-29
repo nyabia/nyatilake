@@ -9,8 +9,20 @@
 - **일반 규칙:** 제품별·용어별 허용 목록 없이 독립 확장을 무시한다. 읽지 않는 일반 속성은 동작에 반영하지 않는다. 인라인 `@context`에서도 고정 프로파일의 의미와 독립적인 정의는 해석에 쓰지 않고 통과시킨다. 독립된 HTTP(S) 확장 IRI, 같은 인라인 객체에서 선언한 확장 접두사 참조, 이 두 형태를 가리키는 단순 `@id` 정의, 알려진 확장 어휘와 이름공간만 공유하는 신규 용어를 모두 허용한다. 확장 이름을 제품별 목록에 추가할 필요는 없다.
 - **보호는 알려진 확장 어휘의 이름공간이 아니라 의미에 건다.** 알려진 용어의 보호는 고정 어휘가 지정한 정확한 의미 IRI에 적용한다. 컴팩트 문자열과 객체 정의의 `@id`는 고정된 접두사로 해석하여 비교하고, 그 IRI들의 의미를 바꾸는 정의를 거부한다. 알려진 확장 어휘와 이름공간을 공유한다는 사실만으로 별개인 개별 IRI를 거부하지 않는다. ActivityStreams와 보안 이름공간, 고정 예약 키는 전체로 보호한다.
 - **허용하는 인라인 정의 형식:** `@id` 문자열에 선택으로 `@type`(`"@id"` 또는 `"@json"`)과 `@container`(`"@list"` 또는 `"@set"`)를 둔다. 예를 들어 Mastodon의 `focalPoint`는 목록이고, 일부 서버의 채팅 확장은 JSON 리터럴이다. 독립 확장의 `@json`은 값의 형식 선언일 뿐이다. 그 값을 ActivityPub 객체로 해석하거나 프로필의 단순 속성으로 승격하지 않는다. 이 밖의 키가 있는 정의는 거부한다.
-- 소비하는 필드·별칭의 재정의, 다른 이름을 코어·보안 필드나 JSON-LD 키워드에 연결하는 별칭, 알려진 용어의 의미를 바꾸는 접두사 재정의는 계속 거부한다. 의미 변경 여부를 알 수 없는 원격 context, `@import`, 범위별 context, `@base`·`@vocab` 변경, context 초기화, `@graph`와 중복 JSON 키도 거부한다. 기존 고정 context는 네트워크 조회 없이 처리한다. 서명·canonical ID·소유권·공개 범위 검사를 적용한다. `@context` 배열에 별도 항목 수 상한을 두지 않고 문서 전체의 바이트·깊이·노드 한도로 검증한다. 이미 파싱한 값을 검증할 때도 `@context`의 내부 노드를 집계한다. [JSON-LD context 규칙](https://www.w3.org/TR/json-ld11/#the-context)
-- [연합과 표현 원칙](../../CORE_PRINCIPLES.md#연합과-표현)에 따라 확장 값과 선언은 해당 객체의 `raw_json`에 보존한다. 코어가 해석하지 않은 값을 권한 판정, 외부 조회 또는 원격 원본의 재전송에 사용하지 않는다. 진단이 필요하면 실패 단계와 사유 분류를 기록하되 확장마다 경고를 남기거나 원문·서명 헤더를 로그에 넣지 않는다.
+- 소비하는 필드·별칭의 재정의, 다른 이름을 코어·보안 필드나 JSON-LD 키워드에 연결하는 별칭, 알려진 용어의 의미를 바꾸는 접두사 재정의는 계속 거부한다. 의미 변경 여부를 알 수 없는 원격 context, `@import`, 범위별 context, `@base`·`@vocab` 변경, context 초기화, `@graph`와 중복 JSON 키도 거부한다. 기존 고정 context는 네트워크 조회 없이 처리한다. 서명·canonical ID·소유권·공개 범위 검사를 적용한다. [JSON-LD context 규칙](https://www.w3.org/TR/json-ld11/#the-context)
+- [연합과 표현 원칙](../../CORE_PRINCIPLES.md#연합과-표현)에 따라 활성 패키지가 선언한 속성만 계정의 확장 데이터로 추출한다. 기존 `raw_json` 사본에는 미등록 값이 남을 수 있지만 이를 위해 별도 사본을 만들거나 보존 기간을 늘리지 않는다. 코어가 해석하지 않은 값을 권한 판정이나 외부 조회에 쓰지 않는다.
+
+## ActivityPub 문서 크기
+
+비교 대상은 미디어나 글자 수가 아니라 실제로 주고받는 ActivityPub JSON 본문이다. inbox로 받는 활동과 원격 프로필·글을 GET으로 가져오는 경로는 같은 제품에서도 상한이 다르다.
+
+| 확인한 소스 | inbox POST | 원격 ActivityPub GET |
+|---|---:|---|
+| Misskey `5163cae` | [64 KiB](https://github.com/misskey-dev/misskey/blob/5163caea120c901017eb52da17332939d527b8f2/packages/backend/src/server/ActivityPubServerService.ts#L651-L652) | [비서명 256 KiB](https://github.com/misskey-dev/misskey/blob/5163caea120c901017eb52da17332939d527b8f2/packages/backend/src/core/HttpRequestService.ts#L258-L270); [서명 GET](https://github.com/misskey-dev/misskey/blob/5163caea120c901017eb52da17332939d527b8f2/packages/backend/src/core/activitypub/ApRequestService.ts#L193-L212)은 [전송 기본값 10 MiB](https://github.com/misskey-dev/misskey/blob/5163caea120c901017eb52da17332939d527b8f2/packages/backend/src/core/HttpRequestService.ts#L334-L344) |
+| Mastodon `v4.7.5` | [Content-Length 검사](https://github.com/mastodon/mastodon/blob/v4.7.5/app/controllers/activitypub/inboxes_controller.rb#L22)의 [기준 1 MiB](https://github.com/mastodon/mastodon/blob/v4.7.5/app/lib/activitypub/activity.rb#L8) | [AP GET](https://github.com/mastodon/mastodon/blob/v4.7.5/app/helpers/json_ld_helper.rb#L284)이 쓰는 [본문 읽기 기본값 1 MiB](https://github.com/mastodon/mastodon/blob/v4.7.5/app/lib/request.rb#L293) |
+| GoToSocial `v0.22.3` | [수신 활동 디코더](https://codeberg.org/superseriousbusiness/gotosocial/src/tag/v0.22.3/internal/ap/resolve.go)에 명시적 바이트 상한 없음 | 같은 파일의 계정·게시물 디코더에도 명시적 상한 없음. 배포 프록시나 다른 계층까지 무제한이라는 뜻은 아님 |
+
+NyatiLake는 수신과 조회 모두 문서당 **10 MiB**를 기준으로 한다. 확인한 Misskey 서명 GET과 같은 값으로, 확장이 많다는 이유로 정상적인 게시물이나 프로필을 자르지 않기 위한 선택이다. 확장 수·JSON 노드 수·서비스 고유의 중첩 깊이를 별도 용량 기준으로 쓰지 않는다. 문법·중복 키 검사, JSON 파서의 스택 보호, 외부 요청 횟수와 시간 제한은 별개다. 이 서버가 큰 문서를 받을 수 있다고 해서 상대 서버도 같은 크기의 발신을 받는 것은 아니다.
 
 ## 근거와 검증 기준
 
