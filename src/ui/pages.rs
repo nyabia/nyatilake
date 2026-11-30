@@ -487,7 +487,7 @@ pub fn Timeline(
 }
 
 #[component]
-fn ColumnIcon(column: Column) -> Element {
+pub(super) fn ColumnIcon(column: Column) -> Element {
     match column {
         Column::Home => rsx! { House {} },
         Column::Local => rsx! { Globe {} },

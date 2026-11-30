@@ -2,7 +2,7 @@ use super::{Avatar, ErrorNotice};
 use crate::{
     api,
     models::Account,
-    ui::{note_navigation::Column, AppState, Route},
+    ui::{note_navigation::Column, pages::ColumnIcon, AppState, Route},
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{LogOut, UserRound};
@@ -25,7 +25,9 @@ pub(super) fn ColumnShortcuts() -> Element {
                     onclick: move |_| {
                         tabs.requested.set(Some(column));
                         if !timeline { nav.push(Route::Timeline {}); }
-                    }, "{column.label()}"
+                    },
+                    ColumnIcon { column }
+                    span { "{column.label()}" }
                 }
             }
         }

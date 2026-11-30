@@ -4,6 +4,8 @@ use dioxus::prelude::Link;
 use dioxus::prelude::*;
 use lucide_dioxus::*;
 
+const SIDEBAR_STORAGE_KEY: &str = "nyatilake:sidebar-expanded";
+
 mod disclosure;
 mod display_name;
 mod emoji;
@@ -459,6 +461,25 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
     let mut expand_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut collapse_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
 
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    use_effect(move || {
+        // Only adopt a stored preference when nothing chose one yet, so a
+        // later mount never overwrites the in-memory toggle.
+        if state.sidebar_expanded.peek().is_some() {
+            return;
+        }
+        let stored = web_sys::window()
+            .and_then(|window| window.local_storage().ok().flatten())
+            .and_then(|store| store.get_item(SIDEBAR_STORAGE_KEY).ok().flatten());
+        if let Some(expanded) = stored.as_deref().and_then(|value| match value {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }) {
+            state.sidebar_expanded.set(Some(expanded));
+        }
+    });
+
     let toggle_sidebar = move |expanded| {
         let button = if expanded {
             collapse_button.peek().clone()
@@ -467,6 +488,10 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
         };
         let mut sidebar_expanded = state.sidebar_expanded;
         sidebar_expanded.set(Some(expanded));
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        if let Some(store) = web_sys::window().and_then(|window| window.local_storage().ok().flatten()) {
+            let _ = store.set_item(SIDEBAR_STORAGE_KEY, if expanded { "true" } else { "false" });
+        }
         if let Some(button) = button {
             spawn(async move {
                 #[cfg(feature = "web")]
@@ -614,7 +639,7 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                             onmounted: move |event| compose_button.set(Some(event.data())),
                             onfocus: move |_| more_open.set(false),
                             onclick: move |_| { more_open.set(false); state.open_composer(None, compose_button.peek().clone()); },
-                            PencilLine {} span { class: "desktop-compose-label", "새 글 쓰기" } span { class: "mobile-compose-label", "쓰기" }
+                            PencilLine {} span { class: "desktop-compose-label", "새 글 쓰기" } span { class: "mobile-compose-label", "글쓰기" }
                         }
                     }
                 }
