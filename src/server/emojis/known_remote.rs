@@ -8,12 +8,13 @@
 use super::super::{
     auth, config, db, federation,
     schema::known_remote_emojis,
+    sql::{lower, strpos},
 };
 use dioxus::prelude::ServerFnError;
 use crate::models::{
     is_emoji_name, EmojiImport, EmojiMetadata, RemoteEmojiItem, RemoteEmojiPage,
 };
-use diesel::prelude::*;
+use diesel::{dsl::case_when, prelude::*, sql_types::Int4};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
     extract::Path,
@@ -52,13 +53,9 @@ pub async fn list(q: Option<String>, before: Option<String>) -> Result<RemoteEmo
     if !auth::require_user().await?.is_admin {
         return Err(auth::error(403, "관리자만 원격 이모지 목록을 볼 수 있습니다."));
     }
-    // A cursor is a server-generated `page_key`; reject foreign shapes instead
-    // of silently restarting from the first page.
-    let before = before.as_deref().map(str::trim).unwrap_or_default();
-    if !before.is_empty() && !is_page_key(before) {
-        return Err(auth::error(400, "다음 페이지 위치가 올바르지 않습니다."));
-    }
     let term = q.as_deref().map(str::trim).filter(|term| !term.is_empty());
+    let before = parse_cursor(before.as_deref().unwrap_or_default().trim(), term.is_some())
+        .ok_or_else(|| auth::error(400, "다음 페이지 위치가 올바르지 않습니다."))?;
     if term.is_some_and(|term| term.chars().count() > MAX_QUERY_CHARS) {
         return Ok(RemoteEmojiPage::default());
     }
@@ -68,39 +65,92 @@ pub async fn list(q: Option<String>, before: Option<String>) -> Result<RemoteEmo
 
 type PageRow = (String, String, String, Option<String>, String);
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PageCursor<'a> {
+    rank: Option<i32>,
+    key: &'a str,
+}
+
+fn parse_cursor(value: &str, searching: bool) -> Option<PageCursor<'_>> {
+    if value.is_empty() {
+        return Some(PageCursor::default());
+    }
+    // Bare keys remain valid for browsing. A pre-ranking search cursor
+    // describes a different ordering and cannot resume a ranked search.
+    if !searching {
+        return is_page_key(value).then_some(PageCursor { rank: None, key: value });
+    }
+    let (rank, key) = value.split_once('/')?;
+    let rank = match rank.as_bytes() {
+        [digit @ b'0'..=b'4'] => i32::from(*digit - b'0'),
+        _ => return None,
+    };
+    is_page_key(key).then_some(PageCursor { rank: Some(rank), key })
+}
+
 async fn load_page(
     conn: &mut AsyncPgConnection,
-    before: &str,
+    before: PageCursor<'_>,
     term: Option<&str>,
 ) -> QueryResult<RemoteEmojiPage> {
     use known_remote_emojis as k;
-    let pattern = term.map(|term| format!("%{}%", term.to_ascii_lowercase()));
-    let mut query = k::table
-        .filter(k::page_key.gt(before))
-        .select((k::page_key, k::host, k::name, k::category, k::icon_url))
-        .order(k::page_key.asc())
-        .limit(PAGE_SIZE as i64 + 1)
-        .into_boxed();
-    if let Some(pattern) = pattern {
-        // `alias_text` is the lowercased joined aliases column; matching it
-        // keeps alias search inside the typed DSL without an array unnest.
-        query = query.filter(
-            k::name
-                .ilike(pattern.clone())
-                .or(k::host.ilike(pattern.clone()))
-                .or(k::alias_text.ilike(pattern)),
-        );
-    }
-    let mut rows = query.load::<PageRow>(conn).await?;
+    let columns = (k::page_key, k::host, k::name, k::category, k::icon_url);
+    let limit = PAGE_SIZE as i64 + 1;
+    let mut rows = if let Some(term) = term {
+        // PostgreSQL folds both the query and stored text consistently.
+        // `strpos` treats `_`, `%`, and `\` literally, unlike ILIKE.
+        let name_position = || strpos(lower(k::name), lower(term));
+        let alias_matches = || strpos(k::alias_text, lower(term)).gt(0);
+        let rank = || {
+            case_when::<_, _, Int4>(lower(k::name).eq(lower(term)), 0)
+                .when(name_position().eq(1), 1)
+                .when(name_position().gt(0), 2)
+                .when(alias_matches(), 3)
+                .otherwise(4)
+        };
+        let mut query = k::table
+            .filter(
+                name_position()
+                    .gt(0)
+                    .or(alias_matches())
+                    .or(strpos(lower(k::host), lower(term)).gt(0)),
+            )
+            .select((columns, rank()))
+            .order((rank(), k::page_key.asc()))
+            .limit(limit)
+            .into_boxed();
+        if let Some(bound) = before.rank {
+            query = query.filter(
+                rank()
+                    .gt(bound)
+                    .or(rank().eq(bound).and(k::page_key.gt(before.key))),
+            );
+        }
+        query.load::<(PageRow, i32)>(conn).await?
+    } else {
+        k::table
+            .filter(k::page_key.gt(before.key))
+            .select((columns, 0_i32.into_sql::<Int4>()))
+            .order(k::page_key.asc())
+            .limit(limit)
+            .load::<(PageRow, i32)>(conn)
+            .await?
+    };
     let next_cursor = if rows.len() > PAGE_SIZE {
         rows.truncate(PAGE_SIZE);
-        rows.last().map(|row| row.0.clone())
+        rows.last_mut().map(|((key, ..), rank)| {
+            if term.is_some() {
+                format!("{rank}/{key}")
+            } else {
+                std::mem::take(key)
+            }
+        })
     } else {
         None
     };
     let items = rows
         .into_iter()
-        .map(|(_, host, name, category, icon_url)| RemoteEmojiItem {
+        .map(|((_, host, name, category, icon_url), _)| RemoteEmojiItem {
             preview_url: safe_image_url(&icon_url).map(|_| preview_route(&host, &name)),
             host,
             name,
@@ -341,13 +391,23 @@ mod tests {
 
     #[test]
     fn page_cursor_shape_is_validated() {
-        assert!(is_page_key("peer.example/cat"));
-        assert!(is_page_key("127.0.0.1:8081/cat_1"));
-        assert!(!is_page_key("peer.example"));
-        assert!(!is_page_key("Peer.Example/cat"));
-        assert!(!is_page_key("peer.example/cat-dog"));
-        assert!(!is_page_key("peer.example/"));
-        assert!(!is_page_key("/cat"));
+        assert_eq!(parse_cursor("", true), Some(PageCursor::default()));
+        assert_eq!(
+            parse_cursor("127.0.0.1:8081/cat_1", false),
+            Some(PageCursor { rank: None, key: "127.0.0.1:8081/cat_1" })
+        );
+        assert_eq!(
+            parse_cursor("2/127.0.0.1:8081/cat_1", true),
+            Some(PageCursor { rank: Some(2), key: "127.0.0.1:8081/cat_1" })
+        );
+        assert!(parse_cursor("peer.example/cat", true).is_none());
+        assert!(parse_cursor("2/peer.example/cat", false).is_none());
+        assert!(parse_cursor("5/peer.example/cat", true).is_none());
+        assert!(parse_cursor("02/peer.example/cat", true).is_none());
+        assert!(parse_cursor("2/peer.example/cat-dog", true).is_none());
+        for invalid in ["peer.example", "Peer.Example/cat", "peer.example/", "/cat"] {
+            assert!(parse_cursor(invalid, false).is_none());
+        }
     }
 
     #[test]
@@ -489,7 +549,7 @@ mod tests {
             .await
             .unwrap();
 
-        let page = load_page(&mut conn, "", None).await.unwrap();
+        let page = load_page(&mut conn, PageCursor::default(), None).await.unwrap();
         let pairs: Vec<_> = page.items.iter().map(|i| (i.host.as_str(), i.name.as_str())).collect();
         assert_eq!(pairs, [
             ("127.0.0.1:8081", "cat"),
@@ -538,23 +598,33 @@ mod tests {
         assert!(source_url(&mut conn, "peer.example", "missing").await.unwrap().is_none());
 
         // Search by shortcode, server, and alias; pagination is deterministic.
-        let search = load_page(&mut conn, "", Some("neko")).await.unwrap();
+        let search = load_page(&mut conn, PageCursor::default(), Some("neko")).await.unwrap();
         assert_eq!(search.items.len(), 1);
         assert_eq!(search.items[0].host, "peer.example");
-        let by_host = load_page(&mut conn, "", Some("peer2.example")).await.unwrap();
+        let by_host = load_page(&mut conn, PageCursor::default(), Some("peer2.example")).await.unwrap();
         assert_eq!(by_host.items.len(), 1);
         assert_eq!(by_host.items[0].name, "cat");
-        let none = load_page(&mut conn, "", Some("absent")).await.unwrap();
+        let none = load_page(&mut conn, PageCursor::default(), Some("absent")).await.unwrap();
         assert!(none.items.is_empty());
 
-        let names: Vec<_> = (0..45).map(|i| format!("page_{i:02}")).collect();
+        let names: Vec<_> = (0..40).map(|i| format!("page_{i:02}")).collect();
+        let assets = names
+            .iter()
+            .map(|name| (name.as_str(), "peer2.example", Vec::<&str>::new()))
+            .chain([
+                ("Page", "z.example", vec![]),
+                ("xpage_yes", "a.example", vec!["Page"]),
+                ("zpagex", "a.example", vec![]),
+                ("alias", "page.example", vec!["Page", "50%"]),
+                ("host_only", "page.example", vec![]),
+            ]);
         diesel::insert_into(e::table)
-            .values(names.iter().map(|name| (
+            .values(assets.map(|(name, host, aliases)| (
                 e::old_id.eq(format!("kr_{name}")),
                 e::name.eq(name),
-                e::host.eq("peer2.example"),
-                e::original_url.eq(format!("https://peer2.example/emoji/{name}.png")),
-                e::aliases.eq(Vec::<String>::new()),
+                e::host.eq(host),
+                e::original_url.eq(format!("https://{host}/emoji/{name}.png")),
+                e::aliases.eq(aliases),
                 e::allowed_roles.eq(Vec::<String>::new()),
                 e::sensitive.eq(false),
                 e::local_only.eq(false),
@@ -562,14 +632,43 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        let first = load_page(&mut conn, "", Some("page_")).await.unwrap();
-        assert_eq!(first.items.len(), PAGE_SIZE);
-        let cursor = first.next_cursor.clone().unwrap();
-        assert_eq!(cursor, "peer2.example/page_39");
-        let tail = load_page(&mut conn, &cursor, Some("page_")).await.unwrap();
-        assert_eq!(tail.items.len(), 5);
-        assert_eq!(tail.items[0].name, "page_40");
+
+        let first = load_page(&mut conn, PageCursor::default(), Some("PAGE")).await.unwrap();
+        assert!(first.items.iter().map(|i| i.name.as_str()).eq(
+            std::iter::once("Page").chain(names[..39].iter().map(String::as_str))
+        ));
+        let cursor = first.next_cursor.unwrap();
+        assert_eq!(cursor, "1/peer2.example/page_38");
+        let tail = load_page(&mut conn, parse_cursor(&cursor, true).unwrap(), Some("PAGE"))
+            .await
+            .unwrap();
+        // We must not drop worse ranks whose keys sort before the cursor.
+        assert!(tail.items.iter().map(|i| i.name.as_str()).eq([
+            "page_39", "xpage_yes", "zpagex", "alias", "host_only",
+        ]));
         assert!(tail.next_cursor.is_none());
+
+        let first = load_page(&mut conn, PageCursor::default(), Some("page_")).await.unwrap();
+        assert!(first.items.iter().map(|i| i.name.as_str()).eq(names.iter().map(String::as_str)));
+        let cursor = first.next_cursor.unwrap();
+        assert_eq!(cursor, "1/peer2.example/page_39");
+        let tail = load_page(&mut conn, parse_cursor(&cursor, true).unwrap(), Some("page_"))
+            .await
+            .unwrap();
+        assert!(tail.items.iter().map(|i| i.name.as_str()).eq(["xpage_yes"]));
+        assert!(tail.next_cursor.is_none());
+        let percent = load_page(&mut conn, PageCursor::default(), Some("%")).await.unwrap();
+        assert!(percent.items.iter().map(|i| i.name.as_str()).eq(["alias"]));
+
+        let browse = load_page(&mut conn, PageCursor::default(), None).await.unwrap();
+        let cursor = browse.next_cursor.unwrap();
+        assert_eq!(cursor, "peer2.example/page_29");
+        let tail = load_page(&mut conn, parse_cursor(&cursor, false).unwrap(), None)
+            .await
+            .unwrap();
+        assert!(tail.items.iter().map(|i| i.name.as_str()).eq(
+            names[30..].iter().map(String::as_str).chain(["Page"])
+        ));
 
         // Local collisions are never overwritten by an import.
         diesel::insert_into(custom_emojis::table)
@@ -587,7 +686,7 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        let after_delete = load_page(&mut conn, "", Some("fish")).await.unwrap();
+        let after_delete = load_page(&mut conn, PageCursor::default(), Some("fish")).await.unwrap();
         assert!(after_delete.items.is_empty());
         assert_eq!(
             source_url(&mut conn, "peer.example", "cat").await.unwrap().unwrap().as_str(),
@@ -601,10 +700,10 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        let suspended = load_page(&mut conn, "", Some("bird")).await.unwrap();
+        let suspended = load_page(&mut conn, PageCursor::default(), Some("bird")).await.unwrap();
         assert!(suspended.items.is_empty());
         // A reaction icon carries no account, so it survives suspension.
-        assert_eq!(load_page(&mut conn, "", Some("dog")).await.unwrap().items.len(), 1);
+        assert_eq!(load_page(&mut conn, PageCursor::default(), Some("dog")).await.unwrap().items.len(), 1);
         assert_eq!(
             source_url(&mut conn, "peer.example", "cat").await.unwrap().unwrap().as_str(),
             "https://peer.example/emoji/cat.png"
