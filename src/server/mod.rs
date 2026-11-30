@@ -118,6 +118,9 @@ pub fn launch() {
                 )
                 .route("/ap/actors/{id}", get(federation::actor))
                 .route("/.well-known/webfinger", get(federation::webfinger))
+                .route("/.well-known/nodeinfo", get(federation::nodeinfo::discovery))
+                .route("/nodeinfo/2.0", get(federation::nodeinfo::schema_2_0))
+                .route("/nodeinfo/2.1", get(federation::nodeinfo::schema_2_1))
                 .route("/ap/notes/{id}", get(federation::public::note))
                 .route(
                     "/ap/quote-authorizations/{id}",
