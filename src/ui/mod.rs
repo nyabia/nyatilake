@@ -196,13 +196,9 @@ impl AppState {
                         drafts.insert(previous, draft);
                     }
                 }
-                let owner = self
-                    .account
-                    .peek()
-                    .as_ref()
-                    .map(|account| account.id.clone());
-                self.reply_draft
-                    .load(drafts.remove(&note.id), note.visibility, owner);
+                if let Some(account) = self.account.peek().as_ref() {
+                    self.reply_draft.load_reply(drafts.remove(&note.id), note, account);
+                }
                 self.reply_draft_target.set(Some(note.id.clone()));
             }
         }

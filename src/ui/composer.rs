@@ -46,6 +46,8 @@ pub fn Composer(
     };
     let redraft_active = redraft_session.is_some();
     let reply_to = parent.as_ref().map(|note| note.id.clone());
+    let replying = reply_to.is_some();
+    let mut reply_target = state.reply_draft_target;
     let parent_visibility = redraft_session
         .as_ref()
         .map_or_else(
@@ -69,8 +71,12 @@ pub fn Composer(
         mut poll,
         mut request_id,
         mut owner,
+        mut reply,
         ..
     } = draft;
+    let reply_mention_count = use_memo(move || {
+        if replying { reply.read().recipients(&text.read()).len() } else { 0 }
+    });
 
     let mut busy = use_signal(|| false);
     let mut progress = use_signal(String::new);
@@ -267,8 +273,24 @@ pub fn Composer(
             }
         }
         let draft_text = text.peek().clone();
-        let draft_poll = poll.peek().clone();
         let draft_visibility = visibility();
+        let (recipient_handles, reply_recipient_handles) = if let Some(session) = &redraft {
+            let seed = session.seed.as_ref().map(|seed| &seed.input);
+            if draft_visibility == Visibility::Specified {
+                (seed.map(|input| input.recipient_handles.clone()).unwrap_or_default(), None)
+            } else {
+                (Vec::new(), seed.and_then(|input| input.reply_recipient_handles.clone()))
+            }
+        } else if submit_reply.is_some() {
+            let Some(fields) = reply.peek().manual_recipient_fields(draft_visibility) else {
+                error.set(Some("본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into()));
+                return;
+            };
+            fields
+        } else {
+            (Vec::new(), None)
+        };
+        let draft_poll = poll.peek().clone();
         let draft_cw = if cw_open() {
             cw.peek().clone()
         } else {
@@ -360,13 +382,8 @@ pub fn Composer(
             }
             progress.set("글을 올리는 중".into());
             let input = CreateNote {
-                recipient_handles: if draft_visibility == Visibility::Specified {
-                    redraft.as_ref().map_or_else(Vec::new, |session| {
-                        session.seed.as_ref().map_or_else(Vec::new, |seed| seed.input.recipient_handles.clone())
-                    })
-                } else {
-                    Vec::new()
-                },
+                recipient_handles,
+                reply_recipient_handles,
                 text: draft_text,
                 quote_id: redraft
                     .as_ref()
@@ -439,6 +456,10 @@ pub fn Composer(
                         files.set(Vec::new());
                         poll.set(None);
                         request_id.set(None);
+                        if replying {
+                            reply.set(Default::default());
+                            reply_target.set(None);
+                        }
                     }
                     state.note_changed(note.clone());
                     state.refresh();
@@ -497,7 +518,7 @@ pub fn Composer(
             .peek()
             .iter()
             .any(|file| !file.unavailable());
-        if draft_text.trim().is_empty() && !usable_files && draft_poll.is_none() {
+        if !reply.peek().has_body(&draft_text) && !usable_files && draft_poll.is_none() {
             error.set(Some("글을 쓰거나 파일을 첨부해 주세요.".into()));
             return;
         }
@@ -514,12 +535,19 @@ pub fn Composer(
             return;
         }
         let draft_visibility = visibility();
+        if draft_visibility == Visibility::Specified && replying
+            && reply.peek().recipients(&draft_text).is_empty()
+        {
+            error.set(Some("본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into()));
+            return;
+        }
         // A redraft keeps the original visibility, so its direct recipients
         // come from the seed rather than from body mentions.
         // Choosing Specified on a redraft of a public/home original needs
         // mentions just like an ordinary note; a specified original is locked
         // and reuses its stored recipients.
         if draft_visibility == Visibility::Specified
+            && !replying
             && parent_visibility != Visibility::Specified
             && mention_handles(&draft_text).is_empty()
         {
@@ -696,10 +724,26 @@ pub fn Composer(
                                 "원글의 다이렉트 수신자를 그대로 유지합니다."
                             } else if redraft_active {
                                 "본문의 @멘션으로 수신자를 지정합니다."
-                            } else if parent_visibility == Visibility::Specified {
-                                "대화 참여자에게 답장합니다. 본문의 @멘션으로 수신자를 지정할 수 있어요."
+                            } else if reply_to.is_some() {
+                                if reply.read().manual { "사람 아이콘에서 지정한 사람에게만 보냅니다." }
+                                else { "본문의 @멘션에만 보냅니다. 사람 아이콘으로 직접 지정할 수도 있어요." }
                             } else {
                                 "본문에 @계정 또는 @계정@서버를 입력해 수신자를 지정하세요."
+                            }
+                        }
+                    }
+                    if reply_to.is_some() && reply.read().manual {
+                        label { class: "composer-direct-hint",
+                            if visibility() == Visibility::Specified { "지정 공개 수신자" }
+                            else { "답글 수신자 · 본문의 다른 멘션은 유지됩니다." }
+                            input { class: "cw-title-input", r#type: "text", aria_label: "답글 수신자",
+                                placeholder: "@계정 또는 @계정@서버", autocomplete: "off", disabled: input_disabled,
+                                value: reply.read().input.clone(),
+                                onmounted: move |event| {
+                                    let field = event.data();
+                                    spawn(async move { let _ = field.set_focus(true).await; });
+                                },
+                                oninput: move |event| { reply.write().input = event.value(); invalidate_request.call(()); }
                             }
                         }
                     }
@@ -728,10 +772,19 @@ pub fn Composer(
                             onmounted: move |event| {
                                 let mounted = event.data();
                                 editor.set(Some(mounted.clone()));
+                                let reply_end = reply.peek().focus_end;
+                                if reply_end { reply.write().focus_end = false; }
                                 if modal_open.is_some() { spawn(async move {
                                     #[cfg(feature = "web")]
                                     gloo_timers::future::TimeoutFuture::new(0).await;
                                     let _ = mounted.set_focus(true).await;
+                                    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                                    if reply_end {
+                                        if let Some(textarea) = textarea(&mounted) {
+                                            let end = textarea.value().encode_utf16().count() as u32;
+                                            let _ = textarea.set_selection_range(end, end);
+                                        }
+                                    }
                                 }); }
                             },
                             aria_autocomplete: "list",
@@ -884,6 +937,20 @@ pub fn Composer(
 
                     AttachmentActionButtons { actions: attachment_actions, disabled: input_disabled || files.read().len() >= MAX_ATTACHMENTS }
 
+                    if reply_to.is_some() {
+                        button { class: if reply.read().manual { "icon-button active" } else { "icon-button" },
+                            r#type: "button", aria_label: "답글 수신자 직접 지정",
+                            title: if reply.read().manual { format!("수신자 직접 지정 · {}명", reply_mention_count()) }
+                                else { format!("본문 멘션 · {}명 (자동)", reply_mention_count()) },
+                            aria_pressed: reply.read().manual, disabled: input_disabled,
+                            onclick: move |_| {
+                                reply.write().toggle(&mut text.write());
+                                invalidate_request.call(());
+                            },
+                            Users {}
+                        }
+                    }
+
                     button { class: if cw_open() { "icon-button active" } else { "icon-button" }, r#type: "button", aria_label: "내용 경고", title: "내용 경고", aria_pressed: cw_open(), disabled: input_disabled,
                         onclick: move |_| {
                             let opening = !cw_open();
@@ -935,11 +1002,14 @@ pub fn Composer(
                         // and a home original cannot become public.
                         disabled: input_disabled || matches!(parent_visibility, Visibility::Followers | Visibility::Specified),
                         limited: limited_visibility,
-                        no_public: redraft_active && parent_visibility == Visibility::Home,
+                        no_public: (redraft_active || reply_to.is_some()) && parent_visibility == Visibility::Home,
                         on_select: move |value| { visibility.set(value); invalidate_request.call(()); }
                     }
                     small { class: if count > 5000 { "character-count over" } else { "character-count" }, "{count} / 5,000" }
-                    button { class: "button button-primary", r#type: "submit", disabled: input_disabled || (text.read().trim().is_empty() && !files.read().iter().any(|file| !file.unavailable()) && poll.read().is_none()) || count > 5000,
+                    button { class: "button button-primary", r#type: "submit",
+                        disabled: input_disabled
+                            || (replying && visibility() == Visibility::Specified && reply_mention_count() == 0)
+                            || (!reply.read().has_body(&text.read()) && !files.read().iter().any(|file| !file.unavailable()) && poll.read().is_none()) || count > 5000,
                         if busy() { LoaderCircle { class: "loading-icon" } if redraft_active { "다시 쓰는 중" } else { "올리는 중" } } else { if redraft_active { "다시 쓰기" } else { "게시" }, ArrowUp {} }
                     }
                 }

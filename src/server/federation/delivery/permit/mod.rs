@@ -14,6 +14,11 @@ use diesel::{dsl::{exists, not}, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
 
+diesel::define_sql_function! {
+    fn array_position(ids: diesel::sql_types::Nullable<diesel::sql_types::Array<diesel::sql_types::Text>>, id: diesel::sql_types::Text)
+        -> diesel::sql_types::Nullable<diesel::sql_types::Integer>;
+}
+
 macro_rules! blocked {
     ($left:expr, $right:expr) => {
         exists(
@@ -273,7 +278,11 @@ async fn poll_update(conn: &mut AsyncPgConnection, job: &Job, object: &Value) ->
         .filter(parent.field(notes::author_id).eq(accounts::id))
         .select(parent.field(notes::id)));
     let eligible = specified.or(notes::visibility.ne("specified").and(follower))
-        .or(notes::visibility.eq_any(["public", "home"]).and(voter.or(mentioned).or(replied_to)));
+        .or(notes::visibility.eq_any(["public", "home"]).and(
+            voter.or(mentioned)
+                .or(array_position(notes::reply_recipient_ids, accounts::id).is_not_null())
+                .or(notes::reply_recipient_ids.is_null().and(replied_to)),
+        ));
     let ineligible = recipients::table
         .inner_join(notes::table)
         .inner_join(accounts::table.on(accounts::id.eq(recipients::account_id)))
@@ -322,7 +331,8 @@ async fn direct_note(conn: &mut AsyncPgConnection, job: &Job, object: &Value) ->
     let requires_follow = notes::visibility.eq("followers").or(
         notes::visibility.eq_any(["public", "home"])
             .and(not(mentioned))
-            .and(not(replied_to)),
+            .and(array_position(notes::reply_recipient_ids, accounts::id).is_null())
+            .and(not(notes::reply_recipient_ids.is_null().and(replied_to))),
     );
     let ineligible = audience
         .inner_join(accounts::table.on(accounts::id.eq(recipients::account_id)))

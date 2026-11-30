@@ -31,6 +31,7 @@ struct Note {
     visibility: String,
     allow_quotes: bool,
     reply_to: Option<String>,
+    reply_recipient_ids: Option<Vec<String>>,
     created_at: chrono::DateTime<chrono::Utc>,
 }
 async fn public_object_uri(
@@ -72,7 +73,8 @@ async fn local_note(conn: &mut diesel_async::AsyncPgConnection, id: &str) -> Res
         .filter(not(accounts::is_suspended))
         .select((
             notes::renote_of, notes::pure_renote, notes::misskey_id, notes::author_id, notes::text,
-            notes::is_mfm, notes::cw, notes::visibility, notes::allow_quotes, notes::reply_to, notes::created_at,
+            notes::is_mfm, notes::cw, notes::visibility, notes::allow_quotes, notes::reply_to,
+            notes::reply_recipient_ids, notes::created_at,
         ))
         .get_result(conn)
         .await
@@ -100,7 +102,10 @@ pub async fn note(Path(id): Path<String>) -> Response {
             "inReplyTo":reply,"attachment":attachments,"sensitive":sensitive});
         super::note_content::set(&mut object, &n.text, document.as_ref());
         let parent = n.reply_to.as_deref().filter(|_| reply.is_some());
-        super::note_content::set_mentions(&mut conn, &mut object, &id, &n.author_id, parent, None)
+        super::note_content::set_mentions(
+            &mut conn, &mut object, &id, &n.author_id, parent,
+            n.reply_recipient_ids.as_deref().filter(|_| parent.is_some()), None,
+        )
             .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         if let Some((_, at)) = crate::server::posts::revisions::latest(&mut conn, &id).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
             object["updated"] = json!(at.to_rfc3339());

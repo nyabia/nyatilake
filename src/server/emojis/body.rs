@@ -139,6 +139,7 @@ pub(in crate::server) struct Resolved {
     /// Typed remote HTML for a visible note body; `None` keeps the plain-text rendering.
     pub body: Option<HtmlBody>,
     pub mfm_mention_urls: BTreeMap<String, String>,
+    pub mfm_mention_aliases: BTreeMap<String, Option<String>>,
 }
 
 pub(in crate::server) async fn by_note(
@@ -178,14 +179,26 @@ pub(in crate::server) async fn by_note(
             let display_html = row.content_type.as_deref().is_some_and(|kind| {
                 kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/html")
             });
-            let mentions = || {
-                // Unqualified declarations are relative to the emitter, not to us.
-                let actor = Url::parse(&row.actor_uri).ok();
-                let author_host = actor.as_ref().map(|actor| {
-                    &actor[url::Position::BeforeHost..url::Position::AfterPort]
-                });
-                MentionTags::bind(&declared, &known, author_host, &local_host)
-            };
+            let actor = Url::parse(&row.actor_uri).ok();
+            let author_host = actor.as_ref().map(|actor| {
+                &actor[url::Position::BeforeHost..url::Position::AfterPort]
+            });
+            let mentions = || MentionTags::bind(&declared, &known, author_host, &local_host);
+            let mut mfm_mention_aliases = BTreeMap::new();
+            if row.is_mfm {
+                for (href, name) in &declared {
+                    let Some(label) = name.as_deref().and_then(|name| {
+                        crate::models::mention_acct(name, author_host, &local_host)
+                    }) else { continue };
+                    let Some(account) = known.get(href) else { continue };
+                    let handle = account.as_ref().map(|acct| acct.to_ascii_lowercase());
+                    mfm_mention_aliases.entry(label).and_modify(|previous| {
+                        if *previous != handle {
+                            *previous = None;
+                        }
+                    }).or_insert(handle);
+                }
+            }
             let mfm_mention_urls = if row.is_mfm && display_html && !declared.is_empty() {
                 row.html.as_deref().map(|source| mentions().mfm_profile_urls(source)).unwrap_or_default()
             } else {
@@ -229,6 +242,7 @@ pub(in crate::server) async fn by_note(
                     html_emojis,
                     body,
                     mfm_mention_urls,
+                    mfm_mention_aliases,
                 },
             )
         })

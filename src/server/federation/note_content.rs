@@ -7,6 +7,7 @@ use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::{json, Value};
 
 pub(super) const MFM_MEDIA_TYPE: &str = "text/x.misskeymarkdown";
+type MentionActor = (String, String, Option<String>, Option<String>, Option<String>);
 
 pub(super) fn set(object: &mut Value, text: &str, document: Option<&nyatilake_mfm::Document>) {
     let (media_type, html) = match document {
@@ -26,17 +27,19 @@ pub(super) async fn set_mentions(
     note: &str,
     author: &str,
     reply_to: Option<&str>,
+    reply_recipients: Option<&[String]>,
     followers_of: Option<&str>,
 ) -> QueryResult<()> {
     let mentioned = note_mentions::table.filter(note_mentions::note_id.eq(note))
         .select(note_mentions::account_id);
-    let participants = if let Some(parent) = reply_to {
+    let mut participants = if let Some(parent) = reply_to.filter(|_| reply_recipients.is_none()) {
         let replied_to = notes::table.find(parent).filter(notes::author_id.ne(author))
             .select(notes::author_id);
         mentioned.union(replied_to).load::<String>(conn).await?
     } else {
         mentioned.load::<String>(conn).await?
     };
+    participants.extend_from_slice(reply_recipients.unwrap_or_default());
     if participants.is_empty() {
         return Ok(());
     }
@@ -45,6 +48,7 @@ pub(super) async fn set_mentions(
         .left_join(federation_actors::table.on(federation_actors::account_id.eq(accounts::id)))
         .left_join(federation_local_keys::table.on(federation_local_keys::account_id.eq(accounts::id)))
         .filter(accounts::id.eq_any(participants))
+        .filter(accounts::id.ne(author))
         .filter(not(accounts::is_suspended))
         .filter(not(super::outgoing::blocked_by_either(author)))
         .filter(accounts::host.is_null().or(federation_contact_allowed(accounts::host, true)))
@@ -58,16 +62,31 @@ pub(super) async fn set_mentions(
         )));
     }
 
-    let rows = actors.load::<(String, String, Option<String>, Option<String>, Option<String>)>(conn).await?;
-    let tags: Vec<_> = rows.into_iter().filter_map(|(id, username, host, remote, legacy)| {
+    let rows = actors.load::<MentionActor>(conn).await?;
+    let address_field = if followers_of.is_some() { "to" } else { "cc" };
+    let mut tags = Vec::with_capacity(rows.len());
+    for (id, username, host, remote, legacy) in rows {
         let (href, name) = match host {
-            Some(host) => (remote?, format!("@{username}@{host}")),
+            Some(host) => {
+                let Some(uri) = remote else { continue };
+                (uri, format!("@{username}@{host}"))
+            }
             None => (super::identity::local_actor_uri(&id, legacy.as_deref()), format!("@{username}")),
         };
-        Some(json!({"type":"Mention","href":href,"name":name}))
-    }).collect();
+        if let Some(addresses) = object.get_mut(address_field).and_then(Value::as_array_mut) {
+            if !addresses.iter().any(|address| address.as_str() == Some(href.as_str())) {
+                addresses.push(json!(href));
+            }
+        }
+        tags.push(json!({"type":"Mention","href":href,"name":name}));
+    }
     if !tags.is_empty() {
-        object["tag"] = Value::Array(tags);
+        if let Some(existing) = object.get_mut("tag").and_then(Value::as_array_mut) {
+            existing.retain(|tag| tag["type"] != "Mention");
+            existing.append(&mut tags);
+        } else {
+            object["tag"] = Value::Array(tags);
+        }
     }
     Ok(())
 }

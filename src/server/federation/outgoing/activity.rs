@@ -98,7 +98,10 @@ pub(super) async fn compose(
             object["tag"] = json!(to.iter().map(|uri| json!({"type":"Mention","href":uri})).collect::<Vec<_>>());
         } else {
             let followers_of = (note.visibility == "followers").then_some(note.audience_id.as_str());
-            note_content::set_mentions(conn, &mut object, note_id, &note.author_id, note.reply_to.as_deref(), followers_of)
+            note_content::set_mentions(
+                conn, &mut object, note_id, &note.author_id, note.reply_to.as_deref(),
+                note.reply_recipient_ids.as_deref(), followers_of,
+            )
                 .await.map_err(internal)?;
         }
 
@@ -124,7 +127,7 @@ pub(super) async fn compose(
             NoteChange::Create => {}
         }
         let kind = if matches!(change, NoteChange::Create) { "Create" } else { "Update" };
-        json!({"@context":["https://www.w3.org/ns/activitystreams",{"misskey":"https://misskey-hub.net/ns#","_misskey_content":"misskey:_misskey_content"}],"id":id,"type":kind,"actor":actor,"to":to,"cc":cc,"object":object})
+        json!({"@context":["https://www.w3.org/ns/activitystreams",{"misskey":"https://misskey-hub.net/ns#","_misskey_content":"misskey:_misskey_content"}],"id":id,"type":kind,"actor":actor,"to":object["to"],"cc":object["cc"],"object":object})
     };
     Ok((id, payload))
 }

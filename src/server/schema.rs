@@ -66,6 +66,7 @@ diesel::table! {
         version -> BigInt,
         local_author -> Bool,
         reference_only -> Bool,
+        reply_recipient_ids -> Nullable<Array<Text>>,
     }
 }
 diesel::table! {

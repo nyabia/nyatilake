@@ -1,5 +1,5 @@
 use super::attachments::PendingFile;
-use crate::models::{Note, PollDraft, RedraftSeed, Visibility};
+use crate::models::{Account, Note, PollDraft, RedraftSeed, Visibility};
 use dioxus::prelude::*;
 
 /// An open redraft of one of the viewer's own notes. The original stays
@@ -49,6 +49,7 @@ pub struct DraftState {
     pub(in crate::ui) request_id: Signal<Option<String>>,
     pub(super) owner: Signal<Option<String>>,
     pub(super) generation: Signal<u64>,
+    pub(super) reply: Signal<ReplyDraft>,
     /// Attachments added while redrafting must not invalidate the seed request
     /// id: the server ties replay and early deletion to that exact value.
     pub(crate) redraft: Signal<bool>,
@@ -64,6 +65,7 @@ pub struct DraftValues {
     files: Vec<PendingFile>,
     poll: Option<PollDraft>,
     request_id: Option<String>,
+    reply: ReplyDraft,
 }
 
 impl DraftValues {
@@ -72,6 +74,7 @@ impl DraftValues {
             || !self.cw.is_empty()
             || !self.files.is_empty()
             || self.poll.is_some()
+            || self.reply.manual
     }
 
     /// Replaces the request id without touching the writing (redraft revision
@@ -113,7 +116,112 @@ impl DraftValues {
                 .collect(),
             poll: input.poll.clone(),
             request_id: Some(input.request_id.clone()),
+            reply: ReplyDraft::default(),
         }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ReplyDraft {
+    sender: String,
+    local_domain: String,
+    prefix: String,
+    pub(super) manual: bool,
+    pub(super) input: String,
+    pub(super) focus_end: bool,
+}
+
+impl ReplyDraft {
+    fn for_note(note: &Note, account: &Account) -> Self {
+        let author = note.author.handle().to_ascii_lowercase();
+        let viewer = account.handle().to_ascii_lowercase();
+        let mut handles = Vec::new();
+        let mut prefix = String::new();
+        for handle in std::iter::once(&author).chain(&note.body_mention_handles) {
+            if handle == &viewer || handles.contains(handle)
+                || !nyatilake_mfm::is_valid_acct(handle)
+                || (note.visibility == Visibility::Specified && handle != &author
+                    && !note.recipient_handles.iter().any(|member| member.eq_ignore_ascii_case(handle)))
+            {
+                continue;
+            }
+            if handles.len() == 32 || prefix.len() + handle.len() + 2 > 4_500 {
+                break;
+            }
+            handles.push(handle.clone());
+            prefix.push('@');
+            prefix.push_str(handle);
+            prefix.push(' ');
+        }
+        Self { focus_end: !prefix.is_empty(), sender: viewer, local_domain: super::super::local_domain(), prefix, ..Self::default() }
+    }
+
+    fn manual_override(&self) -> Option<Vec<String>> {
+        self.manual.then(|| self.input.split(|ch: char| ch == ',' || ch.is_whitespace())
+            .filter(|handle| !handle.is_empty()).map(str::to_owned).collect())
+    }
+
+    pub(super) fn manual_recipient_fields(
+        &self,
+        visibility: Visibility,
+    ) -> Option<(Vec<String>, Option<Vec<String>>)> {
+        let Some(mut handles) = self.manual_override() else {
+            return Some((Vec::new(), None));
+        };
+        if visibility != Visibility::Specified {
+            return Some((Vec::new(), Some(handles)));
+        }
+
+        // An old server ignores the new field and can fall back to the original participants.
+        handles.retain(|handle| !self.handle_key(handle).eq_ignore_ascii_case(&self.sender));
+        if !handles.iter().any(|handle| nyatilake_mfm::is_valid_acct(self.handle_key(handle))) {
+            return None;
+        }
+        Some((handles, None))
+    }
+
+    fn handle_key<'a>(&self, handle: &'a str) -> &'a str {
+        let token = handle.trim_start_matches('@');
+        token.split_once('@')
+            .filter(|(_, host)| host.eq_ignore_ascii_case(&self.local_domain))
+            .map_or(token, |(name, _)| name)
+    }
+
+    pub(super) fn recipients(&self, text: &str) -> Vec<String> {
+        let mut handles = self.manual_override().unwrap_or_else(|| crate::models::reply_text_handles(text));
+        handles.retain_mut(|handle| {
+            let token = self.handle_key(handle);
+            if !nyatilake_mfm::is_valid_acct(token) || token.eq_ignore_ascii_case(&self.sender) {
+                return false;
+            }
+            *handle = token.to_ascii_lowercase();
+            true
+        });
+        handles.sort_unstable();
+        handles.dedup();
+        handles
+    }
+
+    pub(super) fn has_body(&self, text: &str) -> bool {
+        !text.strip_prefix(&self.prefix).unwrap_or(text).trim().is_empty()
+    }
+
+    pub(super) fn toggle(&mut self, text: &mut String) {
+        if !self.manual {
+            let live = self.recipients(text);
+            self.input.clear();
+            for handle in live {
+                if !self.input.is_empty() {
+                    self.input.push(' ');
+                }
+                self.input.push('@');
+                self.input.push_str(&handle);
+            }
+            if !self.prefix.is_empty() && text.starts_with(&self.prefix) {
+                text.replace_range(..self.prefix.len(), "");
+            }
+        }
+        self.manual = !self.manual;
     }
 }
 
@@ -121,6 +229,14 @@ impl DraftState {
     pub fn clear(mut self) {
         self.redraft.set(false);
         self.load(None, Visibility::Public, None);
+    }
+
+    pub fn load_reply(self, values: Option<DraftValues>, note: &Note, account: &Account) {
+        let values = values.unwrap_or_else(|| {
+            let reply = ReplyDraft::for_note(note, account);
+            DraftValues { text: reply.prefix.clone(), reply, visibility: note.visibility, ..Default::default() }
+        });
+        self.load(Some(values), note.visibility, Some(account.id.clone()));
     }
 
     pub fn load(
@@ -142,10 +258,13 @@ impl DraftState {
         self.files.set(values.files);
         self.poll.set(values.poll);
         self.request_id.set(values.request_id);
+        self.reply.set(values.reply);
         self.owner.set(owner);
     }
 
     pub fn snapshot(self) -> DraftValues {
+        let mut reply = self.reply.peek().clone();
+        reply.focus_end = false;
         DraftValues {
             text: self.text.peek().clone(),
             cw: self.cw.peek().clone(),
@@ -155,6 +274,7 @@ impl DraftState {
             files: self.files.peek().clone(),
             poll: self.poll.peek().clone(),
             request_id: self.request_id.peek().clone(),
+            reply,
         }
     }
 
@@ -170,7 +290,79 @@ impl DraftState {
             request_id: Signal::new(None),
             owner: Signal::new(None),
             generation: Signal::new(0),
+            reply: Signal::new(ReplyDraft::default()),
             redraft: Signal::new(false),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReplyDraft;
+    use crate::models::Visibility;
+
+    #[test]
+    fn changing_auto_mentions_and_manual_overrides_never_restores_deleted_recipients() {
+        let mut draft = ReplyDraft {
+            prefix: "@writer @old@peer.example ".into(),
+            sender: "me".into(),
+            local_domain: "lake.example".into(),
+            ..ReplyDraft::default()
+        };
+        assert_eq!(draft.recipients(&draft.prefix), ["old@peer.example", "writer"]);
+
+        let mut text = "@writer @new @me@lake.example 안녕하세요".to_owned();
+        assert_eq!(draft.recipients(&text), ["new", "writer"]);
+        assert!(draft.manual_override().is_none());
+        draft.toggle(&mut text);
+        assert_eq!(draft.input, "@new @writer");
+        assert_eq!(text, "@writer @new @me@lake.example 안녕하세요");
+
+        draft.input = "@manual".into();
+        text = "다른 문장 @typed".into();
+        assert_eq!(draft.recipients(&text), ["manual"]);
+        assert_eq!(draft.manual_override().unwrap(), ["@manual"]);
+        draft.toggle(&mut text);
+        assert_eq!(draft.recipients(&text), ["typed"]);
+        assert!(draft.manual_override().is_none());
+
+        let mut text = format!("{}안녕하세요", draft.prefix);
+        draft.toggle(&mut text);
+        assert_eq!(text, "안녕하세요");
+        draft.toggle(&mut text);
+        assert!(draft.recipients(&text).is_empty());
+    }
+
+    #[test]
+    fn manual_direct_replies_use_only_nonempty_legacy_recipient_field() {
+        let mut draft = ReplyDraft {
+            sender: "me".into(),
+            local_domain: "lake.example".into(),
+            manual: true,
+            ..ReplyDraft::default()
+        };
+        for invalid in ["", " @ME@LAKE.EXAMPLE, @me ", "not!valid"] {
+            draft.input = invalid.into();
+            assert_eq!(draft.manual_recipient_fields(Visibility::Specified), None);
+        }
+        assert_eq!(
+            draft.manual_recipient_fields(Visibility::Home),
+            Some((Vec::new(), Some(vec!["not!valid".into()]))),
+        );
+        draft.input = "@ME@lake.example, @other@peer.example, not!valid".into();
+        assert_eq!(
+            draft.manual_recipient_fields(Visibility::Specified),
+            Some((vec!["@other@peer.example".into(), "not!valid".into()], None)),
+        );
+        draft.input.clear();
+        assert_eq!(
+            draft.manual_recipient_fields(Visibility::Public),
+            Some((Vec::new(), Some(Vec::new()))),
+        );
+        draft.manual = false;
+        assert_eq!(
+            draft.manual_recipient_fields(Visibility::Specified),
+            Some((Vec::new(), None)),
+        );
     }
 }

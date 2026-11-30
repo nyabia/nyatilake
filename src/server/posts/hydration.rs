@@ -502,9 +502,16 @@ pub(in crate::server) async fn hydrate(
                 .into_iter()
                 .filter(|name| body_icons.contains(name))
                 .collect();
-            let (html, html_emojis, mfm_mention_urls) = remote_body
-                .map(|body| (body.body, body.html_emojis, body.mfm_mention_urls))
+            let (html, html_emojis, mfm_mention_urls, aliases) = remote_body
+                .map(|body| (body.body, body.html_emojis, body.mfm_mention_urls, body.mfm_mention_aliases))
                 .unwrap_or_default();
+            let body_mention_handles = if let Some(body) = &html {
+                reply_html_handles(body)
+            } else if row.is_mfm {
+                reply_mfm_handles(&row.text, author.host.as_deref(), &local_domain, &aliases)
+            } else {
+                Vec::new()
+            };
             Ok(Note {
                 recipient_handles: recipients.remove(&row.id).unwrap_or_default(),
                 allow_quotes: row.allow_quotes,
@@ -547,6 +554,7 @@ pub(in crate::server) async fn hydrate(
                 bookmarked: marks.bookmarks.contains(&row.id),
                 is_mine: viewer == Some(row.author_id.as_str()),
                 mentions: mention_map.remove(&row.id).unwrap_or_default(),
+                body_mention_handles,
             })
         })
         .collect::<Result<Vec<_>, ServerFnError>>()?;

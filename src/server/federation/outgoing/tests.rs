@@ -187,14 +187,61 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
     // A plain reply addresses its parent author without an @handle in its text.
     diesel::update(notes::table.find("edit_note")).set(notes::author_id.eq("edit_stays"))
         .execute(&mut conn).await.unwrap();
-    let mut reply = json!({});
-    super::super::note_content::set_mentions(&mut conn, &mut reply, "other", "edit_sender", Some("edit_note"), None)
+    let mut reply = json!({"to": [], "cc": []});
+    super::super::note_content::set_mentions(&mut conn, &mut reply, "other", "edit_sender", Some("edit_note"), None, None)
         .await.unwrap();
     assert_eq!(reply["tag"], mentions);
+    assert_eq!(reply["cc"], json!(["https://peer.example/stays"]));
     let mut restricted = json!({});
-    super::super::note_content::set_mentions(&mut conn, &mut restricted, "other", "edit_sender", Some("edit_note"), Some("edit_new"))
+    super::super::note_content::set_mentions(&mut conn, &mut restricted, "other", "edit_sender", Some("edit_note"), None, Some("edit_new"))
         .await.unwrap();
     assert!(restricted.get("tag").is_none());
+
+    diesel::update(notes::table.find("explicit_mention"))
+        .set((
+            notes::reply_to.eq(Some("edit_note")),
+            notes::reply_recipient_ids.eq(Some(vec!["edit_new".to_owned()])),
+        ))
+        .execute(&mut conn).await.unwrap();
+    let note = read_note(&mut conn, "explicit_mention").await.unwrap();
+    let targets = super::audience::collect(&mut conn, "explicit_mention", &note, NoteChange::Create)
+        .await.unwrap();
+    assert!(targets.iter().any(|target| target.account_id == "edit_new" && target.explicit));
+    let (_, activity) = super::activity::compose(&mut conn, "explicit_mention", &note, &targets, NoteChange::Create)
+        .await.unwrap();
+    let tags = activity["object"]["tag"].as_array().unwrap();
+    for account in ["https://peer.example/new", "https://peer.example/stays"] {
+        assert!(tags.iter().any(|tag| tag["type"] == "Mention" && tag["href"] == account));
+        assert!(activity["cc"].as_array().unwrap().contains(&json!(account)));
+    }
+    assert_eq!(activity["cc"], activity["object"]["cc"]);
+
+    diesel::delete(note_mentions::table.filter(note_mentions::note_id.eq("explicit_mention")))
+        .execute(&mut conn).await.unwrap();
+    let targets = super::audience::collect(&mut conn, "explicit_mention", &note, NoteChange::Create)
+        .await.unwrap();
+    let (_, activity) = super::activity::compose(&mut conn, "explicit_mention", &note, &targets, NoteChange::Create)
+        .await.unwrap();
+    assert!(!activity["cc"].as_array().unwrap().contains(&json!("https://peer.example/stays")));
+    assert!(activity["object"]["tag"].as_array().unwrap().iter()
+        .all(|tag| tag["href"] != "https://peer.example/stays"));
+
+    diesel::update(notes::table.find("explicit_mention"))
+        .set((
+            notes::text.eq("답글"),
+            notes::reply_recipient_ids.eq(None::<Vec<String>>),
+        ))
+        .execute(&mut conn).await.unwrap();
+    let note = read_note(&mut conn, "explicit_mention").await.unwrap();
+    let targets = super::audience::collect(&mut conn, "explicit_mention", &note, NoteChange::Create)
+        .await.unwrap();
+    assert!(targets.iter().any(|target| target.account_id == "edit_stays" && target.explicit));
+    assert!(targets.iter().any(|target| target.account_id == "edit_new" && !target.explicit));
+    let (_, activity) = super::activity::compose(&mut conn, "explicit_mention", &note, &targets, NoteChange::Create)
+        .await.unwrap();
+    assert_eq!(activity["object"]["tag"], mentions);
+    assert!(activity["cc"].as_array().unwrap().contains(&json!("https://peer.example/stays")));
+    assert!(!activity["cc"].as_array().unwrap().contains(&json!("https://peer.example/new")));
 }
 
 #[tokio::test]

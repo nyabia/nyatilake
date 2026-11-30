@@ -4,8 +4,11 @@ pub use monitoring::{ConsumerSnapshot, QueueSnapshot};
 mod note_html;
 mod note_id;
 pub use mentions::{inline_label, mention_handles, mention_logo_host, mention_parts, plain_label};
+pub(crate) use mentions::reply_text_handles;
 #[cfg(feature = "server")]
 pub use mentions::{html_mention_logo_hosts, mfm_mention_logo_hosts};
+#[cfg(feature = "server")]
+pub(crate) use mentions::{reply_html_handles, reply_mfm_handles};
 pub use note_html::{HtmlBlock, HtmlBody, HtmlInline, mention_acct};
 #[cfg(feature = "server")]
 pub use note_html::MentionTags;
@@ -352,6 +355,8 @@ pub struct Note {
     pub is_mine: bool,
     #[serde(default)]
     pub mentions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_mention_handles: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,6 +421,8 @@ pub struct PollDraft {
 pub struct CreateNote {
     #[serde(default)]
     pub recipient_handles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_recipient_handles: Option<Vec<String>>,
     #[serde(default)]
     pub quote_id: Option<String>,
     #[serde(default)]

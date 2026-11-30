@@ -748,6 +748,9 @@ pub async fn profile_as(
 fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
     if input.recipient_handles.len() > 32
         || input.visibility != Visibility::Specified && !input.recipient_handles.is_empty()
+        || input.reply_recipient_handles.as_ref().is_some_and(|handles| {
+            handles.len() > 32 || input.reply_to.is_none() || !input.recipient_handles.is_empty()
+        })
     {
         return Err(auth::error(400, "수신자와 공개 범위를 확인해 주세요."));
     }
@@ -1830,6 +1833,7 @@ mod tests {
             html_emojis: occurrences,
             body: None,
             mfm_mention_urls: Default::default(),
+            mfm_mention_aliases: Default::default(),
         }
     }
 

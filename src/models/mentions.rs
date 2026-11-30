@@ -4,8 +4,16 @@ use std::collections::BTreeSet;
 use super::{mention_acct, HtmlBlock, HtmlBody};
 
 pub fn mention_handles(text: &str) -> Vec<String> {
+    mfm_handles(text, true)
+}
+
+pub(crate) fn reply_text_handles(text: &str) -> Vec<String> {
+    if text.contains('@') { mfm_handles(text, false) } else { Vec::new() }
+}
+
+fn mfm_handles(text: &str, include_link_labels: bool) -> Vec<String> {
     use nyatilake_mfm::Node;
-    fn visit(nodes: &[Node], handles: &mut BTreeSet<String>) {
+    fn visit(nodes: &[Node], handles: &mut BTreeSet<String>, include_link_labels: bool) {
         for node in nodes {
             match node {
                 Node::Mention(handle) => {
@@ -17,14 +25,62 @@ pub fn mention_handles(text: &str) -> Vec<String> {
                 | Node::Small(children)
                 | Node::Quote(children)
                 | Node::Center(children)
-                | Node::Link { children, .. }
-                | Node::Function { children, .. } => visit(children, handles),
+                | Node::Function { children, .. } => visit(children, handles, include_link_labels),
+                Node::Link { children, .. } if include_link_labels => {
+                    visit(children, handles, include_link_labels)
+                }
                 _ => {}
             }
         }
     }
     let mut handles = BTreeSet::new();
-    visit(&nyatilake_mfm::parse(text).nodes, &mut handles);
+    visit(&nyatilake_mfm::parse(text).nodes, &mut handles, include_link_labels);
+    handles.into_iter().collect()
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn reply_mfm_handles(
+    text: &str,
+    author_host: Option<&str>,
+    local_domain: &str,
+    aliases: &std::collections::BTreeMap<String, Option<String>>,
+) -> Vec<String> {
+    reply_text_handles(text).into_iter()
+        .filter_map(|handle| mention_acct(&format!("@{handle}"), author_host, local_domain))
+        .filter_map(|handle| aliases.get(&handle).cloned().unwrap_or(Some(handle)))
+        .collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn reply_html_handles(body: &HtmlBody) -> Vec<String> {
+    fn inlines(nodes: &[HtmlInline], handles: &mut BTreeSet<String>) {
+        for node in nodes {
+            match node {
+                HtmlInline::Mention { acct: Some(acct), .. } => {
+                    handles.insert(acct.to_ascii_lowercase());
+                }
+                HtmlInline::Bold(children) | HtmlInline::Italic(children)
+                | HtmlInline::Strike(children) => inlines(children, handles),
+                _ => {}
+            }
+        }
+    }
+    fn blocks(nodes: &[HtmlBlock], handles: &mut BTreeSet<String>) {
+        for node in nodes {
+            match node {
+                HtmlBlock::Paragraph { children } => inlines(children, handles),
+                HtmlBlock::Quote { children } => blocks(children, handles),
+                HtmlBlock::List { items, .. } => {
+                    for child in items {
+                        blocks(child, handles);
+                    }
+                }
+                HtmlBlock::Code { .. } | HtmlBlock::Source { .. } => {}
+            }
+        }
+    }
+    let mut handles = BTreeSet::new();
+    blocks(&body.blocks, &mut handles);
     handles.into_iter().collect()
 }
 
@@ -238,6 +294,25 @@ mod tests {
             ["bird@localhost:8181", "cat@art.example", "reader"]
         );
         assert!(mention_handles("@friend@").is_empty());
+    }
+
+    #[test]
+    fn reply_defaults_prefer_bound_mentions_without_copying_profile_links() {
+        let aliases = std::collections::BTreeMap::from([
+            ("label@author.example".to_owned(), Some("remote@canonical.example".to_owned())),
+            ("conflict@author.example".to_owned(), None),
+        ]);
+        assert_eq!(
+            reply_mfm_handles(
+                "@label @conflict @reader@local.example [@link@peer.example](https://peer.example/@link) `@code`",
+                Some("author.example"),
+                "local.example",
+                &aliases,
+            ),
+            ["reader", "remote@canonical.example"],
+        );
+        let body = mention_body();
+        assert_eq!(reply_html_handles(&body), ["cat@peer.example"]);
     }
 
     #[test]

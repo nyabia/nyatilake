@@ -790,3 +790,128 @@ async fn profile_handles_match_cached_and_imported_accounts() {
         .unwrap()
         .is_ok());
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn reply_selection_persists_separately_from_body_mentions_and_cannot_widen_audience() {
+    use crate::server::schema::note_mentions;
+    use clap::Parser;
+
+    crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+    diesel::insert_into(accounts::table)
+        .values(["reply_writer", "reply_parent", "reply_selected", "reply_body"].map(|id| (
+            accounts::id.eq(id), accounts::username.eq(id), accounts::display_name.eq(id),
+            accounts::password_hash.eq("!"),
+        )))
+        .execute(&mut conn).await.unwrap();
+    diesel::insert_into(notes::table)
+        .values((
+            notes::id.eq("reply_target"), notes::author_id.eq("reply_parent"),
+            notes::audience_id.eq("reply_parent"), notes::text.eq("parent"),
+            notes::visibility.eq("home"), notes::request_id.eq("reply_target"),
+        ))
+        .execute(&mut conn).await.unwrap();
+    let prepared = |visibility, handles: Vec<String>| publication::Prepared {
+        input: CreateNote {
+            reply_to: Some("reply_target".into()), reply_recipient_handles: Some(handles),
+            text: "hello @reply_body".into(), visibility, request_id: "reply_request".into(),
+            ..Default::default()
+        },
+        mentions: vec!["reply_body".into()],
+        execution: None,
+    };
+    assert!(publication::create_locked(
+        &mut conn, "reply_writer", prepared(Visibility::Public, vec!["reply_selected".into()]), None,
+    ).await.is_err());
+
+    let reply = publication::create_locked(
+        &mut conn, "reply_writer", prepared(Visibility::Home, vec!["reply_selected".into()]), None,
+    ).await.unwrap();
+    let selected = notes::table.find(&reply).select(notes::reply_recipient_ids)
+        .get_result::<Option<Vec<String>>>(&mut conn).await.unwrap().unwrap();
+    assert_eq!(selected, ["reply_selected"]);
+    let body_mentions = note_mentions::table.filter(note_mentions::note_id.eq(&reply))
+        .select(note_mentions::account_id).load::<String>(&mut conn).await.unwrap();
+    assert_eq!(body_mentions, ["reply_body"]);
+    let notified = notices::table.filter(notices::note_id.eq(&reply)).select(notices::account_id)
+        .order(notices::account_id).load::<String>(&mut conn).await.unwrap();
+    assert_eq!(notified, ["reply_body", "reply_selected"]);
+
+    let user = accounts::table.find("reply_writer").select(UserRow::as_select())
+        .first::<UserRow>(&mut conn).await.unwrap();
+    let current_reply = |visibility, text: &str, request: &str| CreateNote {
+        reply_to: Some("reply_target".into()), visibility,
+        text: text.into(), request_id: request.into(), ..Default::default()
+    };
+    let mut auto = current_reply(Visibility::Home, "답글에 다른 멘션을 남기지 않음", "auto_home");
+    let mentions = publication::prepare_recipients(&mut auto, &user).await.unwrap();
+    assert!(mentions.is_empty() && auto.reply_recipient_handles.is_none());
+    let auto = publication::create_locked(
+        &mut conn, &user.id, publication::Prepared { input: auto, mentions, execution: None }, None,
+    ).await.unwrap();
+    let notified = notices::table.filter(notices::note_id.eq(&auto)).select(notices::account_id)
+        .load::<String>(&mut conn).await.unwrap();
+    assert_eq!(notified, ["reply_parent"]);
+
+    let mut followers = current_reply(Visibility::Followers, "팔로워에게만 보낼 답글", "auto_followers");
+    let mentions = publication::prepare_recipients(&mut followers, &user).await.unwrap();
+    let followers = publication::create_locked(
+        &mut conn, &user.id, publication::Prepared { input: followers, mentions, execution: None }, None,
+    ).await.unwrap();
+    assert_eq!(notices::table.filter(notices::note_id.eq(&followers))
+        .count().get_result::<i64>(&mut conn).await.unwrap(), 0);
+
+    diesel::update(notes::table.find("reply_target")).set(notes::visibility.eq("specified"))
+        .execute(&mut conn).await.unwrap();
+    diesel::insert_into(misskey_note_recipients::table)
+        .values((
+            misskey_note_recipients::note_id.eq("reply_target"),
+            misskey_note_recipients::account_id.eq("reply_writer"),
+        )).execute(&mut conn).await.unwrap();
+    for invalid in [vec![], vec!["reply_selected".into()]] {
+        assert!(publication::create_locked(
+            &mut conn, "reply_writer", prepared(Visibility::Specified, invalid), None,
+        ).await.is_err());
+    }
+    let mut input = prepared(Visibility::Specified, vec!["reply_parent".into()]);
+    input.input.request_id = "direct_reply_request".into();
+    let direct = publication::create_locked(&mut conn, "reply_writer", input, None).await.unwrap();
+    let mut recipients = crate::server::direct::participants(&mut conn, &direct).await.unwrap();
+    recipients.sort_unstable();
+    assert_eq!(recipients, ["reply_parent", "reply_writer"]);
+    assert!(note_mentions::table.filter(note_mentions::note_id.eq(&direct))
+        .load::<(String, String)>(&mut conn).await.unwrap().is_empty());
+
+    diesel::insert_into(misskey_note_recipients::table)
+        .values((
+            misskey_note_recipients::note_id.eq("reply_target"),
+            misskey_note_recipients::account_id.eq("reply_body"),
+        )).execute(&mut conn).await.unwrap();
+    for (text, request) in [
+        ("[@reply_parent](https://peer.example/@reply_parent) @reply_writer", "auto_empty"),
+        ("안녕하세요 @reply_selected", "auto_outside"),
+    ] {
+        let mut input = current_reply(Visibility::Specified, text, request);
+        let mentions = publication::prepare_recipients(&mut input, &user).await.unwrap();
+        assert!(publication::create_locked(
+            &mut conn, &user.id, publication::Prepared { input, mentions, execution: None }, None,
+        ).await.is_err());
+    }
+    let mut input = current_reply(Visibility::Specified, "안녕하세요 @reply_body", "auto_specified");
+    let mentions = publication::prepare_recipients(&mut input, &user).await.unwrap();
+    assert_eq!(input.recipient_handles, ["reply_body"]);
+    let note = publication::create_locked(
+        &mut conn, &user.id, publication::Prepared { input, mentions, execution: None }, None,
+    ).await.unwrap();
+    let mut recipients = crate::server::direct::participants(&mut conn, &note).await.unwrap();
+    recipients.sort_unstable();
+    assert_eq!(recipients, ["reply_body", "reply_writer"]);
+    let notified = notices::table.filter(notices::note_id.eq(&note)).select(notices::account_id)
+        .load::<String>(&mut conn).await.unwrap();
+    assert_eq!(notified, ["reply_body"]);
+}

@@ -5,7 +5,7 @@ use crate::{
         auth,
         db::{self, MediaRow, TransactionError},
         media as storage,
-        schema::{media, misskey_media_files as legacy, misskey_note_attachments as imports, misskey_note_recipients, note_polls, note_redrafts, notes},
+        schema::{accounts, media, misskey_media_files as legacy, misskey_note_attachments as imports, misskey_note_recipients, note_polls, note_redrafts, notes},
     },
 };
 use chrono::{DateTime, TimeDelta, Utc};
@@ -51,6 +51,18 @@ async fn read_seed(conn: &mut AsyncPgConnection, source: NoteRow) -> Result<Redr
     } else {
         Vec::new()
     };
+    let reply_recipient_handles = if let Some(ids) = source.reply_recipient_ids.as_ref().filter(|_| source.reply_to.is_some()) {
+        let rows = accounts::table.filter(accounts::id.eq_any(ids))
+            .select((accounts::username, accounts::host))
+            .order((accounts::host, accounts::username))
+            .load::<(String, Option<String>)>(conn).await?;
+        Some(rows.into_iter().map(|(username, host)| match host {
+            Some(host) => format!("{username}@{host}"),
+            None => username,
+        }).collect())
+    } else {
+        None
+    };
     let poll = note_polls::table.find(&source.id)
         .select((note_polls::choices, note_polls::multiple, note_polls::expires_at))
         .first::<(Vec<String>, bool, Option<DateTime<Utc>>)>(conn)
@@ -63,6 +75,7 @@ async fn read_seed(conn: &mut AsyncPgConnection, source: NoteRow) -> Result<Redr
         });
     let input = CreateNote {
         recipient_handles,
+        reply_recipient_handles,
         quote_id: source.renote_of,
         allow_quotes: source.allow_quotes,
         poll,

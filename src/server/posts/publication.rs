@@ -1,9 +1,9 @@
 use super::{
-    emit_event, ensure_outbox_budget, hydrate, lock_renote_pair, notify, redraft, retract_share_notice,
+    can_view_note_with, emit_event, ensure_outbox_budget, hydrate, lock_renote_pair, notify, redraft, retract_share_notice,
     store_mentions, validate_note, visibility_name, visible_row,
 };
 use crate::{
-    models::{mention_handles, CreateNote, Note, Visibility},
+    models::{mention_handles, reply_text_handles, CreateNote, Note, Visibility},
     server::{
         auth,
         db::{self, MediaRow, NoteRow, TransactionError, UserRow},
@@ -61,12 +61,31 @@ pub(super) async fn prepare(
     if execution.as_ref().is_some_and(text_plugin::Execution::applied) {
         validate_note(&input)?;
     }
-    let mut mentions = mention_handles(&input.text);
+    let mentions = prepare_recipients(&mut input, user).await?;
+    Ok(Prepared { input, mentions, execution })
+}
+
+pub(super) async fn prepare_recipients(
+    input: &mut CreateNote,
+    user: &UserRow,
+) -> Result<Vec<String>, ServerFnError> {
+    let is_reply = input.reply_to.is_some();
+    let mut mentions = if is_reply { reply_text_handles(&input.text) } else { mention_handles(&input.text) };
     direct::normalize_handles(&mut mentions);
+    let sender = is_reply.then(|| user.username.to_ascii_lowercase());
+    if let Some(sender) = &sender {
+        mentions.retain(|handle| handle != sender);
+    }
     if mentions.len() > 32 {
         return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다."));
     }
-    if input.visibility == Visibility::Specified {
+    if let Some(handles) = &mut input.reply_recipient_handles {
+        direct::normalize_handles(handles);
+        handles.retain(|handle| sender.as_ref() != Some(handle));
+        direct::resolve_handles(handles, user).await?;
+        direct::normalize_handles(handles);
+        handles.retain(|handle| sender.as_ref() != Some(handle));
+    } else if input.visibility == Visibility::Specified {
         if input.recipient_handles.is_empty() {
             input.recipient_handles.clone_from(&mentions);
         } else {
@@ -74,7 +93,7 @@ pub(super) async fn prepare(
         }
         direct::resolve_handles(&mut input.recipient_handles, user).await?;
     }
-    Ok(Prepared { input, mentions, execution })
+    Ok(mentions)
 }
 
 pub(super) async fn lock_author(conn: &mut AsyncPgConnection, user_id: &str) -> QueryResult<()> {
@@ -113,8 +132,17 @@ pub(super) async fn create_locked(
     if direct_parent.is_some() && input.visibility != Visibility::Specified {
         return Err(auth::error(403, "다이렉트 글의 공개 범위를 넓힐 수 없습니다.").into());
     }
+    if parent.as_ref().is_some_and(|n| n.visibility == "home")
+        && input.visibility == Visibility::Public
+    {
+        return Err(auth::error(403, "원글보다 공개 범위를 넓힐 수 없습니다.").into());
+    }
     let recipients = if input.visibility == Visibility::Specified {
-        direct::select(conn, user_id, &input.recipient_handles, direct_parent.map(|n| n.id.as_str())).await?
+        let handles = input.reply_recipient_handles.as_deref().unwrap_or(&input.recipient_handles);
+        if input.reply_to.is_some() && handles.is_empty() {
+            return Err(auth::error(400, "지정 공개 답글의 수신자를 선택해 주세요.").into());
+        }
+        direct::select(conn, user_id, handles, direct_parent.map(|n| n.id.as_str())).await?
     } else {
         Vec::new()
     };
@@ -128,6 +156,12 @@ pub(super) async fn create_locked(
         .as_ref()
         .filter(|n| n.visibility == "followers")
         .map_or(user_id, |n| n.audience_id.as_str());
+    let reply_recipients = match (input.visibility, input.reply_recipient_handles.as_deref()) {
+        (Visibility::Specified, _) | (_, None) => None,
+        (visibility, Some(handles)) => Some(direct::select_reply(
+            conn, user_id, handles, (visibility == Visibility::Followers).then_some(audience),
+        ).await?),
+    };
     if let Some(source) = original {
         redraft::check_audience(conn, source, input.visibility, audience, &recipients).await?;
     }
@@ -165,6 +199,7 @@ pub(super) async fn create_locked(
             notes::cw.eq(input.cw.filter(|cw| !cw.is_empty())),
             notes::visibility.eq(visibility_name(input.visibility)),
             notes::reply_to.eq(&input.reply_to),
+            notes::reply_recipient_ids.eq(reply_recipients.as_deref()),
             notes::request_id.eq(if original.is_some() { &id } else { &input.request_id }),
             notes::renote_of.eq(quote),
             notes::allow_quotes.eq(input.allow_quotes && input.visibility == Visibility::Public),
@@ -183,13 +218,30 @@ pub(super) async fn create_locked(
             }
         }
     }
-    let primary_recipient = quote_author.as_deref().or_else(|| parent.as_ref().map(|note| note.author_id.as_str()));
-    store_mentions(conn, &id, user_id, &mentions, Some((primary_recipient, &recipients))).await?;
+    let explicit = reply_recipients.as_deref().unwrap_or(&recipients);
+    let mut parent_recipient = parent.as_ref().filter(|parent| {
+        (input.visibility != Visibility::Specified && reply_recipients.is_none())
+            || explicit.contains(&parent.author_id)
+    });
+    if input.visibility == Visibility::Followers {
+        if let Some(parent) = parent_recipient {
+            if !can_view_note_with(conn, Some(&parent.author_id), &id).await? {
+                parent_recipient = None;
+            }
+        }
+    }
+    for recipient in reply_recipients.as_deref().unwrap_or_default() {
+        if parent_recipient.is_none_or(|parent| parent.author_id != *recipient) {
+            notify(conn, recipient, user_id, "mention", Some(&id), "").await?;
+        }
+    }
+    let primary_recipient = quote_author.as_deref().or_else(|| parent_recipient.map(|note| note.author_id.as_str()));
+    store_mentions(conn, &id, user_id, &mentions, Some((primary_recipient, explicit))).await?;
     if let Some(author) = quote_author {
         notify(conn, &author, user_id, "quote", Some(&id), "").await?;
     }
     federation::outgoing::enqueue_note_created(conn, &id).await?;
-    if let Some(parent) = parent.as_ref().filter(|p| input.visibility != Visibility::Specified || recipients.contains(&p.author_id)) {
+    if let Some(parent) = parent_recipient {
         notify(conn, &parent.author_id, user_id, "reply", Some(&id), "").await?;
     }
 

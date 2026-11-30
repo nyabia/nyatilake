@@ -4,7 +4,7 @@ use super::{
         accounts, blocks, federation_actors, federation_local_keys,
         misskey_note_recipients as recipients, notes,
     },
-    sql::{federation_contact_allowed, federation_has_rule},
+    sql::{federation_contact_allowed, federation_has_rule, lower},
 };
 use diesel::{
     dsl::{exists, not},
@@ -64,7 +64,7 @@ pub(super) async fn resolve_handles(
     use super::schema::accounts;
 
     for handle in handles {
-        if handle.is_empty() || handle.len() > 320 {
+        if !nyatilake_mfm::is_valid_acct(handle) {
             return Err(auth::error(400, "올바른 수신자 주소를 입력해 주세요."));
         }
         let Some((name, host)) = handle.split_once('@') else {
@@ -74,8 +74,8 @@ pub(super) async fn resolve_handles(
         let mut conn = db::connection().await?;
         let known = diesel::select(diesel::dsl::exists(
             accounts::table
-                .filter(accounts::username.eq(name))
-                .filter(accounts::host.eq(host)),
+                .filter(lower(accounts::username).eq(name))
+                .filter(lower(accounts::host.assume_not_null()).eq(host)),
         ))
         .get_result::<bool>(&mut conn)
         .await
@@ -107,6 +107,26 @@ pub(super) async fn select(
     handles: &[String],
     parent: Option<&str>,
 ) -> Result<Vec<String>, ServerFnError> {
+    select_scoped(conn, author, handles, parent, None, false).await
+}
+
+pub(super) async fn select_reply(
+    conn: &mut AsyncPgConnection,
+    author: &str,
+    handles: &[String],
+    audience: Option<&str>,
+) -> Result<Vec<String>, ServerFnError> {
+    select_scoped(conn, author, handles, None, audience, true).await
+}
+
+async fn select_scoped(
+    conn: &mut AsyncPgConnection,
+    author: &str,
+    handles: &[String],
+    parent: Option<&str>,
+    followers_of: Option<&str>,
+    allow_empty: bool,
+) -> Result<Vec<String>, ServerFnError> {
     let members = if let Some(parent) = parent {
         participants(conn, parent).await.map_err(db::internal)?
     } else {
@@ -125,7 +145,7 @@ pub(super) async fn select(
         ));
     }
 
-    let ids = if selected.is_empty() {
+    let ids: Vec<String> = if selected.is_empty() {
         members
             .iter()
             .filter(|id| id.as_str() != author)
@@ -136,27 +156,29 @@ pub(super) async fn select(
         let usernames = handles.iter().map(|handle| {
             handle.split_once('@').map_or(handle.as_str(), |(username, _)| username)
         });
-        let remote_handle = accounts::username.concat("@").nullable().concat(accounts::host);
+        let username = lower(accounts::username);
+        let remote_handle = username.concat("@").concat(lower(accounts::host.assume_not_null()));
         let rows = accounts::table
-            .filter(accounts::username.eq_any(usernames))
+            .filter(username.eq_any(usernames))
             .filter(
-                accounts::host.is_null().and(accounts::username.eq_any(&handles))
+                accounts::host.is_null().and(username.eq_any(&handles))
                     .or(accounts::host.is_not_null().and(remote_handle.eq_any(&handles))),
             )
-            .filter(not(accounts::is_suspended))
-            .filter(accounts::id.ne(author))
-            .filter(accounts::host.is_null().or(federation_contact_allowed(accounts::host, true)))
-            .select(accounts::id)
-            .load::<String>(conn)
+            .select((accounts::id, diesel::dsl::case_when(accounts::host.is_null(), username).otherwise(remote_handle)))
+            .load::<(String, String)>(conn)
             .await
             .map_err(db::internal)?;
-        if rows.len() != handles.len() {
+        let distinct: BTreeSet<_> = rows.iter().map(|(_, handle)| handle).collect();
+        if rows.len() != handles.len() || distinct.len() != handles.len() {
             return Err(auth::error(400, "지정한 수신자에게 보낼 수 없습니다."));
         }
-        rows
+        rows.into_iter().map(|(id, _)| id).collect()
     };
+    if ids.iter().any(|id| id == author) {
+        return Err(auth::error(400, "자신은 수신자로 지정할 수 없습니다."));
+    }
 
-    if ids.is_empty() || ids.len() > 32 {
+    if (!allow_empty && ids.is_empty()) || ids.len() > 32 {
         return Err(auth::error(
             400,
             "다이렉트 글을 받을 계정을 1~32명 멘션해 주세요.",
@@ -170,6 +192,22 @@ pub(super) async fn select(
         ));
     }
 
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    if let Some(audience) = followers_of {
+        let members = crate::server::schema::follows::table
+            .filter(crate::server::schema::follows::followee_id.eq(audience))
+            .select(crate::server::schema::follows::follower_id);
+        let outside = accounts::table
+            .filter(accounts::id.eq_any(&ids))
+            .filter(accounts::id.ne(audience))
+            .filter(accounts::id.ne_all(members))
+            .select(accounts::id);
+        if diesel::select(exists(outside)).get_result::<bool>(conn).await.map_err(db::internal)? {
+            return Err(auth::error(403, "원래 수신 범위 안에서만 보낼 수 있습니다."));
+        }
+    }
     let reject_remote = (!super::config().federation_enabled).into_sql::<Bool>()
         .or(not(federation_contact_allowed(accounts::host, true)));
     let ineligible = accounts::table
@@ -312,6 +350,19 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ServerFnError::ServerError { code: 403, .. }));
+
+        assert!(select_reply(&mut conn, "direct_sender", &[], Some("direct_sender")).await.unwrap().is_empty());
+        let err = select_reply(&mut conn, "direct_native", &["legacy".into()], Some("direct_sender"))
+            .await.unwrap_err();
+        assert!(matches!(err, ServerFnError::ServerError { code: 403, .. }));
+        assert_eq!(
+            select_reply(&mut conn, "direct_sender", &["legacy".into()], None).await.unwrap(),
+            ["direct_import"],
+        );
+        assert_eq!(
+            select_reply(&mut conn, "direct_native", &["sender".into()], Some("direct_sender")).await.unwrap(),
+            ["direct_sender"],
+        );
 
         diesel::insert_into(blocks::table)
             .values((blocks::blocker_id.eq("direct_peer"), blocks::blocked_id.eq("direct_sender")))

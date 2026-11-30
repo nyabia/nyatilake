@@ -135,6 +135,7 @@ pub struct NoteRow {
     pub created_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
     pub version: i64,
+    pub reply_recipient_ids: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Queryable, Selectable)]

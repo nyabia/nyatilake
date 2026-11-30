@@ -4,7 +4,10 @@ WITH candidates AS (
     UNION ALL
     SELECT account_id, false, true FROM note_mentions WHERE note_id = $3
     UNION ALL
+    SELECT unnest(reply_recipient_ids) AS account_id, false, true FROM notes WHERE id = $3
+    UNION ALL
     SELECT author_id, false, true FROM notes WHERE id = $4
+      AND (SELECT reply_recipient_ids IS NULL FROM notes WHERE id = $3)
 ), targets AS (
     SELECT account_id, bool_or(explicit) AS explicit FROM candidates
     GROUP BY account_id HAVING $5 <> 'followers' OR bool_or(follows)

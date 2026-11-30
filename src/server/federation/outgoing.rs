@@ -225,6 +225,7 @@ struct OutNote {
     visibility: String,
     allow_quotes: bool,
     reply_to: Option<String>,
+    reply_recipient_ids: Option<Vec<String>>,
     created_at: chrono::DateTime<chrono::Utc>,
 }
 pub(super) fn html_text(text: &str) -> String {
@@ -253,6 +254,7 @@ async fn read_note(conn: &mut AsyncPgConnection, note_id: &str) -> Result<OutNot
             notes::visibility,
             notes::allow_quotes,
             notes::reply_to,
+            notes::reply_recipient_ids,
             notes::created_at,
         ))
         .get_result::<OutNote>(conn)
