@@ -114,6 +114,7 @@ pub struct AppState {
     deck_order: Signal<deck_order::DeckOrder>,
     pub sidebar_expanded: Signal<Option<bool>>,
     pub composer_open: Signal<bool>,
+    composer_preview: Signal<Option<bool>>,
     pub composer_parent: Signal<Option<Note>>,
     reply_drafts: Signal<HashMap<String, composer::DraftValues>>,
     reply_draft_target: Signal<Option<String>>,
@@ -753,6 +754,7 @@ pub fn App() -> Element {
 
         sidebar_expanded: Signal::new(None),
         composer_open: Signal::new(false),
+        composer_preview: Signal::new(None),
         composer_parent: Signal::new(None),
         reply_drafts: Signal::new(HashMap::new()),
         reply_draft_target: Signal::new(None),

@@ -47,7 +47,6 @@ pub struct DraftState {
     pub(super) files: Signal<Vec<PendingFile>>,
     pub(super) poll: Signal<Option<PollDraft>>,
     pub(in crate::ui) request_id: Signal<Option<String>>,
-    pub(super) preview: Signal<bool>,
     pub(super) owner: Signal<Option<String>>,
     pub(super) generation: Signal<u64>,
     /// Attachments added while redrafting must not invalidate the seed request
@@ -65,7 +64,6 @@ pub struct DraftValues {
     files: Vec<PendingFile>,
     poll: Option<PollDraft>,
     request_id: Option<String>,
-    preview: bool,
 }
 
 impl DraftValues {
@@ -115,7 +113,6 @@ impl DraftValues {
                 .collect(),
             poll: input.poll.clone(),
             request_id: Some(input.request_id.clone()),
-            preview: false,
         }
     }
 }
@@ -145,7 +142,6 @@ impl DraftState {
         self.files.set(values.files);
         self.poll.set(values.poll);
         self.request_id.set(values.request_id);
-        self.preview.set(values.preview);
         self.owner.set(owner);
     }
 
@@ -159,7 +155,6 @@ impl DraftState {
             files: self.files.peek().clone(),
             poll: self.poll.peek().clone(),
             request_id: self.request_id.peek().clone(),
-            preview: *self.preview.peek(),
         }
     }
 
@@ -173,7 +168,6 @@ impl DraftState {
             files: Signal::new(Vec::new()),
             poll: Signal::new(None),
             request_id: Signal::new(None),
-            preview: Signal::new(false),
             owner: Signal::new(None),
             generation: Signal::new(0),
             redraft: Signal::new(false),

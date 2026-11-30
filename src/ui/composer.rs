@@ -20,6 +20,14 @@ use poll::*;
 use std::{collections::BTreeMap, rc::Rc};
 use transfer::*;
 
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+const PREVIEW_STORAGE_KEY: &str = "nyatilake:composer-preview";
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+fn preview_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
 #[component]
 pub fn Composer(
     #[props(default)] parent: Option<Note>,
@@ -60,7 +68,6 @@ pub fn Composer(
         mut files,
         mut poll,
         mut request_id,
-        mut preview,
         mut owner,
         ..
     } = draft;
@@ -136,6 +143,25 @@ pub fn Composer(
     });
     let mut completion = use_signal(|| None::<Completion>);
     let mut selected = use_signal(|| None::<usize>);
+    let mut preview_choice = state.composer_preview;
+    let preview = move || preview_choice().unwrap_or(false);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    use_effect(move || {
+        if preview_choice.peek().is_none() {
+            let stored = preview_storage()
+                .and_then(|storage| storage.get_item(PREVIEW_STORAGE_KEY).ok().flatten())
+                .and_then(|value| value.parse::<bool>().ok());
+            preview_choice.set(Some(stored.unwrap_or(false)));
+        }
+    });
+    let toggle_preview = use_callback(move |()| {
+        let next = !preview_choice.peek().unwrap_or(false);
+        preview_choice.set(Some(next));
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        if let Some(storage) = preview_storage() {
+            let _ = storage.set_item(PREVIEW_STORAGE_KEY, if next { "true" } else { "false" });
+        }
+    });
     let mut anchor = use_signal(|| None::<CaretAnchor>);
     let mut dragging = use_signal(|| false);
     let completion_id = format!("composer-suggestions-{}", current_scope_id().0);
@@ -215,7 +241,6 @@ pub fn Composer(
             progress.set(String::new());
             error.set(None);
             invalidate_request.call(());
-            preview.set(false);
             anchor.set(None);
             owner.set(account);
         }
@@ -414,7 +439,6 @@ pub fn Composer(
                         files.set(Vec::new());
                         poll.set(None);
                         request_id.set(None);
-                        preview.set(false);
                     }
                     state.note_changed(note.clone());
                     state.refresh();
@@ -646,7 +670,7 @@ pub fn Composer(
                     }
                     button { class: "text-button composer-preview-toggle", r#type: "button",
                         aria_pressed: preview(),
-                        onclick: move |_| { preview.toggle(); suggestion_dismiss(completion, selected); anchor.set(None); },
+                        onclick: move |_| { toggle_preview.call(()); suggestion_dismiss(completion, selected); anchor.set(None); },
                         PanelsTopLeft {} "미리보기"
                     }
                 }
@@ -887,7 +911,7 @@ pub fn Composer(
                     ComposerEmojiPicker { disabled: input_disabled, on_pick: move |shortcode| pick.call((shortcode, None)) }
                     if modal_open.is_none() {
                         button { class: "icon-button", r#type: "button", title: "미리보기", aria_label: "미리보기",
-                            aria_pressed: preview(), onclick: move |_| preview.toggle(), PanelsTopLeft {} }
+                            aria_pressed: preview(), onclick: move |_| toggle_preview.call(()), PanelsTopLeft {} }
                     }
                 }
                 if let Some(session) = redraft_session.as_ref() {
@@ -1038,7 +1062,6 @@ enum RedraftConfirm {
 fn RedraftContext(session: RedraftSession, retry: EventHandler<()>) -> Element {
     let reveal = use_signal(|| false);
     let original = session.original;
-    let attachment_count = original.attachments.len();
     rsx! {
         section { class: "composer-reply-context redraft-context", aria_label: "다시 쓸 원글", tabindex: "0",
             div { class: "composer-reply-author",
@@ -1076,12 +1099,8 @@ fn RedraftContext(session: RedraftSession, retry: EventHandler<()>) -> Element {
                             extension_properties: original.author.extension_properties,
                         }
                     }
-                    if attachment_count > 0 {
-                        div { class: "note-attachments", "data-count": "{attachment_count}",
-                            for attachment in original.attachments {
-                                NoteAttachment { key: "{attachment.id}", attachment }
-                            }
-                        }
+                    if !original.attachments.is_empty() {
+                        NoteAttachments { attachments: original.attachments }
                     }
                 }
             }
@@ -1146,7 +1165,6 @@ fn VisibilityPicker(
 #[component]
 fn ReplyContext(note: Note) -> Element {
     let reveal = use_signal(|| false);
-    let attachment_count = note.attachments.len();
     rsx! {
         section { class: "composer-reply-context", aria_label: "답글 대상", tabindex: "0",
             div { class: "composer-reply-author",
@@ -1178,12 +1196,8 @@ fn ReplyContext(note: Note) -> Element {
                     }
                 }
                 if note.has_renote { SharedNote { preview: note.renote } }
-                if attachment_count > 0 {
-                    div { class: "note-attachments", "data-count": attachment_count,
-                        for attachment in note.attachments {
-                            NoteAttachment { key: "{attachment.id}", attachment }
-                        }
-                    }
+                if !note.attachments.is_empty() {
+                    NoteAttachments { attachments: note.attachments }
                 }
             }
         }
