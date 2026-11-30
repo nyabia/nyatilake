@@ -1,0 +1,196 @@
+From 1f7ee2a1c11c89bbe42788683fdb816623d75ca9 Mon Sep 17 00:00:00 2001
+From: sftblw <ccwpc@hanmail.net>
+Date: Mon, 30 Nov 2026 11:51:30 +0000
+Subject: [PATCH] feat(web): negotiate hosted completion, project export and
+ layer preset
+
+- Keep GPUI and web-hosted exports on the existing project/PNG path.
+- Opt in to two editable layers for hosts requesting a white drawing surface.
+
+diff --git a/apps/web/src/browser.js b/apps/web/src/browser.js
+index fc81096..e021b7b 100644
+--- a/apps/web/src/browser.js
++++ b/apps/web/src/browser.js
+@@ -34,8 +34,12 @@ function sendIntegration(type, extra = {}, transfer = []) {
+ const uiKeys = ["toolbar", "tools", "brush", "colors", "layers", "history", "navigator"];
+ function validateIntegrationConfig(config) {
+   if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("초기 설정이 없습니다.");
+-  if (Object.keys(config).some(key => !["canvas", "tool", "size", "color", "opacity", "ui"].includes(key))) throw new Error("알 수 없는 초기 설정입니다.");
+-  const { canvas, tool = "pen", size = 10, color = "#000000", opacity = 1, ui = {} } = config;
++  if (Object.keys(config).some(key => !["canvas", "tool", "size", "color", "opacity", "ui", "preset"].includes(key))) throw new Error("알 수 없는 초기 설정입니다.");
++  const { canvas, tool = "pen", size = 10, color = "#000000", opacity = 1, ui = {}, preset } = config;
++  if (preset !== undefined && (preset === null || typeof preset !== "object" || Array.isArray(preset) ||
++      Object.keys(preset).length !== 2 || preset.background !== "white" || preset.drawingLayer !== "transparent")) {
++    throw new Error("지원하지 않는 초기 레이어 구성입니다.");
++  }
+   if (canvas && Object.keys(canvas).some(key => !["width", "height"].includes(key))) throw new Error("알 수 없는 캔버스 설정입니다.");
+   if (!canvas || !Number.isInteger(canvas.width) || !Number.isInteger(canvas.height) ||
+       canvas.width < 1 || canvas.height < 1 || canvas.width > 4096 || canvas.height > 4096 ||
+@@ -51,7 +55,7 @@ function validateIntegrationConfig(config) {
+     document.documentElement.classList.add("nyati-embed");
+     for (const key of uiKeys) document.documentElement.dataset[`nyati${key[0].toUpperCase()}${key.slice(1)}`] = String(ui[key] !== false);
+   }
+-  return [String(canvas.width), String(canvas.height), tool, String(Math.round(size * 10) / 10), color, String(opacity)];
++  return [String(canvas.width), String(canvas.height), tool, String(Math.round(size * 10) / 10), color, String(opacity), preset !== undefined];
+ }
+ export function isHosted() { return hosted; }
+ export function embedPrefersHistory() { return embeddedMode === "embed" && embedUi.layers === false && embedUi.history !== false; }
+@@ -86,7 +90,7 @@ export function beginIntegration() {
+       }
+     }
+     window.addEventListener("message", onInit);
+-    sendIntegration("ready");
++    sendIntegration("ready", { capabilities: ["host-complete", "project-download", "layer-preset"] });
+   });
+ }
+ function onIntegrationMessage(event) {
+@@ -94,11 +98,20 @@ function onIntegrationMessage(event) {
+   const data = event.data;
+   if (!data || data.channel !== "nyatidraw" || data.version !== 1 || data.session !== integration.session) return;
+   const pending = integration.pending;
++  if (!pending && integration.initialized && integration.command &&
++      (data.type === "request-complete" || data.type === "request-project-download")) {
++    integration.command(data.type);
++    return;
++  }
+   if (!pending || data.requestId !== pending.requestId) return;
+   if (data.type === "ack") pending.finish(null);
+   else if (data.type === "error" && typeof data.message === "string") pending.finish(new Error(data.message.slice(0, 500)));
+ }
+-export function integrationInitialized() { sendIntegration("initialized"); }
++export function bindIntegrationCommands(callback) { integration.command = callback; }
++export function integrationInitialized() {
++  integration.initialized = true;
++  sendIntegration("initialized", { capabilities: integration.command ? ["host-complete", "project-download"] : [] });
++}
+ export function integrationError(message) {
+   if (integration) sendIntegration("error", { message: String(message).slice(0, 500) });
+ }
+@@ -114,6 +127,7 @@ export function integrationSend(type, bytes, width, height) {
+       integration.pending = null;
+       if (error) reject(error);
+       else {
++        integration.command = null;
+         setUnsaved(false);
+         sendIntegration("closed", { requestId });
+         if (embeddedMode === "popup") window.close();
+diff --git a/apps/web/src/browser.rs b/apps/web/src/browser.rs
+index 9a568ea..20ac136 100644
+--- a/apps/web/src/browser.rs
++++ b/apps/web/src/browser.rs
+@@ -22,6 +22,8 @@ extern "C" {
+     pub fn can_start_standalone() -> bool;
+     #[wasm_bindgen(js_name = beginIntegration)]
+     pub fn begin_integration() -> Promise;
++    #[wasm_bindgen(js_name = bindIntegrationCommands)]
++    pub fn bind_integration_commands(callback: JsValue);
+     #[wasm_bindgen(js_name = integrationInitialized)]
+     pub fn integration_initialized();
+     #[wasm_bindgen(js_name = integrationError)]
+diff --git a/apps/web/src/runtime.rs b/apps/web/src/runtime.rs
+index d6c2de9..c95ebfa 100644
+--- a/apps/web/src/runtime.rs
++++ b/apps/web/src/runtime.rs
+@@ -73,11 +73,16 @@ fn hosted_project(config: &Array) -> Result<WebProject, String> {
+         Some("pen") => WebTool::Pen,
+         _ => return Err("도구 설정 오류".into()),
+     };
+-    let mut project = WebProject::new(CanvasSpec {
++    let canvas = CanvasSpec {
+         width_px: width,
+         height_px: height,
+         pixels_per_inch: 96,
+-    })?;
++    };
++    let mut project = if config.get(6).as_bool() == Some(true) {
++        WebProject::from_document(WebDocument::on_white_paper(canvas).map_err(|e| e.to_string())?)
++    } else {
++        WebProject::new(canvas)?
++    };
+     project.select_tool(tool).map_err(|e| e.to_string())?;
+     let mut settings = project.brush_settings();
+     settings.size_px = config
+@@ -296,6 +301,19 @@ impl Editor {
+         browser::set_canvas_tool(canvas_input_mode(selected_tool));
+         callback.forget();
+         self.ready.set(true);
++        if hosted {
++            let command = Closure::<dyn FnMut(String)>::new(move |kind: String| {
++                if self.modal.peek().is_some() || *self.integration_busy.peek() || *self.integration_closed.peek() {
++                    return;
++                }
++                match kind.as_str() {
++                    "request-complete" => self.complete_integration(),
++                    "request-project-download" => self.download_project(),
++                    _ => {}
++                }
++            });
++            browser::bind_integration_commands(command.into_js_value());
++        }
+         if restored {
+             self.set_recovery_status(RecoveryStatus::Saved);
+         }
+diff --git a/crates/project-web/src/tests.rs b/crates/project-web/src/tests.rs
+index 0116088..e8fea64 100644
+--- a/crates/project-web/src/tests.rs
++++ b/crates/project-web/src/tests.rs
+@@ -7,6 +7,20 @@ use nyatidraw_web_core::{StrokePoint, WebTool};
+ 
+ use super::*;
+ 
++#[test]
++fn embedded_paper_preset_downloads_as_two_editable_layers() {
++    let canvas = CanvasSpec { width_px: 17, height_px: 13, pixels_per_inch: 96 };
++    let mut source = WebProject::from_document(WebDocument::on_white_paper(canvas).unwrap());
++    let drawing = source.active_layer();
++    let paper = source.snapshot().iter().next().expect("paper has pixels").0.layer;
++    assert_ne!(paper, drawing);
++    let mut downloaded = WebProject::decode_ntdr(&source.encode_ntdr().unwrap()).unwrap();
++    assert_eq!(downloaded.active_layer(), drawing);
++    assert!(downloaded.export_rgba8().unwrap().iter().all(|byte| *byte == 255));
++    downloaded.set_layer_visible(paper, false).unwrap();
++    assert!(downloaded.export_rgba8().unwrap().iter().all(|byte| *byte == 0));
++}
++
+ #[test]
+ fn file_first_tool_fallback_and_worker_save_preserve_brush_state_without_changing_artwork() {
+     let legacy = MemoryProjectDb::open(&[], MAX_NTDR_BYTES)
+diff --git a/crates/web-core/src/lib.rs b/crates/web-core/src/lib.rs
+index 69fc8a5..e3732a6 100644
+--- a/crates/web-core/src/lib.rs
++++ b/crates/web-core/src/lib.rs
+@@ -307,6 +307,22 @@ impl WebDocument {
+         })
+     }
+ 
++    /// Creates an opaque, editable paper layer with a selected transparent layer above it.
++    /// # Errors
++    /// Rejects invalid canvas dimensions or a canvas outside the editing limits.
++    pub fn on_white_paper(canvas: CanvasSpec) -> Result<Self, WebError> {
++        use nyatidraw_api::EditCommand;
++
++        let mut document = Self::new(canvas)?;
++        document.rename_layer(document.active_layer(), "Background")?;
++        document.apply_edit(EditCommand::SelectAll)?;
++        document.apply_edit(EditCommand::FillSelection { color: [255; 4] })?;
++        document.selection = None;
++        document.add_layer("Drawing")?;
++        document.undo.clear();
++        Ok(document)
++    }
++
+     #[must_use]
+     pub const fn canvas(&self) -> CanvasSpec {
+         self.artwork.canvas
+diff --git a/docs/web-embedding.md b/docs/web-embedding.md
+index 99a30c6..7436e16 100644
+--- a/docs/web-embedding.md
++++ b/docs/web-embedding.md
+@@ -79,3 +79,7 @@ SDK와 편집기 파일을 함께 제공하면 SDK의 기본 `editorUrl`은 모
+ ## 메시지 계약
+ 
+ SDK와 편집기 간 메시지는 `{channel:"nyatidraw",version:1,session,type,...}`다. URL은 `nyatiMode=embed|popup`, `hostOrigin`, `session`을 전달한다. 흐름은 `ready` → `init {config}` → `initialized`다. Done은 `complete {requestId,mime,width,height,bytes:ArrayBuffer}`를 보내며, 호스트의 수락 뒤 `ack {requestId}`, 이어 `closed {requestId}`가 온다. Cancel/Close는 `cancel {requestId}` → `ack` → `closed`다. 수락 실패는 `error {requestId,message}`로 보내며 작업을 보존한다. `ready` 이후 응답이 없거나 팝업 채널이 끊기면 열린 편집기에서 다시 시도하거나 직접 다운로드한다.
++
++호스트 명령은 선택 사항이다. 편집기가 `ready.capabilities`에 `layer-preset`을 광고했을 때만 `init.config.preset: {background:"white", drawingLayer:"transparent"}`을 보낼 수 있다. 이 경우 PNG와 프로젝트 모두 실제 흰 배경 레이어와 그 위의 투명 그리기 레이어를 사용한다. 프리셋을 생략하면 기존 투명 캔버스다.
++
++`initialized.capabilities`에 `host-complete` 또는 `project-download`가 있을 때만 호스트가 각각 `request-complete`, `request-project-download`를 같은 세션으로 보낼 수 있다. 전자는 편집기의 Done과 같은 PNG·ACK 경로를 사용한다. 후자는 편집기가 `.ntdr`을 직접 내려받고 세션을 유지한다. 초기화 전이거나 승인 대기 중인 명령은 무시한다. 기능을 광고하지 않는 편집기에서는 편집기 안의 기존 버튼을 쓴다.

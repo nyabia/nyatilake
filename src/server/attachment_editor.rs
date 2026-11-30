@@ -63,8 +63,9 @@ fn frame_policy(
     nonce: uuid::fmt::Simple,
 ) -> Result<HeaderValue, dioxus::server::axum::http::header::InvalidHeaderValue> {
     let origin = editor.origin().ascii_serialization();
+    // Firefox applies frame-src to the editor's blob download as well as frame navigation.
     HeaderValue::from_str(&format!(
-        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; frame-src {origin}; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'"
+        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; frame-src {origin} blob:; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'"
     ))
 }
 
@@ -92,7 +93,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frame_policy_allows_only_the_selected_remote_origin() {
+    fn frame_policy_allows_the_selected_network_origin_and_blob_exports() {
         let editor = Url::parse("https://drawing.example.org:8443/tools/editor").unwrap();
         let value = frame_policy(&editor, uuid::Uuid::nil().simple()).unwrap();
         let directives = value.to_str().unwrap().split(';').map(str::trim);
@@ -100,7 +101,7 @@ mod tests {
             directives
                 .filter(|directive| directive.starts_with("frame-src"))
                 .collect::<Vec<_>>(),
-            ["frame-src https://drawing.example.org:8443"],
+            ["frame-src https://drawing.example.org:8443 blob:"],
         );
     }
 }

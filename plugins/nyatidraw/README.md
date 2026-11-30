@@ -93,3 +93,10 @@ does not advertise these capabilities or accept the host commands or preset.
 In that version, use the editor's own **완료** or **작업 파일** controls. It opens
 with a single transparent layer; use the editor's own white-background layer
 action if desired. NyatiLake does not alter the editor UI or fake a background.
+
+For NyatiDraw maintainers, [the editor-side patch](upstream-host-actions.patch)
+applies to `65b83249cb`. It connects the optional messages to the existing PNG
+and project exporters and creates two editable layers for the preset. Apply it
+in the **editor** checkout with `git am /path/to/upstream-host-actions.patch`.
+It is not loaded by NyatiLake or required to install the manifest. The public
+editor must ship the change before its host-bar commands become available.
