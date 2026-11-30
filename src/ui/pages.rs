@@ -349,6 +349,83 @@ fn scroll_deck_to(element: Option<std::rc::Rc<MountedData>>, index: usize) {
     }
 }
 
+fn use_timeline_shortcuts() {
+    let mut listener = use_signal(|| None::<document::Eval>);
+    use_effect(move || {
+        listener.set(Some(document::eval(
+            r#"
+            const cardSelector = '.feed-page > .note-card[tabindex="-1"]';
+            const editor = 'input, textarea, select, [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"]';
+            const visible = element => element?.getClientRects().length
+                && getComputedStyle(element).visibility === 'visible';
+
+            const keydown = event => {
+                const { key } = event;
+                if (key !== 'j' && key !== 'k' && key !== 'n') return;
+                if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey
+                    || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+                const target = event.target instanceof Element ? event.target : document.activeElement;
+                if (target?.isContentEditable || target?.closest(editor)) return;
+
+                const columns = document.querySelector('.feed-columns[data-shortcut-column]');
+                if (!visible(columns) || columns.closest('[inert]')
+                    || document.querySelector('dialog[open], :popover-open')
+                    || Array.from(document.querySelectorAll('[aria-modal="true"]')).some(visible)) return;
+
+                if (key === 'n') {
+                    if (event.repeat) return;
+                    const launcher = document.querySelector('button.compose-launch:not(:disabled)');
+                    if (!visible(launcher)) return;
+                    event.preventDefault();
+                    launcher.click();
+                    return;
+                }
+
+                const column = columns.dataset.shortcutColumn;
+                const scroll = columns.querySelector(
+                    '.feed-slot[data-column="' + column + '"]:not([hidden]) > .feed-slot-list:not([hidden]) .feed-scroll'
+                );
+                if (!visible(scroll)) return;
+                const bounds = scroll.getBoundingClientRect();
+                const viewport = columns.getBoundingClientRect();
+                if (bounds.right <= viewport.left || bounds.left >= viewport.right) return;
+                const top = bounds.top + scroll.clientTop;
+                const bottom = top + scroll.clientHeight;
+                const inView = rect => rect.bottom > top && rect.top < bottom;
+                const cards = scroll.querySelectorAll(cardSelector);
+                const active = target?.closest(cardSelector);
+                const current = visible(active) && inView(active.getBoundingClientRect())
+                    ? Array.prototype.indexOf.call(cards, active) : -1;
+                const direction = key === 'j' ? 1 : -1;
+                const start = current < 0 ? (direction > 0 ? -1 : cards.length) : current;
+                for (let index = start + direction; index >= 0 && index < cards.length; index += direction) {
+                    const next = cards[index];
+                    if (!visible(next)) continue;
+                    const rect = next.getBoundingClientRect();
+                    if (current < 0 && !inView(rect)) continue;
+                    event.preventDefault();
+                    next.focus({ preventScroll: true });
+                    if (rect.top < top || rect.bottom > bottom) {
+                        const offset = rect.top < top || rect.height > scroll.clientHeight
+                            ? rect.top - top : rect.bottom - bottom;
+                        scroll.scrollBy({ top: offset, behavior: 'instant' });
+                    }
+                    break;
+                }
+            };
+            document.addEventListener('keydown', keydown);
+            try { await dioxus.recv(); }
+            finally { document.removeEventListener('keydown', keydown); }
+        "#,
+        )));
+    });
+    use_drop(move || {
+        if let Some(eval) = *listener.peek() {
+            let _ = eval.send(());
+        }
+    });
+}
+
 #[component]
 pub fn Timeline(
     deck: bool,
@@ -387,6 +464,14 @@ pub fn Timeline(
     } else {
         selected()
     };
+    let shortcuts = shown && !detail && !notifications && signed_in && (state.interactive)();
+    let shortcut_column = if display_deck { deck_tab() } else { list_column };
+    let activate = use_callback(move |column: Column| {
+        if display_deck && !detail && *deck_tab.peek() != column {
+            deck_tab.set(column);
+        }
+    });
+    use_timeline_shortcuts();
     let mut mobile = use_context::<MobileColumns>();
     use_effect(use_reactive(
         (&display_deck, &detail, &target, &shown, &order),
@@ -458,6 +543,7 @@ pub fn Timeline(
                     }
                 }
                 div { class: "feed-columns",
+                    "data-shortcut-column": shortcuts.then(|| shortcut_column.key()),
                     onmounted: move |event| columns.set(Some(event.data())),
                     onscroll: move |event| {
                         let range = event.scroll_width() - event.client_width();
@@ -474,6 +560,7 @@ pub fn Timeline(
                         rsx! {
                             TimelineSlot { key: "{column.key()}", column, active: display_deck || if detail { expanded } else { list_column == column },
                                 signed_in,
+                                activate,
                                 shown,
                                 note_id: if expanded { note_id.clone() } else { None },
                                 placement: expanded.then(|| placement.clone()).flatten(),
@@ -501,6 +588,7 @@ fn TimelineSlot(
     column: Column,
     active: bool,
     signed_in: bool,
+    activate: EventHandler<Column>,
     shown: bool,
     note_id: Option<String>,
     placement: Option<NotePlacement>,
@@ -515,6 +603,8 @@ fn TimelineSlot(
     let can_pop = placement.is_some();
     rsx! {
         div { class: "feed-slot", "data-column": column.key(), hidden: !active,
+            onpointerdown: move |_| activate.call(column),
+            onfocusin: move |_| activate.call(column),
             if signed_in {
                 div { class: "feed-slot-list", hidden: opened,
                     match column {

@@ -1,20 +1,24 @@
-use super::{grouped_unicode, unicode_matches, ErrorNotice, Twemoji};
+mod groups;
+mod preferences;
+
+use super::{emoji::EmojiGroup, ErrorNotice};
 use crate::{
     api,
-    models::{local_emoji_name, EmojiPage},
+    models::EmojiPage,
     ui::{i18n::Message, AppState},
 };
 use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
-use lucide_dioxus::FaceSlightlySmiling;
-use std::{
-    collections::{BTreeMap, HashMap},
-    rc::Rc,
+use groups::{
+    custom_groups, matching_unicode, personal_group, unicode_groups, unicode_tabs, Choices,
+    CustomExpansion,
 };
+use lucide_dioxus::{Cog, FaceSlightlySmiling};
+use preferences::PickerPreferences;
+use std::{collections::HashMap, rc::Rc};
 
 const MAX_CACHED_PAGES: usize = 64;
 const PAGE_TTL_MS: f64 = 30_000.0;
-const RECENT_LIMIT: usize = 14;
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct PageKey {
@@ -76,7 +80,7 @@ pub(in crate::ui) fn ComposerEmojiPicker(disabled: bool, on_pick: EventHandler<S
             aria_label: &label, aria_controls: &id, aria_expanded: open(), title: &label,
             FaceSlightlySmiling {}
         }
-        div { class: "note-action-popover composer-emoji-popover", id: &id, "popover": "auto",
+        div { class: "note-action-popover emoji-picker-popover composer-emoji-popover", id: &id, "popover": "auto",
             onmounted: {
                 let id = id.clone();
                 move |_| mount_composer_popover(&id)
@@ -169,70 +173,6 @@ fn load_page(mut cache: Signal<EmojiCatalogCache>, key: PageKey, refresh: bool) 
     });
 }
 
-fn recent_storage_key(account: Option<&crate::models::Account>) -> String {
-    format!(
-        "nyatilake.emoji.recent.{}",
-        account.map(|account| account.id.as_str()).unwrap_or("guest")
-    )
-}
-
-fn load_recent(key: &str) -> Vec<String> {
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    {
-        let Some(storage) = web_sys::window()
-            .and_then(|window| window.local_storage().ok())
-            .flatten()
-        else {
-            return Vec::new();
-        };
-        let Ok(Some(raw)) = storage.get_item(key) else {
-            return Vec::new();
-        };
-        let mut values = serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
-        values.retain(|value| {
-            nyatilake_mfm::is_display_emoji(value) || local_emoji_name(value).is_some()
-        });
-        values.truncate(RECENT_LIMIT);
-        values
-    }
-    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    {
-        let _ = key;
-        Vec::new()
-    }
-}
-
-fn save_recent(key: &str, values: &[String]) {
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    {
-        let Some(storage) = web_sys::window()
-            .and_then(|window| window.local_storage().ok())
-            .flatten()
-        else {
-            return;
-        };
-        if let Ok(raw) = serde_json::to_string(values) {
-            let _ = storage.set_item(key, &raw);
-        }
-    }
-    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    {
-        let _ = (key, values);
-    }
-}
-
-fn record_recent(mut recents: Signal<Vec<String>>, key: String, value: String) {
-    if !nyatilake_mfm::is_display_emoji(&value) && local_emoji_name(&value).is_none() {
-        return;
-    }
-    let mut values = recents.peek().clone();
-    values.retain(|item| item != &value);
-    values.insert(0, value);
-    values.truncate(RECENT_LIMIT);
-    save_recent(&key, &values);
-    recents.set(values);
-}
-
 #[component]
 pub(in crate::ui) fn EmojiCatalog(
     disabled: bool,
@@ -240,33 +180,49 @@ pub(in crate::ui) fn EmojiCatalog(
     popup: Option<String>,
     #[props(default)] focus_search: bool,
 ) -> Element {
-    let cache = use_context::<AppState>().emoji_catalog;
     let state = use_context::<AppState>();
+    let cache = state.emoji_catalog;
     let mut input = use_signal(String::new);
     let mut query = use_signal(String::new);
     let mut cursors = use_signal(Vec::<String>::new);
     let mut search_field = use_signal(|| None::<Rc<MountedData>>);
-    let mut recents = use_signal(Vec::<String>::new);
-    let recent_key = recent_storage_key((state.account)().as_ref());
+    let owner = use_memo(move || state.account.read().as_ref().map(|account| account.id.clone()));
+    let mut preferences = use_signal(|| PickerPreferences::load(owner.peek().clone()));
+    let mut editing = use_signal(|| false);
+    let mut picked = use_signal(|| false);
+    let open_unicode = use_signal(Vec::<EmojiGroup>::new);
+    let open_custom = use_signal(CustomExpansion::new);
+    let scope = current_scope_id().0;
 
-    let load_key = recent_key.clone();
     use_effect(move || {
-        recents.set(load_recent(&load_key));
+        let owner = owner();
+        if preferences.peek().owner != owner {
+            preferences.set(PickerPreferences::load(owner));
+            editing.set(false);
+        }
     });
 
-    // Every pick records real history and then closes the popover before the
-    // caller inserts or reacts; the same path serves composer, reaction and
-    // admin callers.
-    let pick = use_callback({
-        let key = recent_key.clone();
-        let popup = popup.clone();
-        move |value: String| {
-            record_recent(recents, key.clone(), value.clone());
-            if let Some(id) = popup.as_deref() {
-                hide_popover(id);
-            }
-            on_pick.call(value);
+    let select = use_callback(move |value: String| {
+        if *picked.peek() {
+            return;
         }
+        let owner = owner.peek();
+        let mut preferences = preferences.write();
+        if preferences.owner != *owner {
+            return;
+        }
+        if *editing.peek() {
+            preferences.toggle_pin(value);
+            return;
+        }
+
+        picked.set(true);
+        preferences.record(&value);
+        drop(preferences);
+        if let Some(id) = popup.as_deref() {
+            hide_popover(id);
+        }
+        on_pick.call(value);
     });
 
     use_effect(move || {
@@ -306,65 +262,59 @@ pub(in crate::ui) fn EmojiCatalog(
         .get(&key)
         .map(|entry| entry.value.clone());
     let query_value = query();
-    let unicode_entries = unicode_matches(&query_value);
-    let has_unicode = !unicode_entries.is_empty();
-    let unicode_groups = grouped_unicode(unicode_entries);
-    let custom_empty = matches!(&page, Some(PageState::Ready(page)) if page.names.is_empty());
-    let custom_ready = matches!(&page, Some(PageState::Ready(_)));
-    let no_results = !query_value.is_empty() && !has_unicode && custom_ready && custom_empty;
+    let searching = !query_value.is_empty();
+    let groups = matching_unicode(&query_value);
+    let has_unicode = !groups.is_empty();
+    let editing_now = editing();
+    let pin_edit_label = Message::EmojiPinEdit.text();
+    let owner = owner.read();
+    let preferences = preferences.read();
+    let ready = preferences.owner == *owner;
+    let search_disabled = disabled || picked();
+    let disabled = disabled || !ready || picked();
+    let choices = Choices {
+        disabled,
+        editing_pins: (ready && editing_now).then_some(preferences.pins.as_slice()),
+        select,
+    };
+    let no_results = searching && !has_unicode
+        && matches!(&page, Some(PageState::Ready(page)) if page.names.is_empty());
     rsx! {
         section { class: "emoji-catalog", aria_label: Message::EmojiPicker.text(),
-            input { class: "emoji-search", r#type: "search", aria_label: Message::EmojiPickerSearchLabel.text(),
-                placeholder: Message::EmojiPickerSearchPlaceholder.text(), value: input(), maxlength: "102", disabled,
-                onmounted: move |event| {
-                    search_field.set(Some(event.data()));
-                    if focus_search {
-                        focus_search_field(search_field);
-                    }
-                },
-                oninput: move |event| input.set(event.value()),
-                onkeydown: move |event| {
-                    if event.key() == Key::Enter {
-                        event.prevent_default();
-                    }
-                }
-            }
-            if query_value.is_empty() && !recents().is_empty() {
-                section { class: "emoji-catalog-group emoji-recent", aria_label: Message::EmojiRecent.text(),
-                    h3 { class: "emoji-catalog-group-name", {Message::EmojiRecent.text()} }
-                    div { class: "emoji-catalog-grid emoji-recent-grid",
-                        for value in recents() {
-                            button { key: "{value}", r#type: "button", disabled, aria_label: "{value}",
-                                "popovertarget": popup.clone(), "popovertargetaction": popup.as_ref().map(|_| "hide"),
-                                onclick: {
-                                    let value = value.clone();
-                                    move |_| pick.call(value.clone())
-                                },
-                                RecentEmoji { value: value.clone() }
-                            }
+            div { class: "emoji-search-row",
+                input { class: "emoji-search", r#type: "search", aria_label: Message::EmojiPickerSearchLabel.text(),
+                    placeholder: Message::EmojiPickerSearchPlaceholder.text(), value: input(), maxlength: "102",
+                    disabled: search_disabled,
+                    onmounted: move |event| {
+                        search_field.set(Some(event.data()));
+                        if focus_search {
+                            focus_search_field(search_field);
+                        }
+                    },
+                    oninput: move |event| input.set(event.value()),
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter {
+                            event.prevent_default();
                         }
                     }
                 }
+                button { class: "icon-button emoji-pin-toggle", r#type: "button", disabled,
+                    aria_label: &pin_edit_label, title: &pin_edit_label,
+                    aria_pressed: if editing_now { "true" } else { "false" },
+                    onclick: move |_| { editing.toggle(); },
+                    Cog {}
+                }
             }
-            if has_unicode {
-                h2 { class: "emoji-catalog-section-name", {Message::EmojiUnicode.text()} }
-                for (group, entries) in unicode_groups {
-                    section { key: "{group:?}", class: "emoji-catalog-group", aria_label: group.label(),
-                        h3 { class: "emoji-catalog-group-name", "{group.label()}" }
-                        div { class: "emoji-catalog-grid",
-                            for entry in entries {
-                                button { key: "{entry.emoji}", r#type: "button", disabled, aria_label: "{entry.name}",
-                                    title: "{entry.name}",
-                                    "popovertarget": popup.clone(), "popovertargetaction": popup.as_ref().map(|_| "hide"),
-                                    onclick: {
-                                        let emoji = entry.emoji.clone();
-                                        move |_| pick.call(emoji.clone())
-                                    },
-                                    Twemoji { emoji: entry.emoji.clone() }
-                                }
-                            }
-                        }
-                    }
+            if editing_now {
+                p { class: "emoji-pin-hint", role: "status", {Message::EmojiPinHint.text()} }
+            }
+            if !searching {
+                if ready {
+                    {personal_group("emoji-pins", Message::EmojiPins, preferences.pins.iter(), choices)}
+                    {personal_group("emoji-recent", Message::EmojiRecent, preferences.recent(), choices)}
+                }
+                if has_unicode {
+                    {unicode_tabs(scope, &groups, open_unicode)}
                 }
             }
             if !no_results {
@@ -380,7 +330,7 @@ pub(in crate::ui) fn EmojiCatalog(
                     Some(PageState::Ready(page)) => rsx! {
                         if !page.names.is_empty() {
                             h2 { class: "emoji-catalog-section-name", {Message::EmojiCustom.text()} }
-                            CustomEmojiGroups { page: page.clone(), disabled, popup, on_pick: pick }
+                            {custom_groups(&page, searching, open_custom, choices)}
                             if key.after.is_some() || page.next_cursor.is_some() {
                                 div { class: "emoji-catalog-pages",
                                     button { class: "action-popover-option", r#type: "button", disabled: disabled || key.after.is_none(),
@@ -408,62 +358,9 @@ pub(in crate::ui) fn EmojiCatalog(
             } else {
                 p { class: "emoji-catalog-status", role: "status", {Message::EmojiNoResults.text()} }
             }
-        }
-    }
-}
-
-#[component]
-fn RecentEmoji(value: String) -> Element {
-    if let Some(name) = local_emoji_name(&value) {
-        return rsx! {
-            img { class: "emoji-catalog-image", src: "/emoji-icons/{name}", alt: "{value}", title: "{value}", loading: "lazy" }
-        };
-    }
-    if nyatilake_mfm::is_display_emoji(&value) {
-        return rsx! { Twemoji { emoji: value.clone() } };
-    }
-    rsx! { span { "{value}" } }
-}
-
-#[component]
-fn CustomEmojiGroups(
-    page: Rc<EmojiPage>,
-    disabled: bool,
-    popup: Option<String>,
-    on_pick: EventHandler<String>,
-) -> Element {
-    let mut groups = BTreeMap::<Option<&str>, Vec<&str>>::new();
-    for name in &page.names {
-        let category = page.categories.get(name).map(String::as_str);
-        groups.entry(category).or_default().push(name);
-    }
-    let uncategorized = groups.remove(&None);
-    let groups = groups
-        .into_iter()
-        .chain(uncategorized.map(|names| (None, names)));
-    rsx! {
-        for (category, names) in groups {
-            {let label = category.map(str::to_owned).unwrap_or_else(|| Message::EmojiUncategorized.text());
-            rsx! {
-                section { key: "{category:?}", class: "emoji-catalog-group", aria_label: &label,
-                    h3 { class: "emoji-catalog-group-name", "{label}" }
-                    div { class: "emoji-catalog-grid",
-                        for name in names {
-                            {let shortcode = format!(":{name}:"); rsx! {
-                                button { key: "{name}", r#type: "button", disabled, aria_label: &shortcode,
-                                    "popovertarget": popup.clone(), "popovertargetaction": popup.as_ref().map(|_| "hide"),
-                                    onclick: {
-                                        let shortcode = shortcode.clone();
-                                        move |_| on_pick.call(shortcode.clone())
-                                    },
-                                    img { class: "emoji-catalog-image", src: "/emoji-icons/{name}", alt: "", loading: "lazy" }
-                                    span { class: "emoji-catalog-code", aria_hidden: "true", "{shortcode}" }
-                                }
-                            }}
-                        }
-                    }
-                }
-            }}
+            if has_unicode {
+                {unicode_groups(scope, &groups, searching, open_unicode, choices)}
+            }
         }
     }
 }

@@ -143,6 +143,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
 
     rsx! {
         article { class: if app_card && !expanded { "note-card app-note-card" } else { "note-card" }, "data-note-id": "{note.id}",
+            tabindex: (app_card && !expanded).then_some("-1"),
             onclick: move |event| { if app_card && !expanded && card_body_clicked(&event) { open_note.call(event); } },
             if let Some(actor) = renote_actor { RenoteAttribution { actor } }
             if let Some(parent) = &note.reply_to { NoteLink { id: parent.clone(), class: "reply-context", CornerDownRight {} "원글 보기" } }
@@ -317,12 +318,13 @@ fn NoteAction(props: NoteActionProps) -> Element {
 fn ActionPopover(
     id: String,
     #[props(into)] label: String,
+    #[props(default, into)] class_name: String,
     on_toggle: Option<EventHandler<ToggleEvent>>,
     children: Element,
 ) -> Element {
     let heading_id = format!("{id}-heading");
     rsx! {
-        div { class: "note-action-popover", id, "popover": "auto", role: "group", aria_labelledby: &heading_id,
+        div { class: "note-action-popover {class_name}", id, "popover": "auto", role: "group", aria_labelledby: &heading_id,
             ontoggle: move |event| { if let Some(handler) = on_toggle { handler.call(event); } },
             div { class: "action-popover-heading", id: heading_id, "{label}" }
             {children}
@@ -336,19 +338,11 @@ fn ReactionPicker(interactive: bool, busy: bool, on_pick: EventHandler<String>) 
     let id = format!("reaction-picker-{}", current_scope_id().0);
     rsx! {
         NoteAction { label: Message::ReactionAdd.text(), disabled: !interactive, popup: id.clone(), FaceSlightlySmilingPlus {} }
-        ActionPopover { id: id.clone(), label: Message::ReactionChoose.text(), on_toggle: move |event| {
+        ActionPopover { id: id.clone(), class_name: "emoji-picker-popover", label: Message::ReactionChoose.text(), on_toggle: move |event| {
                 open.set(popover_open(event));
             },
-            div { class: "reaction-options",
-                for (index, emoji) in REACTION_CHOICES.iter().enumerate() {
-                    button { key: "{emoji}", r#type: "button", disabled: busy, autofocus: index == 0,
-                        title: "{emoji}", "popovertarget": &id, "popovertargetaction": "hide",
-                        onclick: move |_| on_pick.call((*emoji).to_string()),
-                        Twemoji { emoji: (*emoji).to_string() } }
-                }
-            }
             if open() {
-                EmojiCatalog { popup: id, disabled: busy, on_pick }
+                EmojiCatalog { popup: id, disabled: busy, on_pick, focus_search: true }
             }
         }
     }
