@@ -287,6 +287,44 @@ impl Projector<'_> {
         Some(())
     }
 
+    /// Appends text split at verified custom emoji shortcodes. Misskey
+    /// serializes MFM emoji as literal `\u200b:name:\u200b` inside `content`
+    /// HTML, so token boundaries are the shared shortcode grammar; a token that
+    /// is not backed by a validated `Emoji` tag stays literal and its closing
+    /// colon does not open another token. Code text never reaches here.
+    fn append_text(&mut self, value: &str, output: &mut Vec<HtmlInline>) -> Option<()> {
+        let mut written = 0;
+        let mut exhausted = false;
+        crate::models::visit_emoji_shortcodes(value, |start, name| {
+            if exhausted || !(self.verified)(name) {
+                return;
+            }
+            if start > written && self.spend(1).is_none() {
+                exhausted = true;
+                return;
+            }
+            if start > written {
+                output.push(HtmlInline::Text(value[written..start].to_owned()));
+            }
+            if self.spend(1).is_none() {
+                exhausted = true;
+                return;
+            }
+            output.push(HtmlInline::Emoji {
+                name: name.to_owned(),
+            });
+            written = start + name.len() + 2;
+        });
+        if exhausted {
+            return None;
+        }
+        if written < value.len() {
+            self.spend(1)?;
+            output.push(HtmlInline::Text(value[written..].to_owned()));
+        }
+        Some(())
+    }
+
     /// Literal text of a subtree in document order, with no interpretation: emoji
     /// shortcodes and URLs stay exactly as written.
     fn text_of(&mut self, node: NodeRef<'_, Node>) -> Option<String> {
@@ -318,8 +356,7 @@ impl Projector<'_> {
         for child in children {
             let element = match child.value() {
                 Node::Text(value) if !value.trim().is_empty() => {
-                    self.spend(1)?;
-                    inline.push(HtmlInline::Text(value.to_string()));
+                    self.append_text(value, &mut inline)?;
                     continue;
                 }
                 Node::Element(element) => element,
@@ -415,10 +452,7 @@ impl Projector<'_> {
         let mut output = Vec::new();
         for child in children {
             match child.value() {
-                Node::Text(value) => {
-                    self.spend(1)?;
-                    output.push(HtmlInline::Text(value.to_string()));
-                }
+                Node::Text(value) => self.append_text(value, &mut output)?,
                 Node::Element(_) => output.extend(self.inline_node(child, depth + 1)?),
                 _ => {}
             }
@@ -725,6 +759,47 @@ mod tests {
                 "https://remote.example/relative",
                 "https://other.test/x",
             ]
+        );
+    }
+
+    #[test]
+    fn misskey_literal_shortcodes_in_html_become_verified_emoji_only() {
+        // Misskey serializes MFM custom emoji as `\u200b:name:\u200b` text inside
+        // `content`; the note's `tag` entries are the only authority for the icon.
+        let html = "<p>\u{200b}:cat:\u{200b}\u{200b}:cat:\u{200b} :dog: <code>:cat:</code></p>";
+        let body = parse(html).expect("projection");
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        assert_eq!(
+            children,
+            &vec![
+                HtmlInline::Text("\u{200b}".into()),
+                HtmlInline::Emoji { name: "cat".into() },
+                HtmlInline::Text("\u{200b}\u{200b}".into()),
+                HtmlInline::Emoji { name: "cat".into() },
+                HtmlInline::Text("\u{200b} :dog: ".into()),
+                HtmlInline::Code(":cat:".into()),
+            ],
+        );
+    }
+
+    #[test]
+    fn unverified_shortcodes_keep_their_whole_token() {
+        // The shared grammar consumes a syntactically valid token whole, so an
+        // unverified `:unknown:` never lends its closing colon to `:cat:`.
+        let body = parse("<p>:unknown:cat: :cat:dog: :cat:</p>").expect("projection");
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        assert_eq!(
+            children,
+            &vec![
+                HtmlInline::Text(":unknown:cat: ".into()),
+                HtmlInline::Emoji { name: "cat".into() },
+                HtmlInline::Text("dog: ".into()),
+                HtmlInline::Emoji { name: "cat".into() },
+            ],
         );
     }
 
