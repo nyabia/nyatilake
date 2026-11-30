@@ -307,6 +307,34 @@ diesel::table! {
 }
 
 diesel::table! {
+    known_remote_emoji_sources (host, name, source_rank, source_id) {
+        host -> Text,
+        name -> Text,
+        source_rank -> Int2,
+        source_id -> Text,
+        icon_url -> Text,
+        account_id -> Nullable<Text>,
+        category -> Nullable<Text>,
+        aliases -> Array<Text>,
+        license -> Nullable<Text>,
+        sensitive -> Bool,
+        local_only -> Bool,
+        allowed_roles -> Array<Text>,
+    }
+}
+
+diesel::allow_tables_to_appear_in_same_query!(known_remote_emoji_sources, federation_objects);
+diesel::allow_tables_to_appear_in_same_query!(known_remote_emoji_sources, federation_actors);
+
+diesel::table! {
+    known_remote_emoji_licenses (page_key, icon_url) {
+        page_key -> Text,
+        icon_url -> Text,
+        license -> Text,
+    }
+}
+
+diesel::table! {
     signup_invitations (id) {
         id -> Text,
         token_hash -> Text,

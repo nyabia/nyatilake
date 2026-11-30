@@ -82,10 +82,12 @@ fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Ele
             if busy() {
                 return;
             }
+            let license_value = license();
             let fields = EmojiMetadataUpdate {
                 category: nonempty(category()),
                 aliases: split_list(&aliases()),
-                license: nonempty(license()),
+                // A provided empty value explicitly clears the source license.
+                license: if remote { Some(license_value) } else { nonempty(license_value) },
                 allowed_roles: split_list(&allowed_roles()),
                 sensitive: sensitive(),
                 local_only: local_only(),
@@ -142,7 +144,7 @@ fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Ele
                         match api::remote_emoji_detail(origin, original).await {
                             Ok(detail) => {
                                 category.set(detail.category.unwrap_or_default()); aliases.set(detail.aliases.join(", "));
-                                license.set(detail.license.unwrap_or_default()); allowed_roles.set(detail.allowed_roles.join(", "));
+                                allowed_roles.set(detail.allowed_roles.join(", "));
                                 sensitive.set(detail.sensitive); local_only.set(detail.local_only);
                             }
                             Err(err) => error.set(Some(error_text(&err))),

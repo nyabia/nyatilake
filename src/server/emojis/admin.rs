@@ -209,7 +209,7 @@ fn clean_category(value: Option<&str>) -> Result<Option<String>, ServerFnError> 
     Ok(Some(value.to_owned()))
 }
 
-fn clean_license(value: Option<&str>) -> Result<Option<String>, ServerFnError> {
+pub(super) fn clean_license(value: Option<&str>) -> Result<Option<String>, ServerFnError> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };

@@ -139,6 +139,7 @@ fn EmojiImportForm() -> Element {
     let mut local_only = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut result = use_signal(|| None::<Result<String, String>>);
+    let mut detail_loaded = use_signal(|| false);
     rsx! {
         form { class: "settings-card emoji-import", oninput: move |_| result.set(None), onsubmit: move |event| {
             event.prevent_default();
@@ -167,10 +168,18 @@ fn EmojiImportForm() -> Element {
             label { r#for: "emoji-import-name", {Message::EmojiName.text()} }
             input { id: "emoji-import-name", maxlength: "100", pattern: "[A-Za-z0-9_]+", required: true,
                 placeholder: Message::EmojiNameHint.text(), disabled: busy(), value: "{name}",
-                oninput: move |e| name.set(e.value()) }
+                oninput: move |e| {
+                    name.set(e.value());
+                    license.set(String::new());
+                    detail_loaded.set(false);
+                } }
             label { r#for: "emoji-import-origin", {Message::EmojiOrigin.text()} }
             input { id: "emoji-import-origin", r#type: "url", placeholder: "https://social.example",
-                disabled: busy(), value: "{origin}", oninput: move |ev| origin.set(ev.value()) }
+                disabled: busy(), value: "{origin}", oninput: move |e| {
+                    origin.set(e.value());
+                    license.set(String::new());
+                    detail_loaded.set(false);
+                } }
             button { class: "button", r#type: "button", disabled: busy() || origin.read().trim().is_empty() || !crate::models::is_emoji_name(&name.read()),
                 onclick: move |_| {
                     busy.set(true);
@@ -178,8 +187,12 @@ fn EmojiImportForm() -> Element {
                     spawn(async move {
                         match api::remote_emoji_detail(origin(), name()).await {
                             Ok(item) => {
+                                if url.read().as_str() != item.url || (!detail_loaded() && license.read().is_empty()) {
+                                    license.set(item.license.unwrap_or_default());
+                                }
+                                detail_loaded.set(true);
                                 url.set(item.url); category.set(item.category.unwrap_or_default());
-                                aliases.set(item.aliases.join(", ")); license.set(item.license.unwrap_or_default());
+                                aliases.set(item.aliases.join(", "));
                                 sensitive.set(item.sensitive); local_only.set(item.local_only);
                                 allowed_roles.set(item.allowed_roles.join(", "));
                             }
@@ -191,7 +204,11 @@ fn EmojiImportForm() -> Element {
             }
             label { r#for: "emoji-import-url", {Message::EmojiImportUrl.text()} }
             input { id: "emoji-import-url", r#type: "url", required: true, disabled: busy(), value: "{url}",
-                placeholder: "https://…", oninput: move |e| url.set(e.value()) }
+                placeholder: "https://…", oninput: move |e| {
+                    url.set(e.value());
+                    license.set(String::new());
+                    detail_loaded.set(false);
+                } }
             EmojiMetadataFields {
                 prefix: "emoji-import", disabled: busy(), category, aliases, license,
                 allowed_roles, sensitive, local_only,

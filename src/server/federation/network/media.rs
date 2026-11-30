@@ -5,6 +5,18 @@ use std::time::Duration;
 pub(in crate::server) const ATTACHMENT_BYTES: usize = 40 * 1024 * 1024;
 pub(in crate::server) const ICON_BYTES: usize = 12 * 1024 * 1024;
 
+pub(in crate::server) async fn download_same_origin(
+    url: Url,
+    accept: &'static str,
+    limit: usize,
+) -> Result<Vec<u8>, StatusCode> {
+    let client = client(&crate::server::config().federation_test_origins)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    fetch(&client, url, HeaderMap::new(), accept, limit, true)
+        .await
+        .map(|(bytes, _)| bytes)
+}
+
 pub(in crate::server) async fn download(
     url: Url,
     headers: HeaderMap,
@@ -13,7 +25,7 @@ pub(in crate::server) async fn download(
 ) -> Result<(Vec<u8>, String), StatusCode> {
     let client = client(&crate::server::config().federation_test_origins)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    fetch(&client, url, headers, accept, limit).await
+    fetch(&client, url, headers, accept, limit, false).await
 }
 
 async fn fetch(
@@ -22,7 +34,9 @@ async fn fetch(
     headers: HeaderMap,
     accept: &'static str,
     limit: usize,
+    same_origin: bool,
 ) -> Result<(Vec<u8>, String), StatusCode> {
+    let request_origin = same_origin.then(|| url.origin());
     let mut request = client.get(url).headers(headers).header(header::ACCEPT, accept);
     let end = tokio::time::Instant::now() + Duration::from_secs(20);
 
@@ -35,6 +49,9 @@ async fn fetch(
                 let location = response.headers().get(header::LOCATION)
                     .and_then(|value| value.to_str().ok()).ok_or(StatusCode::BAD_GATEWAY)?;
                 let next = response.url().join(location).map_err(|_| StatusCode::BAD_GATEWAY)?;
+                if request_origin.as_ref().is_some_and(|origin| *origin != next.origin()) {
+                    return Err(StatusCode::BAD_GATEWAY);
+                }
                 // A new request passes moderation and the pinned resolver again. Do not forward credentials.
                 request = client.get(next).header(header::ACCEPT, accept);
             }
@@ -92,9 +109,32 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("signature", "first-request-only".parse().unwrap());
 
-        let (bytes, _) = fetch(&client, url.clone(), headers.clone(), "image/*", 5).await.unwrap();
+        let (bytes, _) = fetch(&client, url.clone(), headers.clone(), "image/*", 5, false).await.unwrap();
         assert_eq!(bytes, b"bytes");
-        assert_eq!(fetch(&client, url, headers, "image/*", 4).await.unwrap_err(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(fetch(&client, url, headers, "image/*", 4, false).await.unwrap_err(), StatusCode::PAYLOAD_TOO_LARGE);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn origin_pinned_download_rejects_cross_origin_redirects() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let routes = Router::new()
+            .route("/local", get(|| async { Redirect::temporary("/data") }))
+            .route("/elsewhere", get(|| async { Redirect::temporary("http://127.0.0.1:1/data") }))
+            .route("/data", get(|| async { "metadata" }));
+        let server = tokio::spawn(async { dioxus::server::axum::serve(listener, routes).await.unwrap() });
+        let client = super::super::transport_test_client(std::slice::from_ref(&origin)).unwrap();
+        let origin = Url::parse(&origin).unwrap();
+        for (path, expected) in [
+            ("/local", Ok(b"metadata".to_vec())),
+            ("/elsewhere", Err(StatusCode::BAD_GATEWAY)),
+        ] {
+            let actual = fetch(&client, origin.join(path).unwrap(), HeaderMap::new(), "application/json", 64, true)
+                .await
+                .map(|(bytes, _)| bytes);
+            assert_eq!(actual, expected);
+        }
         server.abort();
     }
 }
