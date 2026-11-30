@@ -1,3 +1,8 @@
+mod failures;
+pub(crate) use failures::{failure, failures};
+mod retry;
+pub(crate) use retry::retry;
+
 use super::EVENTS;
 use crate::models::{ConsumerSnapshot, QueueSnapshot};
 use crate::server::{
@@ -68,29 +73,40 @@ pub async fn snapshot() -> Result<QueueSnapshot, ServerFnError> {
         failed_last_hour,
         cancelled_last_hour,
         outbox,
-        effects,
-        deliveries,
+        effects: effects.0,
+        deliveries: deliveries.0,
+        effects_problem: effects.1,
+        deliveries_problem: deliveries.1,
     })
 }
 
+/// Reports a bounded diagnostic code instead of a raw NATS error or address.
 async fn consumer(
     js: Option<&jetstream::Context>,
     stream: &str,
     name: &str,
-) -> Option<ConsumerSnapshot> {
-    let js = js?;
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let stream = js.get_stream(stream).await.ok()?;
-        let info = stream.consumer_info(name).await.ok()?;
+) -> (Option<ConsumerSnapshot>, Option<String>) {
+    let Some(js) = js else {
+        return (None, Some("runtime_unavailable".to_owned()));
+    };
+    let stream = match tokio::time::timeout(Duration::from_secs(3), js.get_stream(stream)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(_)) => return (None, Some("stream_unavailable".to_owned())),
+        Err(_) => return (None, Some("timeout".to_owned())),
+    };
+    let info = match tokio::time::timeout(Duration::from_secs(3), stream.consumer_info(name)).await {
+        Ok(Ok(info)) => info,
+        Ok(Err(_)) => return (None, Some("consumer_unavailable".to_owned())),
+        Err(_) => return (None, Some("timeout".to_owned())),
+    };
+    (
         Some(ConsumerSnapshot {
             messages: stream.cached_info().state.messages,
             pending: info.num_pending,
             awaiting_ack: info.num_ack_pending,
             waiting: info.num_waiting,
             redelivered: info.num_redelivered,
-        })
-    })
-    .await
-    .ok()
-    .flatten()
+        }),
+        None,
+    )
 }

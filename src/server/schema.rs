@@ -208,6 +208,7 @@ diesel::table! {
         theme -> Text,
         accent_color -> Nullable<Text>,
         font_size -> Text,
+        default_visibility -> Nullable<Text>,
     }
 }
 diesel::joinable!(account_appearance -> accounts (account_id));
@@ -278,6 +279,22 @@ diesel::table! {
         local_only -> Bool,
         allowed_roles -> Array<Text>,
         updated_at -> Timestamptz,
+        category_explicit -> Bool,
+    }
+}
+
+diesel::table! {
+    local_emoji_admin (name) {
+        name -> Text,
+        category -> Nullable<Text>,
+        aliases -> Array<Text>,
+        license -> Nullable<Text>,
+        sensitive -> Bool,
+        local_only -> Bool,
+        allowed_roles -> Array<Text>,
+        updated_at -> Nullable<Timestamptz>,
+        legacy_aliases -> Array<Text>,
+        has_preview -> Bool,
     }
 }
 

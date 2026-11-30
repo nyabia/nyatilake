@@ -51,11 +51,11 @@ async fn load_page(conn: &mut AsyncPgConnection, after: &str, term: Option<&str>
     // The same snapshot determines visibility, category fallback, and pagination.
     #[expect(clippy::disallowed_methods, reason = "Diesel cannot use correlated unnest in FROM; search and page visibility must share one statement")]
     let mut rows = diesel::sql_query(
-        "SELECT c.name, coalesce(c.category, (
+        "SELECT c.name, CASE WHEN c.category_explicit THEN c.category ELSE coalesce(c.category, (
              SELECT nullif(btrim(e.category), '') FROM misskey_emoji_assets e
              JOIN misskey_public_emojis p ON p.name = e.name
              WHERE e.host IS NULL AND e.name = c.name
-         )) AS category
+         )) END AS category
          FROM custom_emojis c
          WHERE c.name > $1
            AND (c.archive_override

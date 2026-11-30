@@ -10,11 +10,10 @@ pub(super) struct Choice {
 struct Row {
     source: Choice,
     preview: Option<String>,
-    category: Option<String>,
 }
 
 #[component]
-pub(super) fn Catalog(remote: bool) -> Element {
+pub(super) fn Catalog() -> Element {
     let mut query = use_signal(String::new);
     let mut cursors = use_signal(Vec::<String>::new);
     let mut selected = use_signal(|| None::<Choice>);
@@ -26,37 +25,16 @@ pub(super) fn Catalog(remote: bool) -> Element {
         let q = (!q.is_empty()).then_some(q);
         let before = cursors.read().last().cloned();
         async move {
-            if remote {
-                let page = api::known_remote_emojis(q, before).await?;
-                let rows = page
-                    .items
-                    .into_iter()
-                    .map(|item| Row {
-                        source: Choice {
-                            name: item.name,
-                            host: Some(item.host),
-                        },
-                        preview: item.preview_url,
-                        category: None,
-                    })
-                    .collect::<Vec<_>>();
-                Ok::<_, ServerFnError>((rows, page.next_cursor))
-            } else {
-                let page = api::admin_emojis(before, q).await?;
-                let rows = page
-                    .emojis
-                    .into_iter()
-                    .map(|item| Row {
-                        preview: Some(format!("/emoji-icons/{}", item.name)),
-                        category: item.category,
-                        source: Choice {
-                            name: item.name,
-                            host: None,
-                        },
-                    })
-                    .collect();
-                Ok((rows, page.next_cursor))
-            }
+            let page = api::known_remote_emojis(q, before).await?;
+            let rows = page
+                .items
+                .into_iter()
+                .map(|item| Row {
+                    source: Choice { name: item.name, host: Some(item.host) },
+                    preview: item.preview_url,
+                })
+                .collect::<Vec<_>>();
+            Ok::<_, ServerFnError>((rows, page.next_cursor))
         }
     });
 
@@ -65,27 +43,19 @@ pub(super) fn Catalog(remote: bool) -> Element {
             button { class: "button button-small emoji-back", r#type: "button", onclick: move |_| selected.set(None),
                 ArrowLeft {} {Message::EmojiCatalogReturn.text()} }
             SelectedEditor { choice, on_saved: move |name: String| {
-                saved.set(Some(if remote { i18n::emoji_imported(&name) } else { i18n::emoji_metadata_saved(&name) }));
+                saved.set(Some(i18n::emoji_imported(&name)));
                 selected.set(None);
                 revision += 1;
             } }
         };
     }
 
-    let heading = if remote {
-        Message::EmojiRemoteCatalog
-    } else {
-        Message::EmojiLocalCatalog
-    };
-    let search = if remote {
-        Message::EmojiCatalogSearch
-    } else {
-        Message::EmojiPickerSearchPlaceholder
-    };
+    let heading = Message::EmojiRemoteCatalog;
+    let search = Message::EmojiCatalogSearch;
     rsx! {
         section { class: "settings-card emoji-browser", aria_label: heading.text(),
             h2 { {heading.text()} }
-            if remote { p { class: "section-description", {Message::EmojiRemoteHint.text()} } }
+            p { class: "section-description", {Message::EmojiRemoteHint.text()} }
             if let Some(message) = saved() { p { class: "save-success", role: "status", Check {} "{message}" } }
             input { r#type: "search", aria_label: search.text(), placeholder: search.text(), maxlength: "100", value: "{query}",
                 oninput: move |e| { query.set(e.value()); cursors.write().clear(); saved.set(None); } }
@@ -95,7 +65,7 @@ pub(super) fn Catalog(remote: bool) -> Element {
                     button { class: "button button-small", onclick: move |_| resource.restart(), {Message::EmojiRetry.text()} } },
                 Some(Ok((rows, next))) => rsx! {
                     if rows.is_empty() {
-                        p { class: "section-description", {if !query.read().is_empty() { Message::EmojiNoResults } else if remote { Message::EmojiRemoteEmpty } else { Message::EmojiCustomEmpty }.text()} }
+                        p { class: "section-description", {if query.read().is_empty() { Message::EmojiRemoteEmpty } else { Message::EmojiNoResults }.text()} }
                     } else {
                         ul { class: "emoji-results",
                             for row in rows {
@@ -108,9 +78,8 @@ pub(super) fn Catalog(remote: bool) -> Element {
                                         else { span { class: "emoji-catalog-image", aria_hidden: true, FaceGrinning {} } }
                                         span { class: "emoji-result-name", strong { ":{row.source.name}:" }
                                             if let Some(host) = &row.source.host { small { "{host}" } }
-                                            else if let Some(category) = &row.category { small { "{category}" } }
                                         }
-                                        span { class: "emoji-result-action", {if remote { Message::EmojiReviewImport } else { Message::EmojiEdit }.text()} ChevronRight {} }
+                                        span { class: "emoji-result-action", {Message::EmojiReviewImport.text()} ChevronRight {} }
                                     }
                                 }
                             }

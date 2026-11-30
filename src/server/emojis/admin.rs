@@ -1,18 +1,31 @@
-use super::storage::{install, install_new};
+use super::storage::{install, install_new, lock_name};
 use crate::{
-    models::{is_emoji_name, EmojiAdminPage, EmojiImport, EmojiMetadata, EmojiMetadataUpdate},
+    models::{
+        is_emoji_name, EmojiAdminPage, EmojiCategoryCount, EmojiImport, EmojiMetadata,
+        EmojiMetadataUpdate, EMOJI_CATEGORY_BATCH_LIMIT,
+    },
     server::{
         auth, config, db, media,
         federation::{attachments::direct_https_url, network::media as network_media},
-        schema::custom_emojis,
+        schema::{custom_emojis, local_emoji_admin as a, misskey_emoji_assets as e},
+        sql::{coalesce_text, lower, strpos},
     },
 };
-use diesel::{prelude::*, sql_types::{BigInt, Nullable, Text}};
-use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use diesel::{
+    dsl::{count_star, now},
+    pg::Pg,
+    prelude::*,
+    sql_types::{Array, Bool, Text},
+};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::{prelude::ServerFnError, server::axum::http::HeaderMap};
 
-#[derive(Queryable, Selectable, QueryableByName)]
-#[diesel(table_name = custom_emojis)]
+diesel::define_sql_function! {
+    fn emoji_alias_matches(aliases: Array<Text>, needle: Text) -> Bool;
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = a)]
 struct MetadataRow {
     name: String,
     category: Option<String>,
@@ -21,7 +34,8 @@ struct MetadataRow {
     sensitive: bool,
     local_only: bool,
     allowed_roles: Vec<String>,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    has_preview: bool,
 }
 
 impl From<MetadataRow> for EmojiMetadata {
@@ -34,17 +48,23 @@ impl From<MetadataRow> for EmojiMetadata {
             sensitive: row.sensitive,
             local_only: row.local_only,
             allowed_roles: row.allowed_roles,
-            updated_at: Some(row.updated_at.to_rfc3339()),
+            updated_at: row.updated_at.map(|time| time.to_rfc3339()),
+            has_preview: row.has_preview,
         }
     }
 }
 
 async fn metadata_for(conn: &mut AsyncPgConnection, name: &str) -> QueryResult<Option<EmojiMetadata>> {
-    custom_emojis::table.find(name).select(MetadataRow::as_select()).first(conn)
+    a::table.find(name).select(MetadataRow::as_select()).first(conn)
         .await.optional().map(|row| row.map(EmojiMetadata::from))
 }
 
-pub async fn admin_list(after: Option<String>, q: Option<String>) -> Result<EmojiAdminPage, ServerFnError> {
+pub async fn admin_list(
+    after: Option<String>,
+    q: Option<String>,
+    category: Option<String>,
+    uncategorized: bool,
+) -> Result<EmojiAdminPage, ServerFnError> {
     if !auth::require_user().await?.is_admin {
         return Err(auth::error(403, "관리자만 이모지 메타데이터를 볼 수 있습니다."));
     }
@@ -53,28 +73,44 @@ pub async fn admin_list(after: Option<String>, q: Option<String>) -> Result<Emoj
         return Ok(EmojiAdminPage::default());
     }
     let mut conn = db::connection().await?;
-    load_page(&mut conn, after.as_deref().unwrap_or_default(), term)
+    load_page(&mut conn, after.as_deref().unwrap_or_default(), term, category.as_deref(), uncategorized)
         .await
         .map_err(db::internal)
 }
 
-pub(super) async fn load_page(conn: &mut AsyncPgConnection, after: &str, term: Option<&str>) -> QueryResult<EmojiAdminPage> {
+fn filtered_rows<'a>(term: Option<&'a str>, category: Option<&'a str>, uncategorized: bool) -> a::BoxedQuery<'a, Pg> {
+    let mut query = a::table.into_boxed();
+    if uncategorized {
+        query = query.filter(a::category.is_null());
+    } else if let Some(category) = category {
+        query = query.filter(a::category.eq(category));
+    }
+    if let Some(term) = term {
+        query = query.filter(
+            strpos(lower(a::name), lower(term)).gt(0)
+                .or(strpos(lower(coalesce_text(a::category, "")), lower(term)).gt(0))
+                .or(emoji_alias_matches(a::aliases, lower(term)))
+                .or(emoji_alias_matches(a::legacy_aliases, lower(term))),
+        );
+    }
+    query
+}
+
+pub(super) async fn load_page(
+    conn: &mut AsyncPgConnection,
+    after: &str,
+    term: Option<&str>,
+    category: Option<&str>,
+    uncategorized: bool,
+) -> QueryResult<EmojiAdminPage> {
     const PAGE_SIZE: usize = 50;
-    // Administrators see all native rows and their stored metadata, not the public archive projection.
-    #[expect(clippy::disallowed_methods, reason = "Diesel cannot use correlated unnest in FROM to match individual aliases before applying the page limit")]
-    let mut rows = diesel::sql_query(
-        "SELECT name, category, aliases, license, sensitive, local_only, allowed_roles, updated_at
-         FROM custom_emojis c WHERE name > $1
-           AND ($2::text IS NULL OR strpos(lower(name), lower($2)) > 0
-                OR strpos(lower(coalesce(category, '')), lower($2)) > 0
-                OR EXISTS (SELECT FROM unnest(c.aliases) AS a(alias) WHERE strpos(lower(a.alias), lower($2)) > 0))
-         ORDER BY name LIMIT $3",
-    )
-    .bind::<Text, _>(after)
-    .bind::<Nullable<Text>, _>(term)
-    .bind::<BigInt, _>(PAGE_SIZE as i64 + 1)
-    .load::<MetadataRow>(conn)
-    .await?;
+    let mut rows = filtered_rows(term, category, uncategorized)
+        .filter(a::name.gt(after))
+        .order(a::name.asc())
+        .limit(PAGE_SIZE as i64 + 1)
+        .select(MetadataRow::as_select())
+        .load::<MetadataRow>(conn)
+        .await?;
     let next_cursor = if rows.len() > PAGE_SIZE {
         rows.truncate(PAGE_SIZE);
         rows.last().map(|row| row.name.clone())
@@ -82,6 +118,53 @@ pub(super) async fn load_page(conn: &mut AsyncPgConnection, after: &str, term: O
         None
     };
     Ok(EmojiAdminPage { emojis: rows.into_iter().map(EmojiMetadata::from).collect(), next_cursor })
+}
+
+pub async fn category_counts() -> Result<Vec<EmojiCategoryCount>, ServerFnError> {
+    if !auth::require_user().await?.is_admin {
+        return Err(auth::error(403, "관리자만 이모지 분류를 볼 수 있습니다."));
+    }
+    let mut conn = db::connection().await?;
+    load_category_counts(&mut conn).await.map_err(db::internal)
+}
+
+pub(super) async fn load_category_counts(conn: &mut AsyncPgConnection) -> QueryResult<Vec<EmojiCategoryCount>> {
+    let counts = a::table
+        .group_by(a::category)
+        .select((a::category, count_star()))
+        .order(a::category.asc())
+        .load::<(Option<String>, i64)>(conn)
+        .await?;
+    Ok(counts.into_iter().map(|(category, count)| EmojiCategoryCount { category, count }).collect())
+}
+
+pub async fn category_members(
+    q: Option<String>,
+    category: Option<String>,
+    uncategorized: bool,
+) -> Result<Vec<String>, ServerFnError> {
+    if !auth::require_user().await?.is_admin {
+        return Err(auth::error(403, "관리자만 이모지 분류를 볼 수 있습니다."));
+    }
+    if category.is_some() == uncategorized {
+        return Err(auth::error(400, "선택할 분류를 지정해 주세요."));
+    }
+    let term = q.as_deref().map(str::trim).filter(|term| !term.is_empty());
+    if term.is_some_and(|term| term.chars().count() > 100) {
+        return Ok(Vec::new());
+    }
+    let mut conn = db::connection().await?;
+    let names = filtered_rows(term, category.as_deref(), uncategorized)
+        .order(a::name.asc())
+        .limit(EMOJI_CATEGORY_BATCH_LIMIT as i64 + 1)
+        .select(a::name)
+        .load::<String>(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    if names.len() > EMOJI_CATEGORY_BATCH_LIMIT {
+        return Err(auth::error(400, "분류가 너무 큽니다. 검색으로 범위를 좁히거나 한 페이지씩 선택해 주세요."));
+    }
+    Ok(names)
 }
 
 pub(crate) async fn admin_metadata(name: String) -> Result<EmojiMetadata, ServerFnError> {
@@ -159,31 +242,118 @@ pub async fn update_metadata(
             "이름은 영문자·숫자·밑줄 1~100자로 입력해 주세요.",
         ));
     }
-    let category = clean_category(input.category.as_deref())?;
     let license = clean_license(input.license.as_deref())?;
     let aliases = clean_aliases(input.aliases)?;
     let roles = clean_roles(input.allowed_roles)?;
     let mut conn = db::connection().await?;
-    let updated = diesel::update(custom_emojis::table.find(&name))
-        .set((
-            custom_emojis::category.eq(category.as_deref()),
-            custom_emojis::license.eq(license.as_deref()),
-            custom_emojis::aliases.eq(&aliases),
-            custom_emojis::sensitive.eq(input.sensitive),
-            custom_emojis::local_only.eq(input.local_only),
-            custom_emojis::allowed_roles.eq(&roles),
-            custom_emojis::updated_at.eq(diesel::dsl::now),
-        ))
-        .execute(&mut conn)
-        .await
-        .map_err(db::internal)?;
-    if updated == 0 {
-        return Err(auth::error(404, "이모지를 찾을 수 없습니다."));
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        let category = resolve_category(conn, input.category.as_deref()).await?;
+        lock_legacy_names(conn, std::slice::from_ref(&name)).await?;
+        let native = diesel::update(custom_emojis::table.find(&name))
+            .set((
+                custom_emojis::category.eq(category.as_deref()),
+                custom_emojis::category_explicit.eq(true),
+                custom_emojis::license.eq(license.as_deref()),
+                custom_emojis::aliases.eq(&aliases),
+                custom_emojis::sensitive.eq(input.sensitive),
+                custom_emojis::local_only.eq(input.local_only),
+                custom_emojis::allowed_roles.eq(&roles),
+                custom_emojis::updated_at.eq(now),
+            ))
+            .execute(conn)
+            .await?;
+        if native == 0 {
+            diesel::update(e::table.filter(e::host.is_null()).filter(e::name.eq(&name)))
+                .set((
+                    e::category.eq(category.as_deref()),
+                    e::license.eq(license.as_deref()),
+                    e::aliases.eq(&aliases),
+                    e::sensitive.eq(input.sensitive),
+                    e::local_only.eq(input.local_only),
+                    e::allowed_roles.eq(&roles),
+                    e::updated_at.eq(chrono::Utc::now()),
+                ))
+                .execute(conn)
+                .await?;
+        }
+        metadata_for(conn, &name)
+            .await?
+            .ok_or_else(|| auth::error(404, "이모지를 찾을 수 없습니다.").into())
+    })
+    .await
+    .map_err(|error| error.0)
+}
+
+pub async fn update_categories(names: Vec<String>, category: Option<String>) -> Result<usize, ServerFnError> {
+    if !auth::mutation_user().await?.is_admin {
+        return Err(auth::error(403, "관리자만 이모지 분류를 바꿀 수 있습니다."));
     }
-    metadata_for(&mut conn, &name)
-        .await
-        .map_err(db::internal)?
-        .ok_or_else(|| auth::error(500, "이모지 메타데이터를 읽지 못했습니다."))
+    let mut conn = db::connection().await?;
+    apply_categories(&mut conn, names, category.as_deref()).await
+}
+
+pub(super) async fn apply_categories(
+    conn: &mut AsyncPgConnection,
+    mut names: Vec<String>,
+    category: Option<&str>,
+) -> Result<usize, ServerFnError> {
+    if names.is_empty() || names.len() > EMOJI_CATEGORY_BATCH_LIMIT {
+        return Err(auth::error(400, format!("이모지를 1~{EMOJI_CATEGORY_BATCH_LIMIT}개 선택해 주세요.")));
+    }
+    if !names.iter().all(|name| is_emoji_name(name)) {
+        return Err(auth::error(400, "로컬 이모지 코드만 선택할 수 있습니다."));
+    }
+    names.sort_unstable();
+    names.dedup();
+
+    use custom_emojis as c;
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        let target = resolve_category(conn, category).await?;
+        if category.is_some() && target.is_none() {
+            return Err(auth::error(400, "분류를 입력하거나 분류 없음으로 옮겨 주세요.").into());
+        }
+        lock_legacy_names(conn, &names).await?;
+        let native = diesel::update(c::table.filter(c::name.eq_any(&names)))
+            .set((c::category.eq(target.as_deref()), c::category_explicit.eq(true)))
+            .returning(c::name)
+            .load::<String>(conn)
+            .await?;
+        let legacy_count = if native.len() == names.len() {
+            0
+        } else {
+            diesel::update(
+                e::table.filter(e::host.is_null())
+                    .filter(e::name.eq_any(&names))
+                    .filter(e::name.ne_all(&native)),
+            )
+            .set(e::category.eq(target.as_deref()))
+            .execute(conn)
+            .await?
+        };
+        if native.len() + legacy_count != names.len() {
+            return Err(auth::error(409, "일부 이모지가 목록에서 사라졌습니다. 목록을 새로 고친 뒤 다시 선택해 주세요.").into());
+        }
+        Ok(names.len())
+    })
+    .await
+    .map_err(|error| error.0)
+}
+
+async fn lock_legacy_names(conn: &mut AsyncPgConnection, names: &[String]) -> QueryResult<()> {
+    // Restore takes the archive row lock before the name lock too. Keep
+    // that order so it cannot materialize a legacy-only target mid-edit.
+    let legacy = e::table
+        .filter(e::host.is_null())
+        .filter(e::name.eq_any(names))
+        .order(e::name.asc())
+        .select(e::name)
+        .for_update()
+        .load::<String>(conn)
+        .await?;
+    for name in legacy {
+        lock_name(conn, &name).await?;
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -207,6 +377,25 @@ fn clean_category(value: Option<&str>) -> Result<Option<String>, ServerFnError> 
         ));
     }
     Ok(Some(value.to_owned()))
+}
+
+async fn resolve_category(
+    conn: &mut AsyncPgConnection,
+    category: Option<&str>,
+) -> Result<Option<String>, db::TransactionError> {
+    let cleaned = clean_category(category);
+    // Existing archive groups remain selectable even if their text would
+    // be normalized or rejected as a newly entered category.
+    if let Some(value) = category {
+        if !value.trim().is_empty()
+            && cleaned.as_ref().ok().and_then(|text| text.as_deref()) != Some(value)
+            && diesel::select(diesel::dsl::exists(a::table.filter(a::category.eq(value))))
+                .get_result::<bool>(conn).await?
+        {
+            return Ok(Some(value.to_owned()));
+        }
+    }
+    Ok(cleaned?)
 }
 
 pub(super) fn clean_license(value: Option<&str>) -> Result<Option<String>, ServerFnError> {

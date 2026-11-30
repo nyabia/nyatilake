@@ -204,7 +204,11 @@ pub(super) async fn upsert(
             c::mime_type.eq(excluded(c::mime_type)),
             c::storage_key.eq(excluded(c::storage_key)),
             c::archive_override.eq(excluded(c::archive_override)),
-            c::category.eq(coalesce_nullable(excluded(c::category), c::category)),
+            c::category.eq(case_when(
+                metadata.category.is_some().into_sql::<Bool>(),
+                excluded(c::category),
+            ).when(c::category_explicit, c::category)
+                .otherwise(coalesce_nullable(c::category, excluded(c::category)))),
             c::license.eq(coalesce_nullable(excluded(c::license), c::license)),
             c::aliases.eq(case_when(metadata.aliases.is_some().into_sql::<Bool>(), excluded(c::aliases))
                 .otherwise(c::aliases)),

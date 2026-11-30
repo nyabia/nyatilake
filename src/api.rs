@@ -31,6 +31,21 @@ pub async fn queue_snapshot() -> Result<QueueSnapshot, ServerFnError> {
     crate::server::events::monitoring::snapshot().await
 }
 
+#[post("/api/admin/queues/retry")]
+pub async fn retry_delivery(sequence: i64, generation: i64) -> Result<(), ServerFnError> {
+    crate::server::events::monitoring::retry(sequence, generation).await
+}
+
+#[get("/api/admin/queues/failures?before")]
+pub async fn queue_failures(before: Option<i64>) -> Result<QueueFailurePage, ServerFnError> {
+    crate::server::events::monitoring::failures(before).await
+}
+
+#[get("/api/admin/queues/failures/{sequence}")]
+pub async fn queue_failure(sequence: i64) -> Result<QueueFailure, ServerFnError> {
+    crate::server::events::monitoring::failure(sequence).await
+}
+
 #[get("/api/admin/site")]
 pub async fn site_settings() -> Result<SiteSettings, ServerFnError> {
     crate::server::site::settings().await
@@ -225,12 +240,36 @@ pub async fn emoji_matches(names: String) -> Result<Vec<String>, ServerFnError> 
     crate::server::emojis::find_matches(names).await
 }
 
-#[get("/api/admin/emojis?after&q")]
+#[get("/api/admin/emojis?after&q&category&uncategorized")]
 pub async fn admin_emojis(
     after: Option<String>,
     q: Option<String>,
+    category: Option<String>,
+    uncategorized: Option<bool>,
 ) -> Result<EmojiAdminPage, ServerFnError> {
-    crate::server::emojis::admin_list(after, q).await
+    crate::server::emojis::admin_list(after, q, category, uncategorized.unwrap_or(false)).await
+}
+
+#[get("/api/admin/emojis/category-counts")]
+pub async fn admin_emoji_category_counts() -> Result<Vec<EmojiCategoryCount>, ServerFnError> {
+    crate::server::emojis::category_counts().await
+}
+
+#[get("/api/admin/emojis/category-members?q&category&uncategorized")]
+pub async fn admin_emoji_category_members(
+    q: Option<String>,
+    category: Option<String>,
+    uncategorized: Option<bool>,
+) -> Result<Vec<String>, ServerFnError> {
+    crate::server::emojis::category_members(q, category, uncategorized.unwrap_or(false)).await
+}
+
+#[post("/api/admin/emojis/batch-category")]
+pub async fn update_emoji_categories(
+    names: Vec<String>,
+    category: Option<String>,
+) -> Result<usize, ServerFnError> {
+    crate::server::emojis::update_categories(names, category).await
 }
 
 #[get("/api/admin/emojis/known-remote?q&before")]
@@ -392,6 +431,13 @@ pub async fn update_appearance_settings(
     appearance: Appearance,
 ) -> Result<Appearance, ServerFnError> {
     crate::server::settings::update_appearance(appearance).await
+}
+
+#[post("/api/settings/default-visibility")]
+pub async fn update_default_visibility(
+    default_visibility: Option<Visibility>,
+) -> Result<UserSettings, ServerFnError> {
+    crate::server::settings::update_default_visibility(default_visibility).await
 }
 
 #[post("/api/settings/media-quota")]

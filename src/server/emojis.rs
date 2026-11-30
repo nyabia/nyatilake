@@ -10,7 +10,7 @@ mod storage;
 
 use serde_json::{json, Value};
 
-pub use admin::{admin_list, import, update_metadata, upload};
+pub use admin::{admin_list, category_counts, category_members, import, update_categories, update_metadata, upload};
 pub(crate) use admin::admin_metadata;
 pub use catalog::{find_matches, list, matching_names, registered};
 pub use icons::{icon, legacy_icon, remote_icon};

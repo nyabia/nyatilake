@@ -75,6 +75,47 @@ messages! {
     QueueWaiting => "queue-waiting",
     QueueUnavailable => "queue-unavailable",
     QueueRecovery => "queue-recovery",
+    QueueCompareTitle => "queue-compare-title",
+    QueueCompareHint => "queue-compare-hint",
+    QueueTrendTitle => "queue-trend-title",
+    QueueTrendHint => "queue-trend-hint",
+    QueueRecheck => "queue-recheck",
+    QueueProblemTitle => "queue-problem-title",
+    QueueProblemRuntime => "queue-problem-runtime",
+    QueueProblemStream => "queue-problem-stream",
+    QueueProblemConsumer => "queue-problem-consumer",
+    QueueProblemTimeout => "queue-problem-timeout",
+    QueueProblemUnknown => "queue-problem-unknown",
+    QueueFailuresTitle => "queue-failures-title",
+    QueueFailuresEmpty => "queue-failures-empty",
+    QueueFailuresRefresh => "queue-failures-refresh",
+    QueueFailureDetail => "queue-failure-detail",
+    QueueFailureSequence => "queue-failure-sequence",
+    QueueFailureKind => "queue-failure-kind",
+    QueueFailurePeer => "queue-failure-peer",
+    QueueFailureState => "queue-failure-state",
+    QueueFailureAttempts => "queue-failure-attempts",
+    QueueFailureReason => "queue-failure-reason",
+    QueueFailureFailedAt => "queue-failure-failed-at",
+    QueueFailureNextAttempt => "queue-failure-next-attempt",
+    QueueStateFailed => "queue-state-failed",
+    QueueStateCancelled => "queue-state-cancelled",
+    QueueStateRetrying => "queue-state-retrying",
+    QueueStateLeased => "queue-state-leased",
+    QueueStateQueued => "queue-state-queued",
+    QueueStateDelivered => "queue-state-delivered",
+    QueueRetry => "queue-retry",
+    QueueRetryConfirm => "queue-retry-confirm",
+    QueueRetryConfirmAction => "queue-retry-confirm-action",
+    QueueRetryCancel => "queue-retry-cancel",
+    QueueRetryUnavailable => "queue-retry-unavailable",
+    QueueRetryScheduled => "queue-retry-scheduled",
+    QueueRetryFailed => "queue-retry-failed",
+    QueueDiagnosticsCopy => "queue-diagnostics-copy",
+    QueueDiagnosticsCopied => "queue-diagnostics-copied",
+    QueueDiagnosticsSelect => "queue-diagnostics-select",
+    QueueDiagnosticsObserved => "queue-diagnostics-observed",
+    QueueDetailDiagnostics => "queue-detail-diagnostics",
     AdminMembershipPageNavigation => "admin-membership-page-navigation",
     AdminMembershipPrevious => "admin-membership-previous",
     AdminMembershipNext => "admin-membership-next",
@@ -200,6 +241,22 @@ messages! {
     EmojiImport => "emoji-import",
     EmojiRemoteCatalog => "emoji-remote-catalog",
     EmojiLocalCatalog => "emoji-local-catalog",
+    EmojiLocalSearch => "emoji-local-search",
+    EmojiCategoryFilter => "emoji-category-filter",
+    EmojiAllCategories => "emoji-all-categories",
+    EmojiSelectionHint => "emoji-selection-hint",
+    EmojiSelectPage => "emoji-select-page",
+    EmojiClearPage => "emoji-clear-page",
+    EmojiSelectPageGroup => "emoji-select-page-group",
+    EmojiClearPageGroup => "emoji-clear-page-group",
+    EmojiSelectWholeGroup => "emoji-select-whole-group",
+    EmojiClearWholeGroup => "emoji-clear-whole-group",
+    EmojiClearSelection => "emoji-clear-selection",
+    EmojiBatchTarget => "emoji-batch-target",
+    EmojiBatchApply => "emoji-batch-apply",
+    EmojiBatchUncategorize => "emoji-batch-uncategorize",
+    EmojiBatchApplying => "emoji-batch-applying",
+    EmojiPreviewUnavailable => "emoji-preview-unavailable",
     EmojiManualImport => "emoji-manual-import",
     EmojiRemoteHint => "emoji-remote-hint",
     EmojiRemoteEmpty => "emoji-remote-empty",
@@ -240,6 +297,18 @@ messages! {
     SettingsFontSizeLarge => "settings-font-size-large",
     SettingsFontSizeVeryLarge => "settings-font-size-very-large",
     SettingsFontSizeHint => "settings-font-size-hint",
+    SettingsDefaultVisibility => "settings-default-visibility",
+    SettingsDefaultVisibilityLast => "settings-default-visibility-last",
+    SettingsDefaultVisibilityLastHint => "settings-default-visibility-last-hint",
+    SettingsDefaultVisibilityPublic => "settings-default-visibility-public",
+    SettingsDefaultVisibilityPublicHint => "settings-default-visibility-public-hint",
+    SettingsDefaultVisibilityHome => "settings-default-visibility-home",
+    SettingsDefaultVisibilityHomeHint => "settings-default-visibility-home-hint",
+    SettingsDefaultVisibilityFollowers => "settings-default-visibility-followers",
+    SettingsDefaultVisibilityFollowersHint => "settings-default-visibility-followers-hint",
+    SettingsDefaultVisibilitySpecified => "settings-default-visibility-specified",
+    SettingsDefaultVisibilitySpecifiedHint => "settings-default-visibility-specified-hint",
+    SettingsDefaultVisibilityHint => "settings-default-visibility-hint",
 }
 
 pub(super) fn emoji_registered(name: &str) -> String {
@@ -258,6 +327,40 @@ pub(super) fn emoji_metadata_saved(name: &str) -> String {
     let mut args = FluentArgs::new();
     args.set("shortcode", format!(":{name}:"));
     format_message("emoji-metadata-saved", Some(&args))
+}
+
+pub(super) fn emoji_group_count(label: &str, count: i64) -> String {
+    let mut args = FluentArgs::new();
+    args.set("label", label);
+    args.set("count", count);
+    format_message("emoji-group-count", Some(&args))
+}
+
+pub(super) fn emoji_select_row(name: &str) -> String {
+    let mut args = FluentArgs::new();
+    args.set("shortcode", format!(":{name}:"));
+    format_message("emoji-select-row", Some(&args))
+}
+
+pub(super) fn emoji_selection_count(count: usize, hidden: usize) -> String {
+    let mut args = FluentArgs::new();
+    args.set("count", count);
+    args.set("hidden", hidden);
+    format_message("emoji-selection-count", Some(&args))
+}
+
+pub(super) fn emoji_group_selection(selected: usize, total: usize) -> String {
+    let mut args = FluentArgs::new();
+    args.set("selected", selected);
+    args.set("total", total);
+    format_message("emoji-group-selection", Some(&args))
+}
+
+pub(super) fn emoji_categories_applied(count: usize, category: &str) -> String {
+    let mut args = FluentArgs::new();
+    args.set("count", count);
+    args.set("category", category);
+    format_message("emoji-categories-applied", Some(&args))
 }
 
 pub(super) fn account_form_title(site: &str, heading: Message) -> String {
@@ -321,6 +424,30 @@ pub(super) fn admin_invitation_uses(used: i32, limit: i32) -> String {
     args.set("used", used);
     args.set("limit", limit);
     format_message("admin-invitation-uses", Some(&args))
+}
+
+pub(super) fn queue_trend_value(label: &str, first: i64, last: i64) -> String {
+    let mut args = FluentArgs::new();
+    args.set("label", label);
+    args.set("first", first);
+    args.set("last", last);
+    format_message("queue-trend-value", Some(&args))
+}
+
+pub(super) fn queue_failure_label(
+    kind: &str,
+    peer: &str,
+    state: &str,
+    reason: &str,
+    failed_at: &str,
+) -> String {
+    let mut args = FluentArgs::new();
+    args.set("kind", kind);
+    args.set("peer", peer);
+    args.set("state", state);
+    args.set("reason", reason);
+    args.set("failed_at", failed_at);
+    format_message("queue-failure-label", Some(&args))
 }
 
 fn format_message(key: &str, args: Option<&FluentArgs<'_>>) -> String {

@@ -360,13 +360,80 @@ fn LoadedSettings(section: SettingsSection) -> Element {
     match data() {
         Some(Ok(settings)) => match section {
             SettingsSection::Privacy => {
-                rsx! { FollowApprovalSetting { initial_locked: settings.follow_locked } }
+                rsx! {
+                    DefaultVisibilitySetting { initial: settings.default_visibility }
+                    FollowApprovalSetting { initial_locked: settings.follow_locked }
+                }
             }
             SettingsSection::Storage => rsx! { StorageSettings { settings } },
             _ => VNode::empty(),
         },
         Some(Err(error)) => rsx! { ErrorNotice { message: error.to_string() } },
         None => rsx! { Loading {} },
+    }
+}
+
+#[component]
+fn DefaultVisibilitySetting(initial: Option<Visibility>) -> Element {
+    let mut state = use_context::<AppState>();
+    let mut busy = use_signal(|| false);
+    let mut saved = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut value = use_signal(|| initial);
+    let choices = [
+        (None, Message::SettingsDefaultVisibilityLast, Message::SettingsDefaultVisibilityLastHint),
+        (Some(Visibility::Public), Message::SettingsDefaultVisibilityPublic, Message::SettingsDefaultVisibilityPublicHint),
+        (Some(Visibility::Home), Message::SettingsDefaultVisibilityHome, Message::SettingsDefaultVisibilityHomeHint),
+        (Some(Visibility::Followers), Message::SettingsDefaultVisibilityFollowers, Message::SettingsDefaultVisibilityFollowersHint),
+        (Some(Visibility::Specified), Message::SettingsDefaultVisibilitySpecified, Message::SettingsDefaultVisibilitySpecifiedHint),
+    ];
+    rsx! {
+        form { class: "settings-card", onsubmit: move |event| {
+            event.prevent_default();
+            if busy() { return; }
+            let Some(account) = (state.account)() else { return; };
+            let viewer_revision = (state.viewer_revision)();
+            let choice = value();
+            busy.set(true);
+            saved.set(false);
+            error.set(None);
+            spawn_forever(async move {
+                let result = api::update_default_visibility(choice).await;
+                let same_viewer = (state.viewer_revision)() == viewer_revision
+                    && state.account.peek().as_ref().is_some_and(|current| current.id == account.id);
+                match result {
+                    Ok(updated) if same_viewer && updated.account.id == account.id => {
+                        state.set_default_visibility(updated.default_visibility);
+                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
+                    }
+                    Ok(_) => {}
+                    Err(err) if same_viewer => {
+                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
+                    }
+                    Err(_) => {}
+                }
+                if let Ok(mut busy) = busy.try_write() { *busy = false; }
+            });
+        },
+            fieldset { class: "layout-preference", disabled: busy(),
+                legend { Eye {} {Message::SettingsDefaultVisibility.text()} }
+                div { class: "layout-options",
+                    for (choice, title, hint) in choices {
+                        label {
+                            key: "{title.text()}",
+                            class: if value() == choice { "layout-option selected" } else { "layout-option" },
+                            input { r#type: "radio", name: "default-visibility", checked: value() == choice,
+                                onchange: move |_| { value.set(choice); saved.set(false); }
+                            }
+                            strong { {title.text()} } span { {hint.text()} }
+                        }
+                    }
+                }
+            }
+            p { class: "section-description", {Message::SettingsDefaultVisibilityHint.text()} }
+            if let Some(message) = error() { ErrorNotice { message } }
+            SaveSettings { busy: busy(), saved: saved() }
+        }
     }
 }
 

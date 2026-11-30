@@ -83,10 +83,11 @@ async fn alias_boundaries_public_legacy_metadata_and_keyset_pages() {
     }
     assert!(!registered(&mut conn, "legacy_sensitive").await.unwrap());
     assert!(registered(&mut conn, "legacy_native").await.unwrap());
-    let all = admin::load_page(&mut conn, "", Some("legacy_")).await.unwrap();
+    let all = admin::load_page(&mut conn, "", Some("legacy_"), None, false).await.unwrap();
     assert_eq!(all.emojis.len(), assets.len());
     assert!(all.emojis.iter().any(|row| row.name == "legacy_sensitive" && row.sensitive));
-    assert!(admin::load_page(&mut conn, "", Some("red\u{1}blue")).await.unwrap().emojis.is_empty());
+    let legacy_alias = admin::load_page(&mut conn, "", Some("red\u{1}blue"), None, false).await.unwrap();
+    assert!(legacy_alias.emojis.iter().map(|row| row.name.as_str()).eq(["legacy_exact"]));
 
     let flags = admin::MetadataInput {
         license: Some("attribution".to_owned()), aliases: Some(vec!["Retained".to_owned()]),
@@ -96,7 +97,7 @@ async fn alias_boundaries_public_legacy_metadata_and_keyset_pages() {
     storage::upsert(&mut conn, "legacy_split", "image/png", "emojis/first", &flags).await.unwrap();
     diesel::update(e::table.find("legacy_split")).set(e::category.eq("new legacy")).execute(&mut conn).await.unwrap();
     storage::upsert(&mut conn, "legacy_split", "image/webp", "emojis/second", &Default::default()).await.unwrap();
-    let replaced = admin::load_page(&mut conn, "", Some("retained")).await.unwrap().emojis.pop().unwrap();
+    let replaced = admin::load_page(&mut conn, "", Some("retained"), None, false).await.unwrap().emojis.pop().unwrap();
     assert_eq!(replaced.category.as_deref(), Some("\tlegacy\t"));
     assert_eq!(replaced.license.as_deref(), Some("attribution"));
     assert_eq!(replaced.allowed_roles, ["artists"]);
@@ -107,14 +108,17 @@ async fn alias_boundaries_public_legacy_metadata_and_keyset_pages() {
         category: Some("explicit".to_owned()), aliases: Some(vec![]), sensitive: Some(false),
         local_only: Some(false), allowed_roles: Some(vec![]), ..Default::default()
     }).await.unwrap();
-    let cleared = admin::load_page(&mut conn, "", Some("explicit")).await.unwrap().emojis.pop().unwrap();
+    let cleared = admin::load_page(&mut conn, "", Some("explicit"), None, false).await.unwrap().emojis.pop().unwrap();
     assert!(cleared.aliases.is_empty() && cleared.allowed_roles.is_empty());
     assert!(!cleared.sensitive && !cleared.local_only);
     assert_eq!(cleared.license.as_deref(), Some("attribution"));
 
     let names: Vec<_> = (1..=52).map(|i| format!("page_{i:02}")).collect();
     diesel::insert_into(c::table)
-        .values(names.iter().map(|name| (c::name.eq(name), c::mime_type.eq("image/png"))).collect::<Vec<_>>())
+        .values(names.iter().enumerate().map(|(index, name)| (
+            c::name.eq(name), c::mime_type.eq("image/png"),
+            c::category.eq((index >= 50).then_some("on later pages")),
+        )).collect::<Vec<_>>())
         .execute(&mut conn)
         .await
         .unwrap();
@@ -124,10 +128,101 @@ async fn alias_boundaries_public_legacy_metadata_and_keyset_pages() {
     let tail = load_page(&mut conn, public.next_cursor.as_deref().unwrap(), Some("page_")).await.unwrap();
     assert_eq!(tail.names, names[32..]);
     assert!(tail.next_cursor.is_none());
-    let admin = admin::load_page(&mut conn, "", Some("page_")).await.unwrap();
+    let admin = admin::load_page(&mut conn, "", Some("page_"), None, false).await.unwrap();
     assert_eq!(admin.emojis.len(), 50);
     assert_eq!(admin.next_cursor.as_deref(), Some("page_50"));
-    let tail = admin::load_page(&mut conn, admin.next_cursor.as_deref().unwrap(), Some("page_")).await.unwrap();
+    let tail = admin::load_page(&mut conn, admin.next_cursor.as_deref().unwrap(), Some("page_"), None, false).await.unwrap();
     assert_eq!(tail.emojis.into_iter().map(|row| row.name).collect::<Vec<_>>(), names[50..]);
     assert!(tail.next_cursor.is_none());
+    let counts = admin::load_category_counts(&mut conn).await.unwrap();
+    assert!(counts.iter().any(|group| group.category.as_deref() == Some("on later pages") && group.count == 2));
+    let filtered = admin::load_page(&mut conn, "", None, Some("on later pages"), false).await.unwrap();
+    assert_eq!(filtered.emojis.into_iter().map(|row| row.name).collect::<Vec<_>>(), names[50..]);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn batch_categories_are_atomic_and_preserve_native_and_archive_metadata() {
+    use custom_emojis as c;
+    use misskey_emoji_assets as e;
+
+    let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(database.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+
+    let origin = "https://archive.example";
+    let media = "https://archive.example/batch.png";
+    diesel::insert_into(misskey_media_origin::table)
+        .values(misskey_media_origin::base_url.eq(origin))
+        .execute(&mut conn).await.unwrap();
+    diesel::insert_into(f::table)
+        .values((
+            f::old_id.eq("batch_file"), f::object_key.eq("batch.png"), f::original_url.eq(media),
+            f::sensitive.eq(false), f::linked.eq(false),
+        ))
+        .execute(&mut conn).await.unwrap();
+    diesel::insert_into(e::table)
+        .values([
+            ("batch_restored", "batch_restored", None, "old archive"),
+            ("batch_archive_only", "batch_archive_only", None, "old archive"),
+            ("batch_remote", "batch_restored", Some("peer.example"), "remote group"),
+        ].map(|(id, name, host, category)| (
+            e::old_id.eq(id), e::name.eq(name), e::host.eq(host), e::original_url.eq(media),
+            e::file_id.eq("batch_file"), e::category.eq(category), e::aliases.eq(&["archive alias"][..]),
+            e::license.eq("archive attribution"), e::sensitive.eq(false), e::local_only.eq(false),
+            e::allowed_roles.eq(Vec::<String>::new()),
+        )))
+        .execute(&mut conn).await.unwrap();
+    diesel::insert_into(c::table)
+        .values((
+            c::name.eq("batch_restored"), c::mime_type.eq("image/png"), c::license.eq("native attribution"),
+            c::aliases.eq(&["stored alias"][..]), c::sensitive.eq(true), c::local_only.eq(true),
+            c::allowed_roles.eq(&["artists"][..]),
+        ))
+        .execute(&mut conn).await.unwrap();
+
+    let old = admin::load_page(&mut conn, "", Some("batch_"), Some("old archive"), false).await.unwrap();
+    assert_eq!(old.emojis.len(), 2);
+    assert!(!old.emojis[0].has_preview && old.emojis[1].has_preview);
+    assert_eq!(load_page(&mut conn, "", Some("batch_")).await.unwrap().categories["batch_restored"], "old archive");
+    let local = ["batch_archive_only".to_owned(), "batch_restored".to_owned()];
+    let mut stale = local.to_vec();
+    stale.push("batch_missing".to_owned());
+    let err = admin::apply_categories(&mut conn, stale, Some("new group")).await.unwrap_err();
+    assert!(matches!(err, ServerFnError::ServerError { code: 409, .. }));
+    assert_eq!(
+        admin::load_page(&mut conn, "", Some("batch_"), Some("old archive"), false).await.unwrap(),
+        old,
+    );
+
+    assert_eq!(admin::apply_categories(&mut conn, local.to_vec(), Some("new group")).await.unwrap(), 2);
+    let moved = admin::load_page(&mut conn, "", Some("batch_"), Some("new group"), false).await.unwrap();
+    assert_eq!(moved.emojis.len(), 2);
+    for (after, mut before) in moved.emojis.into_iter().zip(old.emojis) {
+        before.category = Some("new group".to_owned());
+        assert_eq!(after, before);
+    }
+    assert_eq!(admin::apply_categories(&mut conn, local.to_vec(), None).await.unwrap(), 2);
+    let ungrouped = admin::load_page(&mut conn, "", Some("batch_"), None, true).await.unwrap();
+    assert!(ungrouped.emojis.iter().map(|row| &row.name).eq(local.iter()));
+    let picker = load_page(&mut conn, "", Some("batch_")).await.unwrap();
+    assert_eq!(picker.names, ["batch_restored"]);
+    assert!(picker.categories.is_empty());
+    assert_eq!(
+        c::table.find("batch_restored").select((c::mime_type, c::archive_override, c::storage_key))
+            .first::<(String, bool, Option<String>)>(&mut conn).await.unwrap(),
+        ("image/png".to_owned(), false, None),
+    );
+    for (id, expected) in [("batch_restored", "old archive"), ("batch_remote", "remote group")] {
+        let category = e::table.find(id).select(e::category).first::<Option<String>>(&mut conn).await.unwrap();
+        assert_eq!(category.as_deref(), Some(expected));
+    }
+    assert!(c::table.find("batch_archive_only").select(c::name)
+        .first::<String>(&mut conn).await.optional().unwrap().is_none());
+
+    storage::upsert(&mut conn, "batch_restored", "image/webp", "emojis/replace", &Default::default()).await.unwrap();
+    let picker = load_page(&mut conn, "", Some("batch_restored")).await.unwrap();
+    assert_eq!(picker.names, ["batch_restored"]);
+    assert!(picker.categories.is_empty());
 }

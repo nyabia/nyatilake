@@ -111,6 +111,11 @@ pub struct AppState {
     pub mode: Signal<DisplayMode>,
     pub mode_saving: Signal<bool>,
     pub appearance: Signal<Appearance>,
+    /// The viewer's fixed default composer scope; `None` means "last used".
+    pub default_visibility: Signal<Option<Visibility>>,
+    default_visibility_ready: Signal<bool>,
+    default_visibility_epoch: Signal<u64>,
+    last_published: Signal<Option<Visibility>>,
     deck_order: Signal<deck_order::DeckOrder>,
     pub sidebar_expanded: Signal<Option<bool>>,
     pub composer_open: Signal<bool>,
@@ -160,6 +165,11 @@ impl AppState {
             self.changed_notes.write().clear();
             self.deleted_notes.write().clear();
             if viewer_changed {
+                self.default_visibility.set(None);
+                self.default_visibility_ready.set(false);
+                self.default_visibility_epoch += 1;
+                self.last_published
+                    .set(account.as_ref().and_then(|user| composer::last_scope(&user.id)));
                 self.appearance.set(Appearance::default());
                 self.composer_draft.clear();
                 self.reply_draft.clear();
@@ -178,9 +188,61 @@ impl AppState {
         self.account.set(account);
     }
 
+    fn set_default_visibility(mut self, value: Option<Visibility>) {
+        let was_ready = *self.default_visibility_ready.peek();
+        self.default_visibility.set(value);
+        self.default_visibility_ready.set(true);
+        self.default_visibility_epoch += 1;
+        self.sync_standalone_default(!was_ready);
+    }
+
+    fn fresh_visibility(self) -> Option<Visibility> {
+        (self.default_visibility_ready)()
+            .then(|| (self.default_visibility)().or_else(|| (self.last_published)()).unwrap_or_default())
+    }
+
+    fn sync_standalone_default(self, bootstrap: bool) {
+        if let Some(scope) = self.fresh_visibility() {
+            self.composer_draft.adopt_default(scope, bootstrap);
+        }
+    }
+
+    fn refresh_recent_scope(mut self) {
+        let Some(scope) = self.account.peek().as_ref().and_then(|account| {
+            composer::last_scope(&account.id)
+        }) else {
+            return;
+        };
+        if *self.last_published.peek() != Some(scope) {
+            self.last_published.set(Some(scope));
+        }
+    }
+
+    fn record_standalone_scope(mut self, account_id: &str, visibility: Visibility) {
+        composer::store_scope(account_id, visibility);
+        if self.account.peek().as_ref().is_some_and(|account| account.id == account_id) {
+            self.last_published.set(Some(visibility));
+        }
+    }
+
+    fn apply_settings(mut self, settings: UserSettings, visibility_epoch: u64) {
+        self.follow_locked.set(settings.follow_locked);
+        self.set_account(Some(settings.account));
+        self.mode.set(settings.display_mode);
+        self.appearance.set(settings.appearance);
+        self.max_upload_bytes.set(settings.max_upload_bytes);
+        if *self.default_visibility_epoch.peek() == visibility_epoch {
+            self.set_default_visibility(settings.default_visibility);
+        }
+    }
+
     fn open_composer(mut self, parent: Option<Note>, trigger: Option<std::rc::Rc<MountedData>>) {
         if (self.composer_open)() && !(self.composer_redraft)() {
             return;
+        }
+        if parent.is_none() {
+            self.refresh_recent_scope();
+            self.sync_standalone_default(false);
         }
         // Switching from a redraft to an ordinary reply/new note keeps both
         // drafts: the redraft session and its signals stay intact, only the
@@ -650,6 +712,10 @@ struct SessionView {
     display_mode: DisplayMode,
     #[serde(default)]
     appearance: Appearance,
+    #[serde(default)]
+    default_visibility: Option<Visibility>,
+    #[serde(default)]
+    default_visibility_ready: bool,
     max_upload_bytes: u64,
 }
 
@@ -663,10 +729,15 @@ impl SessionView {
             let appearance = crate::server::settings::appearance_for(&user.id)
                 .await
                 .unwrap_or_default();
+            let default_visibility = crate::server::settings::default_visibility_for(&user.id)
+                .await
+                .ok();
             Ok(Some(Self {
                 account: user.account(false),
                 display_mode: user.display_mode(),
                 appearance,
+                default_visibility: default_visibility.flatten(),
+                default_visibility_ready: default_visibility.is_some(),
                 max_upload_bytes: crate::server::config().upload_limit_bytes,
             }))
         }
@@ -680,16 +751,20 @@ impl SessionView {
             return Ok(None);
         };
         let session = match crate::api::settings().await {
-            Ok(settings) => Self {
+            Ok(settings) if settings.account.id == account.id => Self {
                 account: settings.account,
                 display_mode: settings.display_mode,
                 appearance: settings.appearance,
+                default_visibility: settings.default_visibility,
+                default_visibility_ready: true,
                 max_upload_bytes: settings.max_upload_bytes,
             },
-            Err(_) => Self {
+            _ => Self {
                 account,
                 display_mode: DisplayMode::Single,
                 appearance: Appearance::default(),
+                default_visibility: None,
+                default_visibility_ready: false,
                 max_upload_bytes: DEFAULT_UPLOAD_BYTES,
             },
         };
@@ -746,6 +821,12 @@ pub fn App() -> Element {
         mode: Signal::new(session.as_ref().map(|s| s.display_mode).unwrap_or_default()),
         mode_saving: Signal::new(false),
         appearance: Signal::new(state_appearance.clone()),
+        default_visibility: Signal::new(session.as_ref().and_then(|s| s.default_visibility)),
+        default_visibility_ready: Signal::new(
+            session.as_ref().is_some_and(|s| s.default_visibility_ready),
+        ),
+        default_visibility_epoch: Signal::new(0),
+        last_published: Signal::new(session.as_ref().and_then(|s| composer::last_scope(&s.account.id))),
         deck_order: Signal::new(deck_order::DeckOrder::default()),
 
         sidebar_expanded: Signal::new(None),
@@ -813,6 +894,9 @@ fn SessionConnection(recover_session: bool) -> Element {
                     state.mode.set(session.display_mode);
                     state.appearance.set(session.appearance);
                     state.max_upload_bytes.set(session.max_upload_bytes);
+                    if session.default_visibility_ready {
+                        state.set_default_visibility(session.default_visibility);
+                    }
                 }
             }
         }
@@ -912,15 +996,16 @@ fn LiveUpdates(account_id: String) -> Element {
                                         }
 
                                         if event.account || event.reset {
+                                            let viewer_revision = *state.viewer_revision.peek();
+                                            let visibility_epoch = *state.default_visibility_epoch.peek();
                                             match api::settings().await {
                                                 Ok(settings) => {
-                                                    state.follow_locked.set(settings.follow_locked);
-                                                    state.set_account(Some(settings.account));
-                                                    state.mode.set(settings.display_mode);
-                                                    state.appearance.set(settings.appearance);
-                                                    state
-                                                        .max_upload_bytes
-                                                        .set(settings.max_upload_bytes);
+                                                    if settings.account.id != _account_id
+                                                        || viewer_revision != *state.viewer_revision.peek()
+                                                    {
+                                                        break;
+                                                    }
+                                                    state.apply_settings(settings, visibility_epoch);
                                                 }
                                                 Err(_) => break,
                                             }

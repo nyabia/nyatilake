@@ -274,12 +274,16 @@ pub fn AccountForm(joining: bool) -> Element {
                             if let Some(Ok(site)) = info.write().as_mut() {
                                 site.initial_setup = false;
                             }
+                            let account_id = account.id.clone();
                             state.set_account(Some(account));
+                            let viewer_revision = *state.viewer_revision.peek();
+                            let visibility_epoch = *state.default_visibility_epoch.peek();
                             if let Ok(settings) = api::settings().await {
-                                state.follow_locked.set(settings.follow_locked);
-                                state.mode.set(settings.display_mode);
-                                state.appearance.set(settings.appearance);
-                                state.max_upload_bytes.set(settings.max_upload_bytes);
+                                if settings.account.id == account_id
+                                    && viewer_revision == *state.viewer_revision.peek()
+                                {
+                                    state.apply_settings(settings, visibility_epoch);
+                                }
                             }
                             if joining {
                                 nav.replace(Route::Timeline {});

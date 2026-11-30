@@ -1,6 +1,6 @@
 mod mentions;
 mod monitoring;
-pub use monitoring::{ConsumerSnapshot, QueueSnapshot};
+pub use monitoring::{ConsumerSnapshot, QueueFailure, QueueFailurePage, QueueSnapshot};
 mod note_html;
 mod note_id;
 pub use mentions::{inline_label, mention_handles, mention_logo_host, mention_parts, plain_label};
@@ -529,6 +529,10 @@ pub struct UserSettings {
     pub media_used_bytes: i64,
     pub media_quota_bytes: Option<i64>,
     pub max_upload_bytes: u64,
+    /// `None` means "last used": the composer remembers the viewer's own last
+    /// successfully published standalone scope. Fixed choices stay fixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_visibility: Option<Visibility>,
 }
 
 #[cfg(feature = "server")]
@@ -567,6 +571,8 @@ pub struct EmojiMetadata {
     pub allowed_roles: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub has_preview: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -574,6 +580,14 @@ pub struct EmojiAdminPage {
     pub emojis: Vec<EmojiMetadata>,
     pub next_cursor: Option<String>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiCategoryCount {
+    pub category: Option<String>,
+    pub count: i64,
+}
+
+pub const EMOJI_CATEGORY_BATCH_LIMIT: usize = 200;
 
 /// One canonical remote emoji the server has already observed, grouped by
 /// `(host, name)`. `preview_url` is a same-origin route, never a peer URL.
@@ -735,5 +749,36 @@ mod tests {
         let note = from_value::<Note>(payload).unwrap();
         assert_eq!(note.source_url, None);
         assert!(to_value(note).unwrap().get("source_url").is_none());
+    }
+
+    #[test]
+    fn older_settings_payloads_keep_the_last_used_scope() {
+        let settings = from_value::<super::UserSettings>(json!({
+            "follow_locked": false,
+            "federation_enabled": true,
+            "appearance": {},
+            "account": {"id": "1", "username": "a", "display_name": "a", "bio": "", "is_admin": false, "following": false},
+            "display_mode": "single",
+            "media_used_bytes": 0,
+            "media_quota_bytes": null,
+            "max_upload_bytes": 1024
+        }))
+        .unwrap();
+        assert_eq!(settings.default_visibility, None);
+        assert!(to_value(&settings).unwrap().get("default_visibility").is_none());
+
+        let fixed = from_value::<super::UserSettings>(json!({
+            "follow_locked": false,
+            "federation_enabled": true,
+            "appearance": {},
+            "account": {"id": "1", "username": "a", "display_name": "a", "bio": "", "is_admin": false, "following": false},
+            "display_mode": "single",
+            "media_used_bytes": 0,
+            "media_quota_bytes": null,
+            "max_upload_bytes": 1024,
+            "default_visibility": "followers"
+        }))
+        .unwrap();
+        assert_eq!(fixed.default_visibility, Some(super::Visibility::Followers));
     }
 }

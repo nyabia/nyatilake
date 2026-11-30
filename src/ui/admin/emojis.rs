@@ -12,49 +12,41 @@ use lucide_dioxus::Check;
 
 mod catalog;
 mod editor;
+mod local;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
-    Remote,
     Local,
+    Remote,
     Upload,
     Manual,
 }
 
 #[component]
 pub(super) fn EmojiAdmin() -> Element {
-    let mut section = use_signal(|| Section::Remote);
+    let mut section = use_signal(|| Section::Local);
+    let busy = use_signal(|| false);
     rsx! {
         nav { class: "emoji-admin-nav", aria_label: Message::EmojiCatalog.text(),
-            for (target, label) in [
-                (Section::Remote, Message::EmojiRemoteCatalog), (Section::Local, Message::EmojiLocalCatalog),
-                (Section::Upload, Message::EmojiRegister), (Section::Manual, Message::EmojiManualImport)
+            for (target, label, id) in [
+                (Section::Local, Message::EmojiLocalCatalog, "emoji-admin-local"),
+                (Section::Remote, Message::EmojiRemoteCatalog, "emoji-admin-remote"),
+                (Section::Upload, Message::EmojiRegister, "emoji-admin-upload"),
+                (Section::Manual, Message::EmojiManualImport, "emoji-admin-manual"),
             ] {
-                button { r#type: "button", class: "button button-small",
-                    aria_pressed: section() == target, onclick: move |_| section.set(target), {label.text()} }
+                button { id, r#type: "button", class: "button button-small", disabled: busy(),
+                    aria_pressed: section() == target, onclick: move |_| { if !busy() { section.set(target); } }, {label.text()} }
             }
         }
         match section() {
-            Section::Remote => rsx! { RemoteCatalog {} },
-            Section::Local => rsx! { LocalCatalog {} },
+            Section::Local => rsx! { local::LocalCatalog { busy } },
+            Section::Remote => rsx! { catalog::Catalog {} },
             Section::Upload => rsx! { EmojiRegistration {} },
             Section::Manual => rsx! { EmojiImportForm {} },
         }
     }
 }
 
-// Separate component types so switching tabs replaces the scope instead of
-// reusing it. `Catalog` reads `remote` when its resource is first mounted, so a
-// reused scope would keep the old tab's query, page cursor, selection, and rows.
-#[component]
-fn RemoteCatalog() -> Element {
-    rsx! { catalog::Catalog { remote: true } }
-}
-
-#[component]
-fn LocalCatalog() -> Element {
-    rsx! { catalog::Catalog { remote: false } }
-}
 
 #[component]
 fn EmojiRegistration() -> Element {

@@ -43,6 +43,7 @@ pub struct DraftState {
     pub(super) cw: Signal<String>,
     pub(super) cw_open: Signal<bool>,
     pub(in crate::ui) visibility: Signal<Visibility>,
+    pub(super) visibility_chosen: Signal<bool>,
     pub(in crate::ui) allow_quotes: Signal<bool>,
     pub(super) files: Signal<Vec<PendingFile>>,
     pub(super) poll: Signal<Option<PollDraft>>,
@@ -61,6 +62,7 @@ pub struct DraftValues {
     cw: String,
     cw_open: bool,
     visibility: Visibility,
+    visibility_chosen: bool,
     allow_quotes: bool,
     files: Vec<PendingFile>,
     poll: Option<PollDraft>,
@@ -75,6 +77,7 @@ impl DraftValues {
             || !self.files.is_empty()
             || self.poll.is_some()
             || self.reply.manual
+            || self.visibility_chosen
     }
 
     /// Replaces the request id without touching the writing (redraft revision
@@ -107,6 +110,7 @@ impl DraftValues {
             cw: input.cw.clone().unwrap_or_default(),
             cw_open: input.cw.is_some(),
             visibility: input.visibility,
+            visibility_chosen: false,
             allow_quotes: input.allow_quotes,
             files: seed
                 .attachments
@@ -231,6 +235,22 @@ impl DraftState {
         self.load(None, Visibility::Public, None);
     }
 
+    pub(in crate::ui) fn adopt_default(mut self, scope: Visibility, bootstrap: bool) {
+        if !*self.visibility_chosen.peek()
+            && (bootstrap
+                || (self.text.peek().is_empty()
+                    && !*self.cw_open.peek()
+                    && self.cw.peek().is_empty()
+                    && self.files.peek().is_empty()
+                    && self.poll.peek().is_none()
+                    && !*self.allow_quotes.peek()
+                    && self.request_id.peek().is_none()))
+            && *self.visibility.peek() != scope
+        {
+            self.visibility.set(scope);
+        }
+    }
+
     pub fn load_reply(self, values: Option<DraftValues>, note: &Note, account: &Account) {
         let values = values.unwrap_or_else(|| {
             let reply = ReplyDraft::for_note(note, account);
@@ -254,6 +274,7 @@ impl DraftState {
         self.cw.set(values.cw);
         self.cw_open.set(values.cw_open);
         self.visibility.set(values.visibility);
+        self.visibility_chosen.set(values.visibility_chosen);
         self.allow_quotes.set(values.allow_quotes);
         self.files.set(values.files);
         self.poll.set(values.poll);
@@ -270,6 +291,7 @@ impl DraftState {
             cw: self.cw.peek().clone(),
             cw_open: *self.cw_open.peek(),
             visibility: *self.visibility.peek(),
+            visibility_chosen: *self.visibility_chosen.peek(),
             allow_quotes: *self.allow_quotes.peek(),
             files: self.files.peek().clone(),
             poll: self.poll.peek().clone(),
@@ -284,6 +306,7 @@ impl DraftState {
             cw: Signal::new(String::new()),
             cw_open: Signal::new(false),
             visibility: Signal::new(visibility),
+            visibility_chosen: Signal::new(false),
             allow_quotes: Signal::new(false),
             files: Signal::new(Vec::new()),
             poll: Signal::new(None),
@@ -298,8 +321,18 @@ impl DraftState {
 
 #[cfg(test)]
 mod tests {
-    use super::ReplyDraft;
+    use super::{DraftValues, ReplyDraft};
     use crate::models::Visibility;
+
+    #[test]
+    fn audience_only_draft_is_kept() {
+        assert!(!DraftValues::default().has_content());
+        assert!(DraftValues {
+            visibility_chosen: true,
+            ..Default::default()
+        }
+        .has_content());
+    }
 
     #[test]
     fn changing_auto_mentions_and_manual_overrides_never_restores_deleted_recipients() {

@@ -28,6 +28,40 @@ fn preview_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+fn scope_key(account_id: &str) -> String {
+    format!("nyatilake:composer-last-scope:{account_id}")
+}
+
+pub(super) fn last_scope(account_id: &str) -> Option<Visibility> {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let value = preview_storage()?.get_item(&scope_key(account_id)).ok()??;
+        serde_json::from_str(&value).ok()
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    {
+        let _ = account_id;
+        None
+    }
+}
+
+pub(super) fn store_scope(account_id: &str, scope: Visibility) {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    if let (Some(storage), Ok(value)) = (preview_storage(), serde_json::to_string(&scope)) {
+        let _ = storage.set_item(&scope_key(account_id), &value);
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    let _ = (account_id, scope);
+}
+
+fn quote_default_scope(scope: Option<Visibility>) -> Option<Visibility> {
+    scope.filter(|scope| matches!(scope, Visibility::Public | Visibility::Home))
+}
+
+const QUOTE_SCOPE_REQUIRED: &str = "인용은 공개 또는 홈으로만 게시할 수 있어요. 공개 범위를 직접 골라 주세요.";
+const NEW_SCOPE_REQUIRED: &str = "기본 공개 범위를 확인하지 못했어요. 게시하려면 공개 범위를 직접 골라 주세요.";
+
 #[component]
 pub fn Composer(
     #[props(default)] parent: Option<Note>,
@@ -47,6 +81,8 @@ pub fn Composer(
     let redraft_active = redraft_session.is_some();
     let reply_to = parent.as_ref().map(|note| note.id.clone());
     let replying = reply_to.is_some();
+    let quoting = quote_id.is_some();
+    let standalone = !replying && !quoting && !redraft_active;
     let mut reply_target = state.reply_draft_target;
     let parent_visibility = redraft_session
         .as_ref()
@@ -66,6 +102,7 @@ pub fn Composer(
         mut cw,
         mut cw_open,
         mut visibility,
+        mut visibility_chosen,
         mut allow_quotes,
         mut files,
         mut poll,
@@ -74,6 +111,19 @@ pub fn Composer(
         mut reply,
         ..
     } = draft;
+    let current_scope = move || {
+        if visibility_chosen() {
+            Some(visibility())
+        } else if quoting {
+            quote_default_scope(state.fresh_visibility())
+        } else if standalone && !(state.default_visibility_ready)() {
+            None
+        } else {
+            Some(visibility())
+        }
+    };
+    let display_scope = current_scope();
+    let scope_message = if quoting { QUOTE_SCOPE_REQUIRED } else { NEW_SCOPE_REQUIRED };
     let reply_mention_count = use_memo(move || {
         if replying { reply.read().recipients(&text.read()).len() } else { 0 }
     });
@@ -239,7 +289,13 @@ pub fn Composer(
             text.set(String::new());
             cw.set(String::new());
             cw_open.set(false);
-            visibility.set(parent_visibility);
+            if draft != state.composer_draft {
+                visibility.set(parent_visibility);
+            }
+            visibility_chosen.set(false);
+            if quoting {
+                state.refresh_recent_scope();
+            }
             allow_quotes.set(false);
             files.set(Vec::new());
             poll.set(None);
@@ -272,8 +328,29 @@ pub fn Composer(
                 return;
             }
         }
+        let Some(draft_visibility) = current_scope() else {
+            return;
+        };
+        if Some(draft_visibility) != display_scope {
+            return;
+        }
+        let Some(account_id) = owner.peek().clone().filter(|id| {
+            state.account.peek().as_ref().is_some_and(|account| account.id == *id)
+        }) else {
+            return;
+        };
+        // The ordinary draft is cleared on account switches, not on role
+        // changes or when switching between reply and redraft views.
+        let account_generation = state.composer_draft.generation;
+        let submitting_generation = *account_generation.peek();
+        let still_viewer = move || submitting_generation == *account_generation.peek();
         let draft_text = text.peek().clone();
-        let draft_visibility = visibility();
+        if *visibility.peek() != draft_visibility {
+            // An implicit quote scope can change with preferences. Don't
+            // replay a previous create request with different visibility.
+            visibility.set(draft_visibility);
+            invalidate_request.call(());
+        }
         let (recipient_handles, reply_recipient_handles) = if let Some(session) = &redraft {
             let seed = session.seed.as_ref().map(|seed| &seed.input);
             if draft_visibility == Visibility::Specified {
@@ -359,12 +436,18 @@ pub fn Composer(
                         match crate::media_api::upload_media(high_quality, file.clone().into()).await
                         {
                             Ok(attachment) => {
+                                if !still_viewer() {
+                                    return;
+                                }
                                 if let Some(file) = files.write().get_mut(*index) {
                                     file.set_uploaded(attachment.clone());
                                 }
                                 attachment
                             }
                             Err(err) => {
+                                if !still_viewer() {
+                                    return;
+                                }
                                 error.set(Some(format!("파일을 올리지 못했어요. {err}")));
                                 busy.set(false);
                                 progress.set(String::new());
@@ -379,6 +462,9 @@ pub fn Composer(
                 }
                 attachment_alts.insert(attachment.id.clone(), selected.alt.clone());
                 attachment_ids.push(attachment.id);
+            }
+            if !still_viewer() {
+                return;
             }
             progress.set("글을 올리는 중".into());
             let input = CreateNote {
@@ -416,6 +502,12 @@ pub fn Composer(
             };
             match result {
                 Ok(note) => {
+                    if standalone && note.author.id == account_id {
+                        state.record_standalone_scope(&account_id, note.visibility);
+                    }
+                    if !still_viewer() {
+                        return;
+                    }
                     let close_composer;
                     if let Some(session) = &redraft {
                         let original = session.original.clone();
@@ -456,6 +548,10 @@ pub fn Composer(
                         files.set(Vec::new());
                         poll.set(None);
                         request_id.set(None);
+                        visibility_chosen.set(false);
+                        if standalone {
+                            visibility.set(state.fresh_visibility().unwrap_or_default());
+                        }
                         if replying {
                             reply.set(Default::default());
                             reply_target.set(None);
@@ -468,6 +564,9 @@ pub fn Composer(
                     }
                 }
                 Err(err) => {
+                    if !still_viewer() {
+                        return;
+                    }
                     let message = err.to_string();
                     if let Some(session) = &redraft {
                         // A 409 from publish means the original changed or was
@@ -512,6 +611,12 @@ pub fn Composer(
         if redraft.as_ref().is_some_and(|session| !session.ready()) {
             return;
         }
+        let Some(draft_visibility) = current_scope() else {
+            return;
+        };
+        if Some(draft_visibility) != display_scope {
+            return;
+        }
         let draft_text = text.peek().clone();
         let draft_poll = poll.peek().clone();
         let usable_files = files
@@ -534,7 +639,6 @@ pub fn Composer(
             error.set(Some("투표 선택지를 모두 입력해 주세요.".into()));
             return;
         }
-        let draft_visibility = visibility();
         if draft_visibility == Visibility::Specified && replying
             && reply.peek().recipients(&draft_text).is_empty()
         {
@@ -901,7 +1005,7 @@ pub fn Composer(
             }
 
             if let Some(message) = error() { ErrorNotice { message } }
-            if visibility() == Visibility::Public {
+            if display_scope == Some(Visibility::Public) {
                 label { class: "composer-checkbox quote-permission",
                     input { r#type: "checkbox", checked: allow_quotes(), disabled: input_disabled,
                         onchange: move |event| {
@@ -911,6 +1015,9 @@ pub fn Composer(
                     }
                     "다른 사람의 인용 허용"
                 }
+            }
+            if display_scope.is_none() {
+                p { class: "composer-direct-hint", role: "status", "{scope_message}" }
             }
 
             div { class: "composer-footer",
@@ -997,17 +1104,22 @@ pub fn Composer(
                     }
                 }
                 div { class: "composer-submit",
-                    VisibilityPicker { value: visibility(),
+                    VisibilityPicker { value: display_scope,
                         // The server forbids widening a followers/direct original,
                         // and a home original cannot become public.
                         disabled: input_disabled || matches!(parent_visibility, Visibility::Followers | Visibility::Specified),
                         limited: limited_visibility,
                         no_public: (redraft_active || reply_to.is_some()) && parent_visibility == Visibility::Home,
-                        on_select: move |value| { visibility.set(value); invalidate_request.call(()); }
+                        on_select: move |value| {
+                            visibility.set(value);
+                            visibility_chosen.set(true);
+                            invalidate_request.call(());
+                        }
                     }
                     small { class: if count > 5000 { "character-count over" } else { "character-count" }, "{count} / 5,000" }
                     button { class: "button button-primary", r#type: "submit",
                         disabled: input_disabled
+                            || display_scope.is_none()
                             || (replying && visibility() == Visibility::Specified && reply_mention_count() == 0)
                             || (!reply.read().has_body(&text.read()) && !files.read().iter().any(|file| !file.unavailable()) && poll.read().is_none()) || count > 5000,
                         if busy() { LoaderCircle { class: "loading-icon" } if redraft_active { "다시 쓰는 중" } else { "올리는 중" } } else { if redraft_active { "다시 쓰기" } else { "게시" }, ArrowUp {} }
@@ -1179,7 +1291,7 @@ fn RedraftContext(session: RedraftSession, retry: EventHandler<()>) -> Element {
 
 #[component]
 fn VisibilityPicker(
-    value: Visibility,
+    #[props(!optional)] value: Option<Visibility>,
     disabled: bool,
     limited: bool,
     #[props(default)] no_public: bool,
@@ -1202,13 +1314,14 @@ fn VisibilityPicker(
             Visibility::Specified,
         ]
     };
+    let label = value.map_or("공개 범위 선택", visibility_label);
 
     rsx! {
         button { class: "visibility-picker-trigger", r#type: "button", disabled,
-            title: "공개 범위", aria_label: "공개 범위 · {visibility_label(value)}",
+            title: "공개 범위", aria_label: "공개 범위 · {label}",
             "popovertarget": &id,
-            VisibilityIcon { value }
-            span { "{visibility_label(value)}" }
+            if let Some(value) = value { VisibilityIcon { value } }
+            span { "{label}" }
             if !disabled { ChevronDown {} }
         }
         if !disabled {
@@ -1218,12 +1331,13 @@ fn VisibilityPicker(
                 for &scope in scopes {
                     button { key: "{visibility_label(scope)}",
                         class: "action-popover-option visibility-picker-option",
-                        r#type: "button", aria_pressed: scope == value, autofocus: scope == value,
+                        r#type: "button", aria_pressed: Some(scope) == value,
+                        autofocus: scope == value.unwrap_or(scopes[0]),
                         "popovertarget": &id, "popovertargetaction": "hide",
                         onclick: move |_| on_select.call(scope),
                         VisibilityIcon { value: scope }
                         span { "{visibility_label(scope)}" }
-                        if scope == value { Check {} }
+                        if Some(scope) == value { Check {} }
                     }
                 }
             }
@@ -1269,6 +1383,22 @@ fn ReplyContext(note: Note) -> Element {
                     NoteAttachments { attachments: note.attachments }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::{quote_default_scope, Visibility};
+
+    #[test]
+    fn quote_does_not_preselect_a_broader_audience() {
+        assert_eq!(quote_default_scope(None), None);
+        for scope in [Visibility::Followers, Visibility::Specified] {
+            assert_eq!(quote_default_scope(Some(scope)), None);
+        }
+        for scope in [Visibility::Public, Visibility::Home] {
+            assert_eq!(quote_default_scope(Some(scope)), Some(scope));
         }
     }
 }

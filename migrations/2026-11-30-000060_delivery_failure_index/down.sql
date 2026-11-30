@@ -1,0 +1,1 @@
+DROP INDEX federation_deliveries_failed_sequence_idx;

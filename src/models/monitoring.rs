@@ -11,6 +11,37 @@ pub struct QueueSnapshot {
     pub outbox: i64,
     pub effects: Option<ConsumerSnapshot>,
     pub deliveries: Option<ConsumerSnapshot>,
+    /// Stable diagnostic code when the consumer view could not be read;
+    /// never a raw error or address.
+    #[serde(default)]
+    pub effects_problem: Option<String>,
+    #[serde(default)]
+    pub deliveries_problem: Option<String>,
+}
+
+/// One federation delivery shown to administrators. No payload, URI, actor ID,
+/// signature or body is exposed: only bounded stable codes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QueueFailure {
+    pub sequence: i64,
+    pub generation: i64,
+    pub attempts: i32,
+    /// Hostname only, without port, path or query.
+    pub peer_host: Option<String>,
+    pub activity_kind: String,
+    pub reason: String,
+    /// Stable state token: `failed`, `cancelled`, `retrying`, `leased`,
+    /// `queued` or `delivered`.
+    pub state: String,
+    pub failed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub next_attempt_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub can_retry: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct QueueFailurePage {
+    pub items: Vec<QueueFailure>,
+    pub next_before: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

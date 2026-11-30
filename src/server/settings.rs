@@ -6,7 +6,7 @@ use super::{
 };
 use crate::models::{
     Account, AccountMediaQuota, Appearance, ColorTheme, DisplayMode, FontSize, UpdateSettings,
-    UserSettings,
+    UserSettings, Visibility,
 };
 use diesel::{prelude::*, OptionalExtension};
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -60,6 +60,7 @@ async fn for_user(user: db::UserRow) -> Result<UserSettings, ServerFnError> {
         .await
         .map_err(db::internal)?;
     let appearance = read_appearance(&mut conn, &user.id).await?;
+    let default_visibility = read_default_visibility(&mut conn, &user.id).await?;
     Ok(UserSettings {
         follow_locked,
         federation_enabled: super::config().federation_enabled,
@@ -69,6 +70,7 @@ async fn for_user(user: db::UserRow) -> Result<UserSettings, ServerFnError> {
         media_used_bytes: used,
         media_quota_bytes: quota,
         max_upload_bytes: super::config().upload_limit_bytes,
+        default_visibility,
     })
 }
 
@@ -111,6 +113,98 @@ pub async fn update_display(display_mode: DisplayMode) -> Result<DisplayMode, Se
 pub async fn appearance_for(user_id: &str) -> Result<Appearance, ServerFnError> {
     let mut conn = db::connection().await?;
     read_appearance(&mut conn, user_id).await
+}
+
+/// Thin read for SSR session bootstrap; `None` means "last used".
+pub async fn default_visibility_for(user_id: &str) -> Result<Option<Visibility>, ServerFnError> {
+    let mut conn = db::connection().await?;
+    read_default_visibility(&mut conn, user_id).await
+}
+
+async fn read_default_visibility(
+    conn: &mut diesel_async::AsyncPgConnection,
+    user_id: &str,
+) -> Result<Option<Visibility>, ServerFnError> {
+    let stored = account_appearance::table
+        .find(user_id)
+        .select(account_appearance::default_visibility)
+        .first::<Option<String>>(conn)
+        .await
+        .optional()
+        .map_err(db::internal)?;
+    Ok(stored.flatten().as_deref().map(parse_visibility))
+}
+
+/// Stores only the preference column; appearance and every other preference
+/// keep their committed values.
+pub async fn update_default_visibility(
+    default_visibility: Option<Visibility>,
+) -> Result<UserSettings, ServerFnError> {
+    let user = auth::mutation_user().await?;
+    auth::ensure_local_actor(&user)?;
+    let stored = default_visibility.map(visibility_name);
+
+    let mut conn = db::connection().await?;
+    store_default_visibility(&mut conn, &user.id, stored).await?;
+    drop(conn);
+    for_user(user).await
+}
+
+async fn store_default_visibility(
+    conn: &mut diesel_async::AsyncPgConnection,
+    account_id: &str,
+    stored: Option<&str>,
+) -> Result<(), ServerFnError> {
+    (*conn)
+        .transaction::<_, db::TransactionError, _>(async |conn| {
+            super::posts::ensure_outbox_budget(conn).await?;
+
+            diesel::insert_into(account_appearance::table)
+                .values((
+                    account_appearance::account_id.eq(account_id),
+                    account_appearance::theme.eq("light"),
+                    account_appearance::accent_color.eq(None::<String>),
+                    account_appearance::font_size.eq("normal"),
+                    account_appearance::default_visibility.eq(stored),
+                ))
+                .on_conflict(account_appearance::account_id)
+                .do_update()
+                .set(account_appearance::default_visibility.eq(stored))
+                .execute(conn)
+                .await
+                .map_err(db::internal)?;
+
+            super::posts::emit_event(
+                conn,
+                "settings.updated",
+                account_id,
+                1,
+                serde_json::json!({"account_id":account_id}),
+            )
+            .await?;
+
+            Ok(())
+        })
+        .await
+        .map_err(|error| error.0)
+}
+
+fn parse_visibility(value: &str) -> Visibility {
+    match value {
+        "home" => Visibility::Home,
+        "followers" => Visibility::Followers,
+        "specified" => Visibility::Specified,
+        _ => Visibility::Public,
+    }
+}
+
+fn visibility_name(value: Visibility) -> &'static str {
+    match value {
+        Visibility::Public => "public",
+        Visibility::Home => "home",
+        Visibility::Followers => "followers",
+        Visibility::Specified => "specified",
+    }
 }
 
 async fn read_appearance(
@@ -537,6 +631,102 @@ mod tests {
                 .await
                 .unwrap(),
             1,
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn default_visibility_changes_alone_and_keeps_appearance() {
+        crate::server::CONFIG
+            .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(url.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+
+        diesel::insert_into(accounts::table)
+            .values((
+                accounts::id.eq("visibility_owner"),
+                accounts::username.eq("visibility_owner"),
+                accounts::display_name.eq("Owner"),
+                accounts::password_hash.eq("!"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(account_appearance::table)
+            .values((
+                account_appearance::account_id.eq("visibility_owner"),
+                account_appearance::theme.eq("dark"),
+                account_appearance::accent_color.eq(Some("#aabbcc".to_owned())),
+                account_appearance::font_size.eq("large"),
+                account_appearance::default_visibility.eq(Some("home".to_owned())),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        store_default_visibility(&mut conn, "visibility_owner", Some("followers"))
+            .await
+            .unwrap();
+        assert_eq!(
+            account_appearance::table
+                .find("visibility_owner")
+                .select((
+                    account_appearance::theme,
+                    account_appearance::accent_color,
+                    account_appearance::font_size,
+                    account_appearance::default_visibility,
+                ))
+                .first::<(String, Option<String>, String, Option<String>)>(&mut conn)
+                .await
+                .unwrap(),
+            (
+                "dark".to_owned(),
+                Some("#aabbcc".to_owned()),
+                "large".to_owned(),
+                Some("followers".to_owned()),
+            ),
+        );
+
+        // "last used" clears only the preference; the rest stays committed.
+        store_default_visibility(&mut conn, "visibility_owner", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_default_visibility(&mut conn, "visibility_owner")
+                .await
+                .unwrap(),
+            None,
+        );
+        assert_eq!(
+            account_appearance::table
+                .find("visibility_owner")
+                .select((
+                    account_appearance::theme,
+                    account_appearance::accent_color,
+                    account_appearance::font_size,
+                    account_appearance::default_visibility,
+                ))
+                .first::<(String, Option<String>, String, Option<String>)>(&mut conn)
+                .await
+                .unwrap(),
+            (
+                "dark".to_owned(),
+                Some("#aabbcc".to_owned()),
+                "large".to_owned(),
+                None,
+            ),
+        );
+        assert_eq!(
+            outbox::table
+                .filter(outbox::object_id.eq("visibility_owner"))
+                .filter(outbox::event_type.eq("settings.updated"))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .await
+                .unwrap(),
+            2,
         );
     }
 }
