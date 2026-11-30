@@ -88,9 +88,86 @@ pub(in crate::server) async fn add_note_tags(
         return Ok(());
     }
 
+    let tags = tags_for_names(conn, &names).await?;
+    if tags.is_empty() {
+        return Ok(());
+    }
+
+    if let Some(current) = object["tag"].as_array_mut() {
+        current.extend(tags);
+    } else {
+        object["tag"] = Value::Array(tags);
+    }
+    push_context(object, context());
+    Ok(())
+}
+
+/// Emoji tags for the shortcodes an account shows in its display name and MFM
+/// bio, plus the raw bio as `_misskey_summary` so peers keep its MFM source.
+/// Misskey puts these on the `Person`, not on notes.
+pub(in crate::server) async fn add_profile_tags(
+    conn: &mut AsyncPgConnection,
+    display_name: &str,
+    bio: &str,
+    parsed_bio: &nyatilake_mfm::Document,
+    object: &mut Value,
+) -> anyhow::Result<()> {
+    let names = profile_emoji_names(display_name, parsed_bio);
+    let tags = tags_for_names(conn, &names).await?;
+    if tags.is_empty() && bio.is_empty() {
+        return Ok(());
+    }
+
+    if !tags.is_empty() {
+        if let Some(current) = object["tag"].as_array_mut() {
+            current.extend(tags);
+        } else {
+            object["tag"] = Value::Array(tags);
+        }
+    }
+    if !bio.is_empty() {
+        object["_misskey_summary"] = json!(bio);
+    }
+    let mut profile = context();
+    profile["_misskey_summary"] = json!("misskey:_misskey_summary");
+    push_context(object, profile);
+    Ok(())
+}
+
+fn profile_emoji_names<'a>(
+    display_name: &'a str,
+    bio: &'a nyatilake_mfm::Document,
+) -> Vec<&'a str> {
+    let mut names = nyatilake_mfm::custom_emoji_names(bio);
+    crate::models::visit_emoji_shortcodes(display_name, |_, name| {
+        names.insert(name);
+    });
+    names
+        .into_iter()
+        .filter(|name| is_emoji_name(name))
+        .collect()
+}
+
+fn push_context(object: &mut Value, context: Value) {
+    let entry = &mut object["@context"];
+    match entry {
+        Value::Array(current) => current.push(context),
+        Value::Null => *entry = Value::Array(vec![context]),
+        _ => *entry = Value::Array(vec![entry.take(), context]),
+    }
+}
+
+async fn tags_for_names(
+    conn: &mut AsyncPgConnection,
+    names: &[&str],
+) -> anyhow::Result<Vec<Value>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+
     let local = custom_emojis::table
         .filter(available())
-        .filter(custom_emojis::name.eq_any(&names))
+        .filter(custom_emojis::name.eq_any(names))
         .order(custom_emojis::name.asc())
         .select((
             custom_emojis::name,
@@ -112,11 +189,11 @@ pub(in crate::server) async fn add_note_tags(
         )>(conn)
         .await?;
     if local.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let archives = misskey_public_emojis::table
-        .filter(misskey_public_emojis::name.eq_any(&names))
+        .filter(misskey_public_emojis::name.eq_any(names))
         .select((
             misskey_public_emojis::name,
             misskey_public_emojis::icon_url,
@@ -136,7 +213,7 @@ pub(in crate::server) async fn add_note_tags(
         .collect();
 
     let base = config().public_url.trim_end_matches('/');
-    let tags = local
+    local
         .into_iter()
         .filter(|(_, _, _, _, local_only, _, _)| !*local_only)
         .map(|(name, mime, storage_key, license, _, _, updated)| {
@@ -152,20 +229,7 @@ pub(in crate::server) async fn add_note_tags(
                 ),
             }
         })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-
-    if let Some(current) = object["tag"].as_array_mut() {
-        current.extend(tags);
-    } else {
-        object["tag"] = Value::Array(tags);
-    }
-
-    if let Some(current) = object["@context"].as_array_mut() {
-        current.push(context());
-    } else {
-        object["@context"] = json!([context()]);
-    }
-    Ok(())
+        .collect::<anyhow::Result<Vec<_>>>()
 }
 
 pub(in crate::server) fn context() -> Value {
@@ -193,3 +257,17 @@ pub async fn object(Path(name): Path<String>) -> Result<Response, StatusCode> {
         .into_response())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_names_cover_display_shortcodes_and_bio_mfm_only() {
+        assert_eq!(
+            profile_emoji_names("냥봇 :cat:", &nyatilake_mfm::parse("안녕 :cat: :dog: `:ghost:`")),
+            ["cat", "dog"]
+        );
+        assert!(profile_emoji_names("plain", &nyatilake_mfm::parse("")).is_empty());
+        assert!(profile_emoji_names(":", &nyatilake_mfm::parse(":bad-name:")).is_empty());
+    }
+}

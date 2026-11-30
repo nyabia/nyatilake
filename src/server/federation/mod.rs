@@ -163,11 +163,12 @@ async fn person(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let public_key = public_key_in(conn, id).await?;
     let uri = identity.uri;
+    let bio = nyatilake_mfm::parse(&user.2);
 
     let mut person = json!({
         "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
         "id": uri, "type": "Person", "preferredUsername": user.0, "manuallyApprovesFollowers": locked,
-        "name": user.1, "summary": nyatilake_mfm::to_html(&nyatilake_mfm::parse(&user.2)), "url": format!("{}/@{}", origin(), user.0),
+        "name": user.1, "summary": nyatilake_mfm::to_html(&bio), "url": format!("{}/@{}", origin(), user.0),
         "inbox": format!("{uri}/inbox"), "outbox": format!("{uri}/outbox"),
         "followers": format!("{uri}/followers"),
         "endpoints": {"sharedInbox": format!("{}/inbox", origin())},
@@ -187,6 +188,9 @@ async fn person(
             }
         }
     }
+    super::emojis::add_profile_tags(conn, &user.1, &user.2, &bio, &mut person)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(person)
 }
 pub async fn actor(Path(id): Path<String>) -> Response {

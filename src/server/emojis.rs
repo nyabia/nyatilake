@@ -16,7 +16,7 @@ pub use catalog::{find_matches, list, matching_names, registered};
 pub use icons::{icon, legacy_icon, remote_icon};
 pub(super) use icons::fetch_remote_icon;
 pub use publication::object;
-pub(super) use publication::{add_note_tags, context, published_tag};
+pub(super) use publication::{add_note_tags, add_profile_tags, context, published_tag};
 pub(crate) use remote_import::from_misskey;
 pub use storage::{lock_name, register};
 pub(super) use storage::cleanup_objects;
