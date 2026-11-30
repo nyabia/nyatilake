@@ -7,9 +7,11 @@
 .mfm .mfm-center { display:block; text-align:center; }
 .mfm .mfm-mention, .mfm .mfm-hashtag { color:var(--accent, #0f766e); }
 .mfm .mfm-custom-emoji { font-size:.95em; border-radius:.25em; background:rgba(100,116,139,.09); }
-.mfm .mfm-effect {
+.mfm .mfm-size, .mfm .mfm-effect {
     display: inline-block;
     max-width: 100%;
+}
+.mfm .mfm-effect {
     transform-origin: center;
     animation-duration: var(--mfm-speed);
     animation-delay: var(--mfm-delay);

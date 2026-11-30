@@ -99,7 +99,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
         "x2" | "x3" | "x4" => {
             // Absolute root units keep nested size directives from multiplying.
             style = format!("font-size:{}rem;", &name[1..]);
-            "mfm-effect"
+            "mfm-size"
         }
 
         "flip" => {
