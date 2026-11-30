@@ -137,8 +137,9 @@ pub(in crate::server) async fn hydrate(
                         .and(text_prefix(notes::text, 280).like("%:%")),
                     notes::text,
                 ),
+                notes::visibility.eq("public"),
             ))
-            .load::<(String, Option<String>, String, String, bool, Option<String>)>(conn)
+            .load::<(String, Option<String>, String, String, bool, Option<String>, bool)>(conn)
             .await
             .map_err(db::internal)?
     };
@@ -149,7 +150,7 @@ pub(in crate::server) async fn hydrate(
         .chain(
             previews
                 .iter()
-                .filter(|(_, _, _, _, cw, _)| !cw)
+                .filter(|(_, _, _, _, cw, ..)| !cw)
                 .map(|(id, ..)| id.clone()),
         )
         .collect();
@@ -201,7 +202,7 @@ pub(in crate::server) async fn hydrate(
 
     let excerpt_documents: HashMap<_, _> = previews
         .iter()
-        .filter_map(|(id, _, _, _, _, source)| {
+        .filter_map(|(id, _, _, _, _, source, _)| {
             source
                 .as_ref()
                 .map(|source| (id.clone(), nyatilake_mfm::parse(source)))
@@ -324,7 +325,7 @@ pub(in crate::server) async fn hydrate(
         .chain(
             previews
                 .iter()
-                .filter(|(_, _, _, excerpt, cw, _)| !cw && excerpt.contains(':'))
+                .filter(|(_, _, _, excerpt, cw, ..)| !cw && excerpt.contains(':'))
                 .map(|(id, ..)| id.as_str()),
         )
         .filter(|id| !local_body_sources.contains(*id))
@@ -398,7 +399,7 @@ pub(in crate::server) async fn hydrate(
     };
     let renotes: HashMap<_, _> = previews
         .into_iter()
-        .filter_map(|(id, old, author, excerpt, cw, _)| {
+        .filter_map(|(id, old, author, excerpt, cw, _, public)| {
             let content = history.get(&id).filter(|_| !cw);
             let author = user_map.get(&author)?;
 
@@ -424,7 +425,7 @@ pub(in crate::server) async fn hydrate(
 
             Some((
                 id.clone(),
-                RenotePreview {
+                (public, RenotePreview {
                     id: id.clone(),
                     remote_emojis: author.host.is_some() && !excerpt_emojis.is_empty(),
                     poll: content.is_some_and(|c| c.poll.is_some()),
@@ -433,7 +434,7 @@ pub(in crate::server) async fn hydrate(
                     author: author.display_name.clone(),
                     excerpt,
                     excerpt_emojis,
-                },
+                }),
             ))
         })
         .collect();
@@ -517,7 +518,8 @@ pub(in crate::server) async fn hydrate(
                     .filter(|_| !blocked_shares.contains(&row.id))
                     .filter(|id| !row.pure_renote || target_positions.contains_key(*id))
                     .and_then(|id| renotes.get(id))
-                    .cloned(),
+                    .filter(|(public, _)| row.pure_renote || *public)
+                    .map(|(_, preview)| preview.clone()),
                 renote_target: None,
                 has_renote: row.renote_of.is_some(),
                 public_id: row.misskey_id.unwrap_or_else(|| note_path_id(&row.id)),

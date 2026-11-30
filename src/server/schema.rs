@@ -253,6 +253,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     federation_site_profiles,
     remote_attachments,
     federation_deliveries,
+    federation_local_reactions,
     federation_receipts,
     federation_object_recipients,
     note_polls,
@@ -468,7 +469,6 @@ diesel::table! {
         note_id -> Text,
         actor_id -> Text,
         raw_json -> Jsonb,
-        reference_only -> Bool,
     }
 }
 
@@ -553,6 +553,7 @@ diesel::table! {
         account_id -> Text,
         activity_uri -> Text,
         emoji -> Text,
+        inboxes -> Nullable<Array<Text>>,
     }
 }
 

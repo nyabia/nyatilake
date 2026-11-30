@@ -3,7 +3,7 @@ use super::{
     context,
     fetch::FetchBudget,
     network, receive as domain,
-    reference::{Missing, Resolution},
+    reference::{Missing, ReferenceKind, Resolution},
     signature,
 };
 use anyhow::{ensure, Context};
@@ -120,20 +120,32 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
         &person.public_key.public_key_pem,
     )?;
 
-    let first = domain::receive(&raw, &actor_uri, &activity, Resolution::Discover).await;
-    let Err(error) = first else { return Ok(()) };
-    let Some(missing) = error.downcast_ref::<Missing>() else {
-        return Err(error);
-    };
-    let result = missing
-        .fetch(&client, &mut budget, signer, &actor_uri)
-        .await;
-    match result {
-        Ok(fetched) => {
-            domain::receive(&raw, &actor_uri, &activity, Resolution::Available(&fetched)).await
+    let mut notes = Vec::new();
+    let mut attempted = Vec::new();
+    let mut authorization = None;
+    loop {
+        let resolution = Resolution { notes: &notes, attempted: &attempted, authorization: authorization.as_ref() };
+        let Err(error) = domain::receive(&raw, &actor_uri, &activity, resolution).await else {
+            return Ok(());
+        };
+        let Some(missing) = error.downcast_ref::<Missing>() else {
+            return Err(error);
+        };
+        let kind = missing.kind();
+        if !resolution.discover(kind) {
+            return Err(error);
         }
-        Err(error) if !missing.optional() || is_retryable(&error) => Err(error),
-        Err(_) => domain::receive(&raw, &actor_uri, &activity, Resolution::Unavailable).await,
+        attempted.push(kind);
+        if kind == ReferenceKind::QuoteAuthorization {
+            authorization = budget.canonical(&client, missing.uri(), 2, signer).await.ok();
+        } else {
+            match missing.fetch(&client, &mut budget, signer, &actor_uri, &notes).await {
+                Ok(fetched) => notes.push(fetched),
+                Err(error) if !missing.optional()
+                    || (kind == ReferenceKind::ReplyParent && is_retryable(&error)) => return Err(error),
+                Err(_) => {}
+            }
+        }
     }
 }
 

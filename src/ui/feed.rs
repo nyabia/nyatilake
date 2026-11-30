@@ -6,6 +6,8 @@ use super::{
     AppState, Route,
 };
 mod note_menu;
+mod reaction_people;
+pub(super) use reaction_people::ReactionPeople;
 use crate::{api, models::*};
 use dioxus::core::current_scope_id;
 use dioxus::prelude::Link;
@@ -55,12 +57,15 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
     let app_card = try_use_context::<NotePlacement>().is_some();
     let (_, open_note) = use_note_link(id.clone(), note.public_id.clone());
     let renote_popup_id = format!("renote-scope-{}", current_scope_id().0);
-    let card_quote = note.is_mine || (note.author.host.is_none() && note.allow_quotes);
+    let remote_quote = note.author.host.is_some();
+    let card_quote = note.is_mine || note.allow_quotes;
     let home_original = note.visibility == Visibility::Home;
     let actionable = (matches!(note.visibility, Visibility::Public | Visibility::Home)
         && !note.pure_renote)
         .then_some(note.visibility);
     let shared = note.my_renote_id.is_some();
+    let quote_available = note.visibility == Visibility::Public && !note.pure_renote;
+    let home_option = actionable == Some(Visibility::Public) && !shared;
     // Server `seed` requires a local author and rejects pure renotes.
     let redraftable = note.is_mine
         && !note.pure_renote
@@ -167,11 +172,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                 }
                 if note.has_renote { SharedNote { preview: note.renote.clone() } }
                 if !note.attachments.is_empty() {
-                    div { class: "note-attachments", "data-count": note.attachments.len(),
-                        for attachment in &note.attachments {
-                            super::shared::NoteAttachment { key: "{attachment.id}", attachment: attachment.clone(), }
-                        }
-                    }
+                    NoteAttachments { attachments: note.attachments.clone() }
                 }
             }
 
@@ -184,6 +185,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                             ReactionLabel { emoji: reaction.emoji.clone(), icon_url: reaction.icon_url.clone() } small { "{reaction.count}" }
                         } }}
                     }
+                    ReactionPeople { note_id: note.id.clone(), reactions: note.reactions.clone(), interactive }
                 }
             }
 
@@ -206,31 +208,39 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                     }
                 }
 
-                if signed_in && (actionable.is_some() || shared) {
-                    div { class: "renote-actions", role: "group", aria_label: "리노트",
-                        NoteAction { class_name: if shared { "note-action active" } else { "note-action" },
-                            label: match (shared, home_original) {
-                                (true, _) => "리노트 취소",
-                                (false, true) => "홈에 리노트",
-                                (false, false) => "공개로 리노트",
-                            },
-                            disabled: !interactive || busy(),
-                            onclick: move |_| share.call(if shared { None } else { actionable }), Repeat2 {} }
-                        if actionable == Some(Visibility::Public) && !shared {
-                            NoteAction { class_name: "note-action renote-scope-trigger", label: "리노트 공개 범위 선택",
-                                disabled: !interactive || busy(), popup: renote_popup_id.clone(), ChevronDown {} }
-                            ActionPopover { id: renote_popup_id.clone(), label: "리노트 공개 범위",
-                                button { class: "action-popover-option", r#type: "button", autofocus: true,
-                                    disabled: busy(), "popovertarget": &renote_popup_id, "popovertargetaction": "hide",
-                                    onclick: move |_| share.call(Some(Visibility::Home)), "홈에 리노트" }
+                if signed_in && (actionable.is_some() || shared || quote_available) {
+                    div { class: "renote-actions", role: "group", aria_label: "글 공유",
+                        if actionable.is_some() || shared {
+                            NoteAction { class_name: if shared { "note-action active" } else { "note-action" },
+                                label: match (shared, home_original) {
+                                    (true, _) => "리노트 취소",
+                                    (false, true) => "홈에 리노트",
+                                    (false, false) => "공개로 리노트",
+                                },
+                                disabled: !interactive || busy(),
+                                onclick: move |_| share.call(if shared { None } else { actionable }), Repeat2 {} }
+                        }
+                        if home_option || quote_available {
+                            NoteAction { class_name: "note-action renote-scope-trigger", label: "리노트 및 인용 옵션",
+                                disabled: !interactive, popup: renote_popup_id.clone(),
+                                aria_controls: &renote_popup_id, ChevronDown {} }
+                            ActionPopover { id: renote_popup_id.clone(), label: "리노트 및 인용",
+                                if home_option {
+                                    button { class: "action-popover-option", r#type: "button", autofocus: !busy(),
+                                        disabled: busy(), "popovertarget": &renote_popup_id, "popovertargetaction": "hide",
+                                        onclick: move |_| share.call(Some(Visibility::Home)), "홈에 리노트" }
+                                }
+                                if quote_available {
+                                    button { class: "action-popover-option", r#type: "button", autofocus: !home_option || busy(),
+                                        aria_expanded: quoting(), "popovertarget": &renote_popup_id, "popovertargetaction": "hide",
+                                        onclick: move |_| quoting.toggle(),
+                                        if remote_quote { "인용 또는 원문 링크로 공유" }
+                                        else if card_quote { "인용하기" } else { "원문 링크로 공유" }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-
-                if signed_in && actionable == Some(Visibility::Public) {
-                    NoteAction { label: if card_quote { "인용하기" } else { "원문 링크로 공유" },
-                        disabled: !interactive, aria_expanded: quoting(), onclick: move |_| quoting.toggle(), Quote {} }
                 }
                 if signed_in && note.visibility != Visibility::Specified {
                     ReactionPicker { interactive, busy: busy(), on_pick: move |value| react.call(Some(value)) }
@@ -254,7 +264,13 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
             }
 
             if quoting() {
-                InlineComposer { quote_id: note.id.clone(), quote_label: if card_quote { format!("{} 님의 글 인용", note.author.display_name) } else { format!("{} 님의 원문 링크 공유", note.author.display_name) }, on_posted: move |_| quoting.set(false) }
+                InlineComposer { quote_id: note.id.clone(), quote_label: if remote_quote {
+                    format!("{} 님의 글 인용 또는 원문 링크 공유", note.author.display_name)
+                } else if card_quote {
+                    format!("{} 님의 글 인용", note.author.display_name)
+                } else {
+                    format!("{} 님의 원문 링크 공유", note.author.display_name)
+                }, on_posted: move |_| quoting.set(false) }
                 button { class: "text-button", onclick: move |_| quoting.set(false), "작성 취소" }
             }
             if deleting() {

@@ -111,6 +111,7 @@ pub(super) async fn compose(
                 polls::render(&mut object, poll);
             }
         }
+        quotes::advertise(&mut object, &actor, note.visibility == "public" && note.allow_quotes);
         quotes::decorate(conn, note_id, &note.author_id, note.renote_of.as_deref(), &mut object)
             .await.map_err(internal)?;
         if let Some(document) = &document {

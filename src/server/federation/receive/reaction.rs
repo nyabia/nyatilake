@@ -1,9 +1,9 @@
 use super::{live, same_origin, FederatedActor};
 use crate::server::{
     emojis,
-    federation::{identity, inbox, origin},
+    federation::{identity, inbox, origin, reference::{Missing, ReferenceKind}},
     posts,
-    schema::{accounts, blocks, federation_reactions, follows, notes, reactions, remote_reaction_emojis as remote},
+    schema::{federation_reactions, notes, reactions, remote_reaction_emojis as remote},
 };
 use anyhow::{anyhow, ensure, Context};
 use diesel::{dsl::{exists, not}, prelude::*, sql_types::{Nullable, Text}};
@@ -61,44 +61,25 @@ pub(super) async fn like(
     activity: &Value,
     activity_id: &str,
     object: &str,
+    discover: bool,
 ) -> anyhow::Result<()> {
-    let id = identity::resolve_note(conn, object)
-        .await?
-        .context("unknown reaction object")?;
-    let visible = diesel::select(diesel::dsl::exists(
-        notes::table
-            .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
-            .filter(notes::id.eq(&id))
-            .filter(notes::deleted_at.is_null())
-            .filter(accounts::is_suspended.eq(false))
+    let (emoji, icon) = incoming_reaction(activity, &actor.uri, &origin())?;
+    let id = match identity::resolve_note(conn, object).await? {
+        Some(id) => id,
+        None => match Missing::remote(object, ReferenceKind::ReactionTarget).filter(|_| discover) {
+            Some(missing) => return Err(missing.into()),
+            None => anyhow::bail!("unknown reaction object"),
+        },
+    };
+    let visible = diesel::select(exists(
+        posts::visible_notes(Some(&actor.account_id))
+            .filter(notes::id.eq(id.clone()))
             .filter(notes::visibility.ne("specified"))
-            .filter(
-                notes::visibility
-                    .ne("followers")
-                    .or(notes::author_id.eq(&actor.account_id))
-                    .or(notes::audience_id.eq(&actor.account_id))
-                    .or(diesel::dsl::exists(
-                        follows::table
-                            .filter(follows::follower_id.eq(&actor.account_id))
-                            .filter(follows::followee_id.eq(notes::audience_id)),
-                    )),
-            )
-            .filter(diesel::dsl::not(diesel::dsl::exists(
-                blocks::table.filter(
-                    blocks::blocker_id
-                        .eq(&actor.account_id)
-                        .and(blocks::blocked_id.eq(notes::author_id))
-                        .or(blocks::blocker_id
-                            .eq(notes::author_id)
-                            .and(blocks::blocked_id.eq(&actor.account_id))),
-                ),
-            ))),
-    ))
-    .get_result::<bool>(conn)
-    .await?;
+            .filter(not(notes::pure_renote))
+            .select(notes::id),
+    )).get_result::<bool>(conn).await?;
     ensure!(visible, "note is not visible to actor");
 
-    let (emoji, icon) = incoming_reaction(activity, &actor.uri, &origin())?;
     if let Some(name) = crate::models::local_emoji_name(&emoji) {
         ensure!(
             emojis::registered(conn, name).await?,
@@ -170,22 +151,26 @@ pub(super) fn incoming_reaction(
     actor: &Url,
     local_origin: &str,
 ) -> anyhow::Result<(String, Option<Url>)> {
-    let value = activity
-        .get("content")
-        .or_else(|| activity.get("_misskey_reaction"))
-        .and_then(Value::as_str);
-    let Some(value) = value else {
-        ensure!(activity["type"] == "Like", "missing reaction content");
-        return Ok(("❤️".into(), None));
-    };
+    let value = ["_misskey_reaction", "content", "name"].into_iter()
+        .find_map(|key| activity.get(key).and_then(Value::as_str));
+    let Some(value) = value else { return Ok(("❤️".into(), None)) };
     ensure!(!value.is_empty() && value.len() <= 512, "invalid reaction");
 
-    if let Some(name) = crate::models::local_emoji_name(value) {
+    let shortcode = value.strip_prefix(':').and_then(|inner| inner.strip_suffix(':'));
+    let custom = shortcode.and_then(|inner| {
+        let (name, host) = inner.split_once('@').map_or((inner, None), |(name, host)| (name, Some(host)));
+        crate::models::is_emoji_name(name).then_some((name, host))
+    });
+    if let Some((name, scope)) = custom {
+        let scope = scope.map(|scope| {
+            let uri = Url::parse(&format!("https://{scope}"))?;
+            let authority = &uri[url::Position::BeforeHost..url::Position::AfterPort];
+            ensure!(authority.eq_ignore_ascii_case(scope), "invalid reaction Emoji authority");
+            Ok::<_, anyhow::Error>(authority.to_owned())
+        }).transpose()?;
         let emoji = match activity.get("tag") {
-            None if activity["type"] == "Like"
-                && activity["_misskey_reaction"].as_str() == Some(value) =>
-            {
-                let authority = &actor[url::Position::BeforeHost..url::Position::AfterPort];
+            None | Some(Value::Null) => {
+                let authority = scope.as_deref().unwrap_or(&actor[url::Position::BeforeHost..url::Position::AfterPort]);
                 return Ok((format!(":{name}@{authority}:"), None));
             }
             Some(Value::Array(tags)) if tags.len() == 1 => &tags[0],
@@ -194,7 +179,7 @@ pub(super) fn incoming_reaction(
         };
         let label = emoji["name"].as_str().context("missing Emoji name")?;
         ensure!(
-            emoji["type"] == "Emoji" && (label == name || label == value),
+            emoji["type"] == "Emoji" && (label == name || label == value || crate::models::local_emoji_name(label) == Some(name)),
             "reaction tag mismatch"
         );
         ensure!(emoji["icon"]["type"] == "Image", "invalid Emoji icon");
@@ -225,12 +210,15 @@ pub(super) fn incoming_reaction(
                 "invalid Emoji authority"
             );
             if id.as_str() == format!("{local_origin}/emojis/{name}") {
-                return Ok((value.to_owned(), None));
+                let authority = &id[url::Position::BeforeHost..url::Position::AfterPort];
+                ensure!(scope.as_deref().is_none_or(|scope| scope.eq_ignore_ascii_case(authority)), "reaction Emoji authority mismatch");
+                return Ok((format!(":{name}:"), None));
             }
         }
 
         let issuer = identity.as_ref().unwrap_or(actor);
         let authority = &issuer[url::Position::BeforeHost..url::Position::AfterPort];
+        ensure!(scope.as_deref().is_none_or(|scope| scope.eq_ignore_ascii_case(authority)), "reaction Emoji authority mismatch");
         let trusted_icon = same_origin(issuer, actor).then_some(icon);
         return Ok((format!(":{name}@{authority}:"), trusted_icon));
     }
@@ -245,7 +233,7 @@ pub(super) fn incoming_reaction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::db;
+    use crate::server::{db, schema::accounts};
     use diesel_async::AsyncConnection;
 
     #[tokio::test]

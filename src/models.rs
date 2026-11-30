@@ -237,6 +237,12 @@ pub struct Reaction {
     pub mine: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionParticipantPage {
+    pub items: Vec<Account>,
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PollChoice {
     pub text: String,

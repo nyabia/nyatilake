@@ -14,9 +14,6 @@ use diesel::{dsl::{exists, not}, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
 
-// This join is local to the send-time check.
-diesel::allow_tables_to_appear_in_same_query!(federation_local_reactions, notes);
-
 macro_rules! blocked {
     ($left:expr, $right:expr) => {
         exists(
@@ -78,10 +75,10 @@ pub(super) async fn permitted(job: &Job) -> anyhow::Result<bool> {
         let Some(id) = identity::resolve_note(&mut conn, original).await? else {
             return Ok(false);
         };
-        if !quotes::target(&mut conn, &id, &job.actor_id)
-            .await?
-            .is_some_and(|source| source.permits(&job.actor_id))
-        {
+        let Some(source) = quotes::target(&mut conn, &id, &job.actor_id).await? else {
+            return Ok(false);
+        };
+        if !source.permits_local_author(&mut conn, &job.actor_id).await? {
             return Ok(false);
         }
     }
@@ -351,12 +348,20 @@ async fn follow(conn: &mut AsyncPgConnection, job: &Job) -> anyhow::Result<bool>
 async fn reaction(conn: &mut AsyncPgConnection, job: &Job) -> anyhow::Result<bool> {
     let id = job.activity["id"].as_str().context("missing reaction id")?;
     let live = federation_local_reactions::table
-        .inner_join(notes::table.on(notes::id.eq(federation_local_reactions::note_id)))
         .filter(federation_local_reactions::account_id.eq(&job.actor_id))
         .filter(federation_local_reactions::activity_uri.eq(id))
-        .filter(notes::deleted_at.is_null())
         .select(federation_local_reactions::note_id);
-    Ok(diesel::select(active_delivery!(job).and(exists(live))).get_result(conn).await?)
+    let note_id: Option<String> = live
+        .filter(active_delivery!(job))
+        .first(conn)
+        .await
+        .optional()?;
+    let Some(note_id) = note_id else { return Ok(false) };
+    use super::super::outgoing::{reaction_destinations, record_reaction_attempt};
+    if reaction_destinations(conn, &note_id, &job.actor_id, Some(&job.inbox_uri)).await?.is_empty() {
+        return Ok(false);
+    }
+    Ok(record_reaction_attempt(conn, &note_id, &job.actor_id, id, &job.inbox_uri).await?)
 }
 
 async fn reject_follow(conn: &mut AsyncPgConnection, job: &Job) -> anyhow::Result<bool> {

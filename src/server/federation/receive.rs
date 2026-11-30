@@ -134,12 +134,18 @@ pub(super) async fn receive(
                 super::policy::allowed(conn, actor_uri, false).await?,
                 "instance is blocked"
             );
-            if let Resolution::Available(fetched) = resolution {
-                if fetched.owner.as_str() < actor_uri.as_str() {
-                    super::actor::lock_person(conn, fetched.owner.as_str()).await?;
-                }
+            let mut owners: Vec<_> = resolution.notes.iter().map(|fetched| fetched.owner.as_str())
+                .filter(|owner| *owner != actor_uri.as_str()).collect();
+            owners.sort_unstable();
+            owners.dedup();
+            let (before, after) = owners.split_at(owners.partition_point(|owner| *owner < actor_uri.as_str()));
+            for owner in before {
+                super::actor::lock_person(conn, owner).await?;
             }
             let actor = super::actor::store_person_in(conn, raw_actor, actor_uri).await?;
+            for owner in after {
+                super::actor::lock_person(conn, owner).await?;
+            }
             super::policy::resume_responsive_peer(conn, actor_uri).await?;
             let pair_undo = follow::misskey_pair_undo(&actor.uri, activity);
             if !record(conn, &actor, activity, id.as_str()).await? {
@@ -148,7 +154,7 @@ pub(super) async fn receive(
 
             if matches!(
                 kind.as_str(),
-                "Create" | "Update" | "Announce" | "Like" | "EmojiReact"
+                "Create" | "Update" | "Announce" | "Like" | "EmojiReact" | "EmojiReaction"
             ) {
                 let signer = accounts::table
                     .find(&actor.account_id)
@@ -158,24 +164,19 @@ pub(super) async fn receive(
                     .await?;
                 ensure!(!signer, "actor is suspended");
             }
-            if let Resolution::Available(fetched) = resolution {
-                if fetched.owner.as_str() > actor_uri.as_str() {
-                    super::actor::lock_person(conn, fetched.owner.as_str()).await?;
-                }
-            }
 
-            if kind == "Create" || matches!(resolution, Resolution::Available(_)) {
+            if kind == "Create" || !resolution.notes.is_empty() {
                 reference::lock_objects(conn, activity, resolution).await?;
             }
 
-            if let Resolution::Available(fetched) = resolution {
+            for fetched in resolution.notes {
                 let import = conn
                     .transaction::<(), anyhow::Error, _>(async |conn| {
                         reference::store(conn, &actor, fetched).await
                     })
                     .await;
                 if let Err(error) = import {
-                    if kind != "Create" || super::inbox::is_retryable(&error) {
+                    if !matches!(kind.as_str(), "Create" | "Update") || super::inbox::is_retryable(&error) {
                         return Err(error);
                     }
                 }
@@ -193,9 +194,7 @@ pub(super) async fn receive(
                         &actor,
                         activity,
                         &activity["object"],
-                        NoteSource::Delivery {
-                            discover: matches!(resolution, Resolution::Discover),
-                        },
+                        NoteSource::Delivery(resolution),
                     )
                     .await?
                 }
@@ -211,10 +210,10 @@ pub(super) async fn receive(
                         "updated actor must own its profile"
                     );
                 }
-                "Update" if activity["object"]["type"] == "Note" => edits::update(conn, &actor, activity).await?,
+                "Update" if activity["object"]["type"] == "Note" => edits::update(conn, &actor, activity, resolution).await?,
                 "Update" if activity["object"]["type"] == "Question" => {
                     super::question::update(conn, &actor, activity).await?;
-                    edits::update(conn, &actor, activity).await?;
+                    edits::update(conn, &actor, activity, resolution).await?;
                 }
 
                 "Announce" => {
@@ -224,12 +223,14 @@ pub(super) async fn receive(
                         activity,
                         id.as_str(),
                         &object,
-                        matches!(resolution, Resolution::Discover),
+                        resolution.discover(ReferenceKind::AnnounceTarget),
                     )
                     .await?
                 }
                 "Delete" => delete_note(conn, &actor, &object).await?,
-                "Like" | "EmojiReact" => reaction::like(conn, &actor, activity, id.as_str(), &object).await?,
+                "Like" | "EmojiReact" | "EmojiReaction" => reaction::like(
+                    conn, &actor, activity, id.as_str(), &object, resolution.discover(ReferenceKind::ReactionTarget),
+                ).await?,
                 _ => anyhow::bail!("unsupported activity"),
             }
             reference::attach_waiting(conn, activity, resolution).await?;
@@ -290,7 +291,7 @@ async fn undo(
     }
 
     let reaction_target = match embedded_target {
-        Some(("Like" | "EmojiReact", target)) => Some(target),
+        Some(("Like" | "EmojiReact" | "EmojiReaction", target)) => Some(target),
         _ => None,
     };
     if reaction::undo(conn, actor, undone, reaction_target).await? {
@@ -602,7 +603,7 @@ mod content_tests {
         let local = "https://lake.example";
         let mut emoji =
             super::super::super::emojis::tag("cat", "https://one.example", "image/webp");
-        for kind in ["Like", "EmojiReact"] {
+        for kind in ["Like", "EmojiReact", "EmojiReaction"] {
             let activity = json!({"type":kind, "content":":cat:", "tag":[emoji]});
             let (key, icon) = incoming_reaction(&activity, &actor, local).unwrap();
             assert_eq!(key, ":cat@one.example:");
@@ -623,6 +624,17 @@ mod content_tests {
             incoming_reaction(&unknown, &actor, local).unwrap(),
             (":cat@one.example:".into(), None)
         );
+        for (raw, expected) in [
+            (json!({"type":"Like"}), "❤️"),
+            (json!({"type":"EmojiReaction", "name":"👍"}), "👍"),
+            (json!({"type":"Like", "_misskey_reaction":":cat@another.example:", "content":":cat:"}), ":cat@another.example:"),
+            (json!({"type":"EmojiReact", "content":":cat:"}), ":cat@one.example:"),
+        ] {
+            assert_eq!(incoming_reaction(&raw, &actor, local).unwrap(), (expected.into(), None));
+        }
+        assert!(incoming_reaction(
+            &json!({"type":"Like", "content":":cat@one.example/path:"}), &actor, local,
+        ).is_err());
         assert!(incoming_reaction(
             &json!({"type":"EmojiReact", "content":":dog:", "tag":[emoji]}),
             &actor,

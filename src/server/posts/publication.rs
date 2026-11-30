@@ -138,7 +138,7 @@ pub(super) async fn create_locked(
         let target = federation::quotes::target(conn, target_id, user_id)
             .await?
             .ok_or_else(|| auth::error(404, "인용할 수 있는 공개 글을 찾을 수 없습니다."))?;
-        if target.permits(user_id) {
+        if target.permits_local_author(conn, user_id).await? {
             (Some(target_id.as_str()), Some(target.author))
         } else {
             federation::quotes::append_link(&mut input.text, &target.link);

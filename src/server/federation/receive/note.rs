@@ -47,9 +47,9 @@ pub(super) fn note_body(note: &Map<String, Value>) -> anyhow::Result<(String, bo
 mod authority;
 pub(super) use authority::locally_followed;
 
-#[derive(Clone, Copy, PartialEq)]
-pub(in crate::server::federation) enum NoteSource {
-    Delivery { discover: bool },
+#[derive(Clone, Copy)]
+pub(in crate::server::federation) enum NoteSource<'a> {
+    Delivery(reference::Resolution<'a>),
     Reference,
 }
 #[derive(Queryable)]
@@ -57,7 +57,7 @@ struct Existing {
     actor_id: String,
     id: String,
     promotable: bool,
-    quoted: Option<String>,
+    cached: Option<Value>,
     same_structure: bool,
 }
 
@@ -70,7 +70,7 @@ async fn existing_note(conn: &mut AsyncPgConnection, uri: &Url, raw: &Value) -> 
             federation_objects::actor_id,
             notes::id,
             notes::reference_only.and(notes::deleted_at.is_null()),
-            notes::renote_of,
+            diesel::dsl::case_when(notes::reference_only, snapshot),
             snapshot.retrieve_as_text("type").nullable().is_not_distinct_from(raw["type"].as_str())
                 .and(snapshot.retrieve_as_text("inReplyTo").nullable().is_not_distinct_from(raw["inReplyTo"].as_str())),
         ))
@@ -84,7 +84,7 @@ pub(in crate::server::federation) async fn create_note(
     actor: &FederatedActor,
     activity: &Value,
     object: &Value,
-    source: NoteSource,
+    source: NoteSource<'_>,
 ) -> anyhow::Result<()> {
     let note = object
         .as_object()
@@ -110,25 +110,18 @@ pub(in crate::server::federation) async fn create_note(
         "note id is not owned by actor origin"
     );
 
-    if source != NoteSource::Reference
+    if matches!(source, NoteSource::Delivery(_))
         && object["type"] == "Note"
         && question::receive_vote(conn, actor, activity).await?
     {
         return Ok(());
     }
 
-    let reference = source == NoteSource::Reference;
-    let authorized = authority::collect(conn, actor, activity, object, reference).await?;
-    let visibility = authorized.visibility;
-    let (mut text, is_mfm) = note_body(note)?;
-    let quoted = quotes::incoming(conn, object, &actor.account_id, &mut text).await?;
-    ensure!(text.chars().count() <= 5000, "note text too long");
-    let cw = note
-        .get("summary")
-        .and_then(Value::as_str)
-        .map(text_from_html)
-        .transpose()?;
-
+    let resolution = match source {
+        NoteSource::Delivery(resolution) => Some(resolution),
+        NoteSource::Reference => None,
+    };
+    let reference = resolution.is_none();
     let existing = existing_note(conn, &uri, object).await?;
     if let Some(existing) = &existing {
         ensure!(
@@ -144,26 +137,45 @@ pub(in crate::server::federation) async fn create_note(
         );
     }
 
+    let authorized = authority::collect(conn, actor, activity, object, reference).await?;
+    let visibility = authorized.visibility;
+    let body = existing.as_ref()
+        .and_then(|row| row.cached.as_ref())
+        .and_then(Value::as_object)
+        .unwrap_or(note);
+    let (mut text, is_mfm) = note_body(body)?;
+    let cw = body
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(text_from_html)
+        .transpose()?;
+
     let (parent, reply_author) = authority::reply_target(
         conn, actor, note.get("inReplyTo").and_then(Value::as_str),
         &authorized, existing.as_ref().map(|row| row.id.as_str()),
     ).await?;
-    authority::ensure_eligible(
-        conn, &authorized, reference, reply_author.as_deref(), quoted.as_deref(),
-    ).await?;
+    let quoted = match quotes::incoming(conn, object, &actor.account_id, &actor.uri, resolution, &mut text).await {
+        Ok(quoted) => quoted,
+        Err(error) if error.is::<Missing>() => {
+            authority::ensure_eligible(conn, &authorized, reference, reply_author.as_deref(), None).await?;
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
+    authority::ensure_eligible(conn, &authorized, reference, reply_author.as_deref(), quoted.as_deref()).await?;
+    ensure!(text.chars().count() <= 5000, "note text too long");
 
     let pending = note
         .get("inReplyTo")
         .and_then(Value::as_str)
         .filter(|v| parent.is_none() && *v != uri.as_str())
         .and_then(|v| Missing::remote(v, ReferenceKind::ReplyParent).map(|missing| (v, missing)));
-    if matches!(source, NoteSource::Delivery { discover: true }) {
+    if resolution.is_some_and(|resolution| resolution.discover(ReferenceKind::ReplyParent)) {
         if let Some((_, missing)) = pending {
             return Err(missing.into());
         }
     }
 
-    let quote_matches_storage = existing.as_ref().is_none_or(|row| row.quoted == quoted);
     let promoted = existing.is_some();
     let id = existing
         .map(|r| r.id)
@@ -175,7 +187,7 @@ pub(in crate::server::federation) async fn create_note(
         .map(|v| v.with_timezone(&chrono::Utc))
         .unwrap_or_else(chrono::Utc::now);
     if promoted {
-        reference::mark_delivered(conn, &id, visibility).await?;
+        reference::mark_delivered(conn, &id, visibility, &text, quoted.as_deref()).await?;
     } else {
         diesel::insert_into(notes::table)
             .values((
@@ -224,7 +236,7 @@ pub(in crate::server::federation) async fn create_note(
     if reference {
         return Ok(());
     }
-    let quoted = quoted.as_deref().filter(|_| quote_matches_storage);
+    let quoted = quoted.as_deref();
     let quote_author = if let Some(target) = quoted {
         let author = notes::table.find(target).select(notes::author_id).first::<String>(conn).await?;
         posts::can_view_note_with(conn, Some(&author), &id)
@@ -297,7 +309,7 @@ mod tests {
     use crate::server::{
         db,
         federation::identity,
-        schema::{accounts, follows, outbox, remote_attachments},
+        schema::{accounts, federation_actors, follows, outbox, remote_attachments},
     };
     use clap::Parser;
     use diesel_async::AsyncConnection;
@@ -341,7 +353,9 @@ mod tests {
         let id = identity::resolve_note(&mut conn, uri).await.unwrap().unwrap();
         let mut different = object.clone();
         different["inReplyTo"] = json!("https://peer.example/notes/another");
-        let delivery = NoteSource::Delivery { discover: false };
+        let delivery = NoteSource::Delivery(reference::Resolution {
+            notes: &[], attempted: &[ReferenceKind::ReplyParent], authorization: None,
+        });
         let err = create_note(&mut conn, &actor, &different, &different, delivery).await.unwrap_err();
         assert_eq!(err.to_string(), "cached object type or reply target differs");
         for _ in 0..2 {
@@ -359,5 +373,156 @@ mod tests {
                 .count().get_result::<i64>(&mut conn).await.unwrap(),
             1,
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn uncached_explicit_quote_resolves_and_reference_promotion_keeps_its_card() {
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        let author = FederatedActor {
+            account_id: "quote_test_original".into(),
+            uri: "https://original.example/users/writer".parse().unwrap(),
+            inbox: "https://original.example/inbox".parse().unwrap(),
+            followers: None,
+        };
+        let quoter = FederatedActor {
+            account_id: "quote_test_issuer".into(),
+            uri: "https://quoter.example/users/issuer".parse().unwrap(),
+            inbox: "https://quoter.example/inbox".parse().unwrap(),
+            followers: None,
+        };
+        for (id, host) in [
+            (author.account_id.as_str(), author.uri.host_str()),
+            (quoter.account_id.as_str(), quoter.uri.host_str()),
+            ("quote_test_reader", None),
+        ] {
+            diesel::insert_into(accounts::table)
+                .values((
+                    accounts::id.eq(id), accounts::username.eq(id), accounts::display_name.eq(id),
+                    accounts::password_hash.eq("!"), accounts::host.eq(host),
+                ))
+                .execute(&mut conn).await.unwrap();
+        }
+        for actor in [&author, &quoter] {
+            diesel::insert_into(federation_actors::table)
+                .values((
+                    federation_actors::account_id.eq(&actor.account_id),
+                    federation_actors::actor_uri.eq(actor.uri.as_str()),
+                    federation_actors::inbox_uri.eq(actor.inbox.as_str()),
+                    federation_actors::raw_json.eq(json!({})),
+                ))
+                .execute(&mut conn).await.unwrap();
+        }
+        diesel::insert_into(follows::table)
+            .values((follows::follower_id.eq("quote_test_reader"), follows::followee_id.eq(&quoter.account_id)))
+            .execute(&mut conn).await.unwrap();
+
+        let public = "https://www.w3.org/ns/activitystreams#Public";
+        let original_uri = "https://original.example/notes/target";
+        let quote_uri = "https://quoter.example/notes/quote";
+        let original = json!({"id":original_uri,"type":"Note","attributedTo":author.uri,"content":"target","to":[public]});
+        let quote = json!({"id":quote_uri,"type":"Note","attributedTo":quoter.uri,"content":"comment","to":[public],
+            "_misskey_quote":original_uri});
+        let discover = NoteSource::Delivery(reference::Resolution {
+            notes: &[], attempted: &[], authorization: None,
+        });
+        let error = create_note(&mut conn, &quoter, &quote, &quote, discover).await.unwrap_err();
+        assert_eq!(error.downcast_ref::<Missing>().unwrap().kind(), ReferenceKind::QuoteTarget);
+        assert!(identity::resolve_note(&mut conn, quote_uri).await.unwrap().is_none());
+
+        create_note(&mut conn, &quoter, &quote, &quote, NoteSource::Reference).await.unwrap();
+        let id = identity::resolve_note(&mut conn, quote_uri).await.unwrap().unwrap();
+        let saved = notes::table.find(&id).select((notes::renote_of, notes::text))
+            .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
+        assert_eq!(saved, (None, format!("comment\n\n{original_uri}")));
+
+        create_note(&mut conn, &author, &original, &original, NoteSource::Reference).await.unwrap();
+        let original_id = identity::resolve_note(&mut conn, original_uri).await.unwrap().unwrap();
+        create_note(&mut conn, &quoter, &quote, &quote, discover).await.unwrap();
+        let saved = notes::table.find(&id).select((notes::renote_of, notes::text))
+            .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
+        assert_eq!(saved, (Some(original_id.clone()), "comment".into()));
+
+        let plain_uri = "https://quoter.example/notes/plain";
+        let plain = json!({"id":plain_uri,"type":"Note","attributedTo":quoter.uri,"content":original_uri,"to":[public]});
+        create_note(&mut conn, &quoter, &plain, &plain, discover).await.unwrap();
+        let plain_id = identity::resolve_note(&mut conn, plain_uri).await.unwrap().unwrap();
+        assert_eq!(notes::table.find(plain_id).select(notes::renote_of)
+            .get_result::<Option<String>>(&mut conn).await.unwrap(), None);
+
+        let stamp_uri = "https://original.example/stamps/quote";
+        let stamped_uri = "https://quoter.example/notes/stamped";
+        let stamped = json!({"id":stamped_uri,"type":"Note","attributedTo":quoter.uri,"content":"with stamp",
+            "to":[public],"published":"2025-01-01T00:00:00Z","quote":original_uri,"quoteAuthorization":stamp_uri});
+        let mut original = original;
+        original["interactionPolicy"] = json!({"canQuote":{"manualApproval":[public]}});
+        diesel::update(federation_objects::table.find(original_uri))
+            .set(federation_objects::raw_json.eq(original)).execute(&mut conn).await.unwrap();
+        let error = create_note(&mut conn, &quoter, &stamped, &stamped, discover).await.unwrap_err();
+        assert_eq!(error.downcast_ref::<Missing>().unwrap().kind(), ReferenceKind::QuoteAuthorization);
+
+        let stamp = json!({"id":stamp_uri,"type":"QuoteAuthorization","attributedTo":author.uri,
+            "interactingObject":stamped_uri,"interactionTarget":original_uri});
+        let resolved = NoteSource::Delivery(reference::Resolution {
+            notes: &[], attempted: &[ReferenceKind::QuoteAuthorization], authorization: Some(&stamp),
+        });
+        create_note(&mut conn, &quoter, &stamped, &stamped, resolved).await.unwrap();
+        let stamped_id = identity::resolve_note(&mut conn, stamped_uri).await.unwrap().unwrap();
+        assert_eq!(notes::table.find(stamped_id).select(notes::renote_of)
+            .get_result::<Option<String>>(&mut conn).await.unwrap().as_deref(), Some(original_id.as_str()));
+
+        let forged_uri = "https://quoter.example/notes/forged";
+        let mut forged = stamped.clone();
+        forged["id"] = json!(forged_uri);
+        create_note(&mut conn, &quoter, &forged, &forged, resolved).await.unwrap();
+        let id = identity::resolve_note(&mut conn, forged_uri).await.unwrap().unwrap();
+        let saved = notes::table.find(id).select((notes::renote_of, notes::text))
+            .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
+        assert_eq!(saved, (None, format!("with stamp\n\n{original_uri}")));
+
+        let new_stamp_uri = "https://original.example/stamps/after-create";
+        let mut update = json!({"type":"Update","to":[public],"object":forged});
+        update["object"]["updated"] = json!("2025-01-02T00:00:00Z");
+        update["object"]["quoteAuthorization"] = json!(new_stamp_uri);
+        let error = super::super::edits::update(&mut conn, &quoter, &update, Default::default())
+            .await.unwrap_err();
+        assert_eq!(error.downcast_ref::<Missing>().unwrap().kind(), ReferenceKind::QuoteAuthorization);
+        let after_create = json!({"id":new_stamp_uri,"type":"QuoteAuthorization","attributedTo":author.uri,
+            "interactingObject":forged_uri,"interactionTarget":original_uri});
+        let allowed = reference::Resolution {
+            notes: &[], attempted: &[ReferenceKind::QuoteAuthorization], authorization: Some(&after_create),
+        };
+        super::super::edits::update(&mut conn, &quoter, &update, allowed).await.unwrap();
+        let id = identity::resolve_note(&mut conn, forged_uri).await.unwrap().unwrap();
+        assert_eq!(notes::table.find(&id).select(notes::renote_of)
+            .get_result::<Option<String>>(&mut conn).await.unwrap().as_deref(), Some(original_id.as_str()));
+
+        update["object"]["updated"] = json!("2025-01-03T00:00:00Z");
+        let tombstone = json!({"id":new_stamp_uri,"type":"Tombstone"});
+        super::super::edits::update(&mut conn, &quoter, &update,
+            reference::Resolution { authorization: Some(&tombstone), ..allowed })
+            .await.unwrap();
+        assert_eq!(notes::table.find(id).select(notes::renote_of)
+            .get_result::<Option<String>>(&mut conn).await.unwrap(), None);
+
+        diesel::update(notes::table.find(&original_id)).set(notes::visibility.eq("home"))
+            .execute(&mut conn).await.unwrap();
+        let restricted_uri = "https://quoter.example/notes/restricted";
+        let mut restricted = stamped;
+        restricted["id"] = json!(restricted_uri);
+        let mut stamp = stamp;
+        stamp["interactingObject"] = json!(restricted_uri);
+        let resolved = NoteSource::Delivery(reference::Resolution {
+            notes: &[], attempted: &[ReferenceKind::QuoteAuthorization], authorization: Some(&stamp),
+        });
+        create_note(&mut conn, &quoter, &restricted, &restricted, resolved).await.unwrap();
+        let id = identity::resolve_note(&mut conn, restricted_uri).await.unwrap().unwrap();
+        let saved = notes::table.find(id).select((notes::renote_of, notes::text))
+            .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
+        assert_eq!(saved, (None, "with stamp".into()));
     }
 }

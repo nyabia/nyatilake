@@ -75,14 +75,14 @@ async fn edits_preserve_identity_and_reject_stale_or_narrower_copies() -> anyhow
     message["object"]["updated"] = json!("2025-01-03T00:00:00Z");
     message["object"]["content"] = json!("second");
     message["object"]["attachment"] = json!([]);
-    update(&mut conn, &actor, &message).await?;
+    update(&mut conn, &actor, &message, Default::default()).await?;
     message["object"]["updated"] = json!("2025-01-02T00:00:00Z");
     message["object"]["content"] = json!("stale");
-    update(&mut conn, &actor, &message).await?;
+    update(&mut conn, &actor, &message, Default::default()).await?;
     message["object"]["updated"] = json!("2025-01-04T00:00:00Z");
     message["to"] = json!(["https://example.test/users/one"]);
     message["object"]["content"] = json!("private copy");
-    update(&mut conn, &actor, &message).await?;
+    update(&mut conn, &actor, &message, Default::default()).await?;
 
     let snapshot = objects::table
         .find(uri)

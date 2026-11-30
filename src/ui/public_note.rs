@@ -59,11 +59,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
                 }
                 if note.has_renote { SharedNote { preview: note.renote.clone() } }
                 if !note.attachments.is_empty() {
-                    div { class: "note-attachments", "data-count": note.attachments.len(),
-                        for attachment in &note.attachments {
-                            super::shared::NoteAttachment { key: "{attachment.id}", attachment: attachment.clone(), }
-                        }
-                    }
+                    super::shared::NoteAttachments { attachments: note.attachments.clone() }
                 }
             }
             if !note.reactions.is_empty() {
@@ -75,6 +71,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
                         }
                     }
                 }
+                super::feed::ReactionPeople { note_id: note.id.clone(), reactions: note.reactions.clone(), interactive }
             }
             div { class: "note-actions",
                 Link { to: Route::NotePage { id: note.public_id.clone() }, class: "note-action", title: "답글 보기", aria_label: "답글 {note.reply_count}개 보기", MessageCircle {} span { "{note.reply_count}" } }

@@ -11,12 +11,16 @@ use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use reqwest_middleware::ClientWithMiddleware;
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::Arc;
 use url::Url;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReferenceKind {
     ReplyParent,
     AnnounceTarget,
+    ReactionTarget,
+    QuoteTarget,
+    QuoteAuthorization,
 }
 
 #[derive(Debug)]
@@ -35,19 +39,33 @@ impl std::error::Error for Missing {}
 pub(super) struct Fetched {
     pub object: Value,
     pub owner: Url,
-    pub person: Option<Value>,
+    pub person: Option<Arc<Value>>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Resolution<'a> {
-    Discover,
-    Available(&'a Fetched),
-    Unavailable,
+#[derive(Clone, Copy, Default)]
+pub(super) struct Resolution<'a> {
+    pub notes: &'a [Fetched],
+    pub attempted: &'a [ReferenceKind],
+    pub authorization: Option<&'a Value>,
+}
+
+impl Resolution<'_> {
+    pub fn discover(self, kind: ReferenceKind) -> bool {
+        !self.attempted.contains(&kind)
+    }
 }
 
 impl Missing {
+    pub fn kind(&self) -> ReferenceKind {
+        self.kind
+    }
+
+    pub fn uri(&self) -> &Url {
+        &self.uri
+    }
+
     pub fn optional(&self) -> bool {
-        self.kind == ReferenceKind::ReplyParent
+        matches!(self.kind, ReferenceKind::ReplyParent | ReferenceKind::QuoteTarget | ReferenceKind::QuoteAuthorization)
     }
 
     pub fn remote(uri: &str, kind: ReferenceKind) -> Option<Self> {
@@ -67,15 +85,20 @@ impl Missing {
         budget: &mut FetchBudget,
         signer: &InstanceActor,
         sender: &Url,
+        prior: &[Fetched],
     ) -> anyhow::Result<Fetched> {
         let object = budget.canonical(client, &self.uri, 1, signer).await?;
         let owner = public_owner(&object, &self.uri, self.kind)?;
         let person = if &owner == sender {
             None
+        } else if let Some(person) = prior.iter().find(|fetched| fetched.owner == owner)
+            .and_then(|fetched| fetched.person.as_ref())
+        {
+            Some(Arc::clone(person))
         } else {
             let raw = budget.canonical(client, &owner, 2, signer).await?;
             actor::verify_person(&actor::Person::deserialize(&raw)?, &owner)?;
-            Some(raw)
+            Some(Arc::new(raw))
         };
         Ok(Fetched {
             object,
@@ -90,7 +113,8 @@ fn public_owner(object: &Value, uri: &Url, kind: ReferenceKind) -> anyhow::Resul
     ensure!(
         matches!(object["type"].as_str(), Some("Note" | "Question"))
             && object["id"].as_str() == Some(uri.as_str())
-            && (scope == "public" || (kind == ReferenceKind::AnnounceTarget && scope == "home")),
+            && (scope == "public"
+                || (matches!(kind, ReferenceKind::AnnounceTarget | ReferenceKind::ReactionTarget) && scope == "home")),
         "reference is not a canonical public post"
     );
     let owner = Url::parse(
@@ -157,7 +181,7 @@ pub(super) async fn lock_objects(
         object.as_str().or_else(|| object["id"].as_str()),
         object["inReplyTo"].as_str(),
     ];
-    if let Resolution::Available(fetched) = resolution {
+    for fetched in resolution.notes {
         uris.extend([
             fetched.object["id"].as_str(),
             fetched.object["inReplyTo"].as_str(),
@@ -186,12 +210,16 @@ pub(super) async fn mark_delivered(
     conn: &mut AsyncPgConnection,
     id: &str,
     visibility: &str,
+    text: &str,
+    quoted: Option<&str>,
 ) -> QueryResult<usize> {
     use crate::server::schema::notes;
     diesel::update(notes::table.find(id))
         .set((
             notes::reference_only.eq(false),
             notes::visibility.eq(visibility),
+            notes::text.eq(text),
+            notes::renote_of.eq(quoted),
             notes::version.eq(notes::version + 1),
         ))
         .execute(conn)
@@ -207,7 +235,7 @@ pub(super) async fn attach_waiting(
     if delivered["type"] == "Create" {
         parents.extend(delivered["object"]["id"].as_str());
     }
-    if let Resolution::Available(reference) = resolution {
+    for reference in resolution.notes {
         parents.extend(reference.object["id"].as_str());
     }
     if !parents.is_empty() {
@@ -255,18 +283,24 @@ mod tests {
         let followers = json!([format!("{actor}/followers")]);
         let mut note = json!({"id":id, "type":"Note", "attributedTo":actor, "to":[public]});
         assert_eq!(public_owner(&note, &id, ReplyParent).unwrap(), actor);
+        assert_eq!(public_owner(&note, &id, ReactionTarget).unwrap(), actor);
+        assert_eq!(public_owner(&note, &id, QuoteTarget).unwrap(), actor);
         note["type"] = json!("Question");
         assert_eq!(public_owner(&note, &id, ReplyParent).unwrap(), actor);
         note["to"] = followers;
         assert!(public_owner(&note, &id, ReplyParent).is_err());
         note["cc"] = json!([public]);
         assert!(public_owner(&note, &id, ReplyParent).is_err());
+        assert!(public_owner(&note, &id, QuoteTarget).is_err());
         assert_eq!(public_owner(&note, &id, AnnounceTarget).unwrap(), actor);
+        assert_eq!(public_owner(&note, &id, ReactionTarget).unwrap(), actor);
         note["cc"] = json!([]);
         assert!(public_owner(&note, &id, AnnounceTarget).is_err());
+        assert!(public_owner(&note, &id, ReactionTarget).is_err());
         note["to"] = json!([public]);
         note["attributedTo"] = json!("https://village.example/users/writer");
         assert!(public_owner(&note, &id, AnnounceTarget).is_err());
+        assert!(public_owner(&note, &id, ReactionTarget).is_err());
     }
 }
 
@@ -388,7 +422,7 @@ mod database_tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        mark_delivered(&mut conn, "reply", "public").await.unwrap();
+        mark_delivered(&mut conn, "reply", "public", "", None).await.unwrap();
 
         let parent = Fetched {
             object: json!({"id":"https://town.example/notes/one"}),
@@ -396,7 +430,7 @@ mod database_tests {
             person: None,
         };
         let direct = json!({"type":"Create","object":{"id":"https://town.example/notes/reply"}});
-        attach_waiting(&mut conn, &direct, Resolution::Available(&parent))
+        attach_waiting(&mut conn, &direct, Resolution { notes: &[parent], attempted: &[], authorization: None })
             .await
             .unwrap();
 
@@ -409,7 +443,7 @@ mod database_tests {
         assert_eq!(promoted, (false, Some("one".into())));
         for parent in ["two", "one"] {
             let activity = json!({"type":"Create","object":{"id":format!("https://town.example/notes/{parent}")}});
-            attach_waiting(&mut conn, &activity, Resolution::Unavailable)
+            attach_waiting(&mut conn, &activity, Resolution { notes: &[], attempted: &[], authorization: None })
                 .await
                 .unwrap();
         }

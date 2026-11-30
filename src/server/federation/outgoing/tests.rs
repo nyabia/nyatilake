@@ -196,3 +196,113 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
         .await.unwrap();
     assert!(restricted.get("tag").is_none());
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn reactions_fan_out_public_home_and_undo_only_original_inboxes() {
+    use crate::server::schema::{federation_local_reactions as live, federation_objects};
+    use federation_deliveries as sent;
+
+    crate::server::CONFIG.get_or_init(|| {
+        crate::server::config::Config::parse_from(["test", "--federation-enabled"])
+    });
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+    let actor = "rx_sender";
+    let writer = "rx_writer";
+    let fan = "rx_fan";
+    let new_fan = "rx_new_fan";
+    let author = "rx_remote_author";
+    let fan_inbox = "https://fan.example/inbox";
+    let new_inbox = "https://new.example/inbox";
+    let author_inbox = "https://writer.example/inbox";
+    let remote_uri = "https://writer.example/notes/original";
+    diesel::insert_into(accounts::table)
+        .values([(actor, None), (writer, None), (fan, Some("fan.example")),
+            (new_fan, Some("new.example")), (author, Some("writer.example"))].map(|(id, host)| (
+                accounts::id.eq(id), accounts::username.eq(id), accounts::display_name.eq(id),
+                accounts::password_hash.eq("!"), accounts::host.eq(host),
+            )))
+        .execute(&mut conn).await.unwrap();
+    diesel::insert_into(federation_actors::table)
+        .values([(fan, "https://fan.example/user", fan_inbox),
+            (new_fan, "https://new.example/user", new_inbox),
+            (author, "https://writer.example/user", author_inbox)].map(|(id, uri, inbox)| (
+                federation_actors::account_id.eq(id), federation_actors::actor_uri.eq(uri),
+                federation_actors::inbox_uri.eq(inbox), federation_actors::public_key_id.eq("unused"),
+                federation_actors::public_key.eq("unused"), federation_actors::raw_json.eq(json!({})),
+            )))
+        .execute(&mut conn).await.unwrap();
+    diesel::insert_into(follows::table).values((
+        follows::follower_id.eq(fan), follows::followee_id.eq(actor),
+    )).execute(&mut conn).await.unwrap();
+    diesel::insert_into(notes::table)
+        .values([
+            ("rx_public", writer, "public", true), ("rx_home", author, "home", false),
+            ("rx_private", writer, "followers", true),
+        ].map(|(id, author, scope, local)| (
+            notes::id.eq(id), notes::author_id.eq(author), notes::audience_id.eq(author),
+            notes::visibility.eq(scope), notes::text.eq("note"), notes::request_id.eq(id), notes::local_author.eq(local),
+        )))
+        .execute(&mut conn).await.unwrap();
+    diesel::insert_into(federation_objects::table).values((
+        federation_objects::note_id.eq("rx_home"), federation_objects::actor_id.eq(author),
+        federation_objects::object_uri.eq(remote_uri), federation_objects::raw_json.eq(json!({})),
+    )).execute(&mut conn).await.unwrap();
+
+    enqueue_reaction(&mut conn, "rx_public", actor, Some("👍")).await.unwrap();
+    enqueue_reaction(&mut conn, "rx_home", actor, Some("👍")).await.unwrap();
+    enqueue_reaction(&mut conn, "rx_private", actor, Some("👍")).await.unwrap();
+    let local_id: String = live::table.find(("rx_public", actor)).select(live::activity_uri)
+        .first(&mut conn).await.unwrap();
+    let remote_id: String = live::table.find(("rx_home", actor)).select(live::activity_uri)
+        .first(&mut conn).await.unwrap();
+    let original = sent::table.filter(sent::actor_id.eq(actor)).order((sent::sequence, sent::inbox_uri))
+        .select((sent::inbox_uri, sent::activity)).load::<(String, Value)>(&mut conn).await.unwrap();
+    assert_eq!(original.len(), 3);
+    assert_eq!(original[0].0, fan_inbox);
+    assert_eq!(original[0].1["object"], identity::note_uri("rx_public", None));
+    assert!(original[1..].iter().all(|(_, payload)| payload["object"] == remote_uri));
+    let mut remote_inboxes: Vec<_> = original[1..].iter().map(|(inbox, _)| inbox.as_str()).collect();
+    remote_inboxes.sort_unstable();
+    assert_eq!(remote_inboxes, [fan_inbox, author_inbox]);
+    assert!(original.iter().all(|(_, payload)| payload["type"] == "Like" && payload["_misskey_reaction"] == "👍"));
+    assert!(reaction_destinations(&mut conn, "rx_private", actor, Some(fan_inbox)).await.unwrap().is_empty());
+    diesel::insert_into(follows::table).values((
+        follows::follower_id.eq(fan), follows::followee_id.eq(writer),
+    )).execute(&mut conn).await.unwrap();
+    assert_eq!(reaction_destinations(&mut conn, "rx_private", actor, Some(fan_inbox)).await.unwrap(), [fan_inbox]);
+
+    assert!(record_reaction_attempt(&mut conn, "rx_public", actor, &local_id, fan_inbox).await.unwrap());
+    for inbox in [fan_inbox, author_inbox] {
+        assert!(record_reaction_attempt(&mut conn, "rx_home", actor, &remote_id, inbox).await.unwrap());
+    }
+    // Simulate expired terminal job history and a changed following graph.
+    diesel::delete(sent::table.filter(sent::activity_uri.eq(&local_id))).execute(&mut conn).await.unwrap();
+    diesel::delete(follows::table.find((fan, actor))).execute(&mut conn).await.unwrap();
+    diesel::insert_into(follows::table).values((
+        follows::follower_id.eq(new_fan), follows::followee_id.eq(actor),
+    )).execute(&mut conn).await.unwrap();
+    assert!(reaction_destinations(&mut conn, "rx_public", actor, Some(fan_inbox)).await.unwrap().is_empty());
+    enqueue_reaction(&mut conn, "rx_public", actor, Some("🎉")).await.unwrap();
+    enqueue_reaction(&mut conn, "rx_home", actor, None).await.unwrap();
+    let rows = sent::table.filter(sent::actor_id.eq(actor)).filter(sent::activity_uri.ne(&remote_id))
+        .order(sent::sequence).select((sent::inbox_uri, sent::activity))
+        .load::<(String, Value)>(&mut conn).await.unwrap();
+    assert_eq!(rows[0].0, fan_inbox);
+    assert_eq!(rows[0].1["type"], "Undo");
+    assert_eq!(rows[0].1["object"]["id"], local_id);
+    assert_eq!(rows[1].0, new_inbox);
+    assert_eq!(rows[1].1["content"], "🎉");
+    let mut undo_inboxes: Vec<_> = rows[2..].iter().map(|(inbox, payload)| {
+        assert_eq!(payload["type"], "Undo");
+        assert_eq!(payload["object"]["id"], remote_id);
+        inbox.as_str()
+    }).collect();
+    undo_inboxes.sort_unstable();
+    assert_eq!(undo_inboxes, [fan_inbox, author_inbox]);
+    assert!(live::table.find(("rx_home", actor)).select(live::activity_uri)
+        .first::<String>(&mut conn).await.optional().unwrap().is_none());
+}

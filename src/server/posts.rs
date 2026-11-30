@@ -3,6 +3,7 @@ pub(super) mod hydration;
 pub(crate) mod revisions;
 mod publication;
 pub(crate) mod redraft;
+pub(crate) mod reaction_participants;
 pub use publication::{create_as, delete_as};
 use hydration::hydrate;
 #[cfg(test)]
@@ -22,7 +23,7 @@ use super::{
 use crate::models::*;
 use chrono::{DateTime, Utc};
 use diesel::{
-    dsl::exists,
+    dsl::{exists, not},
     pg::Pg,
     prelude::*,
     sql_types::Bool,
@@ -53,15 +54,12 @@ fn parse_visibility(value: &str) -> Visibility {
     }
 }
 
-fn guest_profile_visible() -> Box<dyn BoxableExpression<accounts::table, Pg, SqlType = Bool>> {
-    Box::new(
-        diesel::dsl::not(diesel::dsl::exists(
-            site_settings::table.filter(site_settings::guest_content.eq("none")),
-        ))
-        .and(accounts::host.is_null().or(diesel::dsl::not(
-            diesel::dsl::exists(site_settings::table.filter(site_settings::guest_content.eq("local"))),
-        ))),
-    )
+#[diesel::dsl::auto_type]
+fn guest_profile_visible() -> _ {
+    not(exists(site_settings::table.filter(site_settings::guest_content.eq("none"))))
+        .and(accounts::host.is_null().or(not(exists(
+            site_settings::table.filter(site_settings::guest_content.eq("local")),
+        ))))
 }
 
 fn visible_to(
@@ -1217,9 +1215,7 @@ pub async fn react_as(
                 }
             }
             ensure_outbox_budget(conn).await?;
-            super::federation::outgoing::enqueue_reaction(
-                conn, &id, &actor_id, previous.as_deref(), emoji.as_deref(),
-            ).await?;
+            super::federation::outgoing::enqueue_reaction(conn, &id, &actor_id, emoji.as_deref()).await?;
 
             match &emoji {
                 Some(emoji) => {

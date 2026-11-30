@@ -9,12 +9,12 @@ use std::{
 };
 use url::Url;
 
-const MAX_FETCHES: usize = 4;
+const MAX_FETCHES: usize = 6;
 const MAX_DEPTH: usize = 2;
 use super::context::MAX_DOCUMENT_BYTES;
-/// Reference fetches share one byte budget instead of a separate quota: at most
-/// `MAX_FETCHES` documents at the per-document wire cap.
-const MAX_TOTAL_BYTES: usize = MAX_FETCHES * MAX_DOCUMENT_BYTES;
+/// Sender, reply and quote objects, their owners, and quote authorization
+/// share the existing aggregate wire cap.
+const MAX_TOTAL_BYTES: usize = 4 * MAX_DOCUMENT_BYTES;
 const MAX_ELAPSED: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
@@ -170,9 +170,8 @@ mod tests {
     };
 
     #[test]
-    fn reference_budget_is_derived_from_the_document_cap() {
-        assert_eq!(MAX_FETCHES, 4);
-        assert_eq!(MAX_TOTAL_BYTES, MAX_FETCHES * MAX_DOCUMENT_BYTES);
+    fn reference_budget_includes_quote_resolution_without_raising_the_wire_cap() {
+        assert_eq!(MAX_FETCHES, 6);
         assert_eq!(MAX_TOTAL_BYTES, 40 * 1024 * 1024);
         assert!(MAX_DOCUMENT_BYTES >= 10 * 1024 * 1024);
     }

@@ -166,6 +166,17 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     assert_eq!(thread.note.id, "boost_activity");
     assert_eq!(thread.parent.unwrap().id, "boost_parent");
     assert_eq!(thread.replies.items[0].id, "boost_reply");
+
+    let quote = read_thread(&mut conn, "boost_original", viewer).await.unwrap();
+    assert_eq!(quote.note.renote.as_ref().unwrap().id, "boost_parent");
+    assert_eq!(quote.note.renote.as_ref().unwrap().excerpt, "Parent");
+    diesel::update(notes::table.find("boost_parent")).set(notes::visibility.eq("home"))
+        .execute(&mut conn).await.unwrap();
+    let quote = read_thread(&mut conn, "boost_original", viewer).await.unwrap();
+    assert!(quote.note.renote.is_none());
+    diesel::update(notes::table.find("boost_parent")).set(notes::visibility.eq("public"))
+        .execute(&mut conn).await.unwrap();
+
     let older = read_replies(
         &mut conn,
         "boost_activity",

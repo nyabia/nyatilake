@@ -1,7 +1,7 @@
 //! Immutable delivery intents inserted in the same transaction as local actions.
 use super::super::schema::{
     accounts, blocks, federation_actors, federation_deliveries, federation_follows,
-    federation_local_reactions, federation_object_recipients, federation_objects, follows, notes,
+    federation_object_recipients, follows, notes,
 };
 use super::super::{auth, db};
 use super::super::sql::federation_contact_allowed;
@@ -18,6 +18,9 @@ use uuid::Uuid;
 
 mod activity;
 mod audience;
+mod reactions;
+pub(crate) use reactions::enqueue_reaction;
+pub(super) use reactions::{reaction_destinations, record_reaction_attempt};
 pub(super) use activity::attachments;
 
 #[derive(Queryable)]
@@ -220,6 +223,7 @@ struct OutNote {
     is_mfm: bool,
     cw: Option<String>,
     visibility: String,
+    allow_quotes: bool,
     reply_to: Option<String>,
     created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -247,6 +251,7 @@ async fn read_note(conn: &mut AsyncPgConnection, note_id: &str) -> Result<OutNot
             notes::is_mfm,
             notes::cw,
             notes::visibility,
+            notes::allow_quotes,
             notes::reply_to,
             notes::created_at,
         ))
@@ -453,100 +458,6 @@ pub async fn enqueue_note_deleted(
     let inboxes: Vec<_> = recipients.iter().map(String::as_str).collect();
     budget(conn, inboxes.len()).await?;
     insert_deliveries(conn, &id, &note.author_id, &inboxes, &payload, false).await
-}
-
-pub async fn enqueue_reaction(
-    conn: &mut AsyncPgConnection,
-    note_id: &str,
-    actor_id: &str,
-    previous: Option<&str>,
-    current: Option<&str>,
-) -> Result<(), ServerFnError> {
-    #[derive(Queryable)]
-    struct Target {
-        object_uri: String,
-        actor_uri: String,
-        inbox_uri: String,
-    }
-
-    let target = federation_objects::table
-        .inner_join(notes::table)
-        .inner_join(federation_actors::table.on(federation_actors::account_id.eq(notes::author_id)))
-        .filter(federation_objects::note_id.eq(note_id))
-        .select((federation_objects::object_uri, federation_actors::actor_uri, federation_actors::inbox_uri))
-        .get_result::<Target>(conn)
-        .await
-        .optional()
-        .map_err(internal)?;
-    let Some(target) = target else { return Ok(()) };
-    if !super::super::config().federation_enabled {
-        return Err(auth::error(503, "연합이 비활성화되어 있습니다."));
-    }
-    let old = federation_local_reactions::table
-        .filter(federation_local_reactions::note_id.eq(note_id))
-        .filter(federation_local_reactions::account_id.eq(actor_id))
-        .select((
-            federation_local_reactions::activity_uri,
-            federation_local_reactions::emoji,
-        ))
-        .for_update()
-        .first::<(String, String)>(conn)
-        .await
-        .optional()
-        .map_err(internal)?;
-    let sender = identity::actor(conn, actor_id).await.map_err(internal)?.uri;
-
-    if let Some((activity_uri, emoji)) = old {
-        if previous != Some(emoji.as_str()) {
-            return Err(auth::error(409, "리액션 연합 상태가 일치하지 않습니다."));
-        }
-        let undo_id = activity_id();
-        let payload = json!({"@context":"https://www.w3.org/ns/activitystreams","id":undo_id,"type":"Undo","actor":sender,
-            "object":{"id":activity_uri,"type":"Like","actor":sender,"object":target.object_uri}});
-        delivery(conn, &undo_id, actor_id, &target.inbox_uri, payload).await?;
-        diesel::delete(
-            federation_local_reactions::table
-                .filter(federation_local_reactions::note_id.eq(note_id))
-                .filter(federation_local_reactions::account_id.eq(actor_id)),
-        )
-        .execute(conn)
-        .await
-        .map_err(internal)?;
-    } else if previous.is_some() {
-        return Err(auth::error(
-            409,
-            "기존 리액션의 연합 상태를 찾을 수 없습니다.",
-        ));
-    }
-
-    if let Some(emoji) = current {
-        let id = activity_id();
-        let mut payload = json!({"@context":["https://www.w3.org/ns/activitystreams",{"misskey":"https://misskey-hub.net/ns#","_misskey_reaction":"misskey:_misskey_reaction","toot":super::super::emojis::EMOJI_CONTEXT,"Emoji":"toot:Emoji"}],
-            "id":id,"type":"Like","actor":sender,"object":target.object_uri,"to":[target.actor_uri],
-            "content":emoji,"_misskey_reaction":emoji});
-        if let Some(name) = crate::models::local_emoji_name(emoji) {
-            let tag = super::super::emojis::published_tag(conn, name)
-                .await
-                .map_err(|_| auth::error(500, "이모지 주소를 만들 수 없습니다."))?
-                .ok_or_else(|| auth::error(404, "이모지를 찾을 수 없습니다."))?;
-            let mut context = super::super::emojis::context();
-            context["_misskey_reaction"] = json!("misskey:_misskey_reaction");
-            payload["@context"][1] = context;
-            payload["tag"] = json!([tag]);
-        }
-        delivery(conn, &id, actor_id, &target.inbox_uri, payload).await?;
-        diesel::insert_into(federation_local_reactions::table)
-            .values((
-                federation_local_reactions::note_id.eq(note_id),
-                federation_local_reactions::account_id.eq(actor_id),
-                federation_local_reactions::activity_uri.eq(&id),
-                federation_local_reactions::emoji.eq(emoji),
-            ))
-            .execute(conn)
-            .await
-            .map_err(internal)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

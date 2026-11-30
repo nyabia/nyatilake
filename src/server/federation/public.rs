@@ -29,6 +29,7 @@ struct Note {
     is_mfm: bool,
     cw: Option<String>,
     visibility: String,
+    allow_quotes: bool,
     reply_to: Option<String>,
     created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -71,7 +72,7 @@ async fn local_note(conn: &mut diesel_async::AsyncPgConnection, id: &str) -> Res
         .filter(not(accounts::is_suspended))
         .select((
             notes::renote_of, notes::pure_renote, notes::misskey_id, notes::author_id, notes::text,
-            notes::is_mfm, notes::cw, notes::visibility, notes::reply_to, notes::created_at,
+            notes::is_mfm, notes::cw, notes::visibility, notes::allow_quotes, notes::reply_to, notes::created_at,
         ))
         .get_result(conn)
         .await
@@ -114,6 +115,7 @@ pub async fn note(Path(id): Path<String>) -> Response {
                 }
             }
         }
+        super::quotes::advertise(&mut object, &author, n.visibility == "public" && n.allow_quotes);
         if !n.pure_renote {
             super::quotes::decorate(&mut conn, &id, &n.author_id, n.renote_of.as_deref(), &mut object).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         }

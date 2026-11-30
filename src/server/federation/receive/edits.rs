@@ -22,6 +22,18 @@ const CONTENT_FIELDS: [&str; 6] = [
     "tag",
 ];
 
+const QUOTE_FIELDS: [&str; 9] = [
+    "interactionPolicy",
+    "https://gotosocial.org/ns#interactionPolicy",
+    "quote",
+    "https://w3id.org/fep/044f#quote",
+    "quoteUri",
+    "quoteUrl",
+    "_misskey_quote",
+    "quoteAuthorization",
+    "https://w3id.org/fep/044f#quoteAuthorization",
+];
+
 fn addresses(value: &Value) -> anyhow::Result<Vec<String>> {
     let mut all = addressed(value, "to")?;
     all.extend(addressed(value, "cc")?);
@@ -32,6 +44,7 @@ pub(super) async fn update(
     conn: &mut AsyncPgConnection,
     actor: &FederatedActor,
     activity: &Value,
+    resolution: super::reference::Resolution<'_>,
 ) -> anyhow::Result<()> {
     let object = &activity["object"];
     ensure!(
@@ -100,27 +113,38 @@ pub(super) async fn update(
             }
         }
     }
-    let (body, is_mfm) = note_body(object.as_object().context("invalid note edit")?)?;
+    let (mut body, is_mfm) = note_body(object.as_object().context("invalid note edit")?)?;
+    let quoted = if note.pure_renote {
+        note.renote_of.clone()
+    } else {
+        super::super::quotes::incoming(conn, object, &actor.account_id, &actor.uri, Some(resolution), &mut body).await?
+    };
+    let quote_changed = quoted != note.renote_of;
     let cw = object["summary"].as_str().map(text_from_html).transpose()?;
     ensure!(
         body.chars().count() <= 5000 && cw.as_deref().is_none_or(|s| s.chars().count() <= 200),
         "edited note too long"
     );
-    if CONTENT_FIELDS
-        .iter()
-        .any(|&key| object.get(key) != raw.get(key))
+    if quote_changed || body != note.text || CONTENT_FIELDS.iter().any(|&key| object.get(key) != raw.get(key))
     {
         let prior = revisions::latest(conn, &id).await?.map_or(0, |(n, _)| n);
         revisions::replace_locked(conn, &note, prior, at, &body, cw.as_deref(), is_mfm)
             .await
             .map_err(|_| anyhow::anyhow!(super::super::inbox::Retryable))?;
-        let fields = raw.as_object_mut().context("invalid stored note")?;
-        for key in CONTENT_FIELDS {
-            if let Some(value) = object.get(key) {
-                fields.insert(key.to_owned(), value.clone());
-            } else {
-                fields.remove(key);
-            }
+    }
+    if quote_changed {
+        diesel::update(notes::table.find(&id))
+            .set(notes::renote_of.eq(quoted.as_deref()))
+            .execute(conn)
+            .await?;
+    }
+
+    let fields = raw.as_object_mut().context("invalid stored note")?;
+    for key in CONTENT_FIELDS.into_iter().chain(QUOTE_FIELDS) {
+        if let Some(policy) = object.get(key) {
+            fields.insert(key.to_owned(), policy.clone());
+        } else {
+            fields.remove(key);
         }
     }
     raw["updated"] = object["updated"].clone();

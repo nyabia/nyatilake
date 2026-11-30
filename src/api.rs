@@ -283,6 +283,15 @@ pub async fn set_reaction(note_id: String, emoji: Option<String>) -> Result<Note
     crate::server::posts::react(note_id, emoji).await
 }
 
+#[get("/api/notes/{note_id}/reaction-participants?emoji&before")]
+pub async fn reaction_participants(
+    note_id: String,
+    emoji: String,
+    before: Option<String>,
+) -> Result<ReactionParticipantPage, ServerFnError> {
+    crate::server::posts::reaction_participants::list(note_id, emoji, before).await
+}
+
 #[get("/api/users/{username}?before")]
 pub async fn profile(
     username: String,
