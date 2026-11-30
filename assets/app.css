@@ -2521,26 +2521,46 @@
   .composer-dialog .composer-preview {
     min-height:8.25rem;
   }
-  .composer-dialog.attachment-editor-dialog {
-    width:min(76rem,100%);
+  .composer-dialog-backdrop.attachment-editor-backdrop {
+    padding:0;
+    place-items:stretch;
+    overflow:hidden;
+  }
+  .attachment-editor-dialog {
+    min-inline-size:0;
+    min-block-size:0;
+    background:var(--surface);
   }
   .attachment-editor {
+    position:relative;
     display:grid;
-    grid-template-rows:auto minmax(0,1fr) auto;
-    block-size:min(56rem,calc(var(--composer-dialog-max-height) - 2px));
+    grid-template-rows:auto minmax(0,1fr);
+    block-size:100%;
   }
   .attachment-editor header {
     display:flex;
     align-items:center;
-    justify-content:space-between;
-    gap:0.625rem;
-    padding:0.5rem 0.75rem;
+    gap:0.375rem;
+    padding:max(0.375rem,env(safe-area-inset-top)) max(0.5rem,env(safe-area-inset-right)) 0.375rem max(0.5rem,env(safe-area-inset-left));
   }
-  .attachment-editor header .button {flex:none;}
-  .attachment-editor-destination {
-    color:var(--muted);
-    overflow-wrap:anywhere;
+  .attachment-editor header .button {
+    flex:none;
+    min-block-size:44px;
+    padding-inline:0.5rem;
+    white-space:nowrap;
   }
+  .attachment-editor-name {
+    flex:1;
+    min-inline-size:0;
+  }
+  .attachment-editor-name > * {
+    display:block;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  .attachment-editor-destination {color:var(--muted);}
+  .attachment-editor-stage {min-block-size:0;}
   .attachment-editor-broker {
     display:block;
     inline-size:100%;
@@ -2549,8 +2569,36 @@
     background:#25252a;
   }
   .attachment-editor-status {
-    padding:0.375rem 0.75rem;
+    min-inline-size:0;
+    max-inline-size:28rem;
     color:var(--muted);
+    font-size:0.8125rem;
+    overflow-wrap:anywhere;
+  }
+  .attachment-editor-status:empty {position:absolute;}
+  .attachment-editor-discard {
+    position:absolute;
+    inset:0;
+    display:grid;
+    place-items:center;
+    padding:1rem;
+    background:var(--overlay);
+  }
+  .attachment-editor-discard-panel {
+    display:grid;
+    gap:1rem;
+    width:min(100%,26rem);
+    padding:1rem;
+    border:1px solid var(--border);
+    border-radius:var(--radius-surface);
+    background:var(--surface);
+    box-shadow:var(--shadow-dialog);
+  }
+  .attachment-editor-discard-actions {
+    display:flex;
+    flex-wrap:wrap;
+    justify-content:flex-end;
+    gap:0.5rem;
   }
   .composer-preview:has(>.content-warning[aria-expanded="false"]) {
     min-height:0;

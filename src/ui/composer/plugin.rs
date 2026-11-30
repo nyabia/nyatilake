@@ -19,7 +19,7 @@ struct Revision {
 #[derive(Clone, PartialEq)]
 pub(super) struct Invocation {
     action: AttachmentAction,
-    session: uuid::Uuid,
+    pub(super) session: uuid::Uuid,
     revision: Revision,
 }
 
@@ -31,7 +31,6 @@ pub(super) struct AttachmentActions {
     pub(super) cancel: Callback<()>,
     catalog: Resource<Option<Catalog>>,
     open: Callback<AttachmentAction>,
-    error: Signal<Option<String>>,
     draft: DraftState,
     modal_open: Option<Signal<bool>>,
     pub(super) invalidate: Callback<()>,
@@ -39,11 +38,17 @@ pub(super) struct AttachmentActions {
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 impl AttachmentActions {
-    fn is_current(self, state: AppState, invocation: &Invocation) -> bool {
+    fn owns_draft(self, state: AppState, invocation: &Invocation) -> bool {
         self.active.peek().as_ref() == Some(invocation)
             && self.modal_open.is_none_or(|open| *open.peek())
             && state.account.peek().is_some()
-            && invocation.revision == current_revision(state, self.draft)
+            && invocation.revision.viewer == *state.viewer_revision.peek()
+            && invocation.revision.draft == *self.draft.generation.peek()
+    }
+
+    fn is_current(self, state: AppState, invocation: &Invocation) -> bool {
+        self.owns_draft(state, invocation)
+            && invocation.revision.extensions == *state.extension_revision.peek()
     }
 }
 
@@ -105,18 +110,14 @@ pub(super) fn use_attachment_actions(
         }
     });
     use_effect(move || {
-        let revision = Revision {
-            viewer: (state.viewer_revision)(),
-            extensions: (state.extension_revision)(),
-            draft: (draft.generation)(),
-        };
+        let viewer = (state.viewer_revision)();
+        let generation = (draft.generation)();
         let shown = modal_open.is_none_or(|open| open());
         let opened = active.read().as_ref().map(|invocation| invocation.revision);
-        if let Some(opened) = opened.filter(|opened| !shown || *opened != revision) {
+        if opened.is_some_and(|opened| {
+            !shown || opened.viewer != viewer || opened.draft != generation
+        }) {
             cancel.call(());
-            if shown && opened.extensions != revision.extensions {
-                report.set(Some(UNAVAILABLE.into()));
-            }
         }
     });
     AttachmentActions {
@@ -124,7 +125,6 @@ pub(super) fn use_attachment_actions(
         cancel,
         catalog,
         open,
-        error,
         draft,
         modal_open,
         invalidate,
@@ -176,27 +176,110 @@ fn action_icon(name: &str) -> Option<Element> {
 
 #[component]
 pub(super) fn AttachmentEditor(actions: AttachmentActions, invocation: Invocation) -> Element {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    return rsx! { broker::Frame { actions, invocation } };
+
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    rsx! {
+        Workbench {
+            actions,
+            title: invocation.action.label,
+            destination: invocation.action.url,
+            status: UNAVAILABLE.to_owned(),
+            controls: EditorControls::default(),
+            children: rsx! {},
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct EditorControls {
+    complete: bool,
+    download: bool,
+    send: Option<Callback<EditorCommand>>,
+    blocked: bool,
+    attached: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum EditorCommand {
+    Complete,
+    Download,
+}
+
+#[component]
+fn Workbench(
+    actions: AttachmentActions,
+    title: String,
+    destination: String,
+    status: String,
+    controls: EditorControls,
+    children: Element,
+) -> Element {
+    let mut discarding = use_signal(|| false);
+    let mut close_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    use_effect(move || {
+        if !discarding() {
+            if let Some(button) = close_button.read().clone() {
+                spawn(async move { let _ = button.set_focus(true).await; });
+            }
+        }
+    });
+    let confirming = discarding() && !controls.attached;
     rsx! {
         section { class: "attachment-editor",
-            header {
-                div {
-                    DialogTitle { class: "composer-title", "{invocation.action.label}" }
-                    small { class: "attachment-editor-destination", title: "{invocation.action.url}",
-                        "{invocation.action.url}"
+            header { inert: confirming.then_some(""),
+                div { class: "attachment-editor-name",
+                    DialogTitle { class: "composer-title", "{title}" }
+                    small { class: "attachment-editor-destination", title: "{destination}", "{destination}" }
+                }
+                p { class: "attachment-editor-status", role: "status", "{status}" }
+                if let Some(send) = controls.send {
+                    if controls.download {
+                        button { class: "button", r#type: "button", "data-attachment-editor-download": "",
+                            tabindex: confirming.then_some("-1"),
+                            disabled: controls.blocked, onclick: move |_| send.call(EditorCommand::Download), "작업 파일"
+                        }
+                    }
+                    if controls.complete {
+                        button { class: "button button-primary", r#type: "button", "data-attachment-editor-complete": "",
+                            tabindex: confirming.then_some("-1"),
+                            disabled: controls.blocked, onclick: move |_| send.call(EditorCommand::Complete), "완료"
+                        }
                     }
                 }
                 button { class: "button", r#type: "button", "data-attachment-editor-cancel": "",
-                    onmounted: move |event| {
-                        spawn(async move { let _ = event.data().set_focus(true).await; });
-                    },
-                    onclick: move |_| actions.cancel.call(()), X {} "편집 닫기"
+                    disabled: controls.attached,
+                    tabindex: confirming.then_some("-1"),
+                    onmounted: move |event| close_button.set(Some(event.data())),
+                    onclick: move |_| discarding.set(true), X {} "닫기"
                 }
             }
-            {
-                #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                { rsx! { broker::Frame { actions, invocation: invocation.clone() } } }
-                #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-                { rsx! {} }
+            div { class: "attachment-editor-stage", inert: confirming.then_some(""), {children} }
+            if confirming {
+                div { class: "attachment-editor-discard",
+                    onkeydown: move |event: KeyboardEvent| {
+                        if event.key() == Key::Escape {
+                            event.stop_propagation();
+                            discarding.set(false);
+                        }
+                    },
+                    div { class: "attachment-editor-discard-panel", role: "alertdialog",
+                        aria_modal: "true", aria_label: "그림을 버리고 닫을까요?",
+                        p { "그림을 버리고 닫을까요? 지금까지 그린 내용은 첨부되지 않아요." }
+                        div { class: "attachment-editor-discard-actions",
+                            button { class: "button button-primary", r#type: "button",
+                                onmounted: move |event| {
+                                    spawn(async move { let _ = event.data().set_focus(true).await; });
+                                },
+                                onclick: move |_| discarding.set(false), "계속 편집"
+                            }
+                            button { class: "button", r#type: "button", "data-attachment-editor-discard": "",
+                                onclick: move |_| actions.cancel.call(()), "버리고 닫기"
+                            }
+                        }
+                    }
+                }
             }
         }
     }

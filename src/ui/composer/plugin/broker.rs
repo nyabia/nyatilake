@@ -1,4 +1,7 @@
-use super::{attachment_limit_error, AttachmentActions, Invocation, UNAVAILABLE};
+use super::{
+    attachment_limit_error, AttachmentActions, EditorCommand, EditorControls, Invocation,
+    Workbench, UNAVAILABLE,
+};
 use crate::ui::{
     composer::attachments::{PendingFile, MAX_ATTACHMENTS},
     shared::bytes_label,
@@ -23,6 +26,7 @@ enum Phase {
     Drawing,
     Checking,
     Closing,
+    Unavailable,
 }
 
 struct Listener {
@@ -42,6 +46,12 @@ struct Broker {
     window: Window,
     origin: String,
     session: String,
+}
+
+struct Commands {
+    broker: Rc<Broker>,
+    complete: bool,
+    download: bool,
 }
 
 impl Broker {
@@ -107,20 +117,56 @@ fn field(data: &JsValue, key: &str) -> JsValue {
     Reflect::get(data, &key.into()).unwrap_or(JsValue::UNDEFINED)
 }
 
+fn reject_completion(
+    broker: &Broker,
+    mut phase: Signal<Phase>,
+    mut notice: Signal<Option<String>>,
+    request: &str,
+    message: String,
+) {
+    broker.send("rejected", Some(request), Some(&message));
+    notice.set(Some(message));
+    phase.set(Phase::Drawing);
+}
+
 #[component]
 pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Element {
     let state = use_context::<AppState>();
-    let mut error = actions.error;
+    let mut notice = use_signal(|| None::<String>);
     let mut phase = use_signal(|| Phase::Connecting);
     let mut listener = use_signal(|| None::<Listener>);
+    let mut commands = use_signal(|| None::<Commands>);
+    let title = invocation.action.label.clone();
+    let destination = invocation.action.url.clone();
+    let approved = invocation.revision.extensions == (state.extension_revision)();
     let session = invocation.session.simple().to_string();
     let frame_id = format!("attachment-editor-{session}");
     let endpoint = format!(
         "/extensions/attachment-editor/{}/{session}",
         invocation.action.id
     );
+    let send = use_callback({
+        let invocation = invocation.clone();
+        move |command: EditorCommand| {
+            if *phase.peek() != Phase::Drawing || !actions.is_current(state, &invocation) {
+                return;
+            }
+            let commands = commands.peek();
+            let Some(commands) = commands.as_ref() else { return };
+            let kind = match command {
+                EditorCommand::Complete if commands.complete => "request-complete",
+                EditorCommand::Download if commands.download => "request-project-download",
+                _ => return,
+            };
+            if commands.broker.send(kind, None, None) {
+                notice.set(None);
+            } else {
+                notice.set(Some("편집기에 요청을 보내지 못했어요. 다시 시도해 주세요.".into()));
+            }
+        }
+    });
     let receive = use_callback(move |(broker, data): (Rc<Broker>, JsValue)| {
-        if !actions.is_current(state, &invocation) {
+        if !actions.owns_draft(state, &invocation) {
             return;
         }
         let current = *phase.peek();
@@ -130,20 +176,32 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                     != Some(invocation.action.url.as_str())
                     || field(&data, "protocol").as_string().as_deref()
                         != Some(invocation.action.protocol.as_str())
+                    || !actions.is_current(state, &invocation)
                     || !broker.send("start", None, None)
                 {
-                    error.set(Some(UNAVAILABLE.into()));
-                    actions.cancel.call(());
+                    phase.set(Phase::Unavailable);
                     return;
                 }
                 phase.set(Phase::Loading);
             }
-            (Some("opened"), Phase::Loading) => phase.set(Phase::Drawing),
+            (Some("opened"), Phase::Loading) => {
+                commands.set(Some(Commands {
+                    broker,
+                    complete: field(&data, "hostComplete").as_bool() == Some(true),
+                    download: field(&data, "projectDownload").as_bool() == Some(true),
+                }));
+                phase.set(Phase::Drawing);
+            }
             (Some("unavailable"), Phase::Loading | Phase::Connecting) => {
-                error.set(Some("외부 그림 편집기를 시작하지 못했어요. 최신 WebGPU 지원 브라우저에서 다시 시도해 주세요.".into()));
+                notice.set(Some("외부 그림 편집기를 시작하지 못했어요. 최신 WebGPU 지원 브라우저에서 다시 시도해 주세요.".into()));
+                phase.set(Phase::Unavailable);
+            }
+            (Some("closed"), Phase::Closing) | (Some("canceled"), Phase::Drawing) => {
                 actions.cancel.call(());
             }
-            (Some("closed"), Phase::Drawing | Phase::Closing) => actions.cancel.call(()),
+            (Some("result-error"), Phase::Drawing) => {
+                notice.set(field(&data, "message").as_string());
+            }
             (Some("complete"), Phase::Drawing) => {
                 let Some(request) = field(&data, "requestId").as_string().filter(|id| {
                     (1..=128).contains(&id.len())
@@ -156,54 +214,57 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                 let Ok(file) = field(&data, "file").dyn_into::<File>() else {
                     return;
                 };
-                let Some(deadline) = field(&data, "deadline").as_f64() else {
+                let Some(deadline) = field(&data, "deadline").as_f64().filter(|n| n.is_finite()) else {
                     return;
                 };
+                if !actions.is_current(state, &invocation) {
+                    reject_completion(&broker, phase, notice, &request, UNAVAILABLE.into());
+                    return;
+                }
                 let invocation = invocation.clone();
+                notice.set(None);
                 phase.set(Phase::Checking);
                 spawn(async move {
                     let active = crate::api::attachment_actions();
                     futures_util::pin_mut!(active);
                     let result = select(active, TimeoutFuture::new(8000)).await;
-                    if !actions.is_current(state, &invocation) {
+                    if !actions.owns_draft(state, &invocation) {
                         return;
                     }
-                    match result {
-                        Either::Left((Ok(entries), _)) if entries.contains(&invocation.action) => {}
-                        Either::Left(_) => {
-                            error.set(Some(UNAVAILABLE.into()));
-                            actions.cancel.call(());
-                            return;
+                    let message = match result {
+                        Either::Left((Ok(entries), _))
+                            if actions.is_current(state, &invocation)
+                                && entries.contains(&invocation.action) =>
+                        {
+                            if Date::now() < deadline {
+                                None
+                            } else {
+                                Some("그림 확인 시간이 초과되었어요. 다시 시도해 주세요.")
+                            }
                         }
-                        Either::Right(_) => {
-                            phase.set(Phase::Drawing);
-                            broker.send(
-                                "rejected",
-                                Some(&request),
-                                Some("그림 편집 확장을 확인하지 못했어요."),
-                            );
-                            return;
-                        }
-                    }
-                    if Date::now() >= deadline {
-                        phase.set(Phase::Drawing);
+                        Either::Left(_) => Some(UNAVAILABLE),
+                        Either::Right(_) => Some("그림 편집 확장을 확인하지 못했어요."),
+                    };
+                    if let Some(message) = message {
+                        reject_completion(&broker, phase, notice, &request, message.into());
                         return;
                     }
                     let mut draft = actions.draft;
                     let files = draft.files.peek().len();
                     match pending_file(files, *state.max_upload_bytes.peek(), file) {
                         Ok(file) => {
+                            // Seal this invocation before acknowledging its single attachment.
+                            phase.set(Phase::Closing);
                             draft.files.write().push(file);
                             actions.invalidate.call(());
-                            phase.set(Phase::Closing);
-                            if !broker.send("accepted", Some(&request), None) {
+                            if broker.send("accepted", Some(&request), None) {
+                                TimeoutFuture::new(2000).await;
+                            }
+                            if actions.owns_draft(state, &invocation) {
                                 actions.cancel.call(());
                             }
                         }
-                        Err(message) => {
-                            phase.set(Phase::Drawing);
-                            broker.send("rejected", Some(&request), Some(&message));
-                        }
+                        Err(message) => reject_completion(&broker, phase, notice, &request, message),
                     }
                 });
             }
@@ -211,37 +272,59 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
         }
     });
     use_drop(move || listener.set(None));
-    let status = match phase() {
+    let current = phase();
+    let commands = commands.read();
+    let complete = commands.as_ref().is_some_and(|commands| commands.complete);
+    let download = commands.as_ref().is_some_and(|commands| commands.download);
+    let notice = notice.read();
+    let status = match current {
         Phase::Connecting | Phase::Loading => "외부 그림 편집기를 여는 중…",
         Phase::Checking => "그림 첨부를 확인하는 중…",
         Phase::Closing => "그림을 첨부했어요.",
-        Phase::Drawing => "",
+        Phase::Unavailable => notice.as_deref().unwrap_or(UNAVAILABLE),
+        Phase::Drawing if !approved => UNAVAILABLE,
+        Phase::Drawing => notice.as_deref().unwrap_or(if complete {
+            ""
+        } else {
+            "편집기 안의 ‘완료’를 누르면 그림을 첨부해요."
+        }),
+    };
+    let controls = EditorControls {
+        complete,
+        download,
+        send: Some(send),
+        blocked: current != Phase::Drawing || !approved,
+        attached: current == Phase::Closing,
     };
 
     rsx! {
-        iframe {
-            class: "attachment-editor-broker",
-            id: "{frame_id}",
-            title: "외부 그림 편집기",
-            referrerpolicy: "no-referrer",
-            onmounted: move |_| {
-                let Some((frame, connection)) = Broker::connect(&frame_id, session.clone(), receive) else {
-                    error.set(Some(UNAVAILABLE.into()));
-                    actions.cancel.call(());
-                    return;
-                };
-                listener.set(Some(connection));
-                frame.set_src(&endpoint);
-                spawn(async move {
-                    TimeoutFuture::new(15000).await;
-                    if *phase.peek() == Phase::Connecting {
-                        error.set(Some(UNAVAILABLE.into()));
-                        actions.cancel.call(());
-                    }
-                });
-            },
+        Workbench {
+            actions,
+            title,
+            destination,
+            status: status.to_owned(),
+            controls,
+            iframe {
+                class: "attachment-editor-broker",
+                id: "{frame_id}",
+                title: "외부 그림 편집기",
+                referrerpolicy: "no-referrer",
+                onmounted: move |_| {
+                    let Some((frame, connection)) = Broker::connect(&frame_id, session.clone(), receive) else {
+                        phase.set(Phase::Unavailable);
+                        return;
+                    };
+                    listener.set(Some(connection));
+                    frame.set_src(&endpoint);
+                    spawn(async move {
+                        TimeoutFuture::new(15000).await;
+                        if *phase.peek() == Phase::Connecting {
+                            phase.set(Phase::Unavailable);
+                        }
+                    });
+                },
+            }
         }
-        if !status.is_empty() { p { class: "attachment-editor-status", role: "status", "{status}" } }
     }
 }
 

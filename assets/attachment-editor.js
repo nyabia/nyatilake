@@ -14,6 +14,8 @@
   const requestPattern = /^[A-Za-z0-9_-]{1,128}$/;
   let state = "waiting";
   let request = null;
+  let capabilities = [];
+  let closeEvent;
   let timer;
 
   if (parent === window || !editorWindow) return;
@@ -33,6 +35,12 @@
     sendHost(type);
   };
   const reject = (requestId, message) => sendEditor("error", { requestId, message });
+  const parseCapabilities = (value) =>
+    Array.isArray(value) && value.every((item) => typeof item === "string") ? value : [];
+  const rejectPng = (requestId, message) => {
+    reject(requestId, message);
+    sendHost("result-error", { message });
+  };
   async function pngFile({ bytes, mime, width, height }) {
     if (mime !== "image/png" || !(bytes instanceof ArrayBuffer) || bytes.byteLength < 33 || bytes.byteLength > cap ||
         !Number.isInteger(width) || width < 1 || width > 4096 ||
@@ -58,23 +66,25 @@
     state = "validating";
     timer = setTimeout(() => {
       state = "active";
-      reject(requestId, "그림 확인 시간이 초과되었어요. 다시 시도해 주세요.");
+      rejectPng(requestId, "그림 확인 시간이 초과되었어요. 다시 시도해 주세요.");
     }, 12000);
     const file = await pngFile(data);
     if (state !== "validating" || requestId !== request) return;
+    clearTimeout(timer);
     if (file && Date.now() < deadline) {
+      state = "submitted";
       sendHost("complete", { requestId, file, deadline });
     } else {
-      clearTimeout(timer);
       state = "active";
-      reject(requestId, "PNG를 읽지 못했거나 파일 크기 또는 이미지 크기가 허용 범위를 벗어났어요.");
+      rejectPng(requestId, "PNG를 읽지 못했거나 파일 크기 또는 이미지 크기가 허용 범위를 벗어났어요.");
     }
   }
-  function acknowledge() {
+  function acknowledge(event) {
     clearTimeout(timer);
     state = "closing";
+    closeEvent = event;
     sendEditor("ack", { requestId: request });
-    timer = setTimeout(() => close("closed"), 1500);
+    timer = setTimeout(() => close(event), 1500);
   }
   function receive({ source, origin, data }) {
     if (!data || typeof data !== "object" || data.version !== 1 || data.session !== session) return;
@@ -87,10 +97,13 @@
         editor.searchParams.set("session", session);
         timer = setTimeout(() => close("unavailable"), 60000);
         frame.src = editor.href;
-      } else if (state === "validating" && requestId === request) {
-        if (type === "accepted") acknowledge();
+      } else if (state === "active" &&
+          ((type === "request-complete" && capabilities.includes("host-complete")) ||
+           (type === "request-project-download" && capabilities.includes("project-download")))) {
+        sendEditor(type);
+      } else if (state === "submitted" && requestId === request) {
+        if (type === "accepted") acknowledge("closed");
         if (type === "rejected" && typeof data.message === "string") {
-          clearTimeout(timer);
           state = "active";
           reject(request, data.message.slice(0, 500));
         }
@@ -100,20 +113,28 @@
     if (source !== editorWindow || origin !== editor.origin || channel !== editorChannel) return;
     if (state === "starting" && type === "ready") {
       state = "initializing";
-      sendEditor("init", { config: { canvas: { width: 1024, height: 768 } } });
+      const config = { canvas: { width: 1024, height: 768 } };
+      if (parseCapabilities(data.capabilities).includes("layer-preset")) {
+        config.preset = { background: "white", drawingLayer: "transparent" };
+      }
+      sendEditor("init", { config });
     } else if (state === "initializing" && type === "initialized") {
       clearTimeout(timer);
       state = "active";
-      sendHost("opened");
+      capabilities = parseCapabilities(data.capabilities);
+      sendHost("opened", {
+        hostComplete: capabilities.includes("host-complete"),
+        projectDownload: capabilities.includes("project-download"),
+      });
     } else if ((state === "starting" || state === "initializing") && type === "error") {
       close("unavailable");
     } else if (state === "closing" && type === "closed" && requestId === request) {
-      close("closed");
+      close(closeEvent);
     } else if (state === "active" && (type === "complete" || type === "cancel") &&
                typeof requestId === "string" && requestPattern.test(requestId) && requestId !== request) {
       request = requestId;
       if (type === "cancel") {
-        acknowledge();
+        acknowledge("canceled");
       } else {
         void submit(data);
       }

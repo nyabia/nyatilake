@@ -984,7 +984,7 @@ pub fn Composer(
     let confirming = confirm_dialog.is_some();
     let external_editor = (attachment_actions.active)().map(|invocation| {
         rsx! {
-            AttachmentEditor { actions: attachment_actions, invocation }
+            AttachmentEditor { key: "{invocation.session}", actions: attachment_actions, invocation }
         }
     });
     let editor_open = external_editor.is_some();
@@ -996,10 +996,10 @@ pub fn Composer(
                 on_open_change: move |value| {
                     if value {
                         open.set(true);
+                    } else if attachment_actions.active.peek().is_some() {
+                        // The workbench can only be discarded through its explicit close prompt.
                     } else if confirm.peek().is_some() {
                         cancel_confirm.call(());
-                    } else if editor_open {
-                        attachment_actions.cancel.call(());
                     } else if completion.peek().is_some() {
                         suggestion_dismiss(completion, selected);
                     } else if !busy() {
@@ -1010,9 +1010,9 @@ pub fn Composer(
                         }
                     }
                 },
-                class: if confirming { "redraft-confirm-backdrop" } else { "composer-dialog-backdrop" },
+                class: if confirming { "redraft-confirm-backdrop" } else if editor_open { "composer-dialog-backdrop attachment-editor-backdrop" } else { "composer-dialog-backdrop" },
                 inert: (!open()).then_some(""),
-                DialogContent { class: if confirming { "redraft-confirm" } else if editor_open { "composer-dialog attachment-editor-dialog" } else if preview() { "composer-dialog preview-open" } else { "composer-dialog" },
+                DialogContent { class: if confirming { "redraft-confirm" } else if editor_open { "attachment-editor-dialog" } else if preview() { "composer-dialog preview-open" } else { "composer-dialog" },
                     if let Some(warning) = confirm_dialog {
                         {warning}
                     } else if let Some(editor) = external_editor {
@@ -1030,10 +1030,9 @@ pub fn Composer(
     } else if let Some(editor) = external_editor {
         rsx! {
             DialogRoot {
-                class: "composer-dialog-backdrop",
+                class: "composer-dialog-backdrop attachment-editor-backdrop",
                 open: true,
-                on_open_change: move |value: bool| if !value { attachment_actions.cancel.call(()); },
-                DialogContent { class: "composer-dialog attachment-editor-dialog",
+                DialogContent { class: "attachment-editor-dialog",
                     DialogDescription { class: "sr-only", "외부 편집기에서 완료한 그림을 작성 중인 글에 첨부합니다." }
                     {editor}
                 }

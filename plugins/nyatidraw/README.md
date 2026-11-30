@@ -68,3 +68,28 @@ draft. NyatiLake opens the declared URL in an isolated frame only after the user
 selects the action. The editor can see what the user draws there, but does not
 receive the app's session, draft, or existing attachments. The returned PNG
 uses the same attachment and publication path as a picked or pasted file.
+
+The workbench covers the viewport. Use **닫기** and confirm to discard; tapping
+outside the drawing area or pressing Escape does not discard it. **완료**
+attaches a validated PNG to the invoking draft and closes only after the
+attachment is added. A rejected export leaves the workbench open.
+
+### Optional v1 editor capabilities
+
+The origin- and session-scoped handshake remains `ready` → host `init` →
+`initialized`. Both editor messages may carry a string array `capabilities`.
+The host reads preset support only from `ready` and command support only
+from `initialized`. Commands use the regular v1 envelope (`channel:
+"nyatidraw"`, `version: 1`, `session`, `type`).
+
+| Capability | Host behavior |
+| --- | --- |
+| `host-complete` | If in `initialized`, show **완료** immediately left of **닫기** and send `request-complete`. The editor returns its normal `complete` with an editor-generated `requestId` and PNG; only the usual validated attachment and `ack` flow closes the workbench. |
+| `project-download` | If in `initialized`, show **작업 파일** and send `request-project-download`; the editor performs its normal project download in place. |
+| `layer-preset` | If in `ready`, include `config.preset: { background: "white", drawingLayer: "transparent" }` in `init`. The editor must create an actual white bottom layer with the transparent drawing layer active. |
+
+[NyatiDraw's current v1 shim](https://github.com/nyabia/nyatidraw/blob/65b8324/apps/web/src/browser.js#L35-L129)
+does not advertise these capabilities or accept the host commands or preset.
+In that version, use the editor's own **완료** or **작업 파일** controls. It opens
+with a single transparent layer; use the editor's own white-background layer
+action if desired. NyatiLake does not alter the editor UI or fake a background.
