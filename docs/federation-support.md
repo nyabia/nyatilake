@@ -15,14 +15,18 @@
 | Delete | object가 서명자의 저장된 글(같은 출처, `federation_objects`의 소유 행)일 때만 삭제로 반영한다. actor 자신의 삭제는 처리하지 않는다. 처리한 삭제는 저장 기록에 `Tombstone`(`formerType: Note`)을 남긴다. ID를 참조한 Delete만 받고 단독 `Tombstone` 객체는 받지 않는다 | [receive.rs `delete_note`](../src/server/federation/receive.rs) |
 | Follow | 로컬 계정에 대한 팔로우 요청. 잠긴 계정은 승인 전까지 대기 | [receive.rs `follow`](../src/server/federation/receive.rs) |
 | Accept / Reject | Accept는 로컬 계정이 보낸 대기 중인 Follow를 수락으로만 바꾼다. Reject는 보낸 Follow 요청에 대응하고, 대응하는 관계가 이미 있으면 함께 삭제한다 | [receive.rs `accept` · `reject`](../src/server/federation/receive.rs) |
-| Undo | 저장한 Announce(공유 삭제), Like·EmojiReact(반응 삭제), Follow(관계·대기 삭제)의 취소만. 내장 object의 actor와 원래 행위자를 대조한다. Misskey의 계정 쌍형 Follow 취소는 서명자가 내장한 object에 그 형식이 명시된 경우에만 별도 해석한다 | [receive.rs `undo`](../src/server/federation/receive.rs) |
-| Like · EmojiReact | 열람 가능한 글에 대한 반응. `Like`는 내용이 없으면 기본 하트로 저장되고, 둘 다 허용된 이모지 이름 하나를 담을 수 있다. 커스텀 이름은 `Emoji` tag와 라벨이 맞아야 하고, 아이콘은 해당 `Emoji`의 identity에서 얻는 권한(identity가 없으면 발행 actor)이 발행 actor와 같은 출처일 때만 신뢰해 보관한다 | [receive.rs `like` · `incoming_reaction`](../src/server/federation/receive.rs) |
+| Undo | 저장한 Announce(공유 삭제), Like·EmojiReact·EmojiReaction(반응 삭제), Follow(관계·대기 삭제)를 취소한다. 내장 object의 actor와 원래 행위자를 대조한다. Misskey의 계정 쌍형 Follow 취소는 서명자가 내장한 object에 그 형식이 명시된 경우에만 별도 해석한다. | [receive.rs `undo`](../src/server/federation/receive.rs) |
+| Like · EmojiReact · EmojiReaction | 서명 actor가 열람할 수 있는 글의 반응을 받는다. 지정 공개 글과 순수 리노트는 대상에서 제외한다. `Like`는 내용이 없으면 기본 하트다. 커스텀 이모지는 `Emoji` 태그와 라벨이 맞아야 하고, 발행 권한이 actor와 같은 출처인 아이콘만 보관한다. | [reaction.rs `like` · `incoming_reaction`](../src/server/federation/receive/reaction.rs) |
 
 참조 경로는 별도다. 답글의 부모나 Announce의 원문을 처음 받을 때 [reference.rs](../src/server/federation/reference.rs)에서 원래 주소를 조회한다. `Note`·`Question`이고 object ID가 조회 URL과 같으며 작성자 출처가 일치해야 한다. 답글 부모 조회는 `Public`이 `to`에 있는 글만, Announce 원문 조회는 `Public`이 `cc`에 있는 홈 글까지 받는다. 참조만으로 원글을 독립 타임라인 항목으로 올리지 않는다.
 
+발신 [리액션](../src/server/federation/outgoing/reactions.rs)은 원격 원저자와 반응한 사람의 원격 팔로워 중 원문을 열람할 수 있는 계정의 개별 inbox로 보낸다. `record_reaction_attempt`가 발송 시도한 inbox를 기록한다. 이후 팔로우 관계가 바뀌더라도 `Undo`는 새 팔로워에게 보내지 않는다.
+
 actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `Person`·`Service`·`Application`·`Group`·`Organization`을 같은 일반 계정으로 보관한다. `Group`·`Organization`에 포럼·중재 같은 별도 제품 의미를 붙이지는 않는다. 글 첨부는 수신 시 별도 기능으로 [attachments.rs](../src/server/federation/attachments.rs)가 같은 조회 경계에서 읽고 캐시한다.
 
-인용은 원문 인식과 표시 범위만 지원한다. `quote`·`quoteUri`·`quoteUrl`·`_misskey_quote`의 https 주소를 인식해 원문이 보관되어 있고 허락되면 인용으로 연결하고, 아니면 본문에 링크를 남긴다. [quotes.rs `incoming`](../src/server/federation/quotes.rs) 로컬 원문은 허락 시 `QuoteAuthorization` 주소를 내보낸다([quotes.rs `decorate`](../src/server/federation/quotes.rs)). 상대 서버의 인용 허가 문서를 조회·검증하거나 상태(revocation)를 주고받지는 못하므로, 이것은 링크 폴백과 로컬 발신까지의 지원이지 완전한 원격 인용 프로토콜이 아니다. Mastodon 쪽 확인 절차는 [제품별 실험](federation-testing.md)에 있다.
+인용은 `quote`·`quoteUri`·`quoteUrl`·`_misskey_quote` 또는 인용 관계를 명시한 태그에서만 찾는다. 일반 본문 링크는 카드로 바꾸지 않는다. 첫 수신 때 원문이 없으면 공개 원문을 조회한다. 원문에 `canQuote`가 없으면 인용 가능으로 본다. 명시한 경우에는 자동 승인 대상이거나 원저자 서버가 발급한 해당 인용의 `QuoteAuthorization`을 검증해야 카드로 연결한다. URL만으로는 수동 승인을 대신할 수 없다. 원문 열람 조건은 별도로 적용한다. [수신·발신과 증표 검증](../src/server/federation/quotes.rs)
+
+조회 시점에 삭제된 증표는 인정하지 않는다. 이미 저장한 카드의 주기적 재검증이나 원격 철회의 소급 반영, 기존 링크 전용 글의 일괄 변환은 지원하지 않는다.
 
 ## 모르는 것과 응답 코드
 
@@ -35,7 +39,7 @@ actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `
 아직 일정이 없고, 어떤 항목도 지금 지원한다고 말하지 않는다. 모두 코어의 검증 경계(서명, 신원·소유권, audience, 저장·변경, 네트워크 정책) 안에서 구현해야 한다.
 
 - **actor 수명주기**: 프로필 변경을 넘어 actor 삭제와 이동(`Move` 계열)까지. 완전한 `Move`(기존 팔로우·객체 이관)과 `Flag`(신고 전달) 전체를 약속하지는 않는다.
-- **인용 허가 원격 교환**: 상대의 `QuoteAuthorization`을 조회·검증하고 상태를 갱신해, 지금 링크로 남는 원격 인용을 카드로 만드는 방향. [FEP-044f](https://w3id.org/fep/044f) 표현과 Misskey 호환의 동의 의미를 함께 지켜야 한다. [연합 안전 계약](architecture.md#federation-safety)
+- **인용 허가 수명주기**: [FEP-044f](https://w3id.org/fep/044f)의 원격 수동 승인 요청과 발행 후 철회 처리는 후속 범위다. [연합 안전 계약](architecture.md#federation-safety)
 
 ## 디자인 — 서버 WASM과 프런트엔드 확장
 
