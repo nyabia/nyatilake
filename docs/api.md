@@ -27,7 +27,9 @@
 | 첨부 순서 | `POST /api/notes`의 `input.attachment_ids` | 배열의 첫 번째 ID가 첫 첨부다. 조회 응답의 `attachments`와 ActivityPub Note의 `attachment`도 같은 순서다. 파일 이름·ID·업로드 완료 시각으로 재정렬하지 않는다. |
 | 지우고 다시쓰기 | `GET /api/notes/{original_id}/redraft`, `POST /api/notes/redraft`, `POST /api/notes/redraft/delete-original` | 작성자만 원글에서 `input`과 첨부가 든 초안을 받는다. 전송은 `original_id`, 초안의 `request_id`를 유지한 `input`, `original_deleted: false`로 새 글과 기존 글 삭제를 한꺼번에 처리한다. 먼저 지울 때만 `delete-original`에 `original_id`·`request_id`를 보내고 이후 전송에서 `original_deleted: true`를 쓴다. |
 | 원격 사이트 아이콘 | `GET /site-icons/{host}` | 원격 홈페이지·매니페스트에서 확인한 아이콘의 WebP 사본을 원격 미디어와 같은 저장소·전달 정책으로 제공한다. 아이콘이 없으면 404다. |
-| 다이렉트 | `POST /api/notes` | `visibility: "specified"`로 게시하면 본문의 MFM 계정 멘션에서 최대 32명의 수신자를 구한다. 코드·plain 텍스트는 제외한다. 기존 클라이언트가 비어 있지 않은 `recipient_handles`를 보내면 그 명시 목록을 사용한다. 다이렉트 답글은 원래 참여자 범위에서 배달한다. |
+| 다이렉트 | `POST /api/notes` | `input.visibility: "specified"`는 글을 지정 수신자에게만 보낸다. 비어 있지 않은 `input.recipient_handles`를 보내면 그 목록을 사용하고, 그렇지 않으면 본문의 MFM 계정 멘션을 사용한다. 답글은 본문 멘션을 읽을 때 코드·plain·링크 라벨·자기 계정을 제외하며 수신자가 1~32명이어야 한다. 다이렉트 원글에는 지정 공개로만 답할 수 있고, 수신자는 원글의 작성자와 지정 수신자 중에서만 고른다. 빈 목록으로 원래 참여자 전원에게 보내지 않는다. |
+| 답글 수신자 | `POST /api/notes`의 `input.reply_to`, `input.reply_recipient_handles` | `reply_to`에는 읽을 수 있는 원글의 내부 ID를 지정한다. 선택 필드 `reply_recipient_handles`는 답글에서만 쓸 수 있고, 최대 32개의 계정 주소를 받으며 비어 있지 않은 `recipient_handles`와 함께 쓸 수 없다. 비지정 공개 범위에서는 생략 또는 `null`이면 원글 작성자를 암묵적 답글 대상으로 유지하고, 배열이면 그 목록으로 대체한다. `[]`는 암묵적 답글 대상을 없애되 별도의 본문 멘션과 기존 공개 범위를 바꾸지 않는다. 지정 공개에서도 이 필드는 명시 수신자 목록으로 사용할 수 있지만 빈 목록은 거절한다. 구 서버와 호환해야 하는 지정 공개 답글에는 `reply_recipient_handles`를 생략하고 비어 있지 않은 `recipient_handles`만 보낸다. |
+| 답글 초안의 멘션 | `Note.body_mention_handles` | 원글 본문에서 읽은 MFM 또는 HTML 멘션 핸들이다. 비어 있으면 생략한다. 코드·일반 링크 라벨과 단순 ActivityPub 배달 주소는 포함하지 않는다. 답글 초안에 넣을 후보이며, 저장한 수동 답글 대상이나 지정 공개 열람 권한과는 별개다. |
 | 인용 | `POST /api/notes` | `quote_id`는 공개 원문의 내부 ID다. 자신의 공개 글에 `allow_quotes: true`를 지정하면 다른 계정이 카드로 인용할 수 있다. 기본값은 false다. 카드 표시 권한을 확인할 수 없는 원문은 링크로 게시한다. |
 | 투표 | `POST /api/notes`, `POST /api/polls/vote` | 작성할 때 `poll.choices` 2~10개, `multiple`, 선택적인 `expires_in_seconds`를 보낸다. 기표는 `note_id`와 0부터 시작하는 `choice`를 받고 현재 집계를 반환한다. |
 | 검색 | `GET /api/search?q=…&kind=accounts`, `kind=notes` | 로그인한 세션에서 2~100자와 최대 8개 단어를 검색한다. 계정·글 결과는 최대 20개이며 `before`에 `next_cursor`를 넘겨 이어 읽는다. |
@@ -40,6 +42,7 @@
 | 이모지 관리 목록 | `GET /api/admin/emojis?after=…&q=…` | 관리자 전용. 이름·별칭·분류로 검색하며 이름순 50개씩 조회한다. |
 | 원격 이모지 정보·가져오기 | `POST /api/admin/emojis/remote-detail`, `POST /api/admin/emojis/import` | 같은 origin의 관리자 전용. `remote-detail`은 HTTPS 서버 `origin`과 `name`으로 Misskey의 [`GET /api/emoji`](https://github.com/misskey-dev/misskey/blob/5163caea120c901017eb52da17332939d527b8f2/packages/backend/src/server/api/endpoints/emoji.ts)를 인증 없이 조회한다. 아직 저장하지 않는다. `import`는 확인한 `EmojiImport`의 이미지·분류·별칭·라이선스·민감 여부·로컬 한정·원본 역할 ID를 저장한다. 원본 서버의 역할 ID는 로컬 권한이 아니다. 같은 이름의 로컬 이모지가 이미 있으면 덮어쓰지 않고 409로 거절한다. |
 | 서버가 아는 원격 이모지 | `GET /api/admin/emojis/known-remote?q=…&before=…`, `GET /api/admin/emojis/known-remote/detail?host=…&name=…`, `POST /api/admin/emojis/known-remote/import` | 관리자 전용. 정규 `(host, name)`별 목록을 40개씩 반환한다. 검색 순서는 코드 정확 일치 → 코드 접두 → 코드 부분 일치 → 별칭 → 호스트이며 동점과 검색 없는 목록은 `page_key`순이다. 다음 페이지는 같은 `q`와 응답의 `next_cursor`를 `before`로 보낸다. 목록은 DB만 읽고 `preview_url`은 같은 origin 경로이거나 없음이다. `detail`은 저장된 원본 주소와 편집 가능한 분류·별칭·라이선스·민감·로컬 한정·역할 ID를 반환한다. `import`는 고정된 `(host, name)`의 저장된 원본 이미지를 받아 `EmojiImport.name`을 목적지 코드로 쓴다. 로컬 이모지와 충돌하면 409다. 원본 글·계정이 삭제되거나 정지되면 보존 행을 철회하며, 원본 글의 비공개 여부는 공개 이모지의 목록 등재와 무관하다. |
+| 원격 이모지 이용 조건 | 위 `known-remote/detail`·`import` | 상세는 `(host, name, 원본 이미지 URL)`에 맞는 AP `_misskey_license.freeText`를 확인한다. 보관한 정보에 없으면 원격 서버의 같은 origin `/api/emoji`에서 코드와 이미지가 모두 일치하는 이용 조건만 쓴다. 가져오기 전 편집할 수 있고, 명시적인 빈 문자열은 이용 조건을 지운다. |
 | 원격 이모지 미리보기 | `GET /known-remote-emoji-icons/{host}/{name}` | 관리자만 조회한다. 저장된 원본 주소가 유효할 때 같은 origin으로 제공하며, 원격 주소는 브라우저에 노출하지 않는다. 바이트는 관리자용 제한 캐시를 거쳐 필요할 때만 채운다. |
 | 이모지 메타데이터 조회·편집 | `GET`, `POST /api/admin/emojis/{name}/metadata` | 관리자가 이름으로 정확히 한 항목을 조회한다. 같은 origin의 POST는 이미지를 다시 올리지 않고 메타데이터를 교체한다. |
 | 원격 글의 본문 이모지 | `GET /remote-note-emoji-icons/{note_id}/{name}` | 해당 글을 읽을 수 있고 발신자의 Emoji 태그가 MFM 또는 HTML 본문의 이모지와 일치할 때 제공한다. HTML 코드와 일반 이미지 설명은 텍스트로 남긴다. 제한 글에는 저장소 URL을 발급하지 않는다. |
@@ -96,6 +99,12 @@ curl -fsS -b "$COOKIE_JAR" -G "$BASE_URL/api/search" \
 ```sh
 curl -fsS -b "$COOKIE_JAR" "$BASE_URL/api/notes/$NOTE_ID/replies"
 ```
+
+홈 원글에 `public`으로 답글을 달 수 없으며, 팔로워 공개 원글에는 같은 공개 범위로만 답할 수 있다. 팔로워 공개 답글의 기준은 원글의 공개 대상 계정으로 유지된다. 직접 지정할 때에도 해당 계정이나 그 팔로워만 선택할 수 있다. 연합을 켠 서버에서 원격 팔로워의 범위를 확인할 수 없으면 게시를 거절한다.
+
+비지정 답글의 명시 대상은 본문 멘션과 별개로 저장하며, 글 수정 뒤에도 유지한다. 원글 작성자가 대상이면 답글 알림을, 다른 명시 대상과 읽을 수 있는 본문 멘션에는 멘션 알림을 보낸다. 같은 계정에 알림을 중복 생성하지 않는다. 작성자를 명시 대상에서 빼도 그 사람을 본문에서 멘션하면 멘션 알림을 받을 수 있다.
+
+ActivityPub의 `inReplyTo`는 답글 관계이고 수신자 목록과 별개다. 공개·홈 답글은 확인된 본문 멘션과 명시 답글 대상(목록을 생략한 경우 원글 작성자)을 `cc`와 `Mention` 태그에 넣는다. 팔로워 공개는 해당 범위 안에서 주소를 `to`에 넣고, 지정 공개는 저장한 지정 수신자만 `to`와 `Mention`에 넣는다. 외부 서버가 `inReplyTo`를 보고 자체적으로 만드는 알림은 이 설정으로 끌 수 없다.
 
 같은 검증 계정의 표시 이름과 소개를 저장하거나, 프로필을 유지하면서 기본 화면만 덱으로 바꿀 수 있다.
 
