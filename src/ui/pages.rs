@@ -363,10 +363,12 @@ fn use_timeline_shortcuts() {
 
                 if (key === 'n') {
                     if (event.repeat) return;
-                    const launcher = document.querySelector('button.compose-launch:not(:disabled)');
-                    if (!visible(launcher)) return;
-                    event.preventDefault();
-                    launcher.click();
+                    for (const launcher of document.querySelectorAll('button.compose-launch:enabled')) {
+                        if (!visible(launcher)) continue;
+                        event.preventDefault();
+                        launcher.click();
+                        break;
+                    }
                     return;
                 }
 
