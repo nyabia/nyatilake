@@ -13,7 +13,7 @@ SELECT a.note_id,a.position,a.media_id,f.source_uri,f.media_type,coalesce(f.alt,
        WHEN f.media_type IS NULL OR f.media_type NOT IN (
            'image/jpeg','image/webp','image/png','image/apng','image/gif',
            'audio/ogg','audio/opus','audio/mpeg','audio/mp3','application/ogg',
-           'video/webm','video/mp4','video/quicktime','video/x-matroska','video/matroska','application/x-matroska'
+           'video/webm','video/mp4','video/x-m4v','video/quicktime','video/x-matroska','video/matroska','application/x-matroska'
        ) THEN 'unsupported_mime'
        WHEN length(f.source_uri)>2048 OR f.source_uri ~ '[[:space:][:cntrl:]#]' OR strpos(f.source_uri,chr(92))>0
           OR f.source_uri !~* '^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z][a-z0-9-]*[a-z0-9](:443)?([/?]|$)'

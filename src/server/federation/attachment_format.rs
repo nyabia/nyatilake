@@ -7,6 +7,7 @@ pub(super) fn normalized(mime: &str) -> &str {
     match mime {
         "audio/opus" | "application/ogg" => "audio/ogg",
         "audio/mp3" => "audio/mpeg",
+        "video/x-m4v" => "video/mp4",
         "application/x-matroska" | "video/matroska" => "video/x-matroska",
         other => other,
     }
@@ -17,7 +18,7 @@ pub(in crate::server) fn accept(declared: &str) -> &'static str {
     if mime.starts_with("audio/") {
         "audio/ogg,audio/opus,audio/mpeg,audio/mp3,application/ogg"
     } else if mime.starts_with("video/") {
-        "video/mp4,video/quicktime,video/webm,video/x-matroska,video/matroska,application/x-matroska"
+        "video/mp4,video/x-m4v,video/quicktime,video/webm,video/x-matroska,video/matroska,application/x-matroska"
     } else {
         "image/png,image/apng,image/jpeg,image/webp,image/gif"
     }
@@ -402,6 +403,18 @@ mod tests {
         ] {
             assert!(sanitize(bytes.to_vec(), mime, mime, 256, 4096).is_err());
         }
+    }
+
+    #[test]
+    fn m4v_alias_requires_mp4_boxes_and_serves_as_mp4() {
+        let m4v = b"\0\0\0\x14ftypM4V \0\0\0\x01isom\0\0\0\x09moovx\0\0\0\x09mdatx";
+        for (declared, http) in [("video/mp4", "video/x-m4v"), ("video/x-m4v", "video/mp4")] {
+            let upload = sanitize(m4v.to_vec(), declared, http, 256, 4096).unwrap();
+            assert_eq!(upload.mime, "video/mp4");
+            assert_eq!(upload.bytes, m4v);
+        }
+        assert!(sanitize(m4v[..20].to_vec(), "video/x-m4v", "video/x-m4v", 256, 4096).is_err());
+        assert!(sanitize(m4v.to_vec(), "video/x-m4v", "image/png", 256, 4096).is_err());
     }
 
     #[test]
