@@ -1,5 +1,6 @@
 pub(crate) mod extension_admin;
 pub(crate) mod profile_extensions;
+pub(crate) mod profile_fields;
 
 use crate::models::*;
 use dioxus::prelude::*;
@@ -9,6 +10,13 @@ pub async fn attachment_actions() -> Result<Vec<crate::extensions::AttachmentAct
     use crate::server::{auth, extensions};
     auth::ensure_local_actor(&auth::require_user().await?)?;
     extensions::attachment_actions().await
+}
+
+#[get("/api/extensions/deck-widgets")]
+pub async fn deck_widgets() -> Result<Vec<crate::extensions::DeckWidget>, ServerFnError> {
+    use crate::server::{auth, extensions};
+    auth::ensure_local_actor(&auth::require_user().await?)?;
+    extensions::deck_widgets().await
 }
 
 #[get("/api/site")]
@@ -148,6 +156,11 @@ pub async fn set_bookmark(note_id: String, bookmarked: bool) -> Result<bool, Ser
     crate::server::bookmarks::set(note_id, bookmarked).await
 }
 
+#[post("/api/profile/pins")]
+pub async fn set_profile_pin(note_id: String, pinned: bool) -> Result<bool, ServerFnError> {
+    crate::server::profile_pins::set(note_id, pinned).await
+}
+
 #[post("/api/notes/lookup")]
 pub async fn lookup_notes(ids: Vec<String>) -> Result<Vec<Note>, ServerFnError> {
     crate::server::posts::lookup_notes(ids).await
@@ -164,8 +177,8 @@ pub async fn note_replies(id: String, before: Option<String>) -> Result<FeedPage
 }
 
 #[post("/api/notes")]
-pub async fn create_note(input: CreateNote) -> Result<Note, ServerFnError> {
-    crate::server::posts::create(input).await
+pub async fn create_note(input: CreateNote, expected_account_id: Option<String>) -> Result<Note, ServerFnError> {
+    crate::server::posts::create(input, expected_account_id.as_deref()).await
 }
 
 #[get("/api/notes/{original_id}/redraft")]
@@ -177,8 +190,9 @@ pub async fn redraft_seed(original_id: String) -> Result<RedraftSeed, ServerFnEr
 pub async fn delete_redraft_original(
     original_id: String,
     request_id: String,
+    expected_account_id: Option<String>,
 ) -> Result<(), ServerFnError> {
-    crate::server::posts::redraft::delete_original(original_id, request_id).await
+    crate::server::posts::redraft::delete_original(original_id, request_id, expected_account_id.as_deref()).await
 }
 
 #[post("/api/notes/redraft")]
@@ -186,8 +200,9 @@ pub async fn publish_redraft(
     original_id: String,
     input: CreateNote,
     original_deleted: bool,
+    expected_account_id: Option<String>,
 ) -> Result<Note, ServerFnError> {
-    crate::server::posts::redraft::publish(original_id, input, original_deleted).await
+    crate::server::posts::redraft::publish(original_id, input, original_deleted, expected_account_id.as_deref()).await
 }
 
 #[get("/api/notes/{id}/history?before")]
@@ -424,6 +439,16 @@ pub async fn update_display_settings(
     display_mode: DisplayMode,
 ) -> Result<DisplayMode, ServerFnError> {
     crate::server::settings::update_display(display_mode).await
+}
+
+#[get("/api/settings/deck?expected_account")]
+pub async fn deck_layout(expected_account: String) -> Result<SavedDeck, ServerFnError> {
+    crate::server::settings::deck::get(&expected_account).await
+}
+
+#[post("/api/settings/deck")]
+pub async fn save_deck_layout(expected_account: String, expected_revision: i64, layout: DeckLayout) -> Result<SavedDeck, ServerFnError> {
+    crate::server::settings::deck::save(&expected_account, expected_revision, layout).await
 }
 
 #[post("/api/settings/appearance")]

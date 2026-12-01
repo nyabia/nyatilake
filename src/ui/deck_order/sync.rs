@@ -1,0 +1,248 @@
+use super::{DeckChange, Viewer};
+use crate::{api, models::SavedDeck, ui::i18n::Message};
+use dioxus::prelude::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct DeckSync {
+    pub saved: Signal<Option<SavedDeck>>,
+    phase: Signal<Phase>,
+    pub focus: Signal<Option<String>>,
+}
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Reading,
+    Saving,
+    LoadFailed,
+    RefreshFailed(Pending),
+    Retryable { change: DeckChange, conflict: bool },
+    Stale,
+}
+
+#[derive(Clone)]
+struct Pending {
+    change: DeckChange,
+    expected: i64,
+    layout: crate::models::DeckLayout,
+    conflict: bool,
+}
+
+pub(super) fn use_deck_sync(viewer: Viewer, shown: bool) -> DeckSync {
+    let sync = DeckSync {
+        saved: use_signal(|| None),
+        phase: use_signal(Phase::default),
+        focus: use_signal(|| None),
+    };
+    let interactive = viewer.state.interactive;
+    let mut was_visible = use_signal(|| false);
+    use_effect(use_reactive((&shown,), move |(shown,)| {
+        if !shown {
+            was_visible.set(false);
+        } else if interactive() && !*was_visible.peek() {
+            was_visible.set(true);
+            if matches!(*sync.phase.peek(), Phase::Idle) {
+                sync.read(viewer.clone());
+            }
+        }
+    }));
+    sync
+}
+
+impl DeckSync {
+    pub(super) fn editable(self) -> bool {
+        matches!(*self.phase.read(), Phase::Idle) && self.saved.read().is_some()
+    }
+
+    pub(super) fn failed_to_load(self) -> bool {
+        matches!(*self.phase.read(), Phase::LoadFailed)
+    }
+
+    fn read(mut self, viewer: Viewer) {
+        if !viewer.current() {
+            return;
+        }
+        self.phase.set(Phase::Reading);
+        spawn(async move {
+            let result = load(&viewer).await;
+            if !viewer.current() {
+                return;
+            }
+            match result {
+                Ok(receipt) => {
+                    self.saved.set(Some(receipt));
+                    self.phase.set(Phase::Idle);
+                }
+                Err(_) => self.phase.set(Phase::LoadFailed),
+            }
+        });
+    }
+
+    pub(super) fn submit(self, viewer: Viewer, change: DeckChange) {
+        if matches!(*self.phase.peek(), Phase::Idle) {
+            self.write(viewer, change);
+        }
+    }
+
+    fn write(mut self, viewer: Viewer, change: DeckChange) {
+        if !viewer.current() {
+            return;
+        }
+        let proposal = {
+            let receipt = self.saved.peek();
+            receipt.as_ref().and_then(|receipt| {
+                change.apply(&receipt.layout).map(|layout| (receipt.revision, layout))
+            })
+        };
+        let Some((expected, layout)) = proposal else {
+            self.phase.set(Phase::Stale);
+            return;
+        };
+
+        self.phase.set(Phase::Saving);
+        spawn(async move {
+            let result = api::save_deck_layout(viewer.account.to_string(), expected, layout.clone()).await;
+            if !viewer.current() {
+                return;
+            }
+            match result {
+                Ok(receipt) => self.finish(receipt, change),
+                Err(error) => {
+                    let conflict = matches!(error, ServerFnError::ServerError { code: 409, .. });
+                    self.refresh(viewer, Pending { change, expected, layout, conflict }).await;
+                }
+            }
+        });
+    }
+
+    fn finish(mut self, receipt: SavedDeck, change: DeckChange) {
+        self.focus.set(Some(change.focus_target(&receipt.layout)));
+        self.saved.set(Some(receipt));
+        self.phase.set(Phase::Idle);
+    }
+
+    async fn refresh(mut self, viewer: Viewer, pending: Pending) {
+        let result = api::deck_layout(viewer.account.to_string()).await;
+        if !viewer.current() {
+            return;
+        }
+        match result {
+            Ok(receipt) if receipt.layout == pending.layout => self.finish(receipt, pending.change),
+            Ok(receipt) => {
+                let conflict = pending.conflict || receipt.revision != pending.expected;
+                self.saved.set(Some(receipt));
+                self.phase.set(Phase::Retryable { change: pending.change, conflict });
+            }
+            Err(_) => self.phase.set(Phase::RefreshFailed(pending)),
+        }
+    }
+
+    fn retry(mut self, viewer: Viewer) {
+        let phase = self.phase.peek();
+        match &*phase {
+            Phase::LoadFailed => {
+                drop(phase);
+                self.read(viewer);
+            }
+            Phase::RefreshFailed(pending) => {
+                let pending = pending.clone();
+                drop(phase);
+                self.phase.set(Phase::Reading);
+                spawn(self.refresh(viewer, pending));
+            }
+            Phase::Retryable { change, .. } => {
+                let change = change.clone();
+                drop(phase);
+                self.write(viewer, change);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[component]
+pub(super) fn SyncNotice(sync: DeckSync, viewer: Viewer) -> Element {
+    let (message, retry, dismiss) = match &*sync.phase.read() {
+        Phase::Idle => return VNode::empty(),
+        Phase::Reading if sync.saved.read().is_none() => return VNode::empty(),
+        Phase::Reading => (Message::DeckLoading, None, false),
+        Phase::Saving => (Message::DeckSaving, None, false),
+        Phase::LoadFailed => (Message::DeckLoadError, Some(Message::DeckRetry), false),
+        Phase::RefreshFailed(_) => (Message::DeckConflictLoadError, Some(Message::DeckRetry), false),
+        Phase::Retryable { conflict, .. } => (
+            if *conflict { Message::DeckConflict } else { Message::DeckSaveError },
+            Some(Message::DeckRetryEdit),
+            true,
+        ),
+        Phase::Stale => (Message::DeckStaleEdit, None, true),
+    };
+    let announcement = if retry.is_some() || dismiss { "alert" } else { "status" };
+    let mut phase = sync.phase;
+    rsx! {
+        div { class: "deck-sync", role: announcement,
+            span { {message.text()} }
+            if let Some(retry) = retry {
+                button { r#type: "button", class: "button button-small", onclick: move |_| sync.retry(viewer.clone()), {retry.text()} }
+            }
+            if dismiss {
+                button { r#type: "button", class: "button button-small", onclick: move |_| phase.set(Phase::Idle), {Message::DeckDismiss.text()} }
+            }
+        }
+    }
+}
+
+async fn load(viewer: &Viewer) -> Result<SavedDeck, ServerFnError> {
+    let receipt = api::deck_layout(viewer.account.to_string()).await?;
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    if receipt.revision == 0 && viewer.current() {
+        if let Some((storage, key, layout)) = legacy_for(&viewer.account, receipt.layout.clone()) {
+            return match api::save_deck_layout(viewer.account.to_string(), 0, layout).await {
+                Ok(saved) => {
+                    let _ = storage.remove_item(&key);
+                    Ok(saved)
+                }
+                Err(ServerFnError::ServerError { code: 409, .. }) => {
+                    api::deck_layout(viewer.account.to_string()).await
+                }
+                Err(error) => Err(error),
+            };
+        }
+    }
+    Ok(receipt)
+}
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+fn legacy_for(account: &str, default: crate::models::DeckLayout) -> Option<(web_sys::Storage, String, crate::models::DeckLayout)> {
+    let storage = web_sys::window()?.local_storage().ok()??;
+    let key = format!("nyatilake:deck:{account}");
+    let value = storage.get_item(&key).ok()??;
+    let layout = legacy_layout(&value, default)?;
+    Some((storage, key, layout))
+}
+
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+fn legacy_layout(value: &str, mut default: crate::models::DeckLayout) -> Option<crate::models::DeckLayout> {
+    let mut keys = value.split(',');
+    for index in 0..default.stacks.len() {
+        let key = keys.next()?;
+        let offset = default.stacks[index..].iter().position(|stack| stack[0].id == key)?;
+        default.stacks[index..=index + offset].rotate_right(1);
+    }
+    keys.next().is_none().then_some(default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_complete_unambiguous_device_order_can_be_imported() {
+        let deck = legacy_layout("social,local,notifications,home", Default::default()).unwrap();
+        let ids: Vec<_> = deck.stacks.iter().map(|stack| stack[0].id.as_str()).collect();
+        assert_eq!(ids, ["social", "local", "notifications", "home"]);
+        for invalid in ["home,local,social,home", "home,local,social", "home,local,social,notifications,home"] {
+            assert!(legacy_layout(invalid, Default::default()).is_none());
+        }
+    }
+}

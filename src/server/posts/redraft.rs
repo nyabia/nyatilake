@@ -104,6 +104,7 @@ async fn original_attachments(conn: &mut AsyncPgConnection, source: &NoteRow) ->
         if row.owner_id != source.author_id || restricted.contains(&row.id) {
             attachment.url.clear();
             attachment.preview_url = None;
+            attachment.blurhash = None;
             attachment.alt.clear();
             attachment.unavailable = true;
         }
@@ -245,8 +246,12 @@ async fn check_revision(conn: &mut AsyncPgConnection, source: &str, expected: i3
     Ok(())
 }
 
-pub(crate) async fn delete_original(original_id: String, request_id: String) -> Result<(), ServerFnError> {
-    let user = auth::mutation_user().await?;
+pub(crate) async fn delete_original(
+    original_id: String,
+    request_id: String,
+    expected_account_id: Option<&str>,
+) -> Result<(), ServerFnError> {
+    let user = auth::mutation_user_for(expected_account_id).await?;
     auth::ensure_local_actor(&user)?;
     let revision = request_revision(&original_id, &request_id)?;
     let mut conn = db::connection().await?;
@@ -291,8 +296,13 @@ fn checked_receipt(receipt: Option<Receipt>, request_id: &str, deleted: bool) ->
     }
 }
 
-pub(crate) async fn publish(original_id: String, input: CreateNote, original_deleted: bool) -> Result<Note, ServerFnError> {
-    let user = auth::mutation_user().await?;
+pub(crate) async fn publish(
+    original_id: String,
+    input: CreateNote,
+    original_deleted: bool,
+    expected_account_id: Option<&str>,
+) -> Result<Note, ServerFnError> {
+    let user = auth::mutation_user_for(expected_account_id).await?;
     auth::ensure_local_actor(&user)?;
     let revision = request_revision(&original_id, &input.request_id)?;
     {

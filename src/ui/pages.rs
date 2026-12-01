@@ -1,4 +1,6 @@
 use super::{
+    composer::publishing::TransferStatus,
+    deck_order::{DeckWorkspace, Viewer},
     feed::{FeedColumn, NotificationsColumn},
     i18n::{account_form_title, Message},
     note_navigation::{Column, NotePlacement, Workspace},
@@ -194,7 +196,7 @@ pub fn AccountForm(joining: bool) -> Element {
     let title = account_form_title(site_name, action);
     let heading = action.text();
 
-    let mut state = use_context::<AppState>();
+    let state = use_context::<AppState>();
     let signed_in = (state.account)().is_some();
     let nav = navigator();
     let mut username = use_signal(String::new);
@@ -317,9 +319,13 @@ pub fn AccountForm(joining: bool) -> Element {
                 }
                 if joining {
                     p { id: "signup-password-hint", class: "section-description", {Message::SignupPasswordHint.text()} }
-                } else { Disclosure { class: "login-otp", label: Message::LoginOtpToggle.text(),
-                    input { id: "otp", aria_label: Message::LoginOtpLabel.text(), placeholder: Message::LoginOtpPlaceholder.text(), inputmode: "numeric", autocomplete: "one-time-code", maxlength: 6, value: "{code}", disabled: busy(), oninput: move |event| code.set(event.value()) }
-                } }
+                } else {
+                    div { class: "login-field login-otp",
+                        label { r#for: "otp", {Message::LoginOtpLabel.text()} }
+                        input { id: "otp", placeholder: Message::LoginOtpPlaceholder.text(), inputmode: "numeric", autocomplete: "one-time-code", maxlength: 6, aria_describedby: "login-otp-hint", value: "{code}", disabled: busy(), oninput: move |event| code.set(event.value()) }
+                        p { id: "login-otp-hint", class: "section-description", {Message::LoginOtpHint.text()} }
+                    }
+                }
                 if let Some(message) = error() { ErrorNotice { message } }
                 button { r#type: "submit", class: "button button-primary login-submit", disabled: busy(), if busy() { LoaderCircle { class: "loading-icon" } {if joining { Message::SignupBusy } else { Message::LoginSubmitting }.text()} } else { "{heading}" ArrowRight {} } }
                 if !joining && !signed_in && (initial_setup || site.registration_open) {
@@ -329,27 +335,6 @@ pub fn AccountForm(joining: bool) -> Element {
                 }
             }
         }
-    }
-}
-
-fn scroll_deck_to(element: Option<std::rc::Rc<MountedData>>, index: usize) {
-    if let Some(element) = element {
-        spawn(async move {
-            if let (Ok(size), Ok(rect), Ok(offset)) = (
-                element.get_scroll_size().await,
-                element.get_client_rect().await,
-                element.get_scroll_offset().await,
-            ) {
-                let x = (size.width - rect.size.width).max(0.0) * index as f64
-                    / (Column::ALL.len() - 1) as f64;
-                let _ = element
-                    .scroll(
-                        dioxus::html::geometry::PixelsVector2D::new(x, offset.y),
-                        ScrollBehavior::Instant,
-                    )
-                    .await;
-            }
-        });
     }
 }
 
@@ -371,7 +356,7 @@ fn use_timeline_shortcuts() {
                 const target = event.target instanceof Element ? event.target : document.activeElement;
                 if (target?.isContentEditable || target?.closest(editor)) return;
 
-                const columns = document.querySelector('.feed-columns[data-shortcut-column]');
+                const columns = document.querySelector('[data-timeline-shortcuts]');
                 if (!visible(columns) || columns.closest('[inert]')
                     || document.querySelector('dialog[open], :popover-open')
                     || Array.from(document.querySelectorAll('[aria-modal="true"]')).some(visible)) return;
@@ -385,14 +370,17 @@ fn use_timeline_shortcuts() {
                     return;
                 }
 
-                const column = columns.dataset.shortcutColumn;
-                const scroll = columns.querySelector(
-                    '.feed-slot[data-column="' + column + '"]:not([hidden]) > .feed-slot-list:not([hidden]) .feed-scroll'
-                );
+                const cell = target?.closest('.feed-slot:not([hidden])');
+                const activeSlot = columns.contains(cell)
+                    ? cell
+                    : Array.from(columns.querySelectorAll('.feed-slot:not([hidden])'))
+                        .find(slot => slot.dataset.shortcutKey === columns.dataset.shortcutKey);
+                const scroll = activeSlot?.querySelector('.feed-slot-list:not([hidden]) .feed-scroll');
                 if (!visible(scroll)) return;
                 const bounds = scroll.getBoundingClientRect();
                 const viewport = columns.getBoundingClientRect();
-                if (bounds.right <= viewport.left || bounds.left >= viewport.right) return;
+                if (bounds.right <= viewport.left || bounds.left >= viewport.right
+                    || bounds.bottom <= viewport.top || bounds.top >= viewport.bottom) return;
                 const top = bounds.top + scroll.clientTop;
                 const bottom = top + scroll.clientHeight;
                 const inView = rect => rect.bottom > top && rect.top < bottom;
@@ -439,137 +427,107 @@ pub fn Timeline(
 ) -> Element {
     let state = use_context::<AppState>();
     let notifications = matches!(use_route::<Route>(), Route::Notifications {});
-    let first = if deck {
-        state.deck_order.read().0[0]
-    } else {
-        Column::Home
-    };
-    let mut selected = use_signal(|| first);
-    let mut deck_tab = use_signal(|| first);
-    let mut columns = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let detail = note_id.is_some();
-    let signed_in = (state.account)().is_some();
-    let display_deck = deck && signed_in && !notifications;
-    let order = if display_deck {
-        (state.deck_order)()
-    } else {
-        super::deck_order::DeckOrder::default()
-    };
-    let target = placement
-        .as_ref()
-        .map_or(Column::Home, |place| place.column);
-    let target = if deck && target == Column::Notifications {
-        Column::Home
-    } else {
-        target
-    };
-    let list_column = if notifications {
-        Column::Notifications
-    } else {
-        selected()
-    };
-    let shortcuts = shown && !detail && !notifications && signed_in && (state.interactive)();
-    let shortcut_column = if display_deck { deck_tab() } else { list_column };
-    let activate = use_callback(move |column: Column| {
-        if display_deck && !detail && *deck_tab.peek() != column {
-            deck_tab.set(column);
-        }
-    });
+    let account = state.account.read();
+    let signed_in = account.is_some();
+    let viewer = (state.viewer_revision)();
     use_timeline_shortcuts();
-    let mut mobile = use_context::<MobileColumns>();
-    use_effect(use_reactive(
-        (&display_deck, &detail, &target, &shown, &order),
-        move |(deck, detail, target, shown, order)| {
-            if deck && shown {
-                let column = if detail { target } else { *selected.peek() };
-                deck_tab.set(column);
-                scroll_deck_to(columns(), order.position(column));
-            }
-        },
-    ));
-    use_effect(use_reactive(
-        (&shown, &detail, &notifications, &display_deck),
-        move |(shown, detail, notices, deck)| {
-            if !shown || detail || notices {
-                return;
-            }
-            if let Some(column) = (mobile.requested)() {
-                selected.set(column);
-                if deck {
-                    deck_tab.set(column);
-                    scroll_deck_to(columns(), state.deck_order.read().position(column));
-                }
-                mobile.requested.set(None);
-            } else {
-                let active = if deck { deck_tab() } else { selected() };
-                if *mobile.current.peek() != active {
-                    mobile.current.set(active);
-                }
-            }
-        },
-    ));
+
     rsx! {
         if notifications {
             document::Title { "알림 · NyatiLake" }
         } else if shown && !detail {
             document::Title { "타임라인 · NyatiLake" }
         }
+        if deck {
+            if let Some(account) = account.as_ref() {
+                DeckWorkspace { key: "{viewer}-{account.id}", viewer: Viewer::new(state, viewer, &account.id),
+                    note_id: if notifications { None } else { note_id.clone() },
+                    placement: placement.clone(), shown: shown && !notifications,
+                }
+            }
+        }
         if notifications && !signed_in {
             SignInPrompt {}
         } else if !signed_in && !detail {
-            section { class: "public-preview guest-timeline", aria_labelledby: "guest-timeline-title",
+            section { class: "public-preview guest-timeline", aria_labelledby: "guest-timeline-title", hidden: !shown,
                 header { class: "preview-heading",
                     h1 { id: "guest-timeline-title", {Message::PublicPreviewTitle.text()} }
                     Link { to: Route::Login {}, class: "button button-primary", {Message::Login.text()} }
                 }
                 SuspenseBoundary { fallback: |_| rsx! { Loading { label: Message::PublicPreviewLoading.text() } }, PublicPreview { limit: 6 } }
             }
-        } else {
-            div { class: if notifications { "workspace notifications-mode" } else if display_deck { "workspace deck-mode" } else { "workspace single-mode" },
-                style: (!shown).then_some("display:none"),
-                if !notifications && signed_in && (deck || !detail) {
-                    nav { class: "feed-tabs", aria_label: "타임라인 선택",
-                        for column in order.0 {
-                            button { key: "{column.key()}",
-                                aria_label: column.label(), title: column.label(),
-                                class: if (if deck { deck_tab() } else { selected() }) == column { "selected" } else { "" },
-                                aria_pressed: (if deck { deck_tab() } else { selected() }) == column,
-                                onclick: move |_| {
-                                    if !detail { selected.set(column); }
-                                    if deck {
-                                        deck_tab.set(column);
-                                        scroll_deck_to(columns(), order.position(column));
-                                    }
-                                },
-                                ColumnIcon { column } "{column.label()}"
-                            }
+        } else if !deck || !signed_in {
+            SingleTimeline { key: "{viewer}", signed_in, note_id, placement, shown: shown && !notifications }
+        }
+        if notifications && signed_in {
+            div { class: "workspace notifications-mode",
+                div { class: "feed-columns",
+                    div { class: "feed-slot",
+                        div { class: "timeline-transfer-status", TransferStatus {} }
+                        TimelineFeed { key: "{viewer}", column: Column::Notifications, active: true, shown }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SingleTimeline(
+    signed_in: bool,
+    note_id: Option<String>,
+    placement: Option<NotePlacement>,
+    shown: bool,
+) -> Element {
+    let interactive = (use_context::<AppState>().interactive)();
+    let mut mobile = use_context::<MobileColumns>();
+    let mut selected = use_signal(|| Column::Home);
+    let detail = note_id.is_some();
+    let target = placement.as_ref().map_or(Column::Home, |place| place.column);
+    let active = if detail { target } else { selected() };
+    let shortcuts = shown && !detail && signed_in && interactive;
+    use_effect(use_reactive((&shown, &detail), move |(shown, detail)| {
+        if shown && !detail {
+            if let Some(column) = (mobile.requested)() {
+                selected.set(column);
+                mobile.requested.set(None);
+            }
+            let current = Some(selected());
+            if *mobile.current.peek() != current {
+                mobile.current.set(current);
+            }
+        }
+    }));
+
+    rsx! {
+        div { class: "workspace single-mode", hidden: !shown,
+            if signed_in && !detail {
+                nav { class: "feed-tabs", aria_label: "타임라인 선택",
+                    for column in Column::ALL {
+                        button { key: "{column.key()}", r#type: "button", aria_label: column.label(), title: column.label(),
+                            class: if active == column { "selected" } else { "" }, aria_pressed: active == column,
+                            onclick: move |_| selected.set(column),
+                            ColumnIcon { column } "{column.label()}"
                         }
                     }
                 }
-                div { class: "feed-columns",
-                    "data-shortcut-column": shortcuts.then(|| shortcut_column.key()),
-                    onmounted: move |event| columns.set(Some(event.data())),
-                    onscroll: move |event| {
-                        let range = event.scroll_width() - event.client_width();
-                        if display_deck && range > 0 {
-                            let last = order.0.len() - 1;
-                            let index = (event.scroll_left() * last as f64 / range as f64).round() as usize;
-                            let column = order.0[index.min(last)];
-                            if *deck_tab.peek() != column { deck_tab.set(column); }
-                            if !detail && *selected.peek() != column { selected.set(column); }
+            }
+            div { class: "feed-columns", "data-timeline-shortcuts": shortcuts.then_some(""),
+                "data-shortcut-key": active.key(),
+                for column in Column::ALL {
+                    div { key: "{column.key()}", class: "feed-slot", "data-shortcut-key": column.key(), hidden: active != column,
+                        if shown && signed_in && active == column {
+                            div { class: "timeline-transfer-status", TransferStatus {} }
                         }
-                    },
-                    for column in order.0 {
-                        {let expanded = detail && column == target;
-                        rsx! {
-                            TimelineSlot { key: "{column.key()}", column, active: display_deck || if detail { expanded } else { list_column == column },
-                                signed_in,
-                                activate,
-                                shown,
-                                note_id: if expanded { note_id.clone() } else { None },
-                                placement: expanded.then(|| placement.clone()).flatten(),
+                        if signed_in {
+                            TimelineFeed { column, active: shown && active == column, shown: shown && !detail && active == column }
+                        }
+                        if active == column {
+                            if let Some(id) = &note_id {
+                                TimelineNote { id: id.clone(), column, placement: placement.clone() }
                             }
-                        }}
+                        }
                     }
                 }
             }
@@ -588,55 +546,43 @@ pub(super) fn ColumnIcon(column: Column) -> Element {
 }
 
 #[component]
-fn TimelineSlot(
+pub(super) fn TimelineFeed(
     column: Column,
     active: bool,
-    signed_in: bool,
-    activate: EventHandler<Column>,
     shown: bool,
-    note_id: Option<String>,
-    placement: Option<NotePlacement>,
+    deck_cell: Option<String>,
 ) -> Element {
-    use_context_provider(|| NotePlacement {
-        column,
-        from: Workspace::Timeline,
-    });
+    use_context_provider(|| NotePlacement { column, deck_cell, from: Workspace::Timeline });
+    rsx! {
+        div { class: "feed-slot-list", hidden: !shown,
+            match column {
+                Column::Home => rsx! { FeedColumn { active, shown, kind: FeedKind::Home } },
+                Column::Local => rsx! { FeedColumn { active, shown, kind: FeedKind::Local } },
+                Column::Social => rsx! { FeedColumn { active, shown, kind: FeedKind::Social } },
+                Column::Notifications => rsx! { NotificationsColumn { active, shown } },
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn TimelineNote(id: String, column: Column, placement: Option<NotePlacement>) -> Element {
     let nav = navigator();
-    let opened = note_id.is_some();
-    let show_list = shown && active && !opened;
     let can_pop = placement.is_some();
     rsx! {
-        div { class: "feed-slot", "data-column": column.key(), hidden: !active,
-            onpointerdown: move |_| activate.call(column),
-            onfocusin: move |_| activate.call(column),
-            if signed_in {
-                div { class: "feed-slot-list", hidden: opened,
-                    match column {
-                        Column::Home => rsx! { FeedColumn { active, shown: show_list, kind: FeedKind::Home } },
-                        Column::Local => rsx! { FeedColumn { active, shown: show_list, kind: FeedKind::Local } },
-                        Column::Social => rsx! { FeedColumn { active, shown: show_list, kind: FeedKind::Social } },
-                        Column::Notifications => rsx! { NotificationsColumn { active, shown: show_list } },
+        div { class: "feed-slot-detail",
+            section { class: "feed-column app-note-column", aria_label: "노트",
+                header { class: "app-note-header",
+                    button { class: "back-link", aria_label: "뒤로", r#type: "button", onclick: move |_| {
+                        if can_pop { nav.go_back(); }
+                        else { nav.replace(Route::Timeline {}); }
+                    },
+                        ArrowLeft {} span { "노트" } span { class: "app-note-origin", ColumnIcon { column } "{column.label()}" }
                     }
                 }
-            }
-            if let Some(id) = note_id {
-                div { class: "feed-slot-detail",
-                    section { class: "feed-column app-note-column", aria_label: "노트",
-                        header { class: "app-note-header",
-                            button { class: "back-link", aria_label: "뒤로", r#type: "button", onclick: move |_| {
-                                if can_pop { nav.go_back(); }
-                                else { nav.replace(Route::Timeline {}); }
-                            },
-                                ArrowLeft {} span { "노트" } span { class: "app-note-origin", ColumnIcon { column } "{column.label()}" }
-                            }
-                        }
-                        for id in [id] {
-                            div { key: "{id}", class: "feed-scroll app-note-scroll",
-                                SuspenseBoundary { fallback: |_| rsx! { Loading {} },
-                                    AppNoteDetail { id: note_db_id(&id), placement: placement.clone().unwrap_or_default() }
-                                }
-                            }
-                        }
+                div { key: "{id}", class: "feed-scroll app-note-scroll",
+                    SuspenseBoundary { fallback: |_| rsx! { Loading {} },
+                        AppNoteDetail { id: note_db_id(&id), placement: placement.unwrap_or_default() }
                     }
                 }
             }
@@ -655,7 +601,6 @@ pub fn NotePage(id: String) -> Element {
     let viewer = (use_context::<AppState>().viewer_revision)();
     rsx! {
         main { class: "public-content detail-page",
-            Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} "타임라인으로" }
             for id in [id] {
                 SuspenseBoundary { key: "{viewer}-{id}", fallback: |_| rsx! { Loading {} },
                     NoteDetail { id }
@@ -690,15 +635,23 @@ fn NoteDetail(id: String) -> Element {
     else {
         return rsx! { Loading {} };
     };
+    let standalone = try_use_context::<NotePlacement>().is_none();
 
     match result {
-        Err(err) => {
-            commit_api_error(&err);
-            rsx! { document::Title { "글을 볼 수 없어요 · NyatiLake" } document::Meta { name: "robots", content: "noindex" } ErrorNotice { message: format!("글을 불러오지 못했어요. {err}") } }
+        Err(error) => {
+            commit_api_error(&error);
+            if matches!(error, ServerFnError::ServerError { code: 404, .. }) {
+                rsx! { NoteUnavailable {} }
+            } else {
+                let title = Message::NoteDetailLoadError.text();
+                rsx! {
+                    document::Title { "{title} · NyatiLake" }
+                    document::Meta { name: "robots", content: "noindex" }
+                    ErrorNotice { message: title }
+                }
+            }
         }
-        Ok(thread) if state.deleted_notes.read().contains(&thread.note.id) => {
-            rsx! { document::Title { "삭제된 글 · NyatiLake" } document::Meta { name: "robots", content: "noindex" } ErrorNotice { message: "삭제된 글입니다." } }
-        }
+        Ok(thread) if state.deleted_notes.read().contains(&thread.note.id) => rsx! { NoteUnavailable {} },
         Ok(thread) => {
             let displayed = if thread.note.pure_renote {
                 available_renote_target(&thread.note, state)
@@ -733,6 +686,9 @@ fn NoteDetail(id: String) -> Element {
                     document::Meta { property: "og:description", content: description }
                 }
                 if !indexed { document::Meta { name: "robots", content: "noindex" } }
+                if standalone {
+                    Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} {Message::NoteDetailTimeline.text()} }
+                }
                 div { class: "thread-content",
                     if let (Some(parent), Some(_)) = (thread.parent, &conversation) {
                         div { class: "thread-parent",
@@ -740,7 +696,7 @@ fn NoteDetail(id: String) -> Element {
                             PublicNoteCard { note: parent }
                         }
                     }
-                    div { class: "thread-note", PublicNoteCard { note: thread.note, expanded: true } }
+                    div { class: "thread-note", aria_current: "location", PublicNoteCard { note: thread.note, expanded: true } }
                     if let Some((note_id, reply_count)) = conversation {
                         section { class: "thread-replies", aria_labelledby: "replies-heading",
                             h2 { id: "replies-heading", class: "replies-heading detail-section-heading", "답글" }
@@ -748,6 +704,26 @@ fn NoteDetail(id: String) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn NoteUnavailable() -> Element {
+    let signed_in = (use_context::<AppState>().account)().is_some();
+    let title = Message::NoteDetailUnavailable.text();
+    rsx! {
+        document::Title { "{title} · NyatiLake" }
+        document::Meta { name: "robots", content: "noindex" }
+        section { aria_label: title.clone(),
+            h2 { "{title}" }
+            p { {Message::NoteDetailUnavailableHint.text()} }
+            if signed_in {
+                Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} {Message::NoteDetailTimeline.text()} }
+            } else {
+                p { {Message::NoteDetailLoginHint.text()} }
+                Link { to: Route::Login {}, class: "button button-primary", {Message::Login.text()} }
             }
         }
     }
@@ -821,7 +797,7 @@ fn ProfileDetail(username: String) -> Element {
     let mut relation_revision = use_signal(|| 0_u64);
     let previous = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None)));
     let fresh = use_server_future(move || {
-        let scope = ((state.incoming)(), relation_revision());
+        let scope = ((state.incoming)(), relation_revision(), (state.profile_pins_revision)());
         (state.follow_requests_incoming)();
         let name = fetch_name.clone();
         async move { (scope, api::profile(name, None).await) }
@@ -837,7 +813,8 @@ fn ProfileDetail(username: String) -> Element {
     let Some((scope, result)) = resource() else {
         return rsx! { Loading {} };
     };
-    let checking_access = scope != ((state.incoming)(), relation_revision());
+    let pin_revision = (state.profile_pins_revision)();
+    let checking_access = scope != ((state.incoming)(), relation_revision(), pin_revision);
     match result {
         Err(err) => {
             commit_api_error(&err);
@@ -852,14 +829,16 @@ fn ProfileDetail(username: String) -> Element {
             document::Meta { name: "description", content: profile.user.bio.clone() }
             document::Meta { property: "og:title", content: format!("{} (@{}) · NyatiLake", profile.user.display_name, profile.user.handle()) }
             document::Meta { property: "og:description", content: profile.user.bio.clone() }
-            ProfileHeader { user: profile.user, relationship: profile.relationship.clone(), mention_icons: profile.mention_icons, on_change: move |_| relation_revision += 1 }
-            h2 { class: "detail-section-heading", "작성한 글" }
+            ProfileHeader { user: profile.user, avatar_ears: profile.avatar_ears, relationship: profile.relationship.clone(), mention_icons: profile.mention_icons, profile_fields: profile.profile_fields, on_change: move |_| relation_revision += 1 }
             if checking_access {
                 Loading {}
             } else if profile.relationship.as_ref().is_some_and(|rel| rel.blocked) {
+                h2 { class: "detail-section-heading", "작성한 글" }
                 EmptyState { title: "차단한 계정이에요", description: "이 계정의 글은 숨겨집니다." }
             } else {
-                PublicNotes { key: "{profile.relationship:?}", initial: profile.notes, source: PublicSource::Profile(username) }
+                super::profile_pins::PinnedNotes { notes: profile.pinned_notes }
+                h2 { class: "detail-section-heading", "작성한 글" }
+                {rsx! { PublicNotes { key: "{profile.relationship:?}-{pin_revision}", initial: profile.notes, source: PublicSource::Profile(username) } }}
             }
         },
     }

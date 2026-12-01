@@ -21,12 +21,14 @@ pub(super) enum ReferenceKind {
     ReactionTarget,
     QuoteTarget,
     QuoteAuthorization,
+    FeaturedPost,
 }
 
 #[derive(Debug)]
 pub(super) struct Missing {
     uri: Url,
     kind: ReferenceKind,
+    featured_fence: Option<super::featured::Fence>,
 }
 
 impl std::fmt::Display for Missing {
@@ -40,6 +42,7 @@ pub(super) struct Fetched {
     pub object: Value,
     pub owner: Url,
     pub person: Option<Arc<Value>>,
+    pub featured_fence: Option<super::featured::Fence>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -76,7 +79,12 @@ impl Missing {
             && uri.username().is_empty()
             && uri.password().is_none()
             && uri.fragment().is_none())
-        .then_some(Self { uri, kind })
+        .then_some(Self { uri, kind, featured_fence: None })
+    }
+
+    pub(super) fn with_featured_fence(mut self, fence: super::featured::Fence) -> Self {
+        self.featured_fence = Some(fence);
+        self
     }
 
     pub async fn fetch(
@@ -89,6 +97,7 @@ impl Missing {
     ) -> anyhow::Result<Fetched> {
         let object = budget.canonical(client, &self.uri, 1, signer).await?;
         let owner = public_owner(&object, &self.uri, self.kind)?;
+        ensure!(self.kind != ReferenceKind::FeaturedPost || &owner == sender, "foreign featured note");
         let person = if &owner == sender {
             None
         } else if let Some(person) = prior.iter().find(|fetched| fetched.owner == owner)
@@ -104,17 +113,18 @@ impl Missing {
             object,
             owner,
             person,
+            featured_fence: self.featured_fence.clone(),
         })
     }
 }
 
-fn public_owner(object: &Value, uri: &Url, kind: ReferenceKind) -> anyhow::Result<Url> {
+pub(super) fn public_owner(object: &Value, uri: &Url, kind: ReferenceKind) -> anyhow::Result<Url> {
     let scope = audience(object, None)?;
     ensure!(
         matches!(object["type"].as_str(), Some("Note" | "Question"))
             && object["id"].as_str() == Some(uri.as_str())
             && (scope == "public"
-                || (matches!(kind, ReferenceKind::AnnounceTarget | ReferenceKind::ReactionTarget) && scope == "home")),
+                || (matches!(kind, ReferenceKind::AnnounceTarget | ReferenceKind::ReactionTarget | ReferenceKind::FeaturedPost) && scope == "home")),
         "reference is not a canonical public post"
     );
     let owner = Url::parse(
@@ -428,6 +438,7 @@ mod database_tests {
             object: json!({"id":"https://town.example/notes/one"}),
             owner: "https://town.example/users/writer".parse().unwrap(),
             person: None,
+            featured_fence: None,
         };
         let direct = json!({"type":"Create","object":{"id":"https://town.example/notes/reply"}});
         attach_waiting(&mut conn, &direct, Resolution { notes: &[parent], attempted: &[], authorization: None })

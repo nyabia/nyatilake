@@ -8,6 +8,7 @@ const CAT_IRI: &str = "https://misskey-hub.net/ns#isCat";
 pub(crate) const COMPOSER: &str = "composer";
 pub(crate) const PRESENTATION: &str = "presentation";
 pub(crate) const PROFILE: &str = "profile";
+pub(crate) const DECK_WIDGET: &str = "deck-widget";
 const ATTACHMENT_POINT: &str = "composer.attachment/v1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +53,16 @@ pub(crate) struct Webapp {
     pub avatar_ears: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<WebAction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<WebWidget>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WebWidget {
+    pub id: String,
+    pub label: String,
+    pub module: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,7 +137,7 @@ impl Manifest {
 
         let mut capabilities = HashSet::new();
         for name in &self.capabilities {
-            ensure!(matches!(name.as_str(), COMPOSER | PRESENTATION | PROFILE), "unsupported capability {name}");
+            ensure!(matches!(name.as_str(), COMPOSER | DECK_WIDGET | PRESENTATION | PROFILE), "unsupported capability {name}");
             ensure!(capabilities.insert(name), "duplicate capability {name}");
         }
 
@@ -150,14 +161,15 @@ impl Manifest {
             self.validate_condition(server.when.as_ref())?;
         }
         if let Some(web) = &self.webapp {
-            ensure!(web.module.is_some() || web.avatar_ears || !iris.is_empty() || !web.actions.is_empty(),
-                "empty webapp requires an action or Person declarations");
+            ensure!(web.module.is_some() || web.avatar_ears || !iris.is_empty() || !web.actions.is_empty() || !web.widgets.is_empty(),
+                "empty webapp requires an action, widget, or Person declarations");
             ensure!(web.actions.len() <= 1, "only one attachment action is supported per package");
             if let Some(action) = web.actions.first() {
                 ensure!(self.grants(COMPOSER), "attachment actions require the composer capability");
                 ensure!(action.point == ATTACHMENT_POINT, "unsupported webapp action point");
                 ensure!(action.editor().is_some(), "invalid attachment action label, icon, protocol, or HTTPS URL");
             }
+            self.validate_widgets(&web.widgets)?;
             if let Some(path) = &web.module {
                 ensure!(module_path(path), "invalid web module path");
             }
@@ -167,6 +179,22 @@ impl Manifest {
             ensure!(!web.avatar_ears || web.when.is_some(), "avatar_ears requires a property condition");
             ensure!(web.when.is_none() || web.module.is_some() || web.avatar_ears, "webapp.when has no presentation to control");
             self.validate_condition(web.when.as_ref())?;
+        }
+        Ok(())
+    }
+
+    fn validate_widgets(&self, widgets: &[WebWidget]) -> anyhow::Result<()> {
+        ensure!(widgets.len() <= 8, "at most eight widgets are supported per package");
+        ensure!(widgets.is_empty() || self.grants(DECK_WIDGET), "deck widgets require the deck-widget capability");
+        let mut ids = HashSet::new();
+        for widget in widgets {
+            let id = widget.id.as_bytes();
+            let alnum = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+            ensure!(id.len() <= 32 && id.first().is_some_and(alnum) && id.last().is_some_and(alnum)
+                && id.iter().all(|b| alnum(b) || *b == b'-'), "invalid widget ID {}", widget.id);
+            ensure!(ids.insert(&widget.id), "duplicate widget ID {}", widget.id);
+            ensure!(label(&widget.label), "invalid label for widget {}", widget.id);
+            ensure!(asset_path(&widget.module, ".json"), "invalid module path for widget {}", widget.id);
         }
         Ok(())
     }
@@ -196,7 +224,11 @@ fn package_id(id: &str) -> bool {
 }
 
 fn module_path(path: &str) -> bool {
-    path.len() <= 200 && path.ends_with(".wasm") && path.split('/').all(|part| {
+    asset_path(path, ".wasm")
+}
+
+fn asset_path(path: &str, suffix: &str) -> bool {
+    path.len() <= 200 && path.ends_with(suffix) && path.split('/').all(|part| {
         !part.is_empty() && !part.starts_with('.')
             && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
     })

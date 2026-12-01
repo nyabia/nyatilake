@@ -7,7 +7,7 @@ use super::{
 };
 mod note_menu;
 mod reaction_people;
-pub(super) use reaction_people::ReactionPeople;
+pub(super) use reaction_people::{reaction_people_id, ReactionPeople};
 use crate::{api, models::*};
 use dioxus::core::current_scope_id;
 use dioxus::prelude::Link;
@@ -53,6 +53,8 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
 
     let signed_in = (state.account)().is_some();
     let interactive = (state.interactive)();
+    let people = reaction_people_id(&note);
+    let can_react = interactive && signed_in && note.visibility != Visibility::Specified;
     let id = note.id.clone();
     let app_card = try_use_context::<NotePlacement>().is_some();
     let (_, open_note) = use_note_link(id.clone(), note.public_id.clone());
@@ -66,8 +68,8 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
     let shared = note.my_renote_id.is_some();
     let quote_available = note.visibility == Visibility::Public && !note.pure_renote;
     let home_option = actionable == Some(Visibility::Public) && !shared;
-    // Server `seed` requires a local author and rejects pure renotes.
-    let redraftable = note.is_mine
+    // Both composer actions require the viewer's own local, non-pure-renote note.
+    let can_revise = note.is_mine
         && !note.pure_renote
         && note.author.host.is_none()
         && signed_in
@@ -146,8 +148,8 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
             tabindex: (app_card && !expanded).then_some("-1"),
             onclick: move |event| { if app_card && !expanded && card_body_clicked(&event) { open_note.call(event); } },
             if let Some(actor) = renote_actor { RenoteAttribution { actor } }
-            if let Some(parent) = &note.reply_to { NoteLink { id: parent.clone(), class: "reply-context", CornerDownRight {} "원글 보기" } }
-            NoteHeading { id: note.id.clone(), author: note.author.clone(), public_id: note.public_id.clone(), created_at: note.created_at.clone(), visibility: note.visibility, source_url: note.source_url.clone(), site: note.source_site.clone(), detailed: expanded }
+            if let Some(parent) = &note.reply_to { ReplyAttribution { parent: parent.clone(), handle: note.reply_to_handle.clone() } }
+            NoteHeading { id: note.id.clone(), author: note.author.clone(), public_id: note.public_id.clone(), created_at: note.created_at.clone(), edited: note.edited, visibility: note.visibility, source_url: note.source_url.clone(), site: note.source_site.clone(), detailed: expanded }
             if !note.recipient_handles.is_empty() {
                 small {class:"reply-context","수신자 " {note.recipient_handles.iter().map(|h|format!("@{h}")).collect::<Vec<_>>().join(", ")}}
             }
@@ -177,17 +179,9 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                 }
             }
 
-            if !note.reactions.is_empty() {
-                div { class: "reaction-list", aria_label: "리액션",
-                    for reaction in &note.reactions {
-                        {let emoji = reaction.emoji.clone(); let mine = reaction.mine;
-                        rsx! { button { key: "{emoji}", class: if mine { "reaction mine" } else { "reaction" }, disabled: !interactive || note.visibility == Visibility::Specified || !signed_in || busy() || (!mine && !(local_emoji_name(&emoji).is_some() && reaction.icon_url.is_some()) && !nyatilake_mfm::is_display_emoji(&emoji)), aria_pressed: mine,
-                            aria_label: "{emoji} {reaction.count}개", onclick: move |_| react.call(if mine { None } else { Some(emoji.clone()) }),
-                            ReactionLabel { emoji: reaction.emoji.clone(), icon_url: reaction.icon_url.clone() } small { "{reaction.count}" }
-                        } }}
-                    }
-                    ReactionPeople { note_id: note.id.clone(), reactions: note.reactions.clone(), interactive }
-                }
+            if let Some(id) = &people {
+                ReactionPeople { id: id.clone(), note_id: note.id.clone(), reactions: note.reactions.clone(), interactive,
+                    busy: busy(), on_react: can_react.then_some(react) }
             }
 
             div { class: "note-actions",
@@ -256,11 +250,10 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                         }
                     }
                     NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive,
+                        remote_author: note.author.host.is_some(),
+                        reaction_people: people,
                         on_delete: note.is_mine.then(|| EventHandler::new(move |_| deleting.set(true))),
-                        on_redraft: redraftable.then(|| EventHandler::new(move |note: Note| {
-                            state.open_redraft(note, None);
-                        })),
-                        redraft_note: redraftable.then(|| note.clone()) }
+                        owned_note: can_revise.then(|| note.clone()) }
                 }
             }
 
@@ -271,7 +264,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                     format!("{} 님의 글 인용", note.author.display_name)
                 } else {
                     format!("{} 님의 원문 링크 공유", note.author.display_name)
-                }, on_posted: move |_| quoting.set(false) }
+                }, on_queued: move |_| quoting.set(false) }
                 button { class: "text-button", onclick: move |_| quoting.set(false), "작성 취소" }
             }
             if deleting() {
@@ -733,6 +726,7 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
         }
     }));
 
+    let notification_page = data.read();
     rsx! {
         section { class: if active { "feed-column notification-column" } else { "feed-column hidden-column" },
             header { class: "column-heading", h2 { Bell {} "알림" } }
@@ -777,54 +771,93 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
                     button { class: "button retry-button", onclick: move |_| fetch.call(current_before.peek().clone()), "다시 시도" }
                 }
 
-                if let Some(page) = data() {
+                if let Some(page) = notification_page.as_ref() {
                     if page.items.iter().any(|item| !item.read) { button { class: "mark-read", onclick: move |_| { spawn(async move { match api::read_notifications().await { Ok(()) => fetch.call(None), Err(err) => error.set(Some(err.to_string())) } }); }, CheckCheck {} "모두 읽음으로 표시" } }
                     if page.items.is_empty() && no_requests { EmptyState { kind: "notifications", title: "알림이 없어요", description: "답글, 리노트, 리액션, 새 팔로우가 여기에 표시돼요." } }
-                    for item in page.items { div { class: if item.read { "notification" } else { "notification unread" }, key: "{item.id}",
-                        Avatar { account: item.actor.clone() }
-                        div { class: "notification-content",
-                            p {
-                                if !item.read { span { class: "sr-only", "읽지 않은 알림. " } }
-                                Link { to: Route::AppProfile { username: item.actor.handle() }, strong { DisplayName { account: item.actor.clone() } } }
-                                {notification_action(&item.kind)}
-                                if item.kind == "reaction" && !item.text.trim().is_empty() {
-                                    " " ReactionLabel { emoji: item.text.clone(), icon_url: item.reaction_icon_url.clone() }
-                                }
-                            }
-                            if let Some(id) = item.note_id {
-                                NoteLink { id: id.clone(), class: "notification-excerpt",
-                                    // A reaction's `text` is the token the chip
-                                    // already shows, so the link gets a fixed label.
-                                    if item.text.trim().is_empty() || item.kind == "reaction" {
-                                        "글 보기"
-                                    } else {
-                                        crate::mfm_view::ExcerptWithEmojis {
-                                            text: item.text,
-                                            emojis: item.text_emojis,
-                                            remote_emoji_note_id: item.remote_text_emojis.then_some(id),
+                    for item in &page.items {
+                        if item.note_id.as_ref().is_none_or(|id| !state.deleted_notes.read().contains(id)) {
+                            div { class: if item.read { "notification" } else { "notification unread" }, key: "{item.id}",
+                                Avatar { account: item.actor.clone() }
+                                div { class: "notification-content",
+                                    p {
+                                        if !item.read { span { class: "sr-only", {Message::NotificationUnread.text()} " " } }
+                                        Link { to: Route::AppProfile { username: item.actor.handle() }, strong { DisplayName { account: item.actor.clone() } } }
+                                        " " {notification_action(&item.kind).text()}
+                                        if let Some(emoji) = &item.reaction {
+                                            " " span { class: "notification-reaction",
+                                                crate::mfm_view::EmojiBubble {
+                                                    label: emoji.clone(), by: format!("@{}", item.actor.handle()),
+                                                    glyph: rsx! { ReactionLabel { emoji: emoji.clone(), icon_url: item.reaction_icon_url.clone() } },
+                                                    ReactionLabel { emoji: emoji.clone(), icon_url: item.reaction_icon_url.clone() }
+                                                }
+                                            }
                                         }
                                     }
+                                    if let Some(welcome) = &item.welcome { p { class: "follow-welcome-text", "{welcome}" } }
+                                    if let Some(id) = &item.note_id {
+                                        if let Some(note) = page.notes.get(id) {
+                                            NotificationNoteLink { id: id.clone(), note: note.clone() }
+                                        }
+                                    }
+                                    time { datetime: "{item.created_at}", "{readable_time(&item.created_at)}" }
                                 }
                             }
-                            time { datetime: "{item.created_at}", "{readable_time(&item.created_at)}" }
                         }
-                    } }
-                    if let Some(cursor) = page.next_cursor { button { class: "load-more", disabled: busy(), onclick: move |_| fetch.call(Some(cursor.clone())), "이전 알림", ArrowDown {} } }
+                    }
+                    if let Some(cursor) = page.next_cursor.clone() { button { class: "load-more", disabled: busy(), onclick: move |_| fetch.call(Some(cursor.clone())), "이전 알림", ArrowDown {} } }
                 } else if busy() { Loading {} }
             }
         }
     }
 }
 
-/// The phrase after the actor's name, by notification kind. An unknown kind
-/// still renders a readable line with the reaction wording.
-fn notification_action(kind: &str) -> &'static str {
+/// The preview deliberately inherits the note link rather than creating links of its own.
+#[component]
+fn NotificationNoteLink(id: String, note: NotificationNote) -> Element {
+    let remote_emoji_note_id = note.remote.then(|| id.clone());
+    rsx! {
+        NoteLink { id, public_id: note.public_id, class: "notification-excerpt",
+            match note.body {
+                NotificationBody::Warning(title) => rsx! {
+                    div { class: "notification-preview",
+                        strong {
+                            if title.trim().is_empty() { {Message::NotificationWarning.text()} }
+                            else { "{title}" }
+                        }
+                    }
+                },
+                NotificationBody::Mfm { text, emojis } if !text.trim().is_empty() => rsx! {
+                    div { class: "notification-preview",
+                        crate::mfm_view::MfmParsed {
+                            document: nyatilake_mfm::parse(&text), body_emojis: emojis, remote_emoji_note_id, preview: true
+                        }
+                    }
+                },
+                NotificationBody::Html(body) if !body.blocks.is_empty() => rsx! {
+                    div { class: "notification-preview",
+                        crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, preview: true }
+                    }
+                },
+                NotificationBody::Plain { text, emojis } if !text.trim().is_empty() => rsx! {
+                    div { class: "notification-preview notification-preview-plain",
+                        crate::mfm_view::ExcerptWithEmojis { text, emojis, remote_emoji_note_id }
+                    }
+                },
+                _ => rsx! {},
+            }
+            span { class: "notification-open-note", {Message::NotificationOpenNote.text()} }
+        }
+    }
+}
+
+fn notification_action(kind: &str) -> Message {
     match kind {
-        "follow" => " 님이 팔로우했어요.",
-        "reply" => " 님이 답글을 남겼어요.",
-        "mention" => " 님이 멘션했어요.",
-        "renote" => " 님이 리노트했어요.",
-        "quote" => " 님이 인용했어요.",
-        _ => " 님이 리액션을 남겼어요.",
+        "follow" => Message::NotificationFollow,
+        "follow_welcome" => Message::NotificationFollowWelcome,
+        "reply" => Message::NotificationReply,
+        "mention" => Message::NotificationMention,
+        "renote" => Message::NotificationRenote,
+        "quote" => Message::NotificationQuote,
+        _ => Message::NotificationReaction,
     }
 }

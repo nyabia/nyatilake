@@ -146,6 +146,7 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
     assert_eq!(edited.3["object"]["id"], shared.3["object"]["id"]);
     assert_eq!(edited.3["object"]["updated"], edited_at.to_rfc3339());
     assert_eq!(edited.3["object"]["content"], "updated &lt;body&gt;");
+    assert!(edited.3["@context"][1].get("blurhash").is_none());
     assert_eq!(edited.3["to"], shared.3["to"]);
     assert_eq!(edited.3["cc"], shared.3["cc"]);
 
@@ -167,10 +168,16 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
         .values((note_mentions::note_id.eq("explicit_mention"), note_mentions::account_id.eq("edit_stays")))
         .execute(&mut conn).await.unwrap();
     use crate::server::schema::media;
-    diesel::insert_into(media::table).values([("image_a", 2), ("image_z", 1)].map(|(id, position)| (
+    let hash = "UBL_:rOpGG-oBUNG,qRj2so|=eE1w^n4S5NH";
+    diesel::insert_into(media::table).values([
+        ("image_a", 2, None),
+        ("image_b", 3, Some("00~~~~")),
+        ("image_z", 1, Some(hash)),
+    ].map(|(id, position, blurhash)| (
         media::id.eq(id), media::owner_id.eq("edit_sender"), media::storage_key.eq(id),
         media::mime_type.eq("image/webp"), media::size_bytes.eq(1_i64), media::alt.eq(id),
         media::note_id.eq("explicit_mention"), media::note_position.eq(position),
+        media::blurhash.eq(blurhash), media::sensitive.eq(id == "image_z"),
     ))).execute(&mut conn).await.unwrap();
     enqueue_note_created(&mut conn, "explicit_mention").await.unwrap();
     let delivered = sent::table
@@ -180,7 +187,15 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
     let mentions = json!([{"type":"Mention","href":"https://peer.example/stays","name":"@edit_stays@peer.example"}]);
     assert_eq!(delivered["type"], "Create");
     let files = delivered["object"]["attachment"].as_array().unwrap();
-    assert_eq!(files.iter().map(|f| f["name"].as_str().unwrap()).collect::<Vec<_>>(), ["image_z", "image_a"]);
+    assert_eq!(delivered["@context"][1]["blurhash"], "http://joinmastodon.org/ns#blurhash");
+    assert_eq!(
+        files.iter().map(|f| (f["name"].as_str().unwrap(), f.get("blurhash").and_then(Value::as_str)))
+            .collect::<Vec<_>>(),
+        [("image_z", Some(hash)), ("image_a", None), ("image_b", None)],
+    );
+    assert!(files[1..].iter().all(|file| file.get("blurhash").is_none()));
+    assert_eq!(files[0]["sensitive"], true);
+    assert_eq!(delivered["object"]["sensitive"], true);
     assert_eq!(delivered["object"]["tag"], mentions);
     assert!(delivered["object"]["cc"].as_array().unwrap().contains(&json!("https://peer.example/stays")));
 
@@ -209,6 +224,10 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
     assert!(targets.iter().any(|target| target.account_id == "edit_new" && target.explicit));
     let (_, activity) = super::activity::compose(&mut conn, "explicit_mention", &note, &targets, NoteChange::Create)
         .await.unwrap();
+    let (_, update) = super::activity::compose(&mut conn, "explicit_mention", &note, &targets, NoteChange::Edit(edited_at))
+        .await.unwrap();
+    assert_eq!(update["@context"][1]["blurhash"], "http://joinmastodon.org/ns#blurhash");
+    assert_eq!(update["object"]["attachment"], activity["object"]["attachment"]);
     let tags = activity["object"]["tag"].as_array().unwrap();
     for account in ["https://peer.example/new", "https://peer.example/stays"] {
         assert!(tags.iter().any(|tag| tag["type"] == "Mention" && tag["href"] == account));

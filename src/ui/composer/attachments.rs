@@ -1,7 +1,10 @@
-use crate::{models::Attachment, ui::shared::bytes_label};
+use crate::{
+    models::Attachment,
+    ui::{i18n, image_crop_source::stored_image_id, shared::bytes_label},
+};
 use dioxus::{html::FileData, prelude::*};
 use lucide_dioxus::*;
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 pub(super) const MAX_ATTACHMENTS: usize = 4;
 pub(super) const MEDIA_ACCEPT: &str = ".png,.apng,.jpeg,.jpg,.webp,.gif,.mp4,.mov,.mkv,.webm,.ogg,.oga,.opus,.mp3,image/png,image/apng,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,video/x-matroska,audio/ogg,audio/opus,audio/mpeg";
@@ -117,6 +120,7 @@ pub(super) fn FilePreview(
 
 #[derive(Clone, PartialEq)]
 pub(super) struct PendingFile {
+    pub(super) key: uuid::Uuid,
     pub(super) source: PendingSource,
     pub(super) kind: PreviewKind,
     pub(super) preview: Option<Rc<PreviewUrl>>,
@@ -127,9 +131,43 @@ pub(super) struct PendingFile {
     pub(super) alt: String,
 }
 
+pub(super) struct AttachmentGallery {
+    pub(super) images: Vec<(Rc<PreviewUrl>, String)>,
+    pub(super) index: usize,
+    pub(super) opener: Rc<MountedData>,
+}
+
+impl AttachmentGallery {
+    pub(super) fn open(
+        files: &[PendingFile],
+        index: usize,
+        revealed: Option<&HashSet<uuid::Uuid>>,
+        opener: Rc<MountedData>,
+    ) -> Option<Self> {
+        let mut start = None;
+        let mut images = Vec::new();
+        for (at, file) in files.iter().enumerate() {
+            if file.sensitive && revealed.is_some_and(|revealed| !revealed.contains(&file.key)) {
+                continue;
+            }
+            let Some(source) = file.viewer_url() else {
+                continue;
+            };
+            if at == index {
+                start = Some(images.len());
+            }
+
+            let alt = if file.alt.trim().is_empty() { file.name() } else { file.alt.clone() };
+            images.push((source, alt));
+        }
+        Some(Self { images, index: start?, opener })
+    }
+}
+
 impl PendingFile {
     fn local(file: FileData) -> Option<Self> {
         Some(Self {
+            key: uuid::Uuid::new_v4(),
             kind: PreviewKind::for_file(&file)?,
             preview: PreviewUrl::for_file(&file),
             source: PendingSource::Local {
@@ -152,6 +190,7 @@ impl PendingFile {
             .then(|| PreviewUrl::for_attachment(&attachment))
             .flatten();
         Self {
+            key: uuid::Uuid::new_v4(),
             kind,
             preview,
             sensitive: attachment.sensitive,
@@ -165,6 +204,26 @@ impl PendingFile {
         match &self.source {
             PendingSource::Local { file, .. } => file.name(),
             PendingSource::Stored(attachment) => stored_name(attachment),
+        }
+    }
+
+    fn can_view_image(&self) -> bool {
+        self.kind == PreviewKind::Image && match &self.source {
+            PendingSource::Local { .. } => self.preview.is_some(),
+            PendingSource::Stored(attachment) => {
+                !attachment.unavailable && !attachment.url.is_empty()
+                    && PreviewKind::for_media(&attachment.mime_type, &attachment.url) == Some(PreviewKind::Image)
+            }
+        }
+    }
+
+    fn viewer_url(&self) -> Option<Rc<PreviewUrl>> {
+        if !self.can_view_image() {
+            return None;
+        }
+        match &self.source {
+            PendingSource::Local { .. } => self.preview.clone(),
+            PendingSource::Stored(attachment) => Some(Rc::new(PreviewUrl(attachment.url.clone()))),
         }
     }
 
@@ -216,6 +275,23 @@ impl PendingFile {
         }
     }
 
+    pub(super) fn can_crop(&self, allow_stored: bool) -> bool {
+        if self.kind != PreviewKind::Image {
+            return false;
+        }
+        match &self.source {
+            PendingSource::Local { .. } => true,
+            PendingSource::Stored(file) => allow_stored && !file.unavailable
+                && stored_image_id(&file.url) == Some(file.id.as_str())
+                && PreviewKind::for_media(&file.mime_type, &file.url) == Some(PreviewKind::Image),
+        }
+    }
+
+    pub(super) fn replace_with_crop(&mut self, file: FileData) {
+        self.preview = PreviewUrl::for_file(&file);
+        self.source = PendingSource::Local { file, uploaded: None };
+    }
+
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     pub(super) fn browser_png(file: web_sys::File) -> Option<Self> {
         let reader = web_sys::FileReader::new().ok()?;
@@ -223,6 +299,7 @@ impl PendingFile {
             .ok()
             .map(|url| Rc::new(PreviewUrl(url)));
         Some(Self {
+            key: uuid::Uuid::new_v4(),
             source: PendingSource::Local {
                 file: FileData::new(dioxus::web::WebFileData::new(file, reader)),
                 uploaded: None,
@@ -245,25 +322,60 @@ fn stored_name(attachment: &Attachment) -> String {
 }
 
 #[component]
-pub(super) fn DraftAttachment(selected: PendingFile) -> Element {
-    let mut revealed = use_signal(|| false);
+pub(super) fn DraftMedia(
+    selected: PendingFile,
+    #[props(default)] compact: bool,
+    on_view: EventHandler<Rc<MountedData>>,
+) -> Element {
+    let mut trigger = use_signal(|| None::<Rc<MountedData>>);
+    let Some(url) = selected.preview.as_ref() else {
+        return if compact {
+            rsx! { span { aria_hidden: "true", File {} } }
+        } else {
+            rsx! { span { "{selected.name()}" } }
+        };
+    };
+    if selected.can_view_image() {
+        let label = i18n::composer_image_preview(&selected.name());
+        rsx! {
+            button { class: "composer-image-trigger", r#type: "button", aria_haspopup: "dialog",
+                aria_label: label.clone(), title: label,
+                onmounted: move |event| trigger.set(Some(event.data())),
+                onclick: move |_| {
+                    if let Some(opener) = trigger.peek().clone() { on_view.call(opener); }
+                },
+                FilePreview { key: "{url.0}", kind: selected.kind, url: url.0.clone(), name: String::new(), compact }
+            }
+        }
+    } else if compact {
+        rsx! { span { aria_hidden: "true",
+            FilePreview { key: "{url.0}", kind: selected.kind, url: url.0.clone(), name: String::new(), compact }
+        } }
+    } else {
+        rsx! {
+            FilePreview { key: "{url.0}", kind: selected.kind, url: url.0.clone(), name: selected.name() }
+        }
+    }
+}
+
+#[component]
+pub(super) fn DraftAttachment(
+    selected: PendingFile,
+    revealed: bool,
+    on_toggle: EventHandler<()>,
+    on_view: EventHandler<Rc<MountedData>>,
+) -> Element {
     rsx! {
         div { class: "note-attachment",
-            if selected.sensitive {
-                button { r#type: "button", class: "text-button", aria_expanded: revealed(),
-                    onclick: move |_| revealed.toggle(),
-                    if revealed() { "민감한 첨부 숨기기" } else { "민감한 첨부 보기" }
+            if selected.sensitive && !revealed {
+                crate::ui::shared::ConcealedAttachment { sensitive: true,
+                    blurhash: selected.stored_attachment().and_then(|file| file.blurhash.clone()), on_reveal: on_toggle }
+            } else {
+                if selected.sensitive {
+                    button { r#type: "button", class: "text-button", aria_expanded: true,
+                        onclick: move |_| on_toggle.call(()), {i18n::Message::AttachmentHide.text()} }
                 }
-            }
-            if !selected.sensitive || revealed() {
-                if let Some(url) = &selected.preview {
-                    FilePreview {
-                        key: "{url.0}", kind: selected.kind, url: url.0.clone(),
-                        name: selected.name(),
-                    }
-                } else {
-                    span { "{selected.name()}" }
-                }
+                DraftMedia { selected, on_view }
             }
         }
     }

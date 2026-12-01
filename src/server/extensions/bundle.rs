@@ -1,5 +1,6 @@
-use crate::extensions::Manifest;
+use crate::extensions::{Manifest, WidgetModule};
 use anyhow::{ensure, Context};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, fs::File, io::Read, path::Path};
 
@@ -10,6 +11,7 @@ pub(super) struct Bundle {
     pub manifest: Manifest,
     pub digest: String,
     pub artifacts: Vec<Artifact>,
+    pub widgets: Vec<InstalledWidget>,
     server: Option<usize>,
     web: Option<usize>,
 }
@@ -19,17 +21,34 @@ pub(super) struct Artifact {
     pub bytes: Cow<'static, [u8]>,
 }
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct InstalledWidget {
+    pub id: String,
+    pub label: String,
+    pub module: WidgetModule,
+}
+
 impl Bundle {
     pub(super) fn from_dir(root: &Path) -> anyhow::Result<Self> {
         let root = root.canonicalize().context("open package directory")?;
         let manifest = read(&root, "manifest.json", MAX_MANIFEST)?;
-        Self::load(&manifest, |path| read(&root, path, MAX_MODULE).map(Cow::Owned))
+        Self::load(&manifest, |path| {
+            let limit = if path.ends_with(".json") { WidgetModule::MAX_BYTES } else { MAX_MODULE };
+            read(&root, path, limit).map(Cow::Owned)
+        })
     }
 
     pub(super) fn builtin() -> anyhow::Result<Self> {
         Self::load(include_bytes!("../../../plugins/iscat/manifest.json"), |path| {
             ensure!(path == "iscat.wasm", "unknown built-in isCat artifact: {path}");
             Ok(Cow::Borrowed(include_bytes!(concat!(env!("OUT_DIR"), "/iscat.wasm"))))
+        })
+    }
+
+    pub(super) fn builtin_deck_clock() -> anyhow::Result<Self> {
+        Self::load(include_bytes!("../../../plugins/deck-clock/manifest.json"), |path| {
+            ensure!(path == "clock.json", "unknown built-in deck clock asset: {path}");
+            Ok(Cow::Borrowed(include_bytes!("../../../plugins/deck-clock/clock.json")))
         })
     }
 
@@ -67,8 +86,20 @@ impl Bundle {
         for i in [server, web].into_iter().flatten() {
             hash.update(artifacts[i].digest.as_bytes());
         }
+        let mut widgets = Vec::new();
+        if let Some(web) = &manifest.webapp {
+            if !web.widgets.is_empty() {
+                hash.update(b"\0deck-widget/v1\0");
+            }
+            for widget in &web.widgets {
+                let bytes = resolve(&widget.module)?;
+                let module = WidgetModule::parse(&bytes).with_context(|| format!("invalid widget module {}", widget.module))?;
+                hash.update(Sha256::digest(&bytes));
+                widgets.push(InstalledWidget { id: widget.id.clone(), label: widget.label.clone(), module });
+            }
+        }
         let digest = data_encoding::HEXLOWER.encode(&hash.finalize());
-        Ok(Self { manifest, digest, artifacts, server, web })
+        Ok(Self { manifest, digest, artifacts, widgets, server, web })
     }
 
     pub(super) fn server_digest(&self) -> Option<&str> {
@@ -130,5 +161,20 @@ mod tests {
         assert_eq!(bundle.artifacts.len(), 1);
         assert!(bundle.server_digest().is_some());
         assert_eq!(bundle.server_digest(), bundle.web_digest());
+    }
+
+    #[test]
+    fn widget_asset_bytes_are_part_of_the_pinned_package_digest() {
+        let manifest = include_bytes!("../../../plugins/deck-clock/manifest.json");
+        let asset = include_bytes!("../../../plugins/deck-clock/clock.json");
+        let bundled = Bundle::builtin_deck_clock().unwrap();
+        let changed = Bundle::load(manifest, |_| Ok(Cow::Owned([asset.as_slice(), b"\n"].concat()))).unwrap();
+
+        assert_ne!(bundled.digest, changed.digest);
+        assert!(bundled.server_digest().is_none());
+        assert!(bundled.web_digest().is_none());
+        let directory = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/deck-clock/examples/static"));
+        let non_clock = Bundle::from_dir(directory).unwrap();
+        assert_eq!(non_clock.widgets[0].module.period_ms(), None);
     }
 }

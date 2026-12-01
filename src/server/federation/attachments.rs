@@ -2,9 +2,12 @@ use super::super::{auth, config, db, media, posts, remote_cache};
 use super::{
     actor::local_signing_key, attachment_format, instance::InstanceActor, network, signature,
 };
-use crate::models::Attachment;
-use crate::server::schema::{federation_actors, federation_objects, notes as note_rows, remote_attachments};
-use diesel::{prelude::*, sql_types::{Jsonb, SmallInt}};
+use crate::models::{valid_media_blurhash, Attachment};
+use crate::server::schema::{federation_actors, notes as note_rows, remote_attachments};
+use diesel::{
+    prelude::*,
+    sql_types::{Array, Bool, Nullable, Text},
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::{
     prelude::ServerFnError,
@@ -61,18 +64,22 @@ pub(in crate::server) fn direct_https_url(source: &str) -> Option<Url> {
     }
 }
 
-diesel::define_sql_function! {
-    fn remote_image_sensitive(object: Jsonb, position: SmallInt) -> diesel::sql_types::Bool;
-}
-
-#[derive(Queryable)]
+#[derive(QueryableByName)]
 struct Preview {
+    #[diesel(sql_type = Text)]
     id: String,
+    #[diesel(sql_type = Text)]
     note_id: String,
+    #[diesel(sql_type = Text)]
     alt: String,
+    #[diesel(sql_type = Bool)]
     sensitive: bool,
+    #[diesel(sql_type = Text)]
     declared_mime: String,
+    #[diesel(sql_type = Bool)]
     restricted: bool,
+    #[diesel(sql_type = Nullable<Text>)]
+    blurhash: Option<String>,
 }
 
 pub async fn append(
@@ -83,23 +90,13 @@ pub async fn append(
     if ids.is_empty() {
         return Ok(());
     }
-    use remote_attachments as r;
 
-    let rows = r::table
-        .inner_join(note_rows::table)
-        .inner_join(federation_objects::table.on(federation_objects::note_id.eq(note_rows::id)))
-        .filter(r::note_id.eq_any(ids))
-        .filter(r::source_url.is_not_null())
-        .order((r::note_id, r::position))
-        .select((
-            r::id,
-            r::note_id,
-            r::alt,
-            remote_image_sensitive(federation_objects::raw_json, r::position)
-                .or(r::imported_sensitive.is_not_distinct_from(true)),
-            r::declared_mime,
-            note_rows::visibility.eq_any(["followers", "specified"]),
-        ))
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "project JSONB once per selected note and extract bounded metadata by original attachment ordinal"
+    )]
+    let rows = diesel::sql_query(include_str!("attachment_previews.sql"))
+        .bind::<Array<Text>, _>(ids)
         .load::<Preview>(conn)
         .await
         .map_err(db::internal)?;
@@ -121,6 +118,7 @@ pub async fn append(
             height: None,
             unavailable: unavailable_all || (row.restricted && !proxy),
             alt: row.alt,
+            blurhash: row.blurhash.filter(|hash| valid_media_blurhash(hash)),
         });
     }
     Ok(())

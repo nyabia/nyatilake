@@ -1,9 +1,9 @@
 use super::{db, identity, origin, public};
-use crate::server::schema::{accounts, notes};
+use crate::server::{auth, posts, schema::{accounts, notes}};
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use dioxus::server::axum::{
-    extract::{Path, Query, Request},
+    extract::{Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
@@ -67,7 +67,29 @@ async fn profile_id(name: &str) -> Result<String, StatusCode> {
         .ok_or(StatusCode::NOT_FOUND)
 }
 
-pub async fn negotiate(req: Request, next: Next) -> Response {
+async fn html_note(id: &str, req: Request, next: Next) -> Result<Response, StatusCode> {
+    let mut headers = HeaderMap::new();
+    for cookie in req.headers().get_all(header::COOKIE).iter() {
+        headers.append(header::COOKIE, cookie.clone());
+    }
+    let response = next.run(req).await;
+    if response.status() != StatusCode::NOT_FOUND {
+        return Ok(response);
+    }
+
+    let viewer = auth::current_user_from_headers(&headers)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let target = posts::redraft_destination(id, viewer.as_ref().map(|u| u.id.as_str()))
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(match target {
+        Some(path) => Redirect::temporary(&format!("/notes/{path}")).into_response(),
+        None => response,
+    })
+}
+
+pub async fn negotiate(State(federation_enabled): State<bool>, req: Request, next: Next) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
         return next.run(req).await;
     }
@@ -85,6 +107,9 @@ pub async fn negotiate(req: Request, next: Next) -> Response {
             return Err(StatusCode::NOT_ACCEPTABLE);
         };
         if mime == HTML {
+            if let Some(id) = note {
+                return html_note(id, req, next).await;
+            }
             if let Some(id) = user_id {
                 if let Some((_, name)) = user(id).await? {
                     return Ok(Redirect::temporary(&format!("/@{name}")).into_response());
@@ -93,17 +118,11 @@ pub async fn negotiate(req: Request, next: Next) -> Response {
             return Ok(next.run(req).await);
         }
 
-        if !super::super::config().federation_enabled {
+        if !federation_enabled {
             return Err(StatusCode::NOT_FOUND);
         }
         let mut result = if let Some(id) = note {
-            let local_id = crate::models::note_db_id(id);
-            let id = if local_id == id {
-                note_id(id).await?
-            } else {
-                local_id
-            };
-            public::note(Path(id)).await
+            public::web_note(id).await
         } else {
             let id = if let Some(id) = user_id {
                 user(id).await?.ok_or(StatusCode::NOT_FOUND)?.0
@@ -113,7 +132,7 @@ pub async fn negotiate(req: Request, next: Next) -> Response {
             super::actor(Path(id)).await
         };
 
-        if result.status().is_success() {
+        if result.status().is_success() || (note.is_some() && result.status() == StatusCode::GONE) {
             result.headers_mut().insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static(if mime == LD { LD } else { ACTIVITY }),
@@ -126,6 +145,15 @@ pub async fn negotiate(req: Request, next: Next) -> Response {
     response
         .headers_mut()
         .append(header::VARY, HeaderValue::from_static("Accept"));
+    if note.is_some() {
+        if format.as_deref() == Some(HTML) {
+            response.headers_mut().append(header::VARY, HeaderValue::from_static("Cookie"));
+        }
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
     response
 }
 

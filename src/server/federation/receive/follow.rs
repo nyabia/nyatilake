@@ -208,6 +208,8 @@ pub(super) async fn accept(
         .do_nothing()
         .execute(conn)
         .await?;
+    posts::welcome_follower(conn, &follower_id, &actor.account_id)
+        .await.map_err(|_| anyhow!(inbox::Retryable))?;
     live(
         conn,
         "follow.changed",

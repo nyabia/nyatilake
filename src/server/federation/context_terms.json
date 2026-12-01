@@ -1,13 +1,13 @@
 {
   "reserved": [
-    "Accept", "Announce", "Application", "Collection", "Create", "Delete",
+    "Accept", "Add", "Announce", "Application", "Collection", "Create", "Delete",
     "Document", "Follow", "Group", "Image", "Like", "Link", "Mention", "Note",
     "OrderedCollection", "OrderedCollectionPage", "Organization", "Person",
-    "Public", "Question", "Reject", "Service", "Undo", "Update",
+    "Public", "Question", "Reject", "Remove", "Service", "Undo", "Update",
     "actor", "anyOf", "attributedTo", "attachment", "bcc", "bto", "cc",
-    "closed", "content", "controller", "endTime", "endpoints", "followers",
+    "closed", "content", "controller", "endTime", "endpoints", "first", "followers",
     "height", "href", "icon", "id", "image", "inbox", "inReplyTo", "mediaType",
-    "name", "object", "oneOf", "outbox", "owner", "preferredUsername", "rel",
+    "name", "object", "oneOf", "orderedItems", "outbox", "owner", "partOf", "preferredUsername", "rel",
     "signature", "signatureValue", "source", "summary", "tag", "target",
     "to", "totalItems", "type", "updated", "url", "verificationMethod",
     "width"
@@ -17,10 +17,10 @@
     "EmojiReact": ["litepub:EmojiReact"],
     "Hashtag": ["as:Hashtag"],
     "Key": ["sec:Key"],
-    "PropertyValue": ["schema:PropertyValue"],
+    "PropertyValue": ["schema:PropertyValue", "http://schema.org#PropertyValue", "http://schema.org/PropertyValue", "https://schema.org/PropertyValue"],
     "QuoteAuthorization": ["https://w3id.org/fep/044f#QuoteAuthorization"],
     "_misskey_content": ["misskey:_misskey_content"],
-    "_misskey_followedMessage": ["misskey:_misskey_followedMessage"],
+    "_misskey_followedMessage": ["misskey:_misskey_followedMessage", "https://misskey-hub.net/ns#_misskey_followedMessage"],
     "_misskey_license": ["misskey:_misskey_license"],
     "_misskey_makeNotesFollowersOnlyBefore": ["misskey:_misskey_makeNotesFollowersOnlyBefore"],
     "_misskey_makeNotesHiddenBefore": ["misskey:_misskey_makeNotesHiddenBefore"],
@@ -37,12 +37,19 @@
       {"@id": "toot:attributionDomains", "@type": "@id"}
     ],
     "automaticApproval": [{"@id": "gts:automaticApproval", "@type": "@id"}],
+    "blurhash": [
+      "toot:blurhash", "http://joinmastodon.org/ns#blurhash",
+      {"@id": "toot:blurhash"}, {"@id": "http://joinmastodon.org/ns#blurhash"}
+    ],
     "canFeature": [{"@id": "https://w3id.org/fep/7aa9#canFeature", "@type": "@id"}],
     "canQuote": [{"@id": "gts:canQuote", "@type": "@id"}],
     "conversation": ["ostatus:conversation"],
     "dc": ["http://purl.org/dc/terms/"],
     "discoverable": ["toot:discoverable"],
-    "featured": ["toot:featured", {"@id": "toot:featured", "@type": "@id"}],
+    "featured": [
+      "toot:featured", {"@id": "toot:featured", "@type": "@id"},
+      "http://joinmastodon.org/ns#featured", {"@id": "http://joinmastodon.org/ns#featured", "@type": "@id"}
+    ],
     "fedibird": ["http://fedibird.com/ns#"],
     "freeText": [{"@id": "misskey:freeText", "@type": "schema:text"}],
     "gts": ["https://gotosocial.org/ns#"],
@@ -60,21 +67,27 @@
     "misskey": ["https://misskey-hub.net/ns#"],
     "movedTo": [{"@id": "as:movedTo", "@type": "@id"}],
     "ostatus": ["http://ostatus.org#"],
+    "publicKey": [{"@id": "sec:publicKey", "@type": "@id"}],
+    "publicKeyPem": ["sec:publicKeyPem"],
     "quote": [{"@id": "https://w3id.org/fep/044f#quote", "@type": "@id"}],
     "quoteAuthorization": [{"@id": "https://w3id.org/fep/044f#quoteAuthorization", "@type": "@id"}],
     "quoteUri": ["http://fedibird.com/ns#quoteUri"],
     "quoteUrl": ["as:quoteUrl"],
-    "schema": ["http://schema.org#"],
+    "schema": ["http://schema.org#", "http://schema.org/", "https://schema.org/"],
     "sec": ["https://w3id.org/security#"],
     "sensitive": ["as:sensitive"],
+    "sharedInbox": [{"@id": "as:sharedInbox", "@type": "@id"}],
     "showFeatured": ["toot:showFeatured"],
     "showMedia": ["toot:showMedia"],
     "showRepliesInMedia": ["toot:showRepliesInMedia"],
     "suspended": ["toot:suspended"],
     "toot": ["http://joinmastodon.org/ns#"],
-    "value": ["schema:value"],
+    "value": ["schema:value", "http://schema.org#value", "http://schema.org/value", "https://schema.org/value"],
     "vcard": ["http://www.w3.org/2006/vcard/ns#"],
-    "votersCount": ["toot:votersCount"],
+    "votersCount": [
+      "toot:votersCount",
+      {"@id": "toot:votersCount", "@type": "http://www.w3.org/2001/XMLSchema#nonNegativeInteger"}
+    ],
     "wf": ["https://purl.archive.org/socialweb/webfinger#"],
     "xsd": ["http://www.w3.org/2001/XMLSchema#"]
   }

@@ -7,9 +7,17 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-const TRUSTED_CONTEXTS: [&str; 4] = [
+// Vocabularies accepted as-is without fetching. Each is a fixed, published
+// security or DID context whose terms either land in the core namespaces
+// below or stay opaque data, so trusting the URL cannot silently redefine a
+// consumed field: known terms declared inline are still checked against the
+// bundled table, and only unknown names become inert values.
+const TRUSTED_CONTEXTS: [&str; 7] = [
     "https://www.w3.org/ns/activitystreams",
     "https://w3id.org/security/v1",
+    "https://w3id.org/security/data-integrity/v1",
+    "https://w3id.org/security/multikey/v1",
+    "https://www.w3.org/ns/did/v1",
     "https://gotosocial.org/ns",
     "https://purl.archive.org/socialweb/webfinger",
 ];
@@ -22,8 +30,9 @@ const CORE_NAMESPACES: [&str; 3] = [
 ];
 const REJECTED: &str = "unsupported or redefined context term";
 
-pub(super) fn known_term(key: &str) -> bool {
-    TABLE.reserved.contains(key) || TABLE.terms.contains_key(key)
+pub(super) fn structured_term(key: &str) -> bool {
+    // A malformed scalar preview is ignored, never walked as an embedded object.
+    key != "blurhash" && (TABLE.reserved.contains(key) || TABLE.terms.contains_key(key))
 }
 
 pub(super) fn check_entry(

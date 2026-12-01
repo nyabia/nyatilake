@@ -1,13 +1,14 @@
 use super::{
+    feed::{reaction_people_id, NoteMenu, ReactionPeople},
     shared::{
         available_renote_target, ContentWarning, NoteBody, NoteHeading, NotePollView,
-        ReactionLabel, RenoteAttribution, SharedNote, UnavailableRenote,
+        RenoteAttribution, ReplyAttribution, SharedNote, UnavailableRenote,
     },
     Route,
 };
-use crate::models::{note_path_id, Account, Note};
+use crate::models::{Account, Note};
 use dioxus::prelude::*;
-use lucide_dioxus::{CornerDownRight, MessageCircle};
+use lucide_dioxus::MessageCircle;
 
 #[component]
 pub fn PublicNoteCard(note: Note, #[props(default = false)] expanded: bool) -> Element {
@@ -31,13 +32,14 @@ pub fn PublicNoteCard(note: Note, #[props(default = false)] expanded: bool) -> E
 fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> Element {
     let reveal = use_signal(|| expanded);
     let interactive = (use_context::<super::AppState>().interactive)();
+    let people = reaction_people_id(&note);
     rsx! {
         article { class: "note-card", "data-note-id": "{note.id}",
             if let Some(actor) = renote_actor { RenoteAttribution { actor } }
             if let Some(parent) = &note.reply_to {
-                Link { to: Route::NotePage { id: note_path_id(parent) }, class: "reply-context", CornerDownRight {} "답글" }
+                ReplyAttribution { parent: parent.clone(), handle: note.reply_to_handle.clone() }
             }
-            NoteHeading { id: note.id.clone(), author: note.author.clone(), public_id: note.public_id.clone(), created_at: note.created_at.clone(), visibility: note.visibility, source_url: note.source_url.clone(), site: note.source_site.clone(), detailed: expanded }
+            NoteHeading { id: note.id.clone(), author: note.author.clone(), public_id: note.public_id.clone(), created_at: note.created_at.clone(), edited: note.edited, visibility: note.visibility, source_url: note.source_url.clone(), site: note.source_site.clone(), detailed: expanded }
             if let Some(cw) = &note.cw {
                 ContentWarning { title: cw.clone(), revealed: reveal }
             }
@@ -62,22 +64,15 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
                     super::shared::NoteAttachments { attachments: note.attachments.clone() }
                 }
             }
-            if !note.reactions.is_empty() {
-                div { class: "reaction-list", role: "list", aria_label: "리액션",
-                    for reaction in &note.reactions {
-                        span { class: "reaction", role: "listitem", key: "{reaction.emoji}", aria_label: "{reaction.emoji} {reaction.count}개",
-                            ReactionLabel { emoji: reaction.emoji.clone(), icon_url: reaction.icon_url.clone() }
-                            small { "{reaction.count}" }
-                        }
-                    }
-                }
-                super::feed::ReactionPeople { note_id: note.id.clone(), reactions: note.reactions.clone(), interactive }
+            if let Some(id) = &people {
+                ReactionPeople { id: id.clone(), note_id: note.id.clone(), reactions: note.reactions.clone(), interactive }
             }
             div { class: "note-actions",
                 Link { to: Route::NotePage { id: note.public_id.clone() }, class: "note-action", title: "답글 보기", aria_label: "답글 {note.reply_count}개 보기", MessageCircle {} span { "{note.reply_count}" } }
                 div { class: "note-secondary-actions",
-                    super::feed::NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive,
-                        on_redraft: None, redraft_note: None }
+                    NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive,
+                        remote_author: note.author.host.is_some(),
+                        reaction_people: people, owned_note: None }
                 }
             }
         }

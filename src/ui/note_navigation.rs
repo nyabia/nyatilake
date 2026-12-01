@@ -74,6 +74,7 @@ pub(super) enum Workspace {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct NotePlacement {
     pub column: Column,
+    pub deck_cell: Option<String>,
     pub from: Workspace,
 }
 
@@ -156,7 +157,7 @@ mod browser {
         }
 
         fn append_placement(&self, state: &js_sys::Array, placement: Option<NotePlacement>) {
-            if let Some(NotePlacement { column, from }) = placement {
+            if let Some(NotePlacement { column, deck_cell, from }) = placement {
                 state.push(&JsValue::from(self.session));
                 state.push(&JsValue::from(column as u32));
                 let kind = match &from {
@@ -168,6 +169,9 @@ mod browser {
                 state.push(&JsValue::from(kind));
                 if let Workspace::Profile(username) = from {
                     state.push(&JsValue::from(username));
+                }
+                if let Some(cell) = deck_cell {
+                    state.set(6, JsValue::from(cell));
                 }
             }
         }
@@ -185,7 +189,11 @@ mod browser {
                 3 => Workspace::Profile(state.get(5).as_string()?),
                 _ => return None,
             };
-            Some(NotePlacement { column, from })
+            Some(NotePlacement {
+                column,
+                deck_cell: state.get(6).as_string(),
+                from,
+            })
         }
     }
 

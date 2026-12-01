@@ -297,6 +297,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
                     .await
                     .map_err(db::internal)?;
                 posts::notify(conn, &user.id, &follower, "follow", None, "").await?;
+                if remote.0.is_none() { posts::welcome_follower(conn, &follower, &user.id).await?; }
             }
 
             if approve && remote.0.is_some() {

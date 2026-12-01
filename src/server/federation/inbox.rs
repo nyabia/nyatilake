@@ -125,8 +125,21 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
     let mut authorization = None;
     loop {
         let resolution = Resolution { notes: &notes, attempted: &attempted, authorization: authorization.as_ref() };
-        let Err(error) = domain::receive(&raw, &actor_uri, &activity, resolution).await else {
-            return Ok(());
+        let error = match domain::receive(&raw, &actor_uri, &activity, resolution).await {
+            Ok(Some(actor)) => {
+                let kind = activity["type"].as_str();
+                let object = &activity["object"];
+                let refresh = kind == Some("Update") && matches!(object["type"].as_str(), Some("Person" | "Application" | "Service"))
+                    && object["id"].as_str() == Some(actor_uri.as_str());
+                if refresh || matches!(kind, Some("Create" | "Follow" | "Accept" | "Announce")) {
+                    if let Err(error) = super::featured::refresh(&raw, &actor, refresh, &client, &mut budget, signer).await {
+                        tracing::debug!(retryable = is_retryable(&error), "remote pins were not refreshed");
+                    }
+                }
+                return Ok(());
+            }
+            Ok(None) => return Ok(()),
+            Err(error) => error,
         };
         let Some(missing) = error.downcast_ref::<Missing>() else {
             return Err(error);

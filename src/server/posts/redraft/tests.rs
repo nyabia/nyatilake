@@ -4,6 +4,7 @@ use clap::Parser;
 
 const OWNER: &str = "redraft_owner";
 const OTHER: &str = "redraft_other";
+const BLURHASH: &str = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
 
 fn prepared(input: CreateNote) -> publication::Prepared {
     publication::Prepared { input, mentions: Vec::new(), execution: None }
@@ -96,6 +97,7 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
         ].map(|(id, owner, note)| (
             media::id.eq(id), media::owner_id.eq(owner), media::note_id.eq(note), media::storage_key.eq(id),
             media::mime_type.eq("image/webp"), media::size_bytes.eq(1_i64),
+            media::blurhash.eq(BLURHASH),
         )))
         .execute(&mut conn)
         .await
@@ -155,6 +157,7 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
     diesel::insert_into(media::table).values([("order_a", a), ("order_z", z)].map(|(id, key)| (
         media::id.eq(id), media::owner_id.eq(OWNER), media::storage_key.eq(format!("redraft-tests/{key}")),
         media::mime_type.eq("image/webp"), media::size_bytes.eq(1_i64),
+        media::blurhash.eq((id == "order_z").then_some(BLURHASH)),
     ))).execute(&mut conn).await.unwrap();
     atomic.attachment_ids = vec!["order_z".into(), "order_a".into()];
     for key in [a, z] {
@@ -169,7 +172,10 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
     let ordered = media::table.filter(media::note_id.eq(&replacement)).order(media::note_position)
         .select(media::id).load::<String>(&mut conn).await.unwrap();
     assert_eq!(ordered, ["order_z", "order_a"]);
-    assert_eq!(seed_in(&mut conn, &replacement).await.input.attachment_ids, atomic.attachment_ids);
+    let replacement_seed = seed_in(&mut conn, &replacement).await;
+    assert_eq!(replacement_seed.input.attachment_ids, atomic.attachment_ids);
+    assert_eq!(replacement_seed.attachments[0].blurhash.as_deref(), Some(BLURHASH));
+    assert_eq!(replacement_seed.attachments[1].blurhash, None);
     assert!(locked_source(&mut conn, "redraft_atomic", OWNER).await.unwrap().deleted_at.is_some());
     assert!(locked_source(&mut conn, "redraft_unrelated", OWNER).await.unwrap().deleted_at.is_none());
     assert_eq!(publish_in(&mut conn, "redraft_atomic", atomic, false).await.unwrap(), replacement);
@@ -177,7 +183,8 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
     assert_eq!(outbox::table.filter(outbox::object_id.eq("redraft_atomic")).filter(outbox::event_type.eq("note.deleted")).count().get_result::<i64>(&mut conn).await.unwrap(), 1);
 
     let early_seed = seed_in(&mut conn, "redraft_early").await;
-    assert!(early_seed.attachments.iter().any(|file| file.id == "redraft_unowned" && file.unavailable));
+    assert!(early_seed.attachments.iter().any(|file| file.id == "redraft_owned" && file.blurhash.as_deref() == Some(BLURHASH)));
+    assert!(early_seed.attachments.iter().any(|file| file.id == "redraft_unowned" && file.unavailable && file.blurhash.is_none()));
     assert!(early_seed.attachments.iter().any(|file| file.id == "redraft_missing_asset" && file.unavailable));
     let mut early = early_seed.input;
     let competing = seed_in(&mut conn, "redraft_early").await.input;

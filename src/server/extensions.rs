@@ -4,7 +4,7 @@ mod mutations;
 use super::db;
 use crate::{
     api::extension_admin::Package,
-    extensions::{separate_site, AttachmentAction, Manifest, PropertyCondition, WebDescriptor, COMPOSER, PRESENTATION, PROFILE},
+    extensions::{separate_site, AttachmentAction, DeckWidget, Manifest, PropertyCondition, WebDescriptor, COMPOSER, DECK_WIDGET, PRESENTATION, PROFILE},
 };
 use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -62,6 +62,7 @@ diesel::table! {
         generation -> BigInt,
         server_wasm -> Nullable<Text>,
         web_wasm -> Nullable<Text>,
+        deck_widgets -> Jsonb,
     }
 }
 
@@ -162,6 +163,37 @@ async fn active_attachment_actions(
         }
     }
     Ok(actions)
+}
+
+pub(crate) async fn deck_widgets() -> Result<Vec<DeckWidget>, ServerFnError> {
+    let mut conn = db::connection().await?;
+    active_deck_widgets(&mut conn).await
+}
+
+async fn active_deck_widgets(conn: &mut AsyncPgConnection) -> Result<Vec<DeckWidget>, ServerFnError> {
+    use extension_packages as p;
+    lock_catalog(conn).await?;
+    let rows = p::table
+        .filter(p::enabled.eq(true))
+        .filter(p::approved.contains([DECK_WIDGET].as_slice()))
+        .order(p::id)
+        .select((p::id, p::digest, p::manifest, p::deck_widgets))
+        .load::<(String, String, Value, Value)>(conn).await.map_err(db::internal)?;
+
+    let mut widgets = Vec::new();
+    for (id, digest, manifest, modules) in rows {
+        if !decode(manifest)?.grants(DECK_WIDGET) {
+            continue;
+        }
+        let modules: Vec<bundle::InstalledWidget> = serde_json::from_value(modules).map_err(db::internal)?;
+        widgets.extend(modules.into_iter().map(|entry| DeckWidget {
+            id: format!("{id}/{}", entry.id),
+            label: entry.label,
+            digest: digest.clone(),
+            module: entry.module,
+        }));
+    }
+    Ok(widgets)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

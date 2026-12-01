@@ -311,6 +311,14 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
         return event;
     }
 
+    if change.kind == "profile.pins.changed" {
+        event.profile_pins = !interests.blocked.contains(&change.author_id);
+        if change.author_id == account && !change.target_id.is_empty() {
+            event.note_ids.push(change.target_id.clone());
+        }
+        return event;
+    }
+
     if change.account_id == account {
         event.notifications = change.kind.starts_with("notification")
             && !interests.blocked.contains(&change.actor_id)
@@ -784,6 +792,7 @@ pub async fn subscribe(
                 event.local |= selected.local;
                 event.notifications |= selected.notifications;
                 event.bookmarks |= selected.bookmarks;
+                event.profile_pins |= selected.profile_pins;
                 event.follow_requests |= selected.follow_requests;
                 event.account |= selected.account;
                 event.extensions |= selected.extensions;
@@ -795,7 +804,7 @@ pub async fn subscribe(
             event.note_ids.sort_unstable(); event.note_ids.dedup();
             event.deleted_ids.sort_unstable(); event.deleted_ids.dedup();
 
-            if event.reset || event.home || event.local || event.notifications || event.bookmarks || event.follow_requests || event.account || event.extensions
+            if event.reset || event.home || event.local || event.notifications || event.bookmarks || event.profile_pins || event.follow_requests || event.account || event.extensions
                 || !event.note_ids.is_empty() || !event.deleted_ids.is_empty() {
                 yield event;
             }

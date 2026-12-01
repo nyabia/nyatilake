@@ -35,6 +35,22 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> anyhow::Result<&'a str> {
     ensure!(values.next().is_none(), "duplicate security header");
     Ok(value.to_str()?)
 }
+
+fn signed_metadata(headers: &HeaderMap) -> anyhow::Result<()> {
+    ensure!(headers.get("authorization").is_none(), "authorization signature is unsupported");
+    single(headers, "signature")?;
+    single(headers, "host")?;
+    let date = DateTime::parse_from_rfc2822(single(headers, "date")?)?.with_timezone(&Utc);
+    let skew = (Utc::now() - date).num_seconds();
+    ensure!((-60..=300).contains(&skew), "signature date outside accepted window");
+    Ok(())
+}
+
+pub(super) fn prepare_public_get(headers: &HeaderMap, method: &Method, uri: &Uri) -> anyhow::Result<Unverified> {
+    ensure!(matches!(*method, Method::GET | Method::HEAD), "expected GET or HEAD");
+    signed_metadata(headers)?;
+    checked(headers, method, uri)
+}
 /// Check body digest and the signed-header list before resolving an actor key.
 pub fn prepare(
     headers: &HeaderMap,
@@ -43,18 +59,7 @@ pub fn prepare(
     body: &[u8],
 ) -> anyhow::Result<Unverified> {
     ensure!(*method == Method::POST, "inbox only accepts POST");
-    ensure!(
-        headers.get("authorization").is_none(),
-        "authorization signature is unsupported"
-    );
-    single(headers, "signature")?;
-    single(headers, "host")?;
-    let date = DateTime::parse_from_rfc2822(single(headers, "date")?)?.with_timezone(&Utc);
-    let skew = (Utc::now() - date).num_seconds();
-    ensure!(
-        (-60..=300).contains(&skew),
-        "signature date outside accepted window"
-    );
+    signed_metadata(headers)?;
 
     let digest = single(headers, "digest")?;
     let mut sha = None;
@@ -71,6 +76,10 @@ pub fn prepare(
         supplied.len() == computed.len() && bool::from(supplied.ct_eq(computed.as_slice())),
         "body digest mismatch"
     );
+    checked(headers, method, uri)
+}
+
+fn checked(headers: &HeaderMap, method: &Method, uri: &Uri) -> anyhow::Result<Unverified> {
     let checked = config(method)
         .begin_verify(method, uri.path_and_query(), headers.clone())
         .map_err(|e| anyhow!(e.to_string()))?;

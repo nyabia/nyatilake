@@ -325,15 +325,14 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
 
     let notices_for_author = || visible_notifications("rn_author").select(NoticeRow::as_select());
     let rows = notices_for_author().load(&mut conn).await.unwrap();
-    let [notice]: [Notification; 1] = hydrate_notifications(&mut conn, rows, "rn_author")
-        .await
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let notifications = hydrate_notifications(&mut conn, rows, "rn_author", None).await.unwrap();
+    let [notice]: [Notification; 1] = notifications.items.try_into().unwrap();
     assert_eq!(notice.kind, "renote");
     assert_eq!(notice.actor.id, "rn_sharer");
     assert_eq!(notice.note_id.as_deref(), Some("rn_home"));
-    assert_eq!(notice.text, "Home original");
+    assert_eq!(notifications.notes["rn_home"].body, NotificationBody::Mfm {
+        text: "Home original".into(), emojis: Vec::new(),
+    });
     assert!(!notice.read);
     diesel::update(notices::table.find(&notice.id))
         .set(notices::read_at.eq(Utc::now()))

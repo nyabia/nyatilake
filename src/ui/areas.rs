@@ -47,15 +47,14 @@ pub(super) fn PublicLayout() -> Element {
     rsx! {
         div { class, inert: (state.composer_open)().then_some(""),
             super::shared::PublicHeader { site: site.clone() }
+            super::composer::publishing::TransferStatus {}
             SuspenseBoundary { fallback: |_| rsx! { super::shared::Loading {} }, Outlet::<super::Route> {} }
             if matches!(route, super::Route::Landing {} | super::Route::Login {} | super::Route::Signup {} | super::Route::Rules {} | super::Route::Privacy {} | super::Route::Terms {}) {
                 super::shared::PublicFooter { site }
             }
         }
         if let Some(account) = (state.account)().filter(|_| (state.composer_open)()) {
-            InlineComposer { key: "{account.id}-{scope}", parent, modal_open: state.composer_open,
-                on_posted: move |_| state.close_composer(),
-            }
+            InlineComposer { key: "{account.id}-{scope}", parent, modal_open: state.composer_open }
         }
 
     }
@@ -205,9 +204,7 @@ fn AppScreen(page: AppPage) -> Element {
             }
         }
         if let Some(account) = (state.account)() {
-            Composer { key: "{account.id}-{scope}", parent, modal_open: state.composer_open,
-                on_posted: move |_| state.close_composer(),
-            }
+            Composer { key: "{account.id}-{scope}", parent, modal_open: state.composer_open }
         }
     }
 }

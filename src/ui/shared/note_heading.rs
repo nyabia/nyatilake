@@ -1,12 +1,12 @@
-use super::{readable_time, visibility_label, Avatar, DisplayName, Message};
-use crate::ui::{local_domain, profile_link};
+use super::{visibility_label, Avatar, DisplayName, Message};
+use crate::ui::{local_domain, profile_link, Route};
 use crate::{
     models::{Account, NoteSite, Visibility},
     ui::i18n::note_age,
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use dioxus::prelude::*;
-use lucide_dioxus::{Globe, House, Mail, Repeat2, Users};
+use lucide_dioxus::{Globe, House, LockKeyhole, Mail, Repeat2, RotateCcwClock};
 
 #[derive(Clone)]
 struct NoteHeaderContext {
@@ -60,6 +60,7 @@ pub(in crate::ui) fn NoteHeading(
     author: Account,
     public_id: String,
     created_at: String,
+    edited: bool,
     visibility: Visibility,
     source_url: Option<String>,
     site: Option<NoteSite>,
@@ -89,19 +90,21 @@ pub(in crate::ui) fn NoteHeading(
         span { class: "note-site-name", "{site_name}" }
     };
     let display_timezone = crate::ui::time::use_display_timezone();
-    let full_time = if detailed {
-        crate::ui::time::format_note_time(&created_at, &display_timezone)
+    let now = (context.now)();
+    let (time_label, full_time) = if let Some(local) = crate::ui::time::local_instant(&created_at, &display_timezone) {
+        let elapsed = now - local.timestamp();
+        let label = if detailed {
+            let stamp = local.format("%Y-%m-%d %H:%M");
+            note_age(elapsed).map_or_else(|| stamp.to_string(), |age| format!("{stamp} ({age})"))
+        } else {
+            (elapsed < 604800).then(|| note_age(elapsed)).flatten()
+                .unwrap_or_else(|| local.format("%Y.%m.%d").to_string())
+        };
+        (label, crate::ui::time::hover_time(&local))
     } else {
-        readable_time(&created_at)
+        (created_at.clone(), created_at.clone())
     };
-    let time_label = if detailed {
-        full_time.clone()
-    } else if let Ok(date) = DateTime::parse_from_rfc3339(&created_at) {
-        note_age((context.now)() - date.timestamp())
-            .unwrap_or_else(|| date.format("%Y.%m.%d").to_string())
-    } else {
-        full_time.clone()
-    };
+    let history = edited.then(|| Route::RevisionPage { id: public_id.clone() });
     rsx! {
         div { class: "note-heading",
             Link { to: profile.clone(), class: "avatar-link", aria_label: "{author.display_name} 프로필",
@@ -114,8 +117,13 @@ pub(in crate::ui) fn NoteHeading(
             }
             div { class: "note-meta",
                 div { class: "note-meta-line",
-                    crate::ui::note_navigation::NoteLink { id, public_id, class: "note-time", title: "{created_at}", aria_label: "{full_time}에 게시한 글 열기",
+                    crate::ui::note_navigation::NoteLink { id, public_id, class: "note-time", title: full_time.clone(), aria_label: "{full_time}에 게시한 글 열기",
                         time { datetime: created_at, "{time_label}" }
+                    }
+                    if let Some(to) = history {
+                        Link { to, class: "note-history-link", title: Message::NoteRevisions.text(), aria_label: Message::NoteRevisions.text(),
+                            span { aria_hidden: "true", RotateCcwClock {} }
+                        }
                     }
                     span { class: "visibility-indicator", title: "공개 범위",
                         VisibilityIcon { value: visibility }
@@ -162,7 +170,7 @@ pub(in crate::ui) fn VisibilityIcon(value: Visibility) -> Element {
     match value {
         Visibility::Public => rsx! { Globe {} },
         Visibility::Home => rsx! { House {} },
-        Visibility::Followers => rsx! { Users {} },
+        Visibility::Followers => rsx! { LockKeyhole {} },
         Visibility::Specified => rsx! { Mail {} },
     }
 }

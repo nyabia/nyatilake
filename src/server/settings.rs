@@ -1,3 +1,4 @@
+pub(crate) mod deck;
 pub(crate) mod profile;
 
 use super::{

@@ -1,5 +1,6 @@
 use super::{audience::Recipient, blocked_by_either, html_text, identity, internal, origin, NoteChange, OutNote};
-use super::super::{ap_media_url, note_content, quotes};
+use super::super::{ap_media_url, context, note_content, quotes};
+use crate::models::valid_media_blurhash;
 use crate::server::{
     auth, emojis, note_history, polls,
     schema::{accounts, media, misskey_note_attachments, misskey_note_recipients},
@@ -84,6 +85,10 @@ pub(super) async fn compose(
                "published":note.created_at.to_rfc3339(),"to":to,"cc":cc})
     } else {
         let (attachments, sensitive) = attachments(conn, note_id, &note.visibility).await?;
+        let context = context::note_context(
+            json!({"misskey":"https://misskey-hub.net/ns#","_misskey_content":"misskey:_misskey_content"}),
+            &attachments,
+        );
         let reply = if let Some(parent) = &note.reply_to {
             Some(identity::object_uri(conn, parent).await.map_err(internal)?)
         } else {
@@ -127,7 +132,7 @@ pub(super) async fn compose(
             NoteChange::Create => {}
         }
         let kind = if matches!(change, NoteChange::Create) { "Create" } else { "Update" };
-        json!({"@context":["https://www.w3.org/ns/activitystreams",{"misskey":"https://misskey-hub.net/ns#","_misskey_content":"misskey:_misskey_content"}],"id":id,"type":kind,"actor":actor,"to":object["to"],"cc":object["cc"],"object":object})
+        json!({"@context":context,"id":id,"type":kind,"actor":actor,"to":object["to"],"cc":object["cc"],"object":object})
     };
     Ok((id, payload))
 }
@@ -143,22 +148,26 @@ pub(in crate::server::federation) async fn attachments(
         .filter(media::note_id.eq(note_id))
         .order((media::note_position.asc().nulls_last(), misskey_note_attachments::position.nullable().asc().nulls_last(),
             media::created_at, media::id))
-        .select((media::id, media::mime_type, media::alt, media::sensitive, media::storage_key))
-        .load::<(String, String, String, bool, String)>(conn)
+        .select((media::id, media::mime_type, media::alt, media::sensitive, media::storage_key, media::blurhash))
+        .load::<(String, String, String, bool, String, Option<String>)>(conn)
         .await
         .map_err(internal)?;
     let mut sensitive = false;
     // Restricted links keep the app route for the send-time per-recipient rewrite.
     let open = matches!(visibility, "public" | "home");
     let mut attachments = Vec::with_capacity(files.len());
-    for (id, mime, alt, file_sensitive, storage_key) in files {
+    for (id, mime, alt, file_sensitive, storage_key, blurhash) in files {
         sensitive |= file_sensitive;
         let url = if open {
             ap_media_url(&id, &storage_key).map_err(|_| auth::error(500, "첨부 주소를 만들 수 없습니다."))?
         } else {
             format!("{}/media/{id}", origin())
         };
-        attachments.push(json!({"type":"Document","mediaType":mime,"url":url,"name":alt,"sensitive":file_sensitive}));
+        let mut file = json!({"type":"Document","mediaType":mime,"url":url,"name":alt,"sensitive":file_sensitive});
+        if let Some(hash) = blurhash.filter(|hash| mime.starts_with("image/") && valid_media_blurhash(hash)) {
+            file["blurhash"] = Value::String(hash);
+        }
+        attachments.push(file);
     }
     Ok((attachments, sensitive))
 }

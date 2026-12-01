@@ -156,6 +156,7 @@ pub struct MediaRow {
     pub preview_size_bytes: Option<i64>,
     pub preview_width: Option<i32>,
     pub preview_height: Option<i32>,
+    pub blurhash: Option<String>,
 }
 
 impl MediaRow {
@@ -174,6 +175,7 @@ impl MediaRow {
             size_bytes: Some(self.size_bytes),
             unavailable: false,
             alt: self.alt.clone(),
+            blurhash: self.blurhash.clone(),
         }
     }
 }

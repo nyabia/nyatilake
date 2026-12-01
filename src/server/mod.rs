@@ -13,9 +13,13 @@ mod media_restore;
 pub mod membership;
 mod note_history;
 mod original_media;
+#[cfg(test)]
+mod note_routes_tests;
 mod polls;
 pub mod posts;
+pub(crate) mod profile_fields;
 pub(crate) mod profile_images;
+pub(crate) mod profile_pins;
 mod remote_cache;
 pub mod relationships;
 pub mod schema;
@@ -112,49 +116,57 @@ pub fn launch() {
                 .route("/emojis/{name}", get(emojis::object))
                 .route("/ap/media/{id}", get(federation::private_media::serve))
                 .route("/ap/instance", get(federation::instance::actor))
-                .route(
-                    "/ap/activities/announce/{id}",
-                    get(federation::public::announce_activity),
-                )
                 .route("/ap/actors/{id}", get(federation::actor))
                 .route("/.well-known/webfinger", get(federation::webfinger))
                 .route("/.well-known/nodeinfo", get(federation::nodeinfo::discovery))
                 .route("/nodeinfo/2.0", get(federation::nodeinfo::schema_2_0))
                 .route("/nodeinfo/2.1", get(federation::nodeinfo::schema_2_1))
-                .route("/ap/notes/{id}", get(federation::public::note))
                 .route(
                     "/ap/quote-authorizations/{id}",
                     get(federation::quotes::authorization),
-                )
-                .route(
-                    "/ap/activities/create/{id}",
-                    get(federation::public::create_activity),
                 )
                 .route(
                     "/ap/actors/{id}/followers",
                     get(federation::public::followers),
                 )
                 .route("/ap/actors/{id}/outbox", get(federation::public::outbox))
+                .route("/ap/actors/{id}/collections/featured", get(federation::featured::collection))
                 .route("/inbox", post(federation::inbox::receive))
                 .route("/users/{id}/inbox", post(federation::inbox::receive))
 
                 .route("/users/{id}/publickey", get(federation::legacy::key))
                 .route("/users/{id}/followers", get(federation::legacy::followers))
                 .route("/users/{id}/outbox", get(federation::legacy::outbox))
-                .route("/notes/{id}/activity", get(federation::legacy::create))
+                .route("/users/{id}/collections/featured", get(federation::featured::legacy_collection))
                 .route("/ap/inbox", post(federation::inbox::receive))
                 .route("/ap/actors/{id}/inbox", post(federation::inbox::receive))
         } else {
             router
         };
 
-        let router = router
-            .layer(middleware::from_fn(federation::legacy::negotiate))
+        let router = note_routes(router, config().federation_enabled)
             .layer(middleware::from_fn(request_limits))
             .layer(middleware::map_response(private_responses));
 
         Ok(router)
     });
+}
+
+fn note_routes(
+    router: dioxus::server::axum::Router,
+    federation_enabled: bool,
+) -> dioxus::server::axum::Router {
+    use dioxus::server::axum::{middleware, routing::get};
+    let router = if federation_enabled {
+        router
+            .route("/ap/notes/{id}", get(federation::public::note))
+            .route("/ap/activities/create/{id}", get(federation::public::create_activity))
+            .route("/ap/activities/announce/{id}", get(federation::public::announce_activity))
+            .route("/notes/{id}/activity", get(federation::legacy::create))
+    } else {
+        router
+    };
+    router.layer(middleware::from_fn_with_state(federation_enabled, federation::legacy::negotiate))
 }
 
 async fn launch_page(

@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+mod deck_widgets;
+pub use deck_widgets::DeckWidget;
+pub(crate) use deck_widgets::{WidgetModule, WidgetStyle, WidgetValue};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PropertyKind {
@@ -22,6 +26,12 @@ pub struct WebDescriptor {
     pub module_url: Option<String>,
     pub when: Option<PropertyCondition>,
     pub avatar_ears: bool,
+}
+
+impl WebDescriptor {
+    pub(crate) fn decorates_avatar(&self, properties: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
+        self.avatar_ears && self.when.as_ref().is_some_and(|when| properties.get(&when.iri) == Some(&when.equals))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,4 +93,4 @@ pub(crate) fn separate_site(app: &url::Url, editor: &url::Url) -> bool {
 #[cfg(feature = "server")]
 mod manifest;
 #[cfg(feature = "server")]
-pub(crate) use manifest::{Manifest, COMPOSER, PRESENTATION, PROFILE};
+pub(crate) use manifest::{Manifest, COMPOSER, DECK_WIDGET, PRESENTATION, PROFILE};

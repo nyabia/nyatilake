@@ -98,7 +98,12 @@ pub(super) async fn permitted(job: &Job) -> anyhow::Result<bool> {
     }
 
     match (kind, object_type) {
-        ("Update", Some("Person")) => profile_update(&mut conn, job).await,
+        ("Update", Some("Person")) => profile_update(&mut conn, job, None).await,
+        ("Add" | "Remove", _) => {
+            let Some(uri) = object.as_str() else { return Ok(false); };
+            let Some(note) = identity::resolve_note(&mut conn, uri).await? else { return Ok(false); };
+            profile_update(&mut conn, job, Some(&note)).await
+        }
         ("Announce", _) => announce(&mut conn, job).await,
         ("Create", _) => {
             if let Some(ballot) = object["id"].as_str()
@@ -149,7 +154,7 @@ async fn public_follower(conn: &mut AsyncPgConnection, job: &Job, object: &Value
     Ok(diesel::select(exists(eligible)).get_result(conn).await?)
 }
 
-async fn profile_update(conn: &mut AsyncPgConnection, job: &Job) -> anyhow::Result<bool> {
+async fn profile_update(conn: &mut AsyncPgConnection, job: &Job, pin: Option<&str>) -> anyhow::Result<bool> {
     let follower = follows::table
         .inner_join(federation_actors::table.on(federation_actors::account_id.eq(follows::follower_id)))
         .inner_join(accounts::table.on(accounts::id.eq(follows::follower_id)))
@@ -159,7 +164,16 @@ async fn profile_update(conn: &mut AsyncPgConnection, job: &Job) -> anyhow::Resu
         .filter(federation_contact_allowed(accounts::host, true))
         .filter(not(blocked!(job.actor_id.as_str(), accounts::id)))
         .select(follows::follower_id);
-    Ok(diesel::select(active_delivery!(job).and(exists(follower))).get_result(conn).await?)
+    let allowed = active_delivery!(job).and(exists(follower));
+    if let Some(note) = pin {
+        let visible = exists(notes::table.find(note)
+            .filter(notes::author_id.eq(&job.actor_id))
+            .filter(notes::local_author)
+            .filter(crate::server::profile_pins::eligible())
+            .select(notes::id));
+        return Ok(diesel::select(allowed.and(visible)).get_result(conn).await?);
+    }
+    Ok(diesel::select(allowed).get_result(conn).await?)
 }
 
 async fn announce(conn: &mut AsyncPgConnection, job: &Job) -> anyhow::Result<bool> {

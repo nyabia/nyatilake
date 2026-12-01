@@ -12,10 +12,93 @@ use dioxus::prelude::*;
 use nyatilake_mfm::{is_safe_url, parse, Document, Node, STYLES};
 use std::collections::BTreeMap;
 
+mod inline_emoji;
+use inline_emoji::InlineCustomEmoji;
+pub(crate) use inline_emoji::{EmojiBubble, EmojiInfo};
+
+#[derive(Clone, Copy, Default)]
+struct RenderContext<'a> {
+    images: &'a [String],
+    remote: Option<&'a str>,
+    author: Option<&'a str>,
+    guest_urls: Option<&'a BTreeMap<String, String>>,
+    mention_icons: Option<&'a BTreeMap<String, String>>,
+    single_emoji: Option<&'a str>,
+    inspect: bool,
+    inert: bool,
+}
+
+impl RenderContext<'_> {
+    fn inside_link(self) -> Self {
+        Self { inert: true, ..self }
+    }
+
+    fn logo(self, handle: Option<&str>, label: &str) -> Option<MentionLogo> {
+        mention_logo(handle, label, self.mention_icons?)
+    }
+
+    fn emoji(self, name: &str) -> Element {
+        rsx! { InlineCustomEmoji {
+            key: "{name}", name: name.to_owned(), remote_emoji_note_id: self.remote.map(str::to_owned),
+            author_host: self.author.map(str::to_owned), doubled: self.single_emoji == Some(name),
+            inspect: self.inspect, linked: self.inert,
+        } }
+    }
+}
+
+/// Whitespace is neutral; every substantive node must be the one emoji.
+fn one_emoji<'a, T>(
+    nodes: &'a [T],
+    mut describe: impl FnMut(&'a T) -> Result<Option<&'a str>, ()>,
+) -> Result<Option<&'a str>, ()> {
+    let mut found = None;
+    for node in nodes {
+        let Some(name) = describe(node)? else { continue };
+        if found.replace(name).is_some() {
+            return Err(());
+        }
+    }
+    Ok(found)
+}
+
+fn single_mfm_emoji<'a>(document: &'a Document, allowed: &[String]) -> Option<&'a str> {
+    fn scan(nodes: &[Node]) -> Result<Option<&str>, ()> {
+        one_emoji(nodes, |node| match node {
+            Node::Text(text) if text.trim().is_empty() => Ok(None),
+            Node::Newline => Ok(None),
+            Node::Bold(children) | Node::Italic(children) | Node::Strike(children) => scan(children),
+            Node::CustomEmoji(name) => Ok(Some(name)),
+            _ => Err(()),
+        })
+    }
+    if document.limited {
+        return None;
+    }
+    scan(&document.nodes).ok().flatten()
+        .filter(|name| is_emoji_name(name) && allowed.iter().any(|allowed| allowed.as_str() == *name))
+}
+
+fn single_html_emoji(body: &HtmlBody) -> Option<&str> {
+    fn scan(nodes: &[HtmlInline]) -> Result<Option<&str>, ()> {
+        one_emoji(nodes, |node| match node {
+            HtmlInline::Text(text) if text.trim().is_empty() => Ok(None),
+            HtmlInline::Break => Ok(None),
+            HtmlInline::Bold(children) | HtmlInline::Italic(children) | HtmlInline::Strike(children) => scan(children),
+            HtmlInline::Emoji { name } if is_emoji_name(name) => Ok(Some(name)),
+            _ => Err(()),
+        })
+    }
+    one_emoji(&body.blocks, |block| match block {
+        HtmlBlock::Paragraph { children } => scan(children),
+        _ => Err(()),
+    }).ok().flatten()
+}
+
 /// Mount once at the application root, not once for every note.
 #[component]
 pub fn MfmStyles() -> Element {
-    rsx! { document::Style { "{STYLES}" } }
+    let emoji_styles = include_str!("mfm_view/inline_emoji.css");
+    rsx! { document::Style { "{STYLES}" } document::Style { "{emoji_styles}" } }
 }
 
 #[component]
@@ -31,10 +114,11 @@ pub fn Mfm(
     mention_icons: BTreeMap<String, String>,
 ) -> Element {
     let parsed = use_memo(use_reactive(&text, |value| parse(&value)));
-    let document = parsed.read().clone();
-    rsx! {
-        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref(), author_host.as_deref(), None, &mention_icons)} }
-    }
+    let context = RenderContext {
+        images: &body_emojis, remote: remote_emoji_note_id.as_deref(), author: author_host.as_deref(),
+        mention_icons: Some(&mention_icons), ..Default::default()
+    };
+    rsx! { div { class: "mfm", {render_nodes(&parsed.read().nodes, context)} } }
 }
 
 /// Renders an already parsed document, so one parse can also feed link collection.
@@ -46,11 +130,16 @@ pub fn MfmParsed(
     #[props(default)] author_host: Option<String>,
     #[props(default)] mfm_mention_urls: BTreeMap<String, String>,
     #[props(default)] mention_icons: BTreeMap<String, String>,
+    #[props(default)] inspect_emojis: bool,
+    #[props(default)] preview: bool,
 ) -> Element {
-    let guest_urls = (!mfm_mention_urls.is_empty()).then_some(&mfm_mention_urls);
-    rsx! {
-        div { class: "mfm", {render_nodes(&document.nodes, &body_emojis, remote_emoji_note_id.as_deref(), author_host.as_deref(), guest_urls, &mention_icons)} }
-    }
+    let context = RenderContext {
+        images: &body_emojis, remote: remote_emoji_note_id.as_deref(), author: author_host.as_deref(),
+        guest_urls: Some(&mfm_mention_urls), mention_icons: Some(&mention_icons),
+        single_emoji: single_mfm_emoji(&document, &body_emojis),
+        inspect: inspect_emojis, inert: preview,
+    };
+    rsx! { div { class: "mfm", {render_nodes(&document.nodes, context)} } }
 }
 
 /// Destinations the rendered document presents as links, in order, without
@@ -120,25 +209,31 @@ pub fn HtmlBodyView(
     body: HtmlBody,
     remote_emoji_note_id: Option<String>,
     #[props(default)] mention_icons: BTreeMap<String, String>,
+    #[props(default)] author_host: Option<String>,
+    #[props(default)] inspect_emojis: bool,
+    #[props(default)] preview: bool,
 ) -> Element {
-    rsx! {
-        div { class: "mfm html-body", {render_blocks(&body.blocks, remote_emoji_note_id.as_deref(), &mention_icons)} }
-    }
+    let context = RenderContext {
+        remote: remote_emoji_note_id.as_deref(), author: author_host.as_deref(), mention_icons: Some(&mention_icons),
+        single_emoji: single_html_emoji(&body),
+        inspect: inspect_emojis, inert: preview, ..Default::default()
+    };
+    rsx! { div { class: "mfm html-body", {render_blocks(&body.blocks, context)} } }
 }
 
-fn render_blocks(blocks: &[HtmlBlock], remote: Option<&str>, icons: &BTreeMap<String, String>) -> Element {
+fn render_blocks(blocks: &[HtmlBlock], context: RenderContext<'_>) -> Element {
     rsx! { for (index, block) in blocks.iter().enumerate() {
-        Fragment { key: "{index}", {render_block(block, remote, icons)} }
+        Fragment { key: "{index}", {render_block(block, context)} }
     } }
 }
 
-fn render_block(block: &HtmlBlock, remote: Option<&str>, icons: &BTreeMap<String, String>) -> Element {
+fn render_block(block: &HtmlBlock, context: RenderContext<'_>) -> Element {
     match block {
-        HtmlBlock::Paragraph { children } => rsx! { p { {render_inlines(children, remote, icons)} } },
-        HtmlBlock::Quote { children } => rsx! { blockquote { {render_blocks(children, remote, icons)} } },
+        HtmlBlock::Paragraph { children } => rsx! { p { {render_inlines(children, context)} } },
+        HtmlBlock::Quote { children } => rsx! { blockquote { {render_blocks(children, context)} } },
         HtmlBlock::List { ordered, items } => {
             let rows = rsx! { for (index, item) in items.iter().enumerate() {
-                li { key: "{index}", {render_blocks(item, remote, icons)} }
+                li { key: "{index}", {render_blocks(item, context)} }
             } };
             if *ordered {
                 rsx! { ol { {rows} } }
@@ -147,41 +242,41 @@ fn render_block(block: &HtmlBlock, remote: Option<&str>, icons: &BTreeMap<String
             }
         }
         HtmlBlock::Code { text } => rsx! { pre { code { "{text}" } } },
+        HtmlBlock::Source { .. } if context.inert => rsx! {},
         HtmlBlock::Source { url } => rsx! { p { class: "note-source-link", a {
             href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", "{url}"
         } } },
     }
 }
 
-fn render_inlines(children: &[HtmlInline], remote: Option<&str>, icons: &BTreeMap<String, String>) -> Element {
+fn render_inlines(children: &[HtmlInline], context: RenderContext<'_>) -> Element {
     rsx! { for (index, child) in children.iter().enumerate() {
-        Fragment { key: "{index}", {render_inline(child, remote, icons)} }
+        Fragment { key: "{index}", {render_inline(child, context)} }
     } }
 }
 
-fn render_inline(node: &HtmlInline, remote: Option<&str>, icons: &BTreeMap<String, String>) -> Element {
+fn render_inline(node: &HtmlInline, context: RenderContext<'_>) -> Element {
     match node {
         HtmlInline::Text(text) => rsx! { EmojiText { text: text.clone() } },
         HtmlInline::Break => rsx! { br {} },
-        HtmlInline::Bold(children) => rsx! { strong { {render_inlines(children, remote, icons)} } },
-        HtmlInline::Italic(children) => rsx! { em { {render_inlines(children, remote, icons)} } },
-        HtmlInline::Strike(children) => rsx! { del { {render_inlines(children, remote, icons)} } },
+        HtmlInline::Bold(children) => rsx! { strong { {render_inlines(children, context)} } },
+        HtmlInline::Italic(children) => rsx! { em { {render_inlines(children, context)} } },
+        HtmlInline::Strike(children) => rsx! { del { {render_inlines(children, context)} } },
         HtmlInline::Code(text) => rsx! { code { "{text}" } },
-        HtmlInline::Emoji { name } => rsx! { InlineCustomEmoji {
-            key: "{name}", name: name.clone(), remote_emoji_note_id: remote.map(str::to_owned)
-        } },
+        HtmlInline::Emoji { name } => context.emoji(name),
+        HtmlInline::Link { children, .. } | HtmlInline::Mention { children, .. } if context.inert => {
+            render_inlines(children, context)
+        }
         HtmlInline::Link { url, children } => rsx! { a {
-            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_inlines(children, remote, icons)}
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_inlines(children, context.inside_link())}
         } },
         HtmlInline::Mention { acct, external_url, children } => {
-            // A rich label keeps its markup; the logo still follows the resolved
-            // handle's own domain, or the domain its flattened text names.
             let label = plain_label(children);
             let label_text = label.clone().unwrap_or_else(|| inline_label(children));
-            let logo = mention_logo(acct.as_deref(), &label_text, icons);
+            let logo = context.logo(acct.as_deref(), &label_text);
             rsx! {
                 MentionLink { handle: acct.clone(), guest_url: external_url.clone(),
-                    label, logo, {render_inlines(children, remote, icons)}
+                    label, logo, {render_inlines(children, context.inside_link())}
                 }
             }
         }
@@ -342,9 +437,8 @@ pub fn MfmPreview(text: String) -> Element {
         crate::api::emoji_matches(request).await.unwrap_or_default()
     });
     let images = matches().unwrap_or_default();
-    rsx! {
-        div { class: "mfm", {render_nodes(&parsed.read().nodes, &images, None, None, None, &BTreeMap::new())} }
-    }
+    let context = RenderContext { images: &images, ..Default::default() };
+    rsx! { div { class: "mfm", {render_nodes(&parsed.read().nodes, context)} } }
 }
 
 #[component]
@@ -352,7 +446,13 @@ pub fn ExcerptWithEmojis(
     text: String,
     emojis: Vec<EmojiOccurrence>,
     remote_emoji_note_id: Option<String>,
+    #[props(default)] inspect_emojis: bool,
+    #[props(default)] author_host: Option<String>,
 ) -> Element {
+    let context = RenderContext {
+        remote: remote_emoji_note_id.as_deref(), author: author_host.as_deref(),
+        inspect: inspect_emojis, ..Default::default()
+    };
     let mut end = 0;
     let mut parts = Vec::new();
     for emoji in emojis {
@@ -363,100 +463,58 @@ pub fn ExcerptWithEmojis(
         let Some(before) = text.get(end..emoji.start) else {
             continue;
         };
-        parts.push(rsx! { EmojiText { text: before } InlineCustomEmoji { name: emoji.name, remote_emoji_note_id: remote_emoji_note_id.clone() } });
+        parts.push(rsx! { EmojiText { text: before } {context.emoji(&emoji.name)} });
         end = text.len() - suffix.len();
     }
     let tail = &text[end..];
     rsx! { {parts.into_iter()} EmojiText { text: tail.to_owned() } }
 }
 
-#[component]
-fn InlineCustomEmoji(name: String, remote_emoji_note_id: Option<String>) -> Element {
-    let mut failed = use_signal(|| false);
-    let shortcode = format!(":{name}:");
-    let src = match remote_emoji_note_id {
-        Some(id) => format!("/remote-note-emoji-icons/{id}/{name}"),
-        None => format!("/emoji-icons/{name}"),
-    };
-    rsx! {
-        if failed() || !is_emoji_name(&name) {
-            span { class: "mfm-custom-emoji", "{shortcode}" }
-        } else {
-            img { class: "inline-custom-emoji", src, alt: "{shortcode}",
-                title: "{shortcode}", onerror: move |_| failed.set(true)
-            }
-        }
-    }
-}
-
-fn render_nodes(
-    nodes: &[Node],
-    images: &[String],
-    remote: Option<&str>,
-    author: Option<&str>,
-    guest_urls: Option<&BTreeMap<String, String>>,
-    mention_icons: &BTreeMap<String, String>,
-) -> Element {
+fn render_nodes(nodes: &[Node], context: RenderContext<'_>) -> Element {
     rsx! { for (index, node) in nodes.iter().enumerate() {
-        Fragment { key: "{index}", {render_node(node, images, remote, author, guest_urls, mention_icons)} }
+        Fragment { key: "{index}", {render_node(node, context)} }
     } }
 }
 
-fn render_node(
-    node: &Node,
-    images: &[String],
-    remote: Option<&str>,
-    author: Option<&str>,
-    guest_urls: Option<&BTreeMap<String, String>>,
-    mention_icons: &BTreeMap<String, String>,
-) -> Element {
+fn render_node(node: &Node, context: RenderContext<'_>) -> Element {
     match node {
         Node::UnicodeEmoji(text) => rsx! { Twemoji { emoji: text.clone() } },
         Node::Text(text) | Node::Plain(text) => rsx! { EmojiText { text: text.clone() } },
         Node::Newline => rsx! { br {} },
-        Node::Bold(children) => {
-            rsx! { strong { {render_nodes(children, images, remote, author, guest_urls, mention_icons)} } }
-        }
-        Node::Italic(children) => rsx! { em { {render_nodes(children, images, remote, author, guest_urls, mention_icons)} } },
-        Node::Strike(children) => rsx! { del { {render_nodes(children, images, remote, author, guest_urls, mention_icons)} } },
-        Node::Small(children) => {
-            rsx! { small { {render_nodes(children, images, remote, author, guest_urls, mention_icons)} } }
-        }
+        Node::Bold(children) => rsx! { strong { {render_nodes(children, context)} } },
+        Node::Italic(children) => rsx! { em { {render_nodes(children, context)} } },
+        Node::Strike(children) => rsx! { del { {render_nodes(children, context)} } },
+        Node::Small(children) => rsx! { small { {render_nodes(children, context)} } },
         Node::InlineCode(text) => rsx! { code { "{text}" } },
         Node::CodeBlock { code, language } => rsx! { pre { code {
             "data-language": language.as_deref().unwrap_or(""), "{code}"
         } } },
-        Node::Quote(children) => {
-            rsx! { blockquote { {render_nodes(children, images, remote, author, guest_urls, mention_icons)} } }
-        }
-        Node::Center(children) => {
-            rsx! { div { class: "mfm-center", {render_nodes(children, images, remote, author, guest_urls, mention_icons)} } }
-        }
+        Node::Quote(children) => rsx! { blockquote { {render_nodes(children, context)} } },
+        Node::Center(children) => rsx! { div { class: "mfm-center", {render_nodes(children, context)} } },
+        Node::Mention(acct) if context.inert => rsx! { span { class: "mfm-mention", "{acct}" } },
         Node::Mention(acct) => {
-            let handle = mention_acct(acct, author, &local_domain());
-            let guest_url = handle.as_ref().and_then(|handle| guest_urls?.get(handle)).cloned();
-            let logo = mention_logo(handle.as_deref(), acct, mention_icons);
+            let handle = mention_acct(acct, context.author, &local_domain());
+            let guest_url = handle.as_ref().and_then(|handle| context.guest_urls?.get(handle)).cloned();
+            let logo = context.logo(handle.as_deref(), acct);
             rsx! { MentionLink { handle, guest_url, label: Some(acct.clone()), logo, "{acct}" } }
         }
         Node::Hashtag(tag) => rsx! { span { class: "mfm-hashtag", "#{tag}" } },
-        Node::CustomEmoji(name) if images.iter().any(|image| image == name) => {
-            rsx! { InlineCustomEmoji { key: "{name}", name: name.clone(), remote_emoji_note_id: remote.map(str::to_owned) } }
-        }
+        Node::CustomEmoji(name) if context.images.iter().any(|image| image == name) => context.emoji(name),
         Node::CustomEmoji(name) => rsx! { span {
             class: "mfm-custom-emoji", title: "커스텀 이모지: {name}", ":{name}:"
         } },
-        Node::Url(url) if is_safe_url(url) => rsx! { a {
+        Node::Url(url) if !context.inert && is_safe_url(url) => rsx! { a {
             href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", "{url}"
         } },
         Node::Url(url) => rsx! { "{url}" },
-        Node::Link { url, children, .. } if is_safe_url(url) => rsx! { a {
-            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_nodes(children, images, remote, author, guest_urls, mention_icons)}
+        Node::Link { url, children, .. } if !context.inert && is_safe_url(url) => rsx! { a {
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_nodes(children, context.inside_link())}
         } },
-        Node::Link { children, .. } => render_nodes(children, images, remote, author, guest_urls, mention_icons),
+        Node::Link { children, .. } => render_nodes(children, context),
         Node::Function { effect, children } => rsx! { span {
             class: effect.class(), style: effect.style(),
-            tabindex: if effect.name() == "blur" { Some(0) } else { None },
-            {render_nodes(children, images, remote, author, guest_urls, mention_icons)}
+            tabindex: if !context.inert && effect.name() == "blur" { Some(0) } else { None },
+            {render_nodes(children, context)}
         } },
     }
 }
@@ -464,6 +522,26 @@ fn render_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_solo_resolved_mfm_emoji_gets_lone_sizing() {
+        let allowed = vec!["blob".to_owned()];
+        assert_eq!(single_mfm_emoji(&parse(" \n:blob:\t "), &allowed), Some("blob"));
+        assert_eq!(single_mfm_emoji(&parse("**:blob:**"), &allowed), Some("blob"));
+        for text in [":ghost:", ":blob: :blob:", "hi :blob:", "😀", "`:blob:`", "<plain>:blob:</plain>", "[:blob:](https://example.org)"] {
+            assert_eq!(single_mfm_emoji(&parse(text), &allowed), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn typed_html_counts_only_the_emoji_and_whitespace_as_one_item() {
+        let emoji = HtmlInline::Emoji { name: "blob".into() };
+        let body = |children| HtmlBody { blocks: vec![HtmlBlock::Paragraph { children }] };
+        assert_eq!(single_html_emoji(&body(vec![HtmlInline::Text(" ".into()), emoji.clone(), HtmlInline::Break])), Some("blob"));
+        assert_eq!(single_html_emoji(&body(vec![HtmlInline::Code(":blob:".into())])), None);
+        assert_eq!(single_html_emoji(&body(vec![HtmlInline::Text(":blob:".into())])), None);
+        assert_eq!(single_html_emoji(&body(vec![HtmlInline::Link { url: "https://example.org".into(), children: vec![emoji] }])), None);
+    }
 
     #[test]
     fn only_a_known_domain_gets_a_logo() {

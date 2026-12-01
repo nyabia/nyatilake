@@ -1,6 +1,7 @@
+use super::{ConcealedAttachment, ImageViewer, Message};
 use crate::models::Attachment;
 use dioxus::prelude::*;
-use lucide_dioxus::{ArrowLeft, ArrowRight, X};
+use lucide_dioxus::Eye;
 use std::rc::Rc;
 
 struct Selection {
@@ -8,8 +9,8 @@ struct Selection {
     opener: Option<Rc<MountedData>>,
 }
 
-fn viewable_image(attachment: &Attachment, revealed: bool) -> bool {
-    (!attachment.sensitive || revealed)
+fn viewable_image(attachment: &Attachment, toggled: bool) -> bool {
+    (attachment.sensitive == toggled)
         && !attachment.unavailable
         && !attachment.url.is_empty()
         && attachment.mime_type.starts_with("image/")
@@ -17,13 +18,13 @@ fn viewable_image(attachment: &Attachment, revealed: bool) -> bool {
 
 #[component]
 pub(in crate::ui) fn NoteAttachments(attachments: Vec<Attachment>) -> Element {
-    let mut revealed = use_signal(Vec::<String>::new);
+    let mut toggled = use_signal(Vec::<String>::new);
     let mut selection = use_signal(|| None::<Selection>);
-    let revealed_now = revealed.read();
+    let changed = toggled.read();
     let current = selection.read();
     let gallery = current.as_ref().and_then(|current| {
         let images: Vec<_> = attachments.iter()
-            .filter(|attachment| viewable_image(attachment, revealed_now.contains(&attachment.id)))
+            .filter(|attachment| viewable_image(attachment, changed.contains(&attachment.id)))
             .collect();
         let index = images.iter().position(|attachment| attachment.id == current.id)?;
         Some((images, index))
@@ -33,10 +34,10 @@ pub(in crate::ui) fn NoteAttachments(attachments: Vec<Attachment>) -> Element {
             for attachment in &attachments {
                 {let id = attachment.id.clone();
                 let open_id = id.clone();
-                let showing = revealed_now.contains(&id);
-                rsx! { NoteAttachment { key: "{id}", attachment: attachment.clone(), revealed: showing,
-                    on_reveal: move |_| {
-                        let mut ids = revealed.write();
+                let visible = attachment.sensitive == changed.contains(&id);
+                rsx! { NoteAttachment { key: "{id}", attachment: attachment.clone(), visible,
+                    on_toggle: move |_| {
+                        let mut ids = toggled.write();
                         if let Some(index) = ids.iter().position(|value| value == &id) {
                             ids.remove(index);
                         } else {
@@ -49,7 +50,7 @@ pub(in crate::ui) fn NoteAttachments(attachments: Vec<Attachment>) -> Element {
             if let Some((images, index)) = gallery {
                 {let previous = index.checked_sub(1).map(|at| images[at].id.clone());
                 let next = images.get(index + 1).map(|attachment| attachment.id.clone());
-                rsx! { AttachmentViewer { attachment: images[index].clone(), index, total: images.len(),
+                rsx! { ImageViewer { url: images[index].url.clone(), alt: images[index].alt.clone(), index, total: images.len(),
                     on_step: move |step| {
                         let target = if step < 0 { &previous } else { &next };
                         if let Some(id) = target {
@@ -75,12 +76,11 @@ pub(in crate::ui) fn NoteAttachments(attachments: Vec<Attachment>) -> Element {
 #[component]
 fn NoteAttachment(
     attachment: Attachment,
-    revealed: bool,
-    on_reveal: EventHandler<()>,
+    visible: bool,
+    on_toggle: EventHandler<()>,
     on_open: EventHandler<Option<Rc<MountedData>>>,
 ) -> Element {
     let mut trigger = use_signal(|| None::<Rc<MountedData>>);
-    let visible = !attachment.sensitive || revealed;
     // Try a replacement thumbnail at its new address; don't automatically
     // fetch the viewer rendition when a thumbnail fails.
     let mut broken = use_signal(|| None::<String>);
@@ -93,10 +93,9 @@ fn NoteAttachment(
     };
     rsx! {
         div { class: "note-attachment",
-            if attachment.sensitive {
-                button { r#type: "button", class: "text-button", aria_expanded: revealed, onclick: move |_| on_reveal.call(()),
-                    if revealed { "민감한 첨부 숨기기" } else { "민감한 첨부 보기" }
-                }
+            if !visible {
+                ConcealedAttachment { sensitive: attachment.sensitive,
+                    blurhash: attachment.blurhash.clone(), on_reveal: on_toggle }
             }
             if visible {
                 if attachment.unavailable || attachment.url.is_empty() {
@@ -126,7 +125,15 @@ fn NoteAttachment(
                             }
                         }
                     }
+                    button { r#type: "button", class: "attachment-conceal", title: Message::AttachmentHide.text(),
+                        aria_label: Message::AttachmentHide.text(), aria_expanded: true,
+                        onclick: move |event| { event.stop_propagation(); on_toggle.call(()); }, Eye {}
+                    }
                 } else {
+                    if attachment.sensitive {
+                        button { r#type: "button", class: "text-button", aria_expanded: true,
+                            onclick: move |_| on_toggle.call(()), {Message::AttachmentHide.text()} }
+                    }
                     if attachment.mime_type.starts_with("video/") {
                         video { src: "{attachment.url}", controls: true, preload: "none", playsinline: true, aria_label: "첨부 동영상" }
                     } else if attachment.mime_type.starts_with("audio/") {
@@ -139,97 +146,6 @@ fn NoteAttachment(
     }
 }
 
-#[component]
-fn AttachmentViewer(
-    attachment: Attachment,
-    index: usize,
-    total: usize,
-    on_step: EventHandler<isize>,
-    on_close: EventHandler<()>,
-) -> Element {
-    let title = if attachment.alt.is_empty() { "첨부 그림".to_owned() } else { attachment.alt.clone() };
-    let has_previous = index > 0;
-    let has_next = index + 1 < total;
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    let mut native = use_signal(|| None::<web_sys::HtmlDialogElement>);
-    let close = use_callback(move |()| {
-        #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        if let Some(dialog) = native.peek().as_ref() {
-            dialog.close();
-        }
-        on_close.call(());
-    });
-    rsx! {
-        dialog { class: "attachment-viewer-backdrop", aria_label: title,
-            onmounted: move |_event| {
-                #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                {
-                    use web_sys::wasm_bindgen::JsCast;
-                    if let Some(dialog) = _event.data().downcast::<web_sys::Element>()
-                        .and_then(|element| element.dyn_ref::<web_sys::HtmlDialogElement>())
-                    {
-                        let _ = dialog.show_modal();
-                        native.set(Some(dialog.clone()));
-                    }
-                }
-            },
-            oncancel: move |event: Event<CancelData>| {
-                event.prevent_default();
-                close.call(());
-            },
-            onkeydown: move |event: KeyboardEvent| {
-                if total < 2 || !event.modifiers().is_empty() { return; }
-                let step = match event.key() {
-                    Key::ArrowLeft => -1,
-                    Key::ArrowRight => 1,
-                    _ => return,
-                };
-                event.prevent_default();
-                event.stop_propagation();
-                on_step.call(step);
-            },
-            onclick: move |event| {
-                event.stop_propagation();
-                close.call(());
-            },
-            div { class: "attachment-viewer",
-                onclick: move |event| event.stop_propagation(),
-                ViewerImage { key: "{attachment.id}:{attachment.url}", url: attachment.url.clone(), alt: attachment.alt }
-                div { class: "attachment-viewer-actions",
-                    div { class: "attachment-viewer-navigation", role: "group", aria_label: "첨부 이미지 탐색",
-                        if total > 1 {
-                            button { class: "icon-button", r#type: "button", title: "이전 이미지", aria_label: "이전 이미지",
-                                aria_keyshortcuts: "ArrowLeft", aria_disabled: !has_previous, onclick: move |_| on_step.call(-1), ArrowLeft {} }
-                        }
-                        span { class: "attachment-viewer-position", role: "status", aria_atomic: "true", "이미지 {index + 1} / {total}" }
-                        if total > 1 {
-                            button { class: "icon-button", r#type: "button", title: "다음 이미지", aria_label: "다음 이미지",
-                                aria_keyshortcuts: "ArrowRight", aria_disabled: !has_next, onclick: move |_| on_step.call(1), ArrowRight {} }
-                        }
-                    }
-                    a { class: "button", href: "{attachment.url}", target: "_blank", rel: "noopener noreferrer", "새 탭에서 열기" }
-                    button { class: "button button-primary", r#type: "button", autofocus: true, onclick: move |_| close.call(()), X {} "닫기" }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn ViewerImage(url: String, alt: String) -> Element {
-    let mut failed = use_signal(|| false);
-    rsx! {
-        figure { class: "attachment-viewer-figure",
-            if failed() {
-                p { class: "attachment-viewer-caption", role: "status", "원본 그림을 불러오지 못했어요." }
-            } else {
-                img { class: "attachment-viewer-image", src: "{url}", alt: "{alt}", decoding: "async", referrerpolicy: "no-referrer",
-                    onerror: move |_| failed.set(true) }
-            }
-            if !alt.is_empty() { figcaption { class: "attachment-viewer-caption", "{alt}" } }
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -241,6 +157,7 @@ mod tests {
             id: "one".into(),
             url: "/media/one".into(),
             preview_url: None,
+            blurhash: None,
             mime_type: "image/webp".into(),
             width: None,
             height: None,
@@ -253,13 +170,14 @@ mod tests {
         assert!(viewable_image(&attachment, true));
         attachment.sensitive = false;
         assert!(viewable_image(&attachment, false));
-        attachment.unavailable = true;
         assert!(!viewable_image(&attachment, true));
+        attachment.unavailable = true;
+        assert!(!viewable_image(&attachment, false));
         attachment.unavailable = false;
         attachment.mime_type = "video/mp4".into();
-        assert!(!viewable_image(&attachment, true));
+        assert!(!viewable_image(&attachment, false));
         attachment.mime_type = "image/webp".into();
         attachment.url.clear();
-        assert!(!viewable_image(&attachment, true));
+        assert!(!viewable_image(&attachment, false));
     }
 }

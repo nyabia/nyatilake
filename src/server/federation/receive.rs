@@ -101,7 +101,7 @@ pub(super) async fn receive(
     actor_uri: &Url,
     activity: &Value,
     resolution: Resolution<'_>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<FederatedActor>> {
     super::context::validate(activity)?;
     let id: Url = activity
         .get("id")
@@ -129,7 +129,7 @@ pub(super) async fn receive(
         .map_err(|_| anyhow!(super::inbox::Retryable))?;
 
     (*conn)
-        .transaction::<(), anyhow::Error, _>(async move |conn| {
+        .transaction::<Option<FederatedActor>, anyhow::Error, _>(async move |conn| {
             ensure!(
                 super::policy::allowed(conn, actor_uri, false).await?,
                 "instance is blocked"
@@ -149,12 +149,12 @@ pub(super) async fn receive(
             super::policy::resume_responsive_peer(conn, actor_uri).await?;
             let pair_undo = follow::misskey_pair_undo(&actor.uri, activity);
             if !record(conn, &actor, activity, id.as_str()).await? {
-                return Ok(());
+                return Ok(None);
             }
 
             if matches!(
                 kind.as_str(),
-                "Create" | "Update" | "Announce" | "Like" | "EmojiReact" | "EmojiReaction"
+                "Create" | "Update" | "Announce" | "Like" | "EmojiReact" | "EmojiReaction" | "Add" | "Remove"
             ) {
                 let signer = accounts::table
                     .find(&actor.account_id)
@@ -228,13 +228,16 @@ pub(super) async fn receive(
                     .await?
                 }
                 "Delete" => delete_note(conn, &actor, &object).await?,
+                "Add" | "Remove" => super::featured::change(
+                    conn, &actor, activity, &object, id.as_str(), resolution,
+                ).await?,
                 "Like" | "EmojiReact" | "EmojiReaction" => reaction::like(
                     conn, &actor, activity, id.as_str(), &object, resolution.discover(ReferenceKind::ReactionTarget),
                 ).await?,
                 _ => anyhow::bail!("unsupported activity"),
             }
             reference::attach_waiting(conn, activity, resolution).await?;
-            Ok(())
+            Ok(Some(actor))
         })
         .await
 }
@@ -487,6 +490,8 @@ async fn delete_note(
     .await
     .optional()?;
     if let Some((pure, original)) = deleted {
+        crate::server::profile_pins::note_deleted(conn, &actor.account_id, &id)
+            .await.map_err(|_| super::inbox::Retryable)?;
         if let Some(original) = original {
             posts::retract_share_notice(conn, &id, &actor.account_id, pure, &original)
                 .await

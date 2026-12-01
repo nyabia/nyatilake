@@ -1,6 +1,7 @@
 use super::{
     feed::NoteCard,
     profile_header::{ProfileHeader, ProfileLookupError},
+    profile_pins::PinnedNotes,
     shared::{EmptyState, ErrorNotice, Loading},
     AppState,
 };
@@ -24,6 +25,7 @@ fn AppProfileDetail(username: String) -> Element {
         (state.revision)()
             .wrapping_add((state.incoming)())
             .wrapping_add((state.follow_requests_incoming)())
+            .wrapping_add((state.profile_pins_revision)())
     });
     let fetch_username = username.clone();
     let mut resource = use_resource(move || {
@@ -47,14 +49,16 @@ fn AppProfileDetail(username: String) -> Element {
     let blocked = profile.relationship.as_ref().is_some_and(|rel| rel.blocked);
     rsx! {
         document::Title { "{profile.user.display_name} (@{profile.user.handle()}) · NyatiLake" }
-        ProfileHeader { user: profile.user, relationship: profile.relationship, mention_icons: profile.mention_icons }
-        h2 { class: "detail-section-heading", "작성한 글" }
+        ProfileHeader { user: profile.user, avatar_ears: profile.avatar_ears, relationship: profile.relationship, mention_icons: profile.mention_icons, profile_fields: profile.profile_fields }
         if verified != version() {
             Loading {}
         } else if blocked {
+            h2 { class: "detail-section-heading", "작성한 글" }
             EmptyState { title: "차단한 계정이에요", description: "이 계정의 글은 숨겨집니다." }
         } else {
-            AppProfileNotes { key: "{verified}", username, initial: profile.notes }
+            PinnedNotes { notes: profile.pinned_notes }
+            h2 { class: "detail-section-heading", "작성한 글" }
+            {rsx! { AppProfileNotes { key: "{verified}", username, initial: profile.notes } }}
         }
     }
 }

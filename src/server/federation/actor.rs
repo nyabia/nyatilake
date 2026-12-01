@@ -173,6 +173,10 @@ pub(crate) async fn store_person_in(
         .map(Url::to_string);
     let username = person.preferred_username.clone();
     let (display, bio) = verified_profile(&person);
+    let profile_fields = super::profile_fields::project(raw)
+        .map(serde_json::to_value)
+        .transpose()?;
+
     lock_person(conn, &uri).await?;
     let existing = federation_actors::table
         .inner_join(accounts::table.on(accounts::id.eq(federation_actors::account_id)))
@@ -198,6 +202,7 @@ pub(crate) async fn store_person_in(
             accounts::display_name.eq(display.as_str()),
             accounts::bio.eq(bio.as_str()),
             accounts::extension_properties.eq(properties),
+            profile_fields.map(|fields| accounts::profile_fields.eq(fields)),
         ))
         .execute(conn)
         .await?;
@@ -218,6 +223,7 @@ pub(crate) async fn store_person_in(
                 accounts::bio.eq(bio.as_str()),
                 accounts::password_hash.eq("!"),
                 accounts::extension_properties.eq(properties),
+                profile_fields.map(|fields| accounts::profile_fields.eq(fields)),
             ))
             .execute(conn)
             .await?;
@@ -251,6 +257,7 @@ pub(crate) async fn store_person_in(
     )
     .execute(conn)
     .await?;
+    super::featured::remember(conn, &id, raw, &person.id).await?;
     let upsert = diesel::insert_into(federation_site_profiles::table)
         .values(federation_site_profiles::host.eq(&host))
         .on_conflict(federation_site_profiles::host)
@@ -856,9 +863,13 @@ pub(in crate::server) async fn discover_remote_actor_as(
     }
     verify_person(&person, &uri)
         .map_err(|_| auth::error(400, "원격 actor를 확인할 수 없습니다."))?;
-    store_person(&raw, &uri)
+    let actor = store_person(&raw, &uri)
         .await
-        .map_err(|_| auth::error(503, "원격 계정을 저장할 수 없습니다."))
+        .map_err(|_| auth::error(503, "원격 계정을 저장할 수 없습니다."))?;
+    if let Err(error) = super::featured::refresh(&raw, &actor, true, &client, &mut budget, signer).await {
+        tracing::debug!(retryable = super::inbox::is_retryable(&error), "remote pins were not refreshed");
+    }
+    Ok(actor)
 }
 
 #[cfg(test)]

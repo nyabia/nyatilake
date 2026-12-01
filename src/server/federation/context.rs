@@ -18,6 +18,15 @@ pub(super) mod extensions;
 /// extension properties.
 pub const MAX_DOCUMENT_BYTES: usize = 10 * 1024 * 1024;
 const ACTIVITYSTREAMS_CONTEXT: &str = "https://www.w3.org/ns/activitystreams";
+const BLURHASH_IRI: &str = "http://joinmastodon.org/ns#blurhash";
+
+pub(super) fn note_context(mut extensions: Value, attachments: &[Value]) -> Value {
+    if attachments.iter().any(|file| file.get("blurhash").is_some()) {
+        extensions["blurhash"] = Value::from(BLURHASH_IRI);
+    }
+    serde_json::json!([ACTIVITYSTREAMS_CONTEXT, extensions])
+}
+
 /// serde_json refuses documents nested deeper than its own recursion limit
 /// (128) before the stack grows. This walk guard is deliberately looser so it
 /// never rejects a document the parser accepted, while still bounding our own
@@ -138,7 +147,7 @@ fn collect_types<'a>(value: &'a Value, depth: usize, types: &mut HashSet<&'a str
                 }
             }
             for (key, child) in map {
-                if extensions::known_term(key) {
+                if extensions::structured_term(key) {
                     collect_types(child, depth + 1, types);
                 }
             }
@@ -165,7 +174,7 @@ fn inspect(value: &Value, depth: usize) -> anyhow::Result<()> {
                         check_context(child, depth == 0, &|key| types.contains(key), depth)?;
                     }
                     key if key.starts_with('@') => bail!("unsupported JSON-LD directive"),
-                    key if extensions::known_term(key) => inspect(child, depth + 1)?,
+                    key if extensions::structured_term(key) => inspect(child, depth + 1)?,
                     _ => {}
                 }
             }
@@ -302,6 +311,35 @@ mod tests {
                 "type": "Person"
             });
             validate(&document).unwrap();
+        }
+    }
+
+    #[test]
+    fn protects_mastodon_blurhash_term_but_ignores_malformed_values() {
+        for extensions in [
+            json!({"blurhash": BLURHASH_IRI}),
+            json!({"toot": "http://joinmastodon.org/ns#", "blurhash": "toot:blurhash"}),
+            json!({"blurhash": {"@id": BLURHASH_IRI}}),
+        ] {
+            let note = json!({
+                "@context": [ACTIVITYSTREAMS_CONTEXT, extensions],
+                "type": "Note",
+                "attachment": [{"type": "Image", "blurhash": {"@value": "wrong shape"}}],
+            });
+            parse(&serde_json::to_vec(&note).unwrap()).unwrap();
+        }
+
+        for scope in [
+            json!({"blurhash": "https://unrelated.example/ns#hash"}),
+            json!({"blurhash": {"@id": BLURHASH_IRI, "@type": "@id"}}),
+            json!({"other": BLURHASH_IRI}),
+        ] {
+            let note = json!({
+                "@context": ACTIVITYSTREAMS_CONTEXT,
+                "type": "Note",
+                "attachment": [{"type": "Image", "@context": scope, "blurhash": "000000"}],
+            });
+            assert!(validate(&note).is_err());
         }
     }
 

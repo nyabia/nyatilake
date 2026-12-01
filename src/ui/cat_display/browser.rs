@@ -11,6 +11,7 @@ pub(in crate::ui) struct Session {
     epoch: Signal<u64>,
     refresh: Signal<u64>,
     needed: Signal<bool>,
+    catalog_read: Signal<bool>,
     entries: Signal<Vec<WebDescriptor>>,
 }
 
@@ -20,11 +21,13 @@ impl Session {
             epoch: Signal::new(0),
             refresh: Signal::new(0),
             needed: Signal::new(false),
+            catalog_read: Signal::new(false),
             entries: Signal::new(Vec::new()),
         }
     }
 
     pub(in crate::ui) fn invalidate(mut self) {
+        self.catalog_read.set(true);
         self.entries.write().clear();
         self.advance();
         self.reload();
@@ -57,7 +60,9 @@ impl Session {
                     return;
                 }
                 let entries = active_display().await.unwrap_or_default();
-                if *self.refresh.peek() != refresh || *self.entries.peek() == entries {
+                if *self.refresh.peek() != refresh { return; }
+                if !*self.catalog_read.peek() { self.catalog_read.set(true); }
+                if *self.entries.peek() == entries {
                     return;
                 }
                 if !self.entries.peek().is_empty() {
@@ -114,13 +119,13 @@ pub(crate) fn invalidate() {
     }
 }
 
-pub(in crate::ui) fn use_ears(large: bool, props: &Properties) -> bool {
+pub(in crate::ui) fn use_ears(large: bool, props: &Properties, initial: bool) -> bool {
     let session = use_context::<AppState>().display;
-    let eligible = large;
+    let eligible = large && !props.is_empty();
     session.demand(eligible);
-    eligible && session.entries.read().iter().any(|entry| {
-        entry.avatar_ears && entry.when.as_ref().is_none_or(|when| props.get(&when.iri) == Some(&when.equals))
-    })
+    eligible && if (session.catalog_read)() {
+        session.entries.read().iter().any(|entry| entry.decorates_avatar(props))
+    } else { initial }
 }
 
 #[derive(PartialEq)]

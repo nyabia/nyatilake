@@ -347,8 +347,19 @@ mod tests {
         let uri = "https://peer.example/notes/promotion";
         let image = "https://peer.example/image.png";
         let public = "https://www.w3.org/ns/activitystreams#Public";
-        let object = json!({"id":uri,"type":"Note","attributedTo":actor.uri,"content":"original",
-            "to":[public],"attachment":{"type":"Image","url":image}});
+        let hash = "UBL_:rOpGG-oBUNG,qRj2so|=eE1w^n4S5NH";
+        let object = json!({
+            "@context": ["https://www.w3.org/ns/activitystreams", {"blurhash":"http://joinmastodon.org/ns#blurhash"}],
+            "id":uri, "type":"Note", "attributedTo":actor.uri, "content":"original",
+            "to":[public], "blurhash":"000000", "attachment":[
+                {"type":"Unknown","url":"https://peer.example/skipped","blurhash":"000000"},
+                {"type":"Image","url":image,"blurhash":hash,"sensitive":true,"name":"second"},
+                {"type":"Image","url":"https://peer.example/b.png","name":"third"},
+                {"type":"Image","url":"https://peer.example/c.png","blurhash":"00~~~~","name":"fourth"},
+                {"type":"Image","url":"https://peer.example/d.png","blurhash":"000000"},
+            ],
+        });
+        crate::server::federation::context::validate(&object).unwrap();
         create_note(&mut conn, &actor, &object, &object, NoteSource::Reference).await.unwrap();
         let id = identity::resolve_note(&mut conn, uri).await.unwrap().unwrap();
         let mut different = object.clone();
@@ -365,9 +376,41 @@ mod tests {
         assert!(!notes::table.find(&id).select(notes::reference_only).get_result::<bool>(&mut conn).await.unwrap());
         assert_eq!(
             remote_attachments::table.filter(remote_attachments::note_id.eq(&id))
+                .order(remote_attachments::position)
                 .select(remote_attachments::source_url).load::<Option<String>>(&mut conn).await.unwrap(),
-            [Some(image.to_owned())],
+            [image, "https://peer.example/b.png", "https://peer.example/c.png"].map(|url| Some(url.to_owned())),
         );
+
+        let sibling_uri = "https://peer.example/notes/sibling";
+        let sibling = json!({
+            "@context":"https://www.w3.org/ns/activitystreams",
+            "id":sibling_uri, "type":"Note", "attributedTo":actor.uri, "content":"sibling",
+            "to":[public], "sensitive":true, "attachment":{
+                "type":"Image", "url":image, "http://joinmastodon.org/ns#blurhash":"000000",
+            },
+        });
+        crate::server::federation::context::validate(&sibling).unwrap();
+        create_note(&mut conn, &actor, &sibling, &sibling, NoteSource::Reference).await.unwrap();
+        let sibling_id = identity::resolve_note(&mut conn, sibling_uri).await.unwrap().unwrap();
+
+        let mut restricted = sibling;
+        restricted["id"] = json!("https://peer.example/notes/restricted");
+        restricted["to"] = json!(["https://peer.example/intended-reader"]);
+        let err = create_note(&mut conn, &actor, &restricted, &restricted, NoteSource::Reference).await.unwrap_err();
+        assert_eq!(err.to_string(), "reference visibility restricted");
+
+        let mut projected = std::collections::HashMap::new();
+        crate::server::federation::attachments::append(&mut conn, vec![id.as_str(), sibling_id.as_str()], &mut projected)
+            .await.unwrap();
+        let files = &projected[&id];
+        assert_eq!(
+            files.iter().map(|file| (file.alt.as_str(), file.blurhash.as_deref(), file.sensitive)).collect::<Vec<_>>(),
+            [("second", Some(hash), true), ("third", None, false), ("fourth", None, false)],
+        );
+        assert!(files.iter().all(|file| file.url == format!("/remote-media/{}", file.id)));
+        let [sibling] = projected[&sibling_id].as_slice() else { unreachable!() };
+        assert_eq!(sibling.blurhash.as_deref(), Some("000000"));
+        assert!(sibling.sensitive);
         assert_eq!(
             outbox::table.filter(outbox::object_id.eq(&id)).filter(outbox::event_type.eq("note.created"))
                 .count().get_result::<i64>(&mut conn).await.unwrap(),

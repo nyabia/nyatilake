@@ -1,0 +1,8 @@
+{
+  "protocol": "deck-widget/v1",
+  "refresh": "static",
+  "rows": [
+    { "style": "primary", "value": { "kind": "text", "text": "환영합니다" } },
+    { "style": "secondary", "value": { "kind": "text", "text": "이 위젯에는 타이머가 없습니다." } }
+  ]
+}

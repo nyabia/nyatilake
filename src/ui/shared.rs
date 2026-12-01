@@ -4,6 +4,7 @@ use dioxus::prelude::Link;
 use dioxus::prelude::*;
 use lucide_dioxus::*;
 
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
 const SIDEBAR_STORAGE_KEY: &str = "nyatilake:sidebar-expanded";
 
 mod disclosure;
@@ -14,10 +15,15 @@ mod mobile_navigation;
 pub(super) use mobile_navigation::{LogoutButton, MobileColumns};
 mod note_heading;
 mod note_attachments;
+mod image_viewer;
+pub(super) use image_viewer::ImageViewer;
+mod concealed_attachment;
+pub(super) use concealed_attachment::ConcealedAttachment;
 pub(super) use note_attachments::NoteAttachments;
 pub use disclosure::Disclosure;
 pub(super) use display_name::DisplayName;
 pub(super) use emoji::{grouped_unicode, unicode_matches};
+pub(super) use emoji::{unicode_catalog, UnicodeEmoji};
 pub(crate) use emoji::{EmojiText, Twemoji};
 pub(super) use emoji_picker::{
     mount_composer_popover, popover_open, ComposerEmojiPicker, EmojiCatalog, EmojiCatalogCache,
@@ -25,6 +31,16 @@ pub(super) use emoji_picker::{
 pub(super) use note_heading::{
     use_note_header_context, NoteHeading, RenoteAttribution, UnavailableRenote, VisibilityIcon,
 };
+
+#[component]
+pub(super) fn ReplyAttribution(parent: String, handle: Option<String>) -> Element {
+    rsx! {
+        super::note_navigation::NoteLink { id: parent, class: "reply-context reply-parent",
+            span { aria_hidden: "true", CornerDownRight {} }
+            span { {super::i18n::reply_attribution(handle.as_deref())} }
+        }
+    }
+}
 
 #[component]
 pub fn ContentWarning(title: String, mut revealed: Signal<bool>) -> Element {
@@ -123,26 +139,26 @@ pub fn NoteBody(
     let body = match (html, is_mfm) {
         (Some(body), _) => rsx! {
             div { class: "note-body",
-                crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, mention_icons }
+                crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, mention_icons, author_host, inspect_emojis: true }
             }
         },
         (None, true) => {
             let document = document.unwrap_or_default();
             rsx! {
                 div { class: "note-body",
-                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id, author_host, mfm_mention_urls, mention_icons }
+                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id, author_host, mfm_mention_urls, mention_icons, inspect_emojis: true }
                 }
             }
         }
         (None, false) if source_link.is_some() => {
             let (_, link) = source_link.expect("checked source link");
             rsx! { div { class: "note-body", style: "white-space: pre-wrap",
-                crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id }
+                crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id, author_host, inspect_emojis: true }
                 "\n\n" a { href: link.clone(), rel: "nofollow noopener noreferrer", "{link}" }
             } }
         }
         (None, false) => rsx! { div { class: "note-body", style: "white-space: pre-wrap",
-            crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id }
+            crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id, author_host, inspect_emojis: true }
         } },
     };
     rsx! {
@@ -362,14 +378,18 @@ pub fn ReactionLabel(emoji: String, #[props(default)] icon_url: Option<String>) 
 }
 
 #[component]
-pub fn Brand(#[props(default)] name: String) -> Element {
+pub fn Brand(
+    #[props(default)] name: String,
+    #[props(default)] on_navigate: Option<EventHandler<()>>,
+) -> Element {
     let label = if name.trim().is_empty() {
-        "처음으로".to_string()
+        "앱 홈".to_string()
     } else {
-        format!("{name} 처음으로")
+        format!("{name} 앱 홈")
     };
     rsx! {
-        Link { to: Route::Landing {}, class: "brand", aria_label: label.clone(), title: label,
+        Link { to: Route::Timeline {}, class: "brand", aria_label: label.clone(), title: label,
+            onclick: move |_| { if let Some(on_navigate) = on_navigate { on_navigate.call(()); } },
             span { class: "brand-mark", WavesHorizontal {} }
             if !name.trim().is_empty() { span { "{name}" } }
         }
@@ -377,7 +397,7 @@ pub fn Brand(#[props(default)] name: String) -> Element {
 }
 
 #[component]
-pub fn Avatar(account: Account, #[props(default = false)] large: bool) -> Element {
+pub fn Avatar(account: Account, #[props(default)] large: bool, #[props(default)] initial_ears: bool) -> Element {
     let initial = account
         .display_name
         .chars()
@@ -396,7 +416,7 @@ pub fn Avatar(account: Account, #[props(default = false)] large: bool) -> Elemen
     let failed = src
         .as_deref()
         .is_some_and(|url| broken().as_deref() == Some(url));
-    let ears = super::cat_display::use_ears(large, &account.extension_properties);
+    let ears = super::cat_display::use_ears(large, &account.extension_properties, initial_ears);
     rsx! {
         span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", "data-cat": ears.then_some("true"), aria_hidden: "true",
             if let Some(src) = src.filter(|_| !failed) {
@@ -455,10 +475,6 @@ pub fn PublicFooter(site: SiteInfo) -> Element {
 pub fn AppShell(#[props(default)] active: String, children: Element) -> Element {
     let mut state = use_context::<AppState>();
     let account = (state.account)();
-    let current_route = use_route::<Route>();
-
-    let own_profile = matches!((&current_route, account.as_ref()),
-        (Route::AppProfile { username }, Some(account)) if username == &account.username);
     let expanded = (state.sidebar_expanded)();
     let mut expand_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut collapse_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
@@ -503,25 +519,11 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
         }
     };
 
-    let mut more_open = use_signal(|| false);
-    let mut more_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
-    let current = use_signal(|| super::note_navigation::Column::Home);
+    let current = use_signal(|| Some(super::note_navigation::Column::Home));
     let requested = use_signal(|| None);
     use_context_provider(|| MobileColumns { current, requested });
-    use_effect(use_reactive((&active,), move |_| more_open.set(false)));
-
-    let mut dismiss_more = move || {
-        more_open.set(false);
-        if let Some(button) = more_button.peek().clone() {
-            spawn(async move {
-                let _ = button.set_focus(true).await;
-            });
-        }
-    };
-
     let mut mode_busy = state.mode_saving;
     let mut mode_error = use_signal(|| None::<String>);
-    let mut compose_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
 
     let change_mode = use_callback(move |mode: DisplayMode| {
         if mode_busy() || (state.mode)() == mode {
@@ -562,92 +564,29 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
     });
     rsx! {
         div { class: match expanded { Some(true) => "app-layout sidebar-expanded", Some(false) => "app-layout sidebar-collapsed", None => "app-layout" },
-            onkeydown: move |event| {
-                if more_open() && event.key() == Key::Escape {
-                    event.prevent_default();
-                    dismiss_more();
-                }
-            },
-            header { class: "mobile-app-header", inert: (state.composer_open)().then_some(""),
-                button { class: "icon-button mobile-menu-trigger", r#type: "button", aria_label: "메뉴", title: "메뉴",
-                    aria_expanded: more_open(), aria_controls: "app-more",
-                    onmounted: move |event| more_button.set(Some(event.data())),
-                    onclick: move |_| more_open.toggle(), Menu {}
-                }
-                Brand {}
-                if account.is_some() {
-                    mobile_navigation::ColumnShortcuts {}
-                }
-            }
-            aside { inert: (state.composer_open)().then_some(""), id: "app-sidebar", class: "sidebar", "data-more-open": more_open(),
+            mobile_navigation::MobileNavigation { active: active.clone(), change_mode }
+            aside { inert: (state.composer_open)().then_some(""), id: "app-sidebar", class: "sidebar",
                 div { class: "sidebar-header",
                     Brand {}
                     button { class: "nav-item sidebar-toggle sidebar-toggle-expand", r#type: "button", aria_label: "사이드바 펼치기", title: "사이드바 펼치기", aria_expanded: false, aria_controls: "app-sidebar", onmounted: move |event| expand_button.set(Some(event.data())), onclick: move |_| toggle_sidebar(true), ChevronRight {} }
                     button { class: "nav-item sidebar-toggle sidebar-toggle-collapse", r#type: "button", aria_label: "사이드바 접기", title: "사이드바 접기", aria_expanded: true, aria_controls: "app-sidebar", onmounted: move |event| collapse_button.set(Some(event.data())), onclick: move |_| toggle_sidebar(false), ChevronLeft {} }
                 }
-                if more_open() {
-                    div { class: "mobile-more-backdrop", aria_hidden: "true", onclick: move |_| dismiss_more() }
-                }
                 nav { class: "sidebar-nav", aria_label: "앱 메뉴",
-                    if let Some(account) = account.as_ref() { mobile_navigation::AccountMenu { account: account.clone() } }
-                    Link { to: Route::Timeline {}, aria_label: "타임라인", title: "타임라인", class: if active == "home" { "nav-item active" } else { "nav-item" }, aria_current: (active == "home").then_some("page"), onclick: move |_| more_open.set(false), House {} span { "타임라인" } }
-                    if account.is_some() {
-                        Link { to: Route::SearchPage {}, aria_label: "검색", title: "검색", class: if active == "search" { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: (active == "search").then_some("page"), onclick: move |_| more_open.set(false), lucide_dioxus::Search {} span { "검색" } }
-                        Link { to: Route::Notifications {}, aria_label: "알림", title: "알림", class: if active == "notifications" { "nav-item mobile-notifications active" } else { "nav-item mobile-notifications" }, aria_current: (active == "notifications").then_some("page"), onclick: move |_| more_open.set(false), Bell {} span { "알림" } }
-                    }
-                    if let Some(account) = account.as_ref() {
-                        Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(), class: if active == "bookmarks" { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: (active == "bookmarks").then_some("page"), onclick: move |_| more_open.set(false), Bookmark {} span { {Message::Bookmarks.text()} } }
-                        Link { to: Route::AppProfile { username: account.username.clone() }, aria_label: "내 프로필", title: "내 프로필", class: if own_profile { "nav-item desktop-nav active" } else { "nav-item desktop-nav" }, aria_current: own_profile.then_some("page"), onclick: move |_| more_open.set(false), UserRound {} span { "내 프로필" } }
-                    }
-                    div { id: "app-more", class: "sidebar-secondary",
-                        if account.is_some() {
-                            if matches!(current_route, Route::AppNote { .. }) {
-                                button { class: "nav-item mobile-secondary", r#type: "button", onclick: move |_| {
-                                    more_open.set(false);
-                                    let nav = navigator();
-                                    if nav.can_go_back() { nav.go_back(); } else { nav.replace(Route::Timeline {}); }
-                                }, ArrowLeft {} span { "뒤로" } }
+                    mobile_navigation::TimelineLink { active: active == "home" }
+                    mobile_navigation::SidebarLinks { active: active.clone() }
+                    if account.is_some() { mobile_navigation::ComposeLauncher {} }
+                    div { class: "sidebar-bottom",
+                        mobile_navigation::NavigationStatus { change_mode }
+                        if let Some(account) = account {
+                            div { class: "sidebar-account",
+                                mobile_navigation::AccountProfile { account }
+                                LogoutButton { navigation: true }
                             }
-                            Link { to: Route::SearchPage {}, aria_label: "검색", title: "검색", class: if active == "search" { "nav-item mobile-secondary active" } else { "nav-item mobile-secondary" }, aria_current: (active == "search").then_some("page"), onclick: move |_| more_open.set(false), lucide_dioxus::Search {} span { "검색" } }
-                            Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(), class: if active == "bookmarks" { "nav-item mobile-secondary active" } else { "nav-item mobile-secondary" }, aria_current: (active == "bookmarks").then_some("page"), onclick: move |_| more_open.set(false), Bookmark {} span { {Message::Bookmarks.text()} } }
-                            p { class: "connection-status", role: "status", title: "{state.live}",
-                                span { class: if (state.live)() == "실시간 연결됨" { "status-dot connected" } else { "status-dot" } }
-                                span { "{state.live}" }
-                            }
-                        }
-                        if account.as_ref().is_some_and(|account| account.is_admin) {
-                            Link { to: Route::Admin {}, aria_label: "서버 관리", title: "서버 관리", class: "nav-item", onclick: move |_| more_open.set(false), ShieldCheck {} span { "서버 관리" } }
-                        }
-                        Link { to: Route::Settings { section: super::SettingsSection::Profile }, aria_label: "설정", title: "설정", class: if active == "settings" { "nav-item active" } else { "nav-item" }, aria_current: (active == "settings").then_some("page"), onclick: move |_| more_open.set(false), Settings2 {} span { "설정" } }
-                        div { class: "sidebar-bottom",
-                            if account.is_some() {
-                                div { class: "mode-switch sidebar-mode-switch", role: "group", aria_label: "화면 모드",
-                                    button { class: if (state.mode)() == DisplayMode::Single { "selected" } else { "" }, title: "1칼럼", aria_label: "1칼럼 보기", aria_pressed: (state.mode)() == DisplayMode::Single, disabled: mode_busy(), onclick: move |_| change_mode.call(DisplayMode::Single), PanelTop {} span { "1칼럼" } }
-                                    button { class: if (state.mode)() == DisplayMode::Deck { "selected" } else { "" }, title: "덱", aria_label: "덱 보기", aria_pressed: (state.mode)() == DisplayMode::Deck, disabled: mode_busy(), onclick: move |_| change_mode.call(DisplayMode::Deck), Columns3 {} span { "덱" } }
-                                }
-                            }
-                            if let Some(account) = account.as_ref() {
-                                Link { to: Route::Settings { section: super::SettingsSection::Profile }, class: "account-switch", aria_label: "{account.display_name} 계정 설정", title: "{account.display_name} 계정 설정",
-                                    Avatar { account: account.clone() }
-                                    span { class: "account-label", strong { "{account.display_name}" } small { "@{account.username}" } }
-                                    ChevronRight {}
-                                }
-                            }
-                        }
-                    }
-                    if account.is_some() {
-                        button { class: "button button-primary compose-launch", title: "새 글 쓰기", aria_label: "새 글 쓰기", aria_haspopup: "dialog", r#type: "button",
-                            disabled: !(state.interactive)(),
-                            onmounted: move |event| compose_button.set(Some(event.data())),
-                            onfocus: move |_| more_open.set(false),
-                            onclick: move |_| { more_open.set(false); state.open_composer(None, compose_button.peek().clone()); },
-                            PencilLine {} span { class: "desktop-compose-label", "새 글 쓰기" } span { class: "mobile-compose-label", "글쓰기" }
                         }
                     }
                 }
             }
             main { class: if matches!(active.as_str(), "home" | "notifications") { "app-main timeline-main" } else { "app-main" }, aria_label: match active.as_str() { "settings" => "설정".to_owned(), "profile" => "프로필".to_owned(), "search" => "검색".to_owned(), "notifications" => "알림".to_owned(), "bookmarks" => Message::Bookmarks.text(), _ => "타임라인".to_owned() },
-                onfocusin: move |_| more_open.set(false),
                 if let Some(message) = mode_error() { ErrorNotice { message } }
                 {children}
             }

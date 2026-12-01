@@ -23,6 +23,10 @@
 발신 [리액션](../src/server/federation/outgoing/reactions.rs)은 원격 원저자와 반응한 사람의 원격 팔로워 중 원문을 열람할 수 있는 계정의 개별 inbox로 보낸다. `record_reaction_attempt`가 발송 시도한 inbox를 기록한다. 이후 팔로우 관계가 바뀌더라도 `Undo`는 새 팔로워에게 보내지 않는다.
 
 actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `Person`·`Service`·`Application`·`Group`·`Organization`을 같은 일반 계정으로 보관한다. `Group`·`Organization`에 포럼·중재 같은 별도 제품 의미를 붙이지는 않는다. 글 첨부는 수신 시 별도 기능으로 [attachments.rs](../src/server/federation/attachments.rs)가 같은 조회 경계에서 읽고 캐시한다.
+- Misskey의 `_misskey_followedMessage`는 프로필에서 읽을 수 있는 공개 문자열이다. NyatiLake는 팔로우가 성립하면 로컬 팔로워에게 그 문구를 알린다. [Misskey 팔로우 안내](https://misskey-hub.net/en/docs/for-users/features/follow/) · [Person 속성](../src/server/federation/properties.rs)
+- 프로필의 `attachment`에서 `schema:PropertyValue` 이름과 값을 읽는다. 로컬 추가 정보는 순서를 지켜 발행하고, 외부의 검증 배지를 복사하지 않는다. `featured`와 그 컬렉션의 `Add`·`Remove`는 고정글에만 사용한다. 고정 태그나 임의의 컬렉션 변경은 지원하지 않는다. [Mastodon의 ActivityPub 확장](https://docs.joinmastodon.org/spec/activitypub/) · [고정글 수신·발행](../src/server/federation/featured.rs)
+- 글 첨부의 `blurhash`는 ActivityPub 필수 필드가 아니라 [Mastodon의 확장](https://docs.joinmastodon.org/spec/activitypub/#blurhash)(`http://joinmastodon.org/ns#blurhash`)이다. 해시는 흐린 색 미리보기에만 쓴다. 해시 유무가 민감 표시나 열람 권한을 바꾸지 않으며, 누락되거나 잘못된 값 때문에 원본을 미리 가져오지 않는다.
+- 동영상만 있는 Misskey 글의 `video/x-m4v` 첨부는 MP4로 취급한다. 사진이나 실행 파일을 확장자만 보고 동영상으로 제공하지 않는다. 파일의 컨테이너와 HTTP 형식이 맞아야 프록시가 `video/mp4`로 응답한다.
 
 인용은 `quote`·`quoteUri`·`quoteUrl`·`_misskey_quote` 또는 인용 관계를 명시한 태그에서만 찾는다. 일반 본문 링크는 카드로 바꾸지 않는다. 첫 수신 때 원문이 없으면 공개 원문을 조회한다. 원문에 `canQuote`가 없으면 인용 가능으로 본다. 명시한 경우에는 자동 승인 대상이거나 원저자 서버가 발급한 해당 인용의 `QuoteAuthorization`을 검증해야 카드로 연결한다. URL만으로는 수동 승인을 대신할 수 없다. 원문 열람 조건은 별도로 적용한다. [수신·발신과 증표 검증](../src/server/federation/quotes.rs)
 
@@ -33,6 +37,7 @@ actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `
 - 모르는 확장 속성은 내용이 아니라 데이터로 남는다. 고정 프로파일은 원격 `@context`를 가져오지 않고 해석하고, 정의되지 않은 일반 필드는 무시한다. 의미를 재정의하는 용어와 미등록 컨텍스트만 거부한다. [context/extensions.rs](../src/server/federation/context/extensions.rs) · [확장 처리 결정](decisions/20261125-activitystreams-extensions.md)
 - 프로파일에 없는 활동 type과 object type은 지원 목록에 없는 것으로 처리한다. 제3자 어휘 전체를 열거하지는 않는다. 예: `Move`, `Flag`, `QuoteRequest`를 비롯한 나머지는 `unsupported activity`로 거부한다. [receive.rs](../src/server/federation/receive.rs)
 - HTTP 응답은 코드에 있는 그대로다. 처리·검증 실패(media type, Host, 서명, 컨텍스트, 소유권, 미지원 종류)는 400, 일시 장애는 503, 25초 초과에는 408, 연합 비활성 시 수신함은 404, 접수 성공은 202다. 202는 핸들러가 요청을 받아들여 처리했음을 뜻하고, 중복·무효 작업은 저장 변경 없이도 202다. 상대 화면 반영은 따로 관찰한다. [inbox.rs](../src/server/federation/inbox.rs)
+- 수정한 글은 원래 객체 URI에서 갱신된 `Note` 또는 `Question`으로 읽는다. 삭제한 공개 객체를 조회하면 원래 ID의 `410 Tombstone`만 반환하며 새 글 주소는 넣지 않는다. 다시 쓴 글로 가는 `307`은 HTML 조회에만 적용하고 이전 글·새 글의 공개 범위와 현재 요청자의 열람 권한을 검사한다. 열람할 수 없는 객체와 모르는 객체는 구별하지 않는다. [로컬 글 응답](../src/server/federation/public.rs) · [이관 주소](../src/server/federation/legacy.rs)
 
 ## 디자인 — 나중에 native 후보
 
@@ -53,3 +58,5 @@ actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `
 
 - Misskey의 Pages·Play 제품은 이식 대상에서 제외했다. AS `Page` object type과 Misskey의 페이지 기능은 다른 것이며, 위 목록의 `Page` 미지원은 전자에 관한 것이다. [제외 기록](decisions/20261113-compacted.md)
 - 완전한 JSON-LD 처리·LD 서명·임의 컨텍스트 해석은 지원 범위가 아니다. [연합 안전 계약](architecture.md#federation-safety)
+
+아바타 위 프레임·소품은 프로필 배너와 다르며 아직 지원하지 않는다. [버터스콘의 구현](https://github.com/ZerglingGo/misskey/blob/bscone/packages/backend/src/core/RemoteAvatarDecorationService.ts)은 ActivityPub 본문 대신 홈 서버의 Misskey `POST /api/users/show`에서 `avatarDecorations`를 따로 읽고 이미지 URL과 위치·회전·반전·크기·투명도를 저장한다. NyatiLake에 도입한다면 꾸미기를 켠 서버만 선택적으로 조회하고, 조회 실패가 계정 조회를 막지 않는 표시 확장으로 분리한다.

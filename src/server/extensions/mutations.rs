@@ -16,6 +16,7 @@ use serde_json::json;
 use std::collections::HashMap;
 
 const BUILTIN_ISCAT: &str = "io.github.nyabia.iscat";
+const BUILTIN_DECK_CLOCK: &str = "io.github.nyabia.deck-clock";
 
 enum Action<'a> {
     Install { approve: &'a [String] },
@@ -212,11 +213,17 @@ async fn install(
                 .execute(conn).await?;
         }
         let generation = if enabled { next_generation(conn).await? } else { row.as_ref().map_or(0, |row| row.generation) };
-        let encoded = serde_json::to_value(manifest).map_err(db::internal)?;
+        let mut encoded = serde_json::to_value(manifest).map_err(db::internal)?;
+        // Keep the registry manifest readable during a rolling replacement.
+        if let Some(web) = encoded["webapp"].as_object_mut() {
+            web.remove("widgets");
+        }
+        let widgets = serde_json::to_value(&bundle.widgets).map_err(db::internal)?;
         let fields = (
             packages::digest.eq(&bundle.digest), packages::manifest.eq(&encoded),
             packages::approved.eq(&approved), packages::enabled.eq(enabled), packages::generation.eq(generation),
             packages::server_wasm.eq(bundle.server_digest()), packages::web_wasm.eq(bundle.web_digest()),
+            packages::deck_widgets.eq(widgets),
         );
         if row.is_some() {
             diesel::update(packages::table.find(id)).set(fields).execute(conn).await?;
@@ -228,21 +235,25 @@ async fn install(
     }).await.map_err(|e| e.0)
 }
 
-// Only isCat is seeded. Existing installs depend on its Person property, and it
-// predates the package registry. NyatiDraw declares the newer attachment-action
-// manifest shape: an older replica cannot decode that row, and its
-// `active_manifests` paths fail while the row is present, so seeding it at
-// startup would break a rolling replacement. It is installed explicitly with
-// `extensions install plugins/nyatidraw` once every replica understands it.
+// Unlike the attachment actions in NyatiDraw's manifest, built-in deck widget
+// declarations are stored in a separate column that older replicas ignore.
 pub(crate) async fn provision() -> anyhow::Result<()> {
     let mut conn = db::connection().await?;
     let app = url::Url::parse(&crate::server::config().public_url)?;
-    let exists = diesel::select(diesel::dsl::exists(packages::table.find(BUILTIN_ISCAT)))
-        .get_result::<bool>(&mut conn).await.map_err(db::internal)?;
-    if !exists {
-        let bundle = tokio::task::spawn_blocking(Bundle::builtin).await?
-            .context("validate built-in extension io.github.nyabia.iscat")?;
-        anyhow::ensure!(bundle.manifest.id == BUILTIN_ISCAT, "unexpected built-in extension ID: {}", bundle.manifest.id);
+    type Loader = fn() -> anyhow::Result<Bundle>;
+    let builtins: [(&str, Loader); 2] = [
+        (BUILTIN_ISCAT, Bundle::builtin),
+        (BUILTIN_DECK_CLOCK, Bundle::builtin_deck_clock),
+    ];
+    for (id, load) in builtins {
+        let exists = diesel::select(diesel::dsl::exists(packages::table.find(id)))
+            .get_result::<bool>(&mut conn).await.map_err(db::internal)?;
+        if exists {
+            continue;
+        }
+        let bundle = tokio::task::spawn_blocking(load).await?
+            .with_context(|| format!("validate built-in extension {id}"))?;
+        anyhow::ensure!(bundle.manifest.id == id, "unexpected built-in extension ID: {}", bundle.manifest.id);
         install(&mut conn, &bundle, Action::Provision, &app).await?;
     }
     Ok(())

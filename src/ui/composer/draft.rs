@@ -64,7 +64,7 @@ pub struct DraftValues {
     visibility: Visibility,
     visibility_chosen: bool,
     allow_quotes: bool,
-    files: Vec<PendingFile>,
+    pub(super) files: Vec<PendingFile>,
     poll: Option<PollDraft>,
     request_id: Option<String>,
     reply: ReplyDraft,

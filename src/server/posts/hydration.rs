@@ -11,6 +11,7 @@ use crate::server::{
     emojis, federation, note_history,
     schema::{
         accounts, blocks, follows, misskey_note_recipients as recipients, note_mentions, notes,
+        note_revisions,
         reactions,
     },
 };
@@ -93,13 +94,14 @@ pub(in crate::server) async fn hydrate(
         .filter_map(|row| row.reply_to.as_deref())
         .collect();
 
-    let visible_parents: HashSet<String> = if parents.is_empty() {
-        HashSet::new()
+    let visible_parents: HashMap<String, String> = if parents.is_empty() {
+        HashMap::new()
     } else {
-        visible_notes(viewer)
-            .filter(notes::id.eq_any(parents))
-            .select(notes::id)
-            .load::<String>(conn)
+        notes::table
+            .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
+            .filter(notes::id.eq_any(visible_notes(viewer).filter(notes::id.eq_any(parents)).select(notes::id)))
+            .select((notes::id, concat_ws("@", accounts::username, accounts::host)))
+            .load::<(String, String)>(conn)
             .await
             .map_err(db::internal)?
             .into_iter()
@@ -157,6 +159,17 @@ pub(in crate::server) async fn hydrate(
     let mut history = note_history::read(conn, &history_ids, viewer)
         .await
         .map_err(db::internal)?;
+    let edited: HashSet<String> = note_revisions::table
+        .filter(note_revisions::note_id.eq_any(&ids))
+        .filter(note_revisions::revision.gt(0))
+        .select(note_revisions::note_id)
+        .distinct()
+        .load::<String>(conn)
+        .await
+        .map_err(db::internal)?
+        .into_iter()
+        .collect();
+
     let author_ids: Vec<_> = rows
         .iter()
         .map(|n| n.author_id.clone())
@@ -454,6 +467,10 @@ pub(in crate::server) async fn hydrate(
     let mut marks = batches::viewer_marks(conn, &ids, viewer)
         .await
         .map_err(db::internal)?;
+    let profile_pins = match viewer.filter(|viewer| rows.iter().any(|row| row.author_id == *viewer)) {
+        Some(viewer) => super::super::profile_pins::ordered_ids(conn, viewer).await.map_err(db::internal)?,
+        None => Vec::new(),
+    };
 
     let reply_counts: Vec<(Option<String>, i64)> = notes::table
         .filter(visible_to(viewer))
@@ -547,11 +564,14 @@ pub(in crate::server) async fn hydrate(
                 cw: row.cw,
                 visibility: parse_visibility(&row.visibility),
                 created_at: row.created_at.to_rfc3339(),
-                reply_to: row.reply_to.filter(|id| visible_parents.contains(id)),
+                edited: edited.contains(&row.id),
+                reply_to_handle: row.reply_to.as_ref().and_then(|id| visible_parents.get(id)).cloned(),
+                reply_to: row.reply_to.filter(|id| visible_parents.contains_key(id)),
                 attachments: attachment_map.remove(&row.id).unwrap_or_default(),
                 reactions,
                 reply_count: reply_map.get(&row.id).copied().unwrap_or(0),
                 bookmarked: marks.bookmarks.contains(&row.id),
+                profile_pinned: profile_pins.contains(&row.id),
                 is_mine: viewer == Some(row.author_id.as_str()),
                 mentions: mention_map.remove(&row.id).unwrap_or_default(),
                 body_mention_handles,

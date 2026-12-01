@@ -18,8 +18,10 @@ use uuid::Uuid;
 
 mod activity;
 mod audience;
+mod profile_pins;
 mod reactions;
 pub(crate) use reactions::enqueue_reaction;
+pub(in crate::server) use profile_pins::enqueue_profile_pin;
 pub(super) use reactions::{reaction_destinations, record_reaction_attempt};
 pub(super) use activity::attachments;
 

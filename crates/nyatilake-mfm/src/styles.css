@@ -166,7 +166,7 @@
 
 .inline-custom-emoji {
   display:inline-block;
-  height:1.5em;
+  height:var(--inline-custom-emoji-height,1.5em);
   width:auto;
   max-width:min(8em,100%);
   object-fit:contain;

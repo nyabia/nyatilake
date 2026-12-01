@@ -1,3 +1,5 @@
+mod fields;
+
 use super::{AppState, ErrorNotice, Loading, Message, ProfileImageField, SaveSettings};
 use crate::{api::profile_extensions::{self, Change, Editor, Field}, extensions::PropertyKind, models::ProfileImage};
 use dioxus::prelude::*;
@@ -9,7 +11,7 @@ pub(super) fn ProfileSettings() -> Element {
     let mut data = use_server_future(profile_extensions::editor)?;
     let mut generation = use_signal(|| 0_u64);
     match data() {
-        Some(Ok(editor)) => rsx! { Form { key: "{generation}-{editor.account.extension_revision}", initial: editor, reload: move |_| {
+        Some(Ok(editor)) => rsx! { Form { key: "{generation}-{editor.account.id}-{editor.account.extension_revision}", initial: editor, reload: move |_| {
             generation += 1;
             data.restart();
         } } },
@@ -63,6 +65,19 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
             textarea { id: "bio", rows: "3", value: "{bio}", maxlength: "500", readonly: busy(),
                 oninput: move |event| { bio.set(event.value()); saved.set(false); }
             }
+            label { r#for: "follow-welcome", {Message::FollowWelcomeTitle.text()} }
+            textarea { id: "follow-welcome", rows: "2", maxlength: "256", readonly: busy(), aria_describedby: "follow-welcome-hint",
+                value: edits.read().get(crate::models::FOLLOW_WELCOME).cloned()
+                    .unwrap_or_else(|| base.read().extension_properties.get(crate::models::FOLLOW_WELCOME).cloned())
+                    .and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+                oninput: move |event| {
+                    let text = event.value();
+                    let next = (!text.trim().is_empty()).then_some(Value::String(text));
+                    edits.write().insert(crate::models::FOLLOW_WELCOME.into(), next);
+                    saved.set(false);
+                }
+            }
+            small { id: "follow-welcome-hint", {Message::FollowWelcomeHint.text()} }
             if !initial.fields.is_empty() {
                 fieldset { disabled: busy(),
                     legend { {Message::PublicProfileFields.text()} }
@@ -81,6 +96,7 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
             }
             SaveSettings { busy: busy(), saved: saved() }
         }
+        fields::ProfileFieldsEditorCard { account_id: initial.account.id, initial: initial.profile_fields, reload }
         section { class: "settings-card",
             h3 { "프로필 이미지" }
             div { class: "profile-image-fields",
@@ -95,9 +111,12 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
 fn PropertyInput(field: Field, value: Option<Value>, onchange: EventHandler<Option<Value>>) -> Element {
     match field.kind {
         PropertyKind::Boolean => rsx! {
-            label { input { r#type: "checkbox", checked: value.as_ref().and_then(Value::as_bool).unwrap_or(false),
-                onchange: move |event| onchange.call(Some(Value::Bool(event.checked())))
-            } "{field.label}" }
+            label { class: "profile-field-check",
+                input { r#type: "checkbox", checked: value.as_ref().and_then(Value::as_bool).unwrap_or(false),
+                    onchange: move |event| onchange.call(Some(Value::Bool(event.checked())))
+                }
+                span { "{field.label}" }
+            }
         },
         PropertyKind::String => rsx! {
             label { "{field.label}" input { value: value.as_ref().and_then(Value::as_str).unwrap_or_default(),

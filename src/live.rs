@@ -12,6 +12,8 @@ pub struct LiveEvent {
     #[serde(default)]
     pub bookmarks: bool,
     #[serde(default)]
+    pub profile_pins: bool,
+    #[serde(default)]
     pub follow_requests: bool,
     pub account: bool,
     #[serde(default)]

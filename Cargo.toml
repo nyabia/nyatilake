@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nyatilake-lints", "crates/nyatilake-mfm", "plugins/iscat"]
+members = ["crates/nyatilake-lints", "crates/nyatilake-mfm", "plugins/iscat", "plugins/deck-clock/examples"]
 resolver = "2"
 
 [package]
@@ -15,7 +15,7 @@ negotiator = { version = "0.1", optional = true }
 dioxus = { version = "=0.7.10", features = ["router", "fullstack"] }
 wasm-splitter = { version = "=0.7.10", optional = true }
 dioxus-primitives = { git = "https://github.com/DioxusLabs/dioxus-components", rev = "9a758255ea26e2b20c8cecf4c1c946feb9e71da7" }
-web-sys = { version = "0.3", features = ["Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomRect", "DragEvent", "Element", "EventTarget", "File", "FileList", "FilePropertyBag", "FileReader", "HtmlDialogElement", "HtmlDocument", "HtmlElement", "HtmlIFrameElement", "HtmlImageElement", "HtmlInputElement", "HtmlTextAreaElement", "Location", "MessageEvent", "Navigator", "Node", "Selection", "Storage", "ToggleEvent", "Url", "VisualViewport", "Window"], optional = true }
+web-sys = { version = "0.3", features = ["BeforeUnloadEvent", "Blob", "CanvasRenderingContext2d", "Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomRect", "DragEvent", "Element", "EventTarget", "File", "FileList", "FilePropertyBag", "FileReader", "HtmlCanvasElement", "HtmlDialogElement", "HtmlDocument", "HtmlElement", "HtmlIFrameElement", "HtmlImageElement", "HtmlInputElement", "HtmlTextAreaElement", "ImageBitmap", "ImageBitmapOptions", "ImageOrientation", "IntersectionObserver", "IntersectionObserverEntry", "Location", "MessageEvent", "Navigator", "Node", "ResizeQuality", "Selection", "Storage", "ToggleEvent", "Url", "VisualViewport", "Window"], optional = true }
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
 lucide-dioxus = { version = "=3.63.0", features = ["account", "accessibility", "arrows", "layout", "notifications", "communication", "files", "social", "text", "navigation", "security", "emoji", "multimedia", "home", "mail", "weather"] }
 nyatilake-mfm = { path = "crates/nyatilake-mfm" }
@@ -51,6 +51,8 @@ async-nats = { version = "=0.52.0", default-features = false, features = ["jetst
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs", "net"], optional = true }
 async-stream = { version = "0.3", optional = true }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"], optional = true }
+webp = { version = "0.3", default-features = false, optional = true }
+blurhash = "0.2.3"
 url = { version = "2", features = ["serde"] }
 psl = { version = "2.1", optional = true }
 scraper = { version = "=0.29.0", default-features = false, optional = true }
@@ -68,8 +70,15 @@ unicode-segmentation = "1.12"
 
 [features]
 default = ["web"]
-web = ["dioxus/web", "dioxus-primitives/web", "dep:gloo-timers", "dep:wasm-splitter", "dep:web-sys"]
+web = [
+    "dioxus/web", "dioxus-primitives/web", "dep:gloo-timers", "dep:wasm-splitter", "dep:web-sys",
+    "web-sys/Headers", "web-sys/ReadableStream", "web-sys/ReadableStreamDefaultReader",
+    "web-sys/ImageData",
+    "web-sys/RequestCache", "web-sys/RequestInit", "web-sys/RequestMode",
+    "web-sys/RequestRedirect", "web-sys/Response",
+]
 server = [
+    "dep:webp",
     "dioxus/server", "dep:anyhow", "dep:argon2", "dep:async-nats", "dep:async-stream",
     "dep:async-trait", "dep:base64", "dep:bcrypt", "dep:clap", "dep:cookie",
     "dep:data-encoding", "dep:diesel", "dep:diesel-async", "dep:diesel_migrations",

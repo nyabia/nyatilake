@@ -74,6 +74,23 @@ pub(in crate::ui) struct UnicodeEmoji {
     pub keywords: String,
 }
 
+impl UnicodeEmoji {
+    pub(in crate::ui) fn annotations(&self) -> &str {
+        let category = match self.group {
+            EmojiGroup::Smileys => " smileys & emotion",
+            EmojiGroup::People => " people & body",
+            EmojiGroup::Animals => " animals & nature",
+            EmojiGroup::Food => " food & drink",
+            EmojiGroup::Travel => " travel & places",
+            EmojiGroup::Activities => " activities",
+            EmojiGroup::Objects => " objects",
+            EmojiGroup::Symbols => " symbols",
+            EmojiGroup::Flags => " flags",
+        };
+        self.keywords.strip_suffix(category).unwrap_or(&self.keywords)
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct RawEmoji {
     e: String,
@@ -96,6 +113,10 @@ static UNICODE_EMOJIS: LazyLock<Vec<UnicodeEmoji>> = LazyLock::new(|| {
         })
         .collect()
 });
+
+pub(in crate::ui) fn unicode_catalog() -> &'static [UnicodeEmoji] {
+    &UNICODE_EMOJIS
+}
 
 /// Unicode emoji matching the picker's free-text query. The empty query keeps
 /// the generated group order; otherwise names, keywords and the character

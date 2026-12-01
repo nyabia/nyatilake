@@ -22,9 +22,26 @@ BEGIN
     END IF;
 END $$;
 
-INSERT INTO accounts(id, username, host, display_name, bio, password_hash, created_at, is_suspended, is_bot, is_cat)
+INSERT INTO accounts(id, username, host, display_name, bio, password_hash, created_at, is_suspended, is_bot, is_cat, profile_fields)
 SELECT m.id, u."usernameLower", u.host, COALESCE(u.name, u.username), COALESCE(p.description, ''),
-       '!', pg_temp.mk_created(u.id), u."isSuspended" OR u."isDeleted" OR u."movedToUri" IS NOT NULL, u."isBot", u."isCat"
+       '!', pg_temp.mk_created(u.id), u."isSuspended" OR u."isDeleted" OR u."movedToUri" IS NOT NULL, u."isBot", u."isCat",
+       CASE WHEN u.host IS NULL THEN COALESCE((
+           SELECT jsonb_agg(jsonb_build_object('name', field_name, 'value', field_value) ORDER BY ord)
+           FROM (
+               SELECT ord, field_name, field_value
+               FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.fields) = 'array' THEN p.fields ELSE '[]' END)
+                   WITH ORDINALITY AS source(entry, ord)
+               CROSS JOIN LATERAL (
+                   SELECT regexp_replace(entry->>'name', '^[[:space:]]+|[[:space:]]+$', '', 'g') AS field_name,
+                          regexp_replace(entry->>'value', '^[[:space:]]+|[[:space:]]+$', '', 'g') AS field_value
+               ) clean
+               WHERE jsonb_typeof(entry->'name') = 'string' AND jsonb_typeof(entry->'value') = 'string'
+                 AND char_length(field_name) BETWEEN 1 AND 255 AND char_length(field_value) BETWEEN 1 AND 255
+                 AND field_name !~ '[[:cntrl:]]' AND field_value !~ '[[:cntrl:]]'
+               ORDER BY ord
+               LIMIT 4
+           ) valid_fields
+       ), '[]') ELSE '[]' END
 FROM mk."user" u
 JOIN mk_user_map m ON m.old = u.id
 LEFT JOIN mk.user_profile p ON p."userId" = u.id;

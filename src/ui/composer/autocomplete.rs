@@ -1,13 +1,20 @@
-use super::caret::CaretAnchor;
+use super::caret::use_caret_placement;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-use super::caret::{floating_list_size, place_suggestion, textarea};
-use crate::{api, models::Account, ui::shared::Avatar};
+use super::caret::textarea;
+use crate::{
+    api,
+    models::Account,
+    ui::{i18n::Message, shared::{unicode_catalog, Avatar, UnicodeEmoji}},
+};
 use dioxus::prelude::*;
+use std::rc::Rc;
+
+const LIMIT: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
     not(any(test, all(feature = "web", target_arch = "wasm32"))),
-    allow(dead_code)
+    allow(dead_code, reason = "autocomplete tokens originate in the web textarea")
 )]
 enum CompletionKind {
     Account,
@@ -21,14 +28,15 @@ pub(super) struct Completion {
     range: std::ops::Range<u32>,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 pub(super) enum Suggestion {
-    Account(Account),
-    Emoji(String),
+    Account(Box<Account>),
+    Custom(String),
+    Unicode { emoji: &'static str, name: &'static str },
 }
 
 impl Completion {
-    pub(super) fn is_emoji(&self) -> bool {
+    fn is_emoji(&self) -> bool {
         self.kind == CompletionKind::Emoji
     }
 }
@@ -37,12 +45,30 @@ impl Suggestion {
     fn value(&self) -> String {
         match self {
             Self::Account(account) => format!("@{} ", account.handle()),
-            Self::Emoji(name) => format!(":{name}:"),
+            Self::Custom(name) => format!(":{name}:"),
+            Self::Unicode { emoji, .. } => (*emoji).into(),
         }
     }
 }
 
-type SuggestionResults = Resource<Option<(Completion, Vec<Suggestion>)>>;
+type SuggestionMenu = (Completion, Vec<Suggestion>);
+type Menu = Option<Rc<SuggestionMenu>>;
+
+#[derive(Clone, Copy)]
+pub(super) struct SuggestionResults {
+    mentions: Resource<Menu>,
+    emojis: Memo<Menu>,
+    preload: Signal<bool>,
+}
+
+impl SuggestionResults {
+    pub(super) fn preload(mut self) {
+        if !*self.preload.peek() {
+            self.preload.set(true);
+        }
+    }
+}
+
 type PickSuggestion = EventHandler<(String, Option<Completion>)>;
 
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
@@ -57,10 +83,10 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
         })
         .or_else(|| (caret == offset).then_some(text.len()))?;
 
-    let account_char = |ch: char| {
-        ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-' | '@' | ':' | '[' | ']')
-    };
-    let emoji_char = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+');
+    let name_char = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-');
+    let account_char = |ch: char| name_char(ch) || matches!(ch, '@' | ':' | '[' | ']');
+    let shortcode_char = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+');
+    let emoji_char = |ch: char| ch.is_alphanumeric() || shortcode_char(ch);
 
     let before = &text[..cursor];
     let rest = &text[cursor..];
@@ -68,32 +94,30 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
     let account_candidate = before[account_start..].trim_start_matches('[');
     let emoji_start = before.trim_end_matches(emoji_char).len();
 
-    let (kind, start, end) = if let Some(handle) =
-        account_candidate.strip_prefix('@').filter(|handle| {
+    let (kind, start, end) = if account_candidate.strip_prefix('@').is_some_and(|handle| {
             let (user, host) = handle.split_once('@').unwrap_or((handle, ""));
-            user.chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
-                && !host.contains('@')
+            user.chars().all(name_char) && mention_host_tail(host).is_empty()
         }) {
-        let rest_of_handle = if handle.contains('@') {
-            rest.trim_start_matches(account_char)
+        let start = cursor - account_candidate.len();
+        let tail = &text[start + 1..];
+        let rest_of_name = tail.trim_start_matches(name_char);
+        let rest_of_handle = if let Some(host) = rest_of_name.strip_prefix('@') {
+            mention_host_tail(host)
         } else {
-            rest.trim_start_matches(|ch: char| account_char(ch) && !matches!(ch, ':' | '[' | ']'))
+            rest_of_name
         };
-        let end = cursor
-            + rest[..rest.len() - rest_of_handle.len()]
-                .trim_end_matches('.')
-                .len();
-        (
-            CompletionKind::Account,
-            cursor - account_candidate.len(),
-            end,
-        )
+        let end = text.len() - rest_of_handle.len();
+        let end = text[..end].trim_end_matches('.').len().max(cursor);
+        (CompletionKind::Account, start, end)
     } else {
         let marker = emoji_start
             .checked_sub(1)
             .filter(|&start| before.as_bytes()[start] == b':')?;
-        let suffix = rest.len() - rest.trim_start_matches(emoji_char).len();
+        let suffix = rest.len() - if before[marker + 1..].is_ascii() {
+            rest.trim_start_matches(shortcode_char).len()
+        } else {
+            rest.trim_start_matches(emoji_char).len()
+        };
         let closing = usize::from(rest[suffix..].starts_with(':'));
         (CompletionKind::Emoji, marker, cursor + suffix + closing)
     };
@@ -110,10 +134,29 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
     })
 }
 
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+fn mention_host_tail(host: &str) -> &str {
+    let after_host = if let Some(ip) = host.strip_prefix('[') {
+        let rest = ip.trim_start_matches(|ch: char| ch.is_ascii_hexdigit() || matches!(ch, ':' | '.'));
+        rest.strip_prefix(']').unwrap_or(rest)
+    } else {
+        host.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+    };
+    if let Some(port) = after_host.strip_prefix(':').filter(|port| {
+        port.as_bytes().first().is_some_and(u8::is_ascii_digit)
+    }) {
+        return port.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    }
+    after_host
+}
+
 pub(super) fn current_completion(_editor: &MountedData) -> Option<Completion> {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
         let editor = textarea(_editor)?;
+        if !editor.matches(":focus").ok()? {
+            return None;
+        }
         let start = editor.selection_start().ok()??;
         let end = editor.selection_end().ok()??;
         if start == end {
@@ -143,16 +186,11 @@ pub(super) fn insert(
             )
         };
 
-        let next = editor.value().encode_utf16().nth(end as usize);
-        let value = if _token.is_some_and(|token| token.kind == CompletionKind::Account)
-            && next
+        let merge_space = _token.is_some_and(|token| token.kind == CompletionKind::Account)
+            && editor.value().encode_utf16().nth(end as usize)
                 .and_then(|unit| char::from_u32(unit.into()))
-                .is_some_and(char::is_whitespace)
-        {
-            _value.trim_end()
-        } else {
-            _value
-        };
+                .is_some_and(char::is_whitespace);
+        let value = if merge_space { _value.trim_end() } else { _value };
 
         editor
             .set_range_text_with_start_and_end_and_mode(value, start, end, "end")
@@ -164,39 +202,152 @@ pub(super) fn insert(
     None
 }
 
-pub(super) async fn fetch_suggestions(
-    token: Option<Completion>,
-) -> Option<(Completion, Vec<Suggestion>)> {
-    let token = token?;
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct LocalEmoji {
+    folded: String,
+    name: String,
+}
+
+// Take a catalog snapshot on mount, not on each query. An ordered index makes
+// a custom lookup O(log n + LIMIT), regardless of the server's catalog size.
+async fn load_local_catalog() -> Vec<LocalEmoji> {
+    let mut index = Vec::new();
+    let mut after = None;
+    while let Ok(page) = api::local_emojis(after, None).await {
+        index.extend(page.names.into_iter().map(|name| LocalEmoji {
+            folded: name.to_ascii_lowercase(),
+            name,
+        }));
+        if page.next_cursor.is_none() {
+            break;
+        }
+        after = page.next_cursor;
+    }
+    index.sort_unstable();
+    index
+}
+
+// Within an annotation, match complete terms first and term prefixes second.
+// A shortcode like `thumbs_up` also matches the catalog phrase `thumbs up`.
+fn keyword_rank(annotations: &str, query: &str) -> u8 {
+    let mut rank = 0;
+    for (i, _) in annotations.match_indices(query) {
+        if i == 0 || annotations.as_bytes()[i - 1] == b' ' {
+            if annotations.as_bytes().get(i + query.len()).is_none_or(|c| matches!(c, b' ' | b':')) {
+                return 2;
+            }
+            rank = 1;
+        }
+    }
+    rank
+}
+
+fn unicode_choices(query: &str) -> Vec<&'static UnicodeEmoji> {
+    let phrase = query.contains(['_', '-']).then(|| query.replace(['_', '-'], " "));
+    let phrase = phrase.as_deref().filter(|phrase| !phrase.starts_with(' '));
+    let mut choices = Vec::with_capacity(LIMIT);
+    let mut exact = 0;
+    for entry in unicode_catalog() {
+        let annotations = entry.annotations();
+        let rank = keyword_rank(annotations, query)
+            .max(phrase.map_or(0, |phrase| keyword_rank(annotations, phrase)));
+        if rank == 2 {
+            if choices.len() == LIMIT {
+                choices.pop();
+            }
+            choices.insert(exact, entry);
+            exact += 1;
+            if exact == LIMIT {
+                break;
+            }
+        } else if rank == 1 && choices.len() < LIMIT {
+            choices.push(entry);
+        }
+    }
+    choices
+}
+
+fn emoji_choices(query: &str, local: &[LocalEmoji]) -> Vec<Suggestion> {
+    let query = query.to_lowercase();
+    let start = local.partition_point(|entry| entry.folded.as_str() < query.as_str());
+    let mut custom = local[start..].iter()
+        .take_while(|entry| entry.folded.starts_with(&query));
+    let mut unicode = unicode_choices(&query).into_iter();
+    let mut choices = Vec::with_capacity(LIMIT);
+
+    // Stable within each source, custom first on collision, with remaining
+    // slots available to either source when the other runs out.
+    while choices.len() < LIMIT {
+        let local = custom.next();
+        let standard = unicode.next();
+        if local.is_none() && standard.is_none() {
+            break;
+        }
+        if let Some(local) = local {
+            choices.push(Suggestion::Custom(local.name.clone()));
+        }
+        if let Some(entry) = standard.filter(|_| choices.len() < LIMIT) {
+            choices.push(Suggestion::Unicode { emoji: &entry.emoji, name: &entry.name });
+        }
+    }
+    choices
+}
+
+async fn fetch_mentions(token: Completion) -> Menu {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     gloo_timers::future::TimeoutFuture::new(120).await;
-    let choices = match token.kind {
-        CompletionKind::Account => api::suggest_mention_accounts(token.query.clone())
-            .await
-            .ok()?
-            .into_iter()
-            .take(5)
-            .map(Suggestion::Account)
-            .collect(),
-        CompletionKind::Emoji => api::local_emojis(None, Some(token.query.clone()))
-            .await
-            .ok()?
-            .names
-            .into_iter()
-            .take(5)
-            .map(Suggestion::Emoji)
-            .collect(),
-    };
-    Some((token, choices))
+    let choices = api::suggest_mention_accounts(token.query.clone()).await.ok()?
+        .into_iter()
+        .take(LIMIT)
+        .map(|account| Suggestion::Account(Box::new(account)))
+        .collect::<Vec<_>>();
+    (!choices.is_empty()).then(|| Rc::new((token, choices)))
+}
+
+pub(super) fn use_completion_suggestions(
+    completion: Signal<Option<Completion>>,
+    mut selected: Signal<Option<usize>>,
+) -> SuggestionResults {
+    let preload = use_signal(|| false);
+    let local = use_resource(move || {
+        let load = preload();
+        async move {
+            if !load {
+                return Vec::new();
+            }
+            let index = load_local_catalog().await;
+            if completion.peek().as_ref().is_some_and(Completion::is_emoji) {
+                selected.set(None);
+            }
+            index
+        }
+    });
+    let mention = use_memo(move || completion.read().as_ref().filter(|token| !token.is_emoji()).cloned());
+    let mentions = use_resource(move || {
+        let token = mention();
+        async move { fetch_mentions(token?).await }
+    });
+    let emojis = use_memo(move || {
+        let token = completion.read().as_ref().filter(|token| token.is_emoji()).cloned()?;
+        let local = local.read();
+        let choices = emoji_choices(&token.query, local.as_deref().unwrap_or_default());
+        (!choices.is_empty()).then(|| Rc::new((token, choices)))
+    });
+    SuggestionResults { mentions, emojis, preload }
 }
 
 pub(super) fn current_suggestions(
     completion: Signal<Option<Completion>>,
     suggestions: SuggestionResults,
-) -> Option<(Completion, Vec<Suggestion>)> {
-    suggestions()
-        .flatten()
-        .filter(|(token, choices)| Some(token) == completion.read().as_ref() && !choices.is_empty())
+) -> Menu {
+    let current = completion.read();
+    let token = current.as_ref()?;
+    let menu = if token.is_emoji() {
+        (suggestions.emojis)()
+    } else {
+        suggestions.mentions.read().as_ref()?.clone()
+    };
+    menu.filter(|menu| menu.0 == *token)
 }
 
 pub(super) fn suggestion_dismiss(
@@ -215,122 +366,129 @@ pub(super) fn active_suggestion_id(
     suggestions: SuggestionResults,
     selected: Signal<Option<usize>>,
 ) -> Option<String> {
-    current_suggestions(completion, suggestions)?;
-    selected().map(|index| format!("{id}-{index}"))
+    let menu = current_suggestions(completion, suggestions)?;
+    selected().filter(|&index| index < menu.1.len()).map(|index| format!("{id}-{index}"))
 }
 
-pub(super) fn handle_suggestion_key(
-    event: KeyboardEvent,
+pub(super) fn use_suggestion_keys(
+    editor: Signal<Option<Rc<MountedData>>>,
     completion: Signal<Option<Completion>>,
     suggestions: SuggestionResults,
-    mut selected: Signal<Option<usize>>,
+    selected: Signal<Option<usize>>,
     pick: PickSuggestion,
-    dismiss_escape: bool,
 ) {
-    let Some((token, choices)) = current_suggestions(completion, suggestions) else {
-        return;
-    };
-
-    let current = selected();
-    let forward = || Some(current.map_or(0, |index| (index + 1) % choices.len()));
-    let backward = || {
-        let last = choices.len() - 1;
-        Some(current.map_or(last, |index| (index + last) % choices.len()))
-    };
-
-    match event.key() {
-        Key::ArrowDown => selected.set(forward()),
-        Key::ArrowRight if token.kind == CompletionKind::Emoji => selected.set(forward()),
-        Key::ArrowUp => selected.set(backward()),
-        Key::ArrowLeft if token.kind == CompletionKind::Emoji => selected.set(backward()),
-        Key::Enter => {
-            // Enter commits text from an active input method before it can pick a suggestion.
-            #[cfg(all(feature = "web", target_arch = "wasm32"))]
-            {
-                use dioxus::web::WebEventExt;
-                if event
-                    .data()
-                    .try_as_web_event()
-                    .is_some_and(|event| event.is_composing())
-                {
-                    return;
-                }
-            }
-            if let Some(choice) = choices.get(current.unwrap_or_default()) {
-                pick.call((choice.value(), Some(token)));
-            }
-        }
-        Key::Escape if dismiss_escape => {
-            event.stop_propagation();
-            suggestion_dismiss(completion, selected);
-        }
-        _ => return,
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let mut listener = use_signal(|| None::<SuggestionKeys>);
+        use_effect(move || {
+            let editor = editor.read();
+            listener.set(editor.as_deref().and_then(|editor| {
+                SuggestionKeys::bind(textarea(editor)?, completion, suggestions, selected, pick)
+            }));
+        });
     }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    let _ = (editor, completion, suggestions, selected, pick);
+}
 
-    event.prevent_default();
+// Listen on the textarea itself: the dialog's Tab trap and document Escape
+// listener run before delegated Dioxus keyboard handlers.
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+struct SuggestionKeys {
+    editor: web_sys::HtmlTextAreaElement,
+    callback: web_sys::wasm_bindgen::closure::Closure<dyn FnMut(web_sys::KeyboardEvent)>,
+}
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+impl SuggestionKeys {
+    fn bind(
+        editor: &web_sys::HtmlTextAreaElement,
+        completion: Signal<Option<Completion>>,
+        suggestions: SuggestionResults,
+        mut selected: Signal<Option<usize>>,
+        pick: PickSuggestion,
+    ) -> Option<Self> {
+        use web_sys::wasm_bindgen::{closure::Closure, JsCast};
+
+        let field = editor.clone();
+        let callback = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+            let key = event.key();
+            if event.is_composing() || event.key_code() == 229 {
+                if matches!(key.as_str(), "Escape" | "Tab") {
+                    event.stop_propagation();
+                }
+                return;
+            }
+            if key == "Escape" && completion.peek().is_some() {
+                event.prevent_default();
+                event.stop_propagation();
+                suggestion_dismiss(completion, selected);
+                return;
+            }
+            if event.ctrl_key() || event.meta_key() || event.alt_key() || event.shift_key() {
+                return;
+            }
+            if !matches!(key.as_str(), "ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight" | "Enter" | "Tab")
+                || !field.next_element_sibling().is_some_and(|list| list.has_attribute("data-caret-visible"))
+            {
+                return;
+            }
+
+            let Some(menu) = current_suggestions(completion, suggestions) else { return; };
+            let (token, choices) = menu.as_ref();
+            let current = (*selected.peek()).filter(|&index| index < choices.len());
+            let last = choices.len() - 1;
+            let forward = || Some(current.map_or(0, |index| (index + 1) % choices.len()));
+            let backward = || Some(current.map_or(last, |index| (index + last) % choices.len()));
+            match key.as_str() {
+                "ArrowDown" => selected.set(forward()),
+                "ArrowUp" => selected.set(backward()),
+                "ArrowRight" if token.is_emoji() => selected.set(forward()),
+                "ArrowLeft" if token.is_emoji() => selected.set(backward()),
+                "Enter" | "Tab" => pick.call((choices[current.unwrap_or_default()].value(), Some(token.clone()))),
+                _ => return,
+            }
+            event.prevent_default();
+            event.stop_propagation();
+        });
+        editor.add_event_listener_with_callback("keydown", callback.as_ref().unchecked_ref()).ok()?;
+        Some(Self { editor: editor.clone(), callback })
+    }
+}
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+impl Drop for SuggestionKeys {
+    fn drop(&mut self) {
+        use web_sys::wasm_bindgen::JsCast;
+        let _ = self.editor.remove_event_listener_with_callback("keydown", self.callback.as_ref().unchecked_ref());
+    }
 }
 
 #[component]
 pub(super) fn SuggestionList(
     id: String,
-    token: Completion,
-    choices: Vec<Suggestion>,
+    menu: Rc<SuggestionMenu>,
     #[props(!optional)] selected: Option<usize>,
     on_pick: PickSuggestion,
-    #[props(default)] anchor: Option<Signal<Option<CaretAnchor>>>,
 ) -> Element {
+    let (token, choices) = menu.as_ref();
     let emoji = token.is_emoji();
-    let anchor_value = anchor.and_then(|anchor| anchor());
-    let floating = emoji && anchor_value.is_some();
-    // Placement is computed at render time from the caret anchor and the list
-    // size estimate in `caret::floating_list_size`. It must not wait for an
-    // effect: in this build an effect runs before the list has a box, so a
-    // "hidden until placed" style would never clear.
-    let placed: Option<(f64, f64)> = if floating {
-        anchor_value.and_then(|anchor| {
-            #[cfg(all(feature = "web", target_arch = "wasm32"))]
-            {
-                floating_list_size().and_then(|(width, height)| {
-                    place_suggestion(anchor, width, height)
-                })
-            }
-            #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-            {
-                let _ = anchor;
-                None
-            }
-        })
-    } else {
-        None
-    };
-    let style = if floating {
-        if let Some((left, top)) = placed {
-            format!("position:fixed;left:{left}px;top:{top}px;")
-        } else if let Some(anchor) = anchor_value {
-            // If the geometry estimate fails, still show the list under the
-            // caret instead of hiding it: a usable list beats a perfect one.
-            format!(
-                "position:fixed;left:{}px;top:{}px;",
-                anchor.x,
-                anchor.y + anchor.line_height
-            )
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
-    };
+    let place = use_caret_placement(id.clone());
+    let unicode_label = Message::EmojiUnicode.text();
+    let custom_label = Message::EmojiCustom.text();
     rsx! {
         ul {
-            class: if emoji {
-                if floating { "composer-suggestions composer-emoji-suggestions composer-emoji-suggestions-floating" } else { "composer-suggestions composer-emoji-suggestions" }
-            } else { "composer-suggestions" },
-            id: &id, role: "listbox", aria_label: if emoji { "커스텀 이모지 추천" } else { "계정 추천" },
+            class: if emoji { "composer-suggestions composer-emoji-suggestions" } else { "composer-suggestions composer-account-suggestions" },
+            id: &id, role: "listbox", aria_label: if emoji { "이모지 추천" } else { "계정 추천" },
             aria_orientation: if emoji { "horizontal" } else { "vertical" },
-            style,
+            onmounted: place,
             for (index, choice) in choices.iter().enumerate() {
                 { let value = choice.value(); let token = token.clone();
-                let label = emoji.then(|| value.clone());
+                let label = match choice {
+                    Suggestion::Custom(_) => Some(format!("{value} · {custom_label}")),
+                    Suggestion::Unicode { emoji, name } => Some(format!("{emoji} · {name} · {unicode_label}")),
+                    Suggestion::Account(_) => None,
+                };
                 rsx! {
                     li { key: "{value}", id: "{id}-{index}", role: "option", aria_selected: Some(index) == selected,
                         aria_label: label,
@@ -338,12 +496,16 @@ pub(super) fn SuggestionList(
                         onclick: move |_| on_pick.call((value.clone(), Some(token.clone()))),
                         match choice {
                             Suggestion::Account(account) => rsx! {
-                                Avatar { account: account.clone() }
+                                Avatar { account: (**account).clone() }
                                 span { strong { "{account.display_name}" } small { "@{account.handle()}" } }
                             },
-                            Suggestion::Emoji(name) => rsx! {
+                            Suggestion::Custom(name) => rsx! {
                                 img { class: "emoji-catalog-image", src: "/emoji-icons/{name}", alt: "" }
                                 span { class: "emoji-catalog-code", aria_hidden: true, ":{name}:" }
+                            },
+                            Suggestion::Unicode { emoji, name } => rsx! {
+                                span { class: "composer-unicode-suggestion", aria_hidden: true, "{emoji}" }
+                                span { class: "emoji-catalog-code", aria_hidden: true, "{name}" }
                             },
                         }
                     }
@@ -368,10 +530,27 @@ mod tests {
         assert_eq!(completion_at(":first::se", 10).unwrap().query, "se");
         assert_eq!(completion_at("한글 @read suffix", 8).unwrap().range, 3..8);
         assert_eq!(completion_at("@read 뒤", 5).unwrap().range, 0..5);
+        let before_host = completion_at("@u@[::1]:8181 뒤", 2).unwrap();
+        assert_eq!(before_host.range, 0..13);
+        let after_account = completion_at("@u@example.com:smile:", 5).unwrap();
+        assert_eq!(after_account.range, 0..14);
+        let emoji = completion_at("😀 :thumbs_up뒤", 10).unwrap();
+        assert_eq!(emoji.range, 3..13);
         let host = completion_at("@u@[::1]:8181", 12).unwrap();
         assert_eq!(host.query, "u@[::1]:818");
         assert_eq!(host.range, 0..13);
         assert!(completion_at("name@example", 12).is_none());
         assert!(completion_at("https://site", 12).is_none());
+    }
+
+    #[test]
+    fn colliding_shortcodes_keep_distinct_insertions() {
+        let local = [LocalEmoji { folded: "grinning_face".into(), name: "Grinning_Face".into() }];
+        let choices = emoji_choices("GRINNING_FACE", &local);
+        assert_eq!(choices[0].value(), ":Grinning_Face:");
+        assert_eq!(choices[1].value(), "😀");
+        assert!(!emoji_choices("smile", &[]).iter().any(|choice| {
+            matches!(choice, Suggestion::Unicode { emoji: "☠️", .. })
+        }));
     }
 }

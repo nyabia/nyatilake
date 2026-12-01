@@ -23,6 +23,9 @@ const ENCODE_ATTEMPTS: usize = 10;
 const ANIMATION_ATTEMPTS: usize = 6;
 const SHRINK_NUM: u32 = 3;
 const SHRINK_DEN: u32 = 4;
+const STANDARD_QUALITY: f32 = 82.0;
+const PREVIEW_QUALITY: f32 = 78.0;
+const BLURHASH_EDGE: u32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::server) enum NoteAttachmentQuality {
@@ -45,12 +48,14 @@ pub(in crate::server) struct ProcessedNoteAttachment {
     pub(in crate::server) viewer: AttachmentRendition,
     /// `None` means the viewer bytes are already the preview: store one object.
     pub(in crate::server) preview: Option<AttachmentRendition>,
+    pub(in crate::server) blurhash: Option<String>,
 }
 
 struct ViewerLimits {
     edge: u32,
     pixels: u64,
     bytes: usize,
+    lossy_quality: Option<f32>,
 }
 
 pub(in crate::server) fn process_note_attachment(
@@ -75,6 +80,7 @@ pub(in crate::server) fn process_note_attachment(
                 dimensions: None,
             },
             preview: None,
+            blurhash: None,
         });
     }
     let format = image::guess_format(head)
@@ -108,11 +114,13 @@ fn viewer_limits(quality: NoteAttachmentQuality, input_cap: usize) -> ViewerLimi
             edge: config.media_max_dimension,
             pixels: HQ_MAX_PIXELS,
             bytes: input_cap,
+            lossy_quality: Some(STANDARD_QUALITY),
         },
         NoteAttachmentQuality::High => ViewerLimits {
             edge: config.note_attachment_hq_max_edge,
             pixels: HQ_MAX_PIXELS,
             bytes: (config.note_attachment_hq_max_bytes as usize).min(input_cap),
+            lossy_quality: None,
         },
     }
 }
@@ -186,7 +194,7 @@ fn still(
     image.apply_orientation(orientation);
 
     let (viewer_bytes, viewer_w, viewer_h) =
-        encode_capped(&image, limits.edge, limits.pixels, limits.bytes)?;
+        encode_capped(&image, limits.edge, limits.pixels, limits.bytes, limits.lossy_quality)?;
     let viewer_len = viewer_bytes.len();
     let viewer = AttachmentRendition {
         bytes: viewer_bytes,
@@ -199,7 +207,7 @@ fn still(
     let preview = if viewer_w.max(viewer_h) <= preview_edge && viewer_len <= preview_bytes {
         None
     } else {
-        let (bytes, width, height) = encode_capped(&image, preview_edge, u64::MAX, preview_bytes)?;
+        let (bytes, width, height) = encode_capped(&image, preview_edge, u64::MAX, preview_bytes, Some(PREVIEW_QUALITY))?;
         debug_assert!(bytes.len() <= preview_bytes);
         Some(AttachmentRendition {
             bytes,
@@ -207,7 +215,11 @@ fn still(
             dimensions: Some((width, height)),
         })
     };
-    Ok(ProcessedNoteAttachment { viewer, preview })
+    Ok(ProcessedNoteAttachment {
+        viewer,
+        preview,
+        blurhash: encode_blurhash(&image),
+    })
 }
 
 fn animation(
@@ -220,7 +232,7 @@ fn animation(
     // Static preview first: the first frame at the shared preview spec.
     let frame = first_frame(bytes, format)?;
     let (preview_data, preview_w, preview_h) =
-        encode_capped(&frame, preview_edge, u64::MAX, preview_bytes)?;
+        encode_capped(&frame, preview_edge, u64::MAX, preview_bytes, Some(PREVIEW_QUALITY))?;
 
     // Existing animation sanitizer: fresh infinite-loop GIF, metadata stripped,
     // animation preserved. A re-encode can grow past the byte cap, so retry
@@ -268,6 +280,7 @@ fn animation(
             mime: "image/webp",
             dimensions: Some((preview_w, preview_h)),
         }),
+        blurhash: encode_blurhash(&frame),
     })
 }
 
@@ -297,6 +310,34 @@ fn first_frame(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, Server
     Ok(DynamicImage::ImageRgba8(frame.into_buffer()))
 }
 
+fn encode_blurhash(image: &DynamicImage) -> Option<String> {
+    let (width, height) = fit(image.width(), image.height(), BLURHASH_EDGE, u64::MAX);
+    let thumbnail = image::imageops::thumbnail(&BlurHashPixels(image), width, height);
+    blurhash::encode(4, 3, width, height, thumbnail.as_raw()).ok()
+}
+
+struct BlurHashPixels<'a>(&'a DynamicImage);
+
+impl GenericImageView for BlurHashPixels<'_> {
+    type Pixel = image::Rgba<u8>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
+        let pixel = self.0.get_pixel(x, y);
+        let [r, g, b, alpha] = pixel.0;
+        if alpha == u8::MAX {
+            return pixel;
+        }
+
+        // BlurHash ignores alpha; composite before averaging neighboring pixels.
+        let matte = |value: u8| (u16::from(value) * u16::from(alpha) / 255) as u8;
+        image::Rgba([matte(r), matte(g), matte(b), u8::MAX])
+    }
+}
+
 /// Encodes a still WebP within the requested long edge, pixel cap and byte
 /// cap, shrinking further (bounded) when the encoded bytes exceed the cap.
 fn encode_capped(
@@ -304,6 +345,7 @@ fn encode_capped(
     max_edge: u32,
     max_pixels: u64,
     byte_cap: usize,
+    lossy_quality: Option<f32>,
 ) -> Result<(Vec<u8>, u32, u32), ServerFnError> {
     // Start from the image's own long edge: shrinking below it only happens
     // when the encoded bytes exceed the cap.
@@ -316,13 +358,26 @@ fn encode_capped(
         let resized = ((width, height) != image.dimensions())
             .then(|| image.resize_exact(width, height, image::imageops::FilterType::Triangle));
         let target = resized.as_ref().unwrap_or(image);
-        let mut output = Cursor::new(Vec::new());
-        target
-            .write_to(&mut output, ImageFormat::WebP)
-            .map_err(|_| invalid())?;
-        let data = output.into_inner();
-        if data.len() <= byte_cap {
-            return Ok((data, target.width(), target.height()));
+        if let Some(quality) = lossy_quality {
+            let converted;
+            let encoder = match target {
+                DynamicImage::ImageRgb8(rgb) => webp::Encoder::from_rgb(rgb, width, height),
+                DynamicImage::ImageRgba8(rgba) => webp::Encoder::from_rgba(rgba, width, height),
+                _ => {
+                    converted = target.to_rgba8();
+                    webp::Encoder::from_rgba(&converted, width, height)
+                }
+            };
+            let output = encoder.encode_simple(false, quality).map_err(|_| invalid())?;
+            if output.len() <= byte_cap {
+                return Ok((output.to_vec(), width, height));
+            }
+        } else {
+            let mut output = Cursor::new(Vec::new());
+            target.write_to(&mut output, ImageFormat::WebP).map_err(|_| invalid())?;
+            if output.get_ref().len() <= byte_cap {
+                return Ok((output.into_inner(), width, height));
+            }
         }
         let next = (edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
         if next == edge {
@@ -424,6 +479,37 @@ mod tests {
     }
 
     #[test]
+    fn still_blurhash_preserves_gradient_direction() {
+        config();
+        let processed =
+            process_note_attachment(png(&gradient(200, 100)), NoteAttachmentQuality::Standard)
+                .unwrap();
+        let hash = processed.blurhash.unwrap();
+        assert!(crate::models::valid_media_blurhash(&hash));
+        let pixels = blurhash::decode(&hash, 32, 16, 1.0).unwrap();
+        let red = |x: usize| i16::from(pixels[(8 * 32 + x) * 4]);
+        assert!(red(26) - red(7) > 50);
+    }
+
+    #[test]
+    fn still_blurhash_ignores_invisible_rgb() {
+        config();
+        let make_image = |hidden| {
+            let pixels = RgbaImage::from_fn(80, 48, |x, _| {
+                Rgba(if x % 2 == 0 { hidden } else { [0, 190, 40, 255] })
+            });
+            process_note_attachment(
+                png(&DynamicImage::ImageRgba8(pixels)),
+                NoteAttachmentQuality::Standard,
+            )
+            .unwrap()
+            .blurhash
+            .unwrap()
+        };
+        assert_eq!(make_image([255, 0, 0, 0]), make_image([0, 0, 255, 0]));
+    }
+
+    #[test]
     fn standard_viewer_uses_existing_edge_and_preview_is_distinct() {
         config();
         let processed =
@@ -467,10 +553,15 @@ mod tests {
         let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90);
         encoder.set_exif_metadata(exif.to_vec()).unwrap();
         encoder.encode_image(&image).unwrap();
+        let decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&jpeg)).unwrap();
+        let rotated = DynamicImage::from_decoder(decoder).unwrap().rotate90();
+        let upright = process_note_attachment(png(&rotated), NoteAttachmentQuality::Standard)
+            .unwrap();
 
         let processed = process_note_attachment(jpeg, NoteAttachmentQuality::Standard).unwrap();
         assert_eq!(processed.viewer.dimensions, Some((20, 40)));
         assert_eq!(processed.viewer.mime, "image/webp");
+        assert_eq!(processed.blurhash.unwrap(), upright.blurhash.unwrap());
     }
 
     #[test]
@@ -482,7 +573,7 @@ mod tests {
             encoder
                 .set_repeat(image::codecs::gif::Repeat::Infinite)
                 .unwrap();
-            for shift in [0u32, 40] {
+            for shift in [0u32, 140] {
                 let mut frame = RgbaImage::new(100, 60);
                 for (x, _y, pixel) in frame.enumerate_pixels_mut() {
                     *pixel = Rgba([(x + shift) as u8, 40, 80, 255]);
@@ -502,6 +593,9 @@ mod tests {
         let preview = processed.preview.expect("animation keeps a static preview");
         assert_eq!(preview.mime, "image/webp");
         assert_eq!(preview.dimensions, Some((100, 60)));
+        let pixels = blurhash::decode(&processed.blurhash.unwrap(), 32, 16, 1.0).unwrap();
+        let center = (8 * 32 + 16) * 4;
+        assert!(pixels[center] < pixels[center + 2]);
     }
 
     #[test]
@@ -515,13 +609,14 @@ mod tests {
         assert_eq!(processed.viewer.mime, "video/mp4");
         assert_eq!(processed.viewer.bytes, bytes);
         assert!(processed.preview.is_none());
+        assert!(processed.blurhash.is_none());
     }
 
     #[test]
     fn small_but_byte_heavy_still_gets_a_capped_preview() {
         config();
         let processed =
-            process_note_attachment(png(&noise(900, 900)), NoteAttachmentQuality::Standard)
+            process_note_attachment(png(&noise(900, 900)), NoteAttachmentQuality::High)
                 .unwrap();
         let (w, h) = processed.viewer.dimensions.unwrap();
         assert!(w.max(h) <= crate::server::config().note_attachment_preview_edge);
@@ -535,7 +630,28 @@ mod tests {
         let cap = crate::server::config().note_attachment_preview_max_bytes as usize;
         assert!(preview.bytes.len() <= cap);
         let (pw, ph) = preview.dimensions.unwrap();
-        assert!(pw < w && ph < h);
+        assert!(pw <= w && ph <= h);
+    }
+
+    #[test]
+    fn standard_saves_bytes_without_changing_alpha_or_hq_pixels() {
+        config();
+        let mut source = noise(240, 160).into_rgba8();
+        for (x, _, pixel) in source.enumerate_pixels_mut() {
+            pixel[3] = (x + 1) as u8;
+        }
+        let image = DynamicImage::ImageRgba8(source);
+        let input = png(&image);
+        let standard = process_note_attachment(input.clone(), NoteAttachmentQuality::Standard).unwrap().viewer.bytes;
+        let high = process_note_attachment(input, NoteAttachmentQuality::High).unwrap().viewer.bytes;
+        assert!(standard.len() < high.len(), "standard={} high={}", standard.len(), high.len());
+
+        let lossy = image::load_from_memory(&standard).unwrap().into_rgba8();
+        let lossless = image::load_from_memory(&high).unwrap().into_rgba8();
+        let original = image.into_rgba8();
+        assert_eq!(lossless, original);
+        assert_eq!(lossy.dimensions(), original.dimensions());
+        assert!(lossy.pixels().zip(original.pixels()).all(|(a, b)| a[3] == b[3]));
     }
 
     #[test]

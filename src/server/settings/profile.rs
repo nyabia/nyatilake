@@ -36,7 +36,8 @@ pub(crate) async fn editor() -> Result<Editor, ServerFnError> {
     auth::ensure_local_actor(&user)?;
     let mut conn = db::connection().await?;
     let fields = editable_fields(active_manifests(&mut conn).await?);
-    Ok(Editor { account: user.account(false), fields: fields.into_values().collect() })
+    let profile_fields = crate::server::profile_fields::editor(&mut conn, &user.id).await?;
+    Ok(Editor { account: user.account(false), fields: fields.into_values().collect(), profile_fields })
 }
 
 pub(crate) async fn save(name: String, bio: String, revision: i64, changes: Vec<Change>) -> Result<Account, ServerFnError> {
@@ -66,7 +67,9 @@ pub(super) async fn patch(
         return Ok(None);
     }
 
-    let fields = editable_fields(active_manifests(conn).await?);
+    let mut fields = editable_fields(active_manifests(conn).await?);
+    let iri = crate::models::FOLLOW_WELCOME.to_owned();
+    fields.insert(iri.clone(), Field { iri, kind: crate::extensions::PropertyKind::String, label: String::new() });
     merge(&fields, current, changes).map(Some)
 }
 
@@ -77,6 +80,9 @@ fn merge(fields: &BTreeMap<String, Field>, current: &Value, changes: &[Change]) 
     let mut proposals = BTreeMap::new();
     for change in changes {
         let field = fields.get(&change.iri).ok_or_else(|| auth::error(400, "활성 프로필 설정이 아닙니다."))?;
+        if change.iri == crate::models::FOLLOW_WELCOME && change.value.as_ref().is_some_and(|v| crate::models::follow_welcome(v).is_none()) {
+            return Err(auth::error(400, "팔로우 환영 문구는 1~256자로 입력해 주세요."));
+        }
         if change.value.as_ref().is_some_and(|value| !valid_value(field.kind, value)) {
             return Err(auth::error(400, "프로필 속성의 형식 또는 길이가 올바르지 않습니다."));
         }

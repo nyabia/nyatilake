@@ -489,3 +489,77 @@ fn consumed_objects_refuse_directives_and_context_hijacks() {
     });
     assert!(validate(&inherited_type_scope).is_err());
 }
+
+// Shape observed on 2026-12-01 at https://hollo.woojinkim.org/@me, served as
+// application/activity+json: a GoToSocial actor that declares the W3C
+// data-integrity, DID and multikey vocabularies beside security/v1 and an
+// inline profile map. The RSA publicKey and the DID assertionMethod both stay
+// in the document; only the vocabulary URLs differ from the older peers.
+#[test]
+fn actor_declaring_did_and_data_integrity_contexts_is_accepted() {
+    let actor = json!({
+        "@context": [
+            AS,
+            SECURITY,
+            "https://w3id.org/security/data-integrity/v1",
+            "https://www.w3.org/ns/did/v1",
+            "https://w3id.org/security/multikey/v1",
+            "https://gotosocial.org/ns",
+            {
+                "alsoKnownAs": {"@id": "as:alsoKnownAs", "@type": "@id"},
+                "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
+                "movedTo": {"@id": "as:movedTo", "@type": "@id"},
+                "toot": "http://joinmastodon.org/ns#",
+                "Emoji": "toot:Emoji",
+                "featured": {"@id": "toot:featured", "@type": "@id"},
+                "featuredTags": {"@id": "toot:featuredTags", "@type": "@id"},
+                "discoverable": "toot:discoverable",
+                "suspended": "toot:suspended",
+                "memorial": "toot:memorial",
+                "indexable": "toot:indexable",
+                "schema": "http://schema.org#",
+                "PropertyValue": "schema:PropertyValue",
+                "value": "schema:value",
+                "misskey": "https://misskey-hub.net/ns#",
+                "_misskey_followedMessage": "misskey:_misskey_followedMessage",
+                "isCat": "misskey:isCat"
+            }
+        ],
+        "id": "https://hollo.example/@me",
+        "type": "Person",
+        "preferredUsername": "me",
+        "inbox": "https://hollo.example/@me/inbox",
+        "outbox": "https://hollo.example/@me/outbox",
+        "followers": "https://hollo.example/@me/followers",
+        "following": "https://hollo.example/@me/following",
+        "liked": "https://hollo.example/@me/liked",
+        "endpoints": {"sharedInbox": "https://hollo.example/inbox"},
+        "url": "https://hollo.example/@me",
+        "name": "Woojin Kim",
+        "summary": "<p>혼자 있고 싶습니다.</p>\n",
+        "published": "2025-01-24T15:30:14.689Z",
+        "manuallyApprovesFollowers": false,
+        "discoverable": true,
+        "indexable": false,
+        "featured": "https://hollo.example/@me/pinned",
+        "featuredTags": "https://hollo.example/@me/tags",
+        "alsoKnownAs": ["https://elsewhere.example/users/me"],
+        "icon": {"type": "Image", "url": "https://hollo.example/assets/avatars/a.png"},
+        "image": {"type": "Image", "url": "https://hollo.example/assets/covers/a.jpeg"},
+        "publicKey": {
+            "id": "https://hollo.example/@me#main-key",
+            "type": "CryptographicKey",
+            "owner": "https://hollo.example/@me",
+            "publicKeyPem": "-----BEGIN PUBLIC KEY-----\npeer\n-----END PUBLIC KEY-----\n"
+        },
+        "assertionMethod": [{
+            "id": "https://hollo.example/@me#multikey-1",
+            "type": "Multikey",
+            "controller": "https://hollo.example/@me",
+            "publicKeyMultibase": "z6Mkpeer"
+        }]
+    });
+    let parsed = parse(&serde_json::to_vec(&actor).unwrap())
+        .unwrap_or_else(|error| panic!("refused: {error}"));
+    assert_eq!(parsed, actor, "extension values must survive verbatim");
+}

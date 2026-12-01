@@ -367,6 +367,7 @@ pub(super) async fn delete_locked(
         ))
         .execute(conn)
         .await?;
+    crate::server::profile_pins::note_deleted(conn, author, id).await?;
     if let Some(original) = note.renote_of.as_deref() {
         retract_share_notice(conn, id, author, note.pure_renote, original).await?;
     }

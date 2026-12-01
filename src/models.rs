@@ -1,3 +1,7 @@
+mod media_blurhash;
+pub(crate) use media_blurhash::valid_media_blurhash;
+mod deck;
+pub use deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, SavedDeck};
 mod mentions;
 mod monitoring;
 pub use monitoring::{ConsumerSnapshot, QueueFailure, QueueFailurePage, QueueSnapshot};
@@ -13,6 +17,13 @@ pub use note_html::{HtmlBlock, HtmlBody, HtmlInline, mention_acct};
 #[cfg(feature = "server")]
 pub use note_html::MentionTags;
 pub use note_id::{note_db_id, note_path_id};
+mod profile_fields;
+#[cfg(feature = "server")]
+pub use profile_fields::ProfileFieldPart;
+pub use profile_fields::{
+    ProfileField, ProfileFieldInput, ProfileFieldsEditor, PROFILE_FIELD_LENGTH,
+    PROFILE_FIELD_LIMIT,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -140,6 +151,12 @@ pub struct Account {
     pub following: bool,
 }
 
+pub(crate) const FOLLOW_WELCOME: &str = "https://misskey-hub.net/ns#_misskey_followedMessage";
+
+pub(crate) fn follow_welcome(value: &serde_json::Value) -> Option<&str> {
+    value.as_str().filter(|text| !text.trim().is_empty() && !text.contains('\0') && text.chars().count() <= 256)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileImage {
@@ -220,6 +237,8 @@ pub struct Attachment {
     /// Smaller timeline image, when the server stored a separate preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blurhash: Option<String>,
     pub mime_type: String,
     pub width: Option<i32>,
     pub height: Option<i32>,
@@ -346,12 +365,18 @@ pub struct Note {
     pub cw: Option<String>,
     pub visibility: Visibility,
     pub created_at: String,
+    #[serde(default)]
+    pub edited: bool,
     pub reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_handle: Option<String>,
     pub attachments: Vec<Attachment>,
     pub reactions: Vec<Reaction>,
     pub reply_count: i64,
     #[serde(default)]
     pub bookmarked: bool,
+    #[serde(default)]
+    pub profile_pinned: bool,
     pub is_mine: bool,
     #[serde(default)]
     pub mentions: Vec<String>,
@@ -451,11 +476,17 @@ pub struct RedraftSeed {
 pub struct ProfileView {
     pub user: Account,
     #[serde(default)]
+    pub avatar_ears: bool,
+    #[serde(default)]
     pub relationship: Option<Relationship>,
     pub notes: FeedPage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_notes: Vec<Note>,
     /// Same-origin logo source per peer domain mentioned in the bio.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mention_icons: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile_fields: Vec<ProfileField>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,31 +519,41 @@ pub struct Notification {
     pub kind: String,
     pub actor: Account,
     pub note_id: Option<String>,
-    /// For `reply`/`mention`/`renote`/`quote`: a short excerpt of the
-    /// linked note (its content warning when it has one). For `reaction`:
-    /// the emoji token itself, as older clients render it directly; the
-    /// column links with a fixed label instead of echoing the token twice.
-    pub text: String,
-    /// Image positions inside a note excerpt, resolved under the note body's
-    /// rules (registered local names, a remote note's own tags).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub text_emojis: Vec<EmojiOccurrence>,
-    /// The excerpt's images belong to a remote note; route them through its
-    /// per-note remote icon path instead of this instance's registry.
-    #[serde(default)]
-    pub remote_text_emojis: bool,
-    /// Same-origin icon route when a `reaction` notification's `text` token
-    /// is a custom emoji this instance can serve, local or ingested from the
-    /// peer. Without one the consumer renders the token as text.
+    /// Reaction token, kept separate from the body of the note it targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub welcome: Option<String>,
+    /// Same-origin icon for a custom reaction emoji this instance can serve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaction_icon_url: Option<String>,
     pub created_at: String,
     pub read: bool,
 }
 
+/// Minimal display projection. It carries no attachments or subject author profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationNote {
+    pub public_id: String,
+    pub remote: bool,
+    pub body: NotificationBody,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationBody {
+    Warning(String),
+    Mfm { text: String, emojis: Vec<String> },
+    Html(HtmlBody),
+    Plain { text: String, emojis: Vec<EmojiOccurrence> },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationPage {
     pub items: Vec<Notification>,
+    /// One visible preview per distinct subject on this page, keyed by note id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, NotificationNote>,
     pub next_cursor: Option<String>,
 }
 
@@ -676,6 +717,7 @@ pub fn local_emoji_name(reaction: &str) -> Option<&str> {
         .filter(|name| is_emoji_name(name))
 }
 
+#[cfg(feature = "server")]
 pub const REACTION_CHOICES: &[&str] = &["❤️", "👍", "🎉", "😂", "😮", "😢", "🐈"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

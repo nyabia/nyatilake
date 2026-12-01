@@ -36,6 +36,80 @@ macro_rules! messages {
 }
 
 messages! {
+    NotificationUnread => "notification-unread",
+    NotificationOpenNote => "notification-open-note",
+    NotificationWarning => "notification-warning",
+    NotificationFollow => "notification-follow",
+    NotificationFollowWelcome => "notification-follow-welcome",
+    FollowWelcomeTitle => "profile-follow-welcome",
+    FollowWelcomeHint => "profile-follow-welcome-hint",
+    NotificationReply => "notification-reply",
+    NotificationMention => "notification-mention",
+    NotificationRenote => "notification-renote",
+    NotificationQuote => "notification-quote",
+    NotificationReaction => "notification-reaction",
+    AttachmentHide => "attachment-hide",
+    AttachmentReveal => "attachment-reveal",
+    AttachmentRevealSensitive => "attachment-reveal-sensitive",
+    AttachmentCrop => "attachment-crop",
+    ProfileCropCurrent => "profile-crop-current",
+    CropOriginalLoading => "crop-original-loading",
+    CropOriginalFailed => "crop-original-failed",
+    CropAvatar => "crop-avatar",
+    CropBanner => "crop-banner",
+    CropAttachment => "crop-attachment",
+    CropCancel => "crop-cancel",
+    CropOriginal => "crop-original",
+    CropAnimatedOriginal => "crop-animated-original",
+    CropOriginalTooLarge => "crop-original-too-large",
+    CropUnavailable => "crop-unavailable",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropLoading => "crop-loading",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropSourceTooLarge => "crop-source-too-large",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropRatioUnavailable => "crop-ratio-unavailable",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropApply => "crop-apply",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropApplyFrame => "crop-apply-frame",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropAnimation => "crop-animation",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropEncoding => "crop-encoding",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropEncodeFailed => "crop-encode-failed",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropResultTooLarge => "crop-result-too-large",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropStage => "crop-stage",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropMoveHint => "crop-move-hint",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropRatio => "crop-ratio",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropRatioOriginal => "crop-ratio-original",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropRatioFree => "crop-ratio-free",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropZoom => "crop-zoom",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropWidth => "crop-width",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropHeight => "crop-height",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropMoveX => "crop-move-x",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    CropMoveY => "crop-move-y",
+    ImageViewer => "image-viewer",
+    ImagePrevious => "image-previous",
+    ImageNext => "image-next",
+    ImageZoomIn => "image-zoom-in",
+    ImageZoomOut => "image-zoom-out",
+    ImageFit => "image-fit",
+    ImageNewTab => "image-new-tab",
+    ImageClose => "image-close",
+    ImageLoadFailed => "image-load-failed",
     AdminHeading => "admin-heading",
     AdminRestricted => "admin-restricted",
     AdminGeneral => "admin-general",
@@ -58,9 +132,55 @@ messages! {
     PublicProfileFields => "profile-public-extension-fields",
     ProfileReload => "profile-reload",
     ProfileUnsetField => "profile-unset-field",
-    DeckOrder => "deck-order",
-    DeckEarlier => "deck-earlier",
-    DeckLater => "deck-later",
+    ProfileFieldTitle => "profile-field-title",
+    ProfileFieldHint => "profile-field-hint",
+    ProfileFieldAdd => "profile-field-add",
+    ProfileFieldName => "profile-field-name",
+    ProfileFieldValue => "profile-field-value",
+    ProfileFieldMoveUp => "profile-field-move-up",
+    ProfileFieldMoveDown => "profile-field-move-down",
+    ProfileFieldRemove => "profile-field-remove",
+    DeckModeHint => "deck-mode-hint",
+    DeckTabs => "deck-tabs",
+    DeckOptions => "deck-options",
+    DeckKind => "deck-kind",
+    DeckEmpty => "deck-empty",
+    DeckEmptyCell => "deck-empty-cell",
+    DeckEmptyLayout => "deck-empty-layout",
+    DeckStart => "deck-start",
+    DeckWidth => "deck-width",
+    DeckWidthAuto => "deck-width-auto",
+    DeckWidthPixels => "deck-width-pixels",
+    DeckHeight => "deck-height",
+    DeckHeightFill => "deck-height-fill",
+    DeckHeightFit => "deck-height-fit",
+    DeckHeightPixels => "deck-height-pixels",
+    DeckFixed => "deck-fixed",
+    DeckInsert => "deck-insert",
+    DeckMove => "deck-move",
+    DeckUp => "deck-up",
+    DeckDown => "deck-down",
+    DeckLeft => "deck-left",
+    DeckRight => "deck-right",
+    DeckRemove => "deck-remove",
+    DeckApply => "deck-apply",
+    DeckClose => "deck-close",
+    DeckLoading => "deck-loading",
+    DeckSaving => "deck-saving",
+    DeckLoadError => "deck-load-error",
+    DeckSaveError => "deck-save-error",
+    DeckConflict => "deck-conflict",
+    DeckConflictLoadError => "deck-conflict-load-error",
+    DeckStaleEdit => "deck-stale-edit",
+    DeckRetry => "deck-retry",
+    DeckRetryEdit => "deck-retry-edit",
+    DeckDismiss => "deck-dismiss",
+    DeckWidget => "deck-widget",
+    DeckWidgetLoading => "deck-widget-loading",
+    DeckWidgetLoadError => "deck-widget-load-error",
+    DeckWidgetUnavailable => "deck-widget-unavailable",
+    DeckReturn => "deck-return",
+    DeckInvalidSize => "deck-invalid-size",
     QueueRefresh => "queue-refresh",
     QueuePending => "queue-pending",
     QueueRetrying => "queue-retrying",
@@ -137,24 +257,51 @@ messages! {
     AdminInvitationRevoke => "admin-invitation-revoke",
     NoteActionBookmark => "note-action-bookmark",
     NoteActionUnbookmark => "note-action-unbookmark",
+    NoteActionPin => "note-action-pin",
+    NoteActionUnpin => "note-action-unpin",
+    ProfilePinnedNotes => "profile-pinned-notes",
     NoteActionMore => "note-action-more",
     NoteActionCopy => "note-action-copy",
+    NoteActionEdit => "note-action-edit",
     NoteActionRedraft => "note-action-redraft",
     NoteActionCopied => "note-action-copied",
     NoteActionSelect => "note-action-select",
     NoteActionThread => "note-action-thread",
+    NoteActionOrigin => "note-action-origin",
+    NoteOriginMissing => "note-origin-missing",
     NoteActionRemove => "note-action-remove",
-    NoteEditHistory => "note-edit-history",
     NoteRevisions => "note-revisions",
     RevisionBack => "revision-back",
     RevisionLatest => "revision-latest",
     RevisionOlder => "revision-older",
-    RevisionCw => "revision-cw",
-    RevisionBody => "revision-body",
+    EditBody => "edit-body",
+    EditDescription => "edit-description",
+    EditUnavailable => "edit-unavailable",
+    EditLoadFailed => "edit-load-failed",
+    EditRetry => "edit-retry",
+    EditConflict => "edit-conflict",
+    EditRebase => "edit-rebase",
+    EditLatest => "edit-latest",
+    EditSaving => "edit-saving",
+    EditSaveFailed => "edit-save-failed",
     RevisionHint => "revision-hint",
     RevisionSave => "revision-save",
+    PublishStatus => "publish-status",
+    PublishQueued => "publish-queued",
+    PublishPosting => "publish-posting",
+    PublishPostFailed => "publish-post-failed",
+    PublishAccountChanged => "publish-account-changed",
+    PublishRedraftConflict => "publish-redraft-conflict",
+    PublishRedraftRecover => "publish-redraft-recover",
+    PublishSucceeded => "publish-succeeded",
+    PublishRetry => "publish-retry",
     NoteRenoted => "note-renoted",
     NoteRenoteUnavailable => "note-renote-unavailable",
+    NoteDetailUnavailable => "note-detail-unavailable",
+    NoteDetailUnavailableHint => "note-detail-unavailable-hint",
+    NoteDetailLoginHint => "note-detail-login-hint",
+    NoteDetailLoadError => "note-detail-load-error",
+    NoteDetailTimeline => "note-detail-timeline",
     NoteTimeNow => "note-time-now",
     YoutubeEmbedPlay => "youtube-embed-play",
     YoutubeEmbedTitle => "youtube-embed-title",
@@ -179,10 +326,14 @@ messages! {
     OpenRegistration => "open-registration",
     LoginUsername => "login-username",
     LoginPassword => "login-password",
-    LoginOtpToggle => "login-otp-toggle",
+    LoginOtpHint => "login-otp-hint",
     LoginOtpLabel => "login-otp-label",
     LoginOtpPlaceholder => "login-otp-placeholder",
     LoginSubmitting => "login-submitting",
+    AccountLoginSecurity => "account-login-security",
+    AccountLoginMethod => "account-login-method",
+    AccountLoginOtp => "account-login-otp",
+    AccountLoginOtpHint => "account-login-otp-hint",
     ChangePassword => "change-password",
     ChangePasswordCurrent => "change-password-current",
     ChangePasswordNew => "change-password-new",
@@ -276,6 +427,15 @@ messages! {
     EmojiMetadataUpdate => "emoji-metadata-update",
     ReactionAdd => "reaction-add",
     ReactionChoose => "reaction-choose",
+    ReactionList => "reaction-list",
+    ReactionRemove => "reaction-remove",
+    ReactionPeople => "reaction-people",
+    ReactionClose => "reaction-close",
+    ReactionPeopleEmpty => "reaction-people-empty",
+    ReactionPeopleError => "reaction-people-error",
+    ReactionPeopleMore => "reaction-people-more",
+    ReactionPeopleRetry => "reaction-people-retry",
+    ReactionPeopleLoading => "reaction-people-loading",
     EmojiLoading => "emoji-loading",
     EmojiRetry => "emoji-retry",
     EmojiNoResults => "emoji-no-results",
@@ -309,6 +469,39 @@ messages! {
     SettingsDefaultVisibilitySpecified => "settings-default-visibility-specified",
     SettingsDefaultVisibilitySpecifiedHint => "settings-default-visibility-specified-hint",
     SettingsDefaultVisibilityHint => "settings-default-visibility-hint",
+}
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+pub(super) fn crop_output_size(width: u32, height: u32, scaled: bool) -> String {
+    let mut args = FluentArgs::new();
+    args.set("width", i64::from(width));
+    args.set("height", i64::from(height));
+    let key = if scaled { "crop-output-scaled" } else { "crop-output-size" };
+    format_message(key, Some(&args))
+}
+
+pub(super) fn composer_image_preview(name: &str) -> String {
+    let mut args = FluentArgs::new();
+    args.set("name", name);
+    format_message("composer-image-preview", Some(&args))
+}
+
+pub(super) fn publish_upload(failed: bool, ordinal: usize, total: usize) -> String {
+    let mut args = FluentArgs::new();
+    args.set("ordinal", ordinal as i64);
+    args.set("total", total as i64);
+    format_message(if failed { "publish-upload-failed" } else { "publish-uploading" }, Some(&args))
+}
+
+pub(super) fn reply_attribution(handle: Option<&str>) -> String {
+    match handle {
+        Some(handle) => {
+            let mut args = FluentArgs::new();
+            args.set("handle", handle);
+            format_message("note-reply-to-author", Some(&args))
+        }
+        None => format_message("note-reply-parent", None),
+    }
 }
 
 pub(super) fn emoji_registered(name: &str) -> String {
@@ -381,7 +574,7 @@ pub(super) fn note_age(seconds: i64) -> Option<String> {
         0..60 => return Some(Message::NoteTimeNow.text()),
         60..3600 => ("note-time-minutes", seconds / 60),
         3600..86400 => ("note-time-hours", seconds / 3600),
-        86400..604800 => ("note-time-days", seconds / 86400),
+        86400.. => ("note-time-days", seconds / 86400),
         _ => return None,
     };
     let mut args = FluentArgs::new();
@@ -389,17 +582,30 @@ pub(super) fn note_age(seconds: i64) -> Option<String> {
     Some(format_message(key, Some(&args)))
 }
 
-pub(super) fn deck_move_label(column: &str, earlier: bool) -> String {
+pub(super) fn reaction_chip_label(emoji: &str, count: i64) -> String {
+    let mut args = FluentArgs::new();
+    args.set("emoji", emoji);
+    args.set("count", count);
+    format_message("reaction-chip-label", Some(&args))
+}
+
+pub(super) fn deck_cell_label(column: &str, number: usize) -> String {
     let mut args = FluentArgs::new();
     args.set("column", column);
-    format_message(
-        if earlier {
-            "deck-move-earlier"
-        } else {
-            "deck-move-later"
-        },
-        Some(&args),
-    )
+    args.set("number", number as i64);
+    format_message("deck-cell-label", Some(&args))
+}
+
+pub(super) fn deck_gear_label(cell: String) -> String {
+    let mut args = FluentArgs::new();
+    args.set("cell", cell);
+    format_message("deck-gear-label", Some(&args))
+}
+
+pub(super) fn deck_open_feed(column: &str) -> String {
+    let mut args = FluentArgs::new();
+    args.set("column", column);
+    format_message("deck-open-feed", Some(&args))
 }
 
 pub(super) fn admin_member_joined(date: String) -> String {
@@ -450,6 +656,12 @@ pub(super) fn queue_failure_label(
     format_message("queue-failure-label", Some(&args))
 }
 
+pub(super) fn profile_field_row(number: usize) -> String {
+    let mut args = FluentArgs::new();
+    args.set("number", number as i64);
+    format_message("profile-field-row", Some(&args))
+}
+
 fn format_message(key: &str, args: Option<&FluentArgs<'_>>) -> String {
     let pattern = KOREAN
         .get_message(key)
@@ -475,7 +687,7 @@ fn korean_login_title_formats_site_name() {
 
 #[cfg(test)]
 #[test]
-fn relative_age_switches_units_and_leaves_distant_dates_absolute() {
+fn relative_age_switches_units_and_skips_future_dates() {
     for (seconds, expected) in [
         (0, "방금"),
         (59, "방금"),
@@ -483,6 +695,7 @@ fn relative_age_switches_units_and_leaves_distant_dates_absolute() {
         (3599, "59분 전"),
         (3600, "1시간 전"),
         (86400, "1일 전"),
+        (604800, "7일 전"),
     ] {
         assert_eq!(
             note_age(seconds)
@@ -492,5 +705,4 @@ fn relative_age_switches_units_and_leaves_distant_dates_absolute() {
         );
     }
     assert_eq!(note_age(-1), None);
-    assert_eq!(note_age(604800), None);
 }

@@ -120,6 +120,19 @@ pub async fn mutation_user() -> Result<UserRow, ServerFnError> {
     require_user().await
 }
 
+pub(in crate::server) async fn mutation_user_for(expected_account_id: Option<&str>) -> Result<UserRow, ServerFnError> {
+    let user = mutation_user().await?;
+    require_expected_account(&user.id, expected_account_id)?;
+    Ok(user)
+}
+
+fn require_expected_account(account_id: &str, expected_account_id: Option<&str>) -> Result<(), ServerFnError> {
+    if expected_account_id.is_some_and(|expected| expected != account_id) {
+        return Err(error(412, "이 작업을 시작한 계정으로 다시 로그인해 주세요."));
+    }
+    Ok(())
+}
+
 pub fn ensure_local_actor(user: &UserRow) -> Result<(), ServerFnError> {
     if user.host.is_some() || user.is_suspended {
         return Err(error(403, "이 계정은 로컬 작업을 수행할 수 없습니다."));
@@ -475,6 +488,19 @@ async fn register(
 
 #[cfg(test)]
 mod initial_setup_tests;
+
+#[cfg(test)]
+mod mutation_owner_tests {
+    use super::*;
+
+    #[test]
+    fn stale_tab_cannot_use_a_different_authenticated_account() {
+        let rejection = require_expected_account("new-session", Some("original-owner"));
+        assert!(matches!(rejection, Err(ServerFnError::ServerError { code: 412, .. })));
+        assert!(require_expected_account("original-owner", Some("original-owner")).is_ok());
+        assert!(require_expected_account("original-owner", None).is_ok());
+    }
+}
 
 #[cfg(test)]
 mod invitation_tests {

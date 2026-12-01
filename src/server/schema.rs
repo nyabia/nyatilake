@@ -18,6 +18,8 @@ diesel::table! {
         is_cat -> Bool,
         extension_properties -> Jsonb,
         extension_revision -> BigInt,
+        profile_fields -> Jsonb,
+        profile_fields_revision -> BigInt,
     }
 }
 diesel::table! {
@@ -97,6 +99,7 @@ diesel::table! {
         preview_size_bytes -> Nullable<BigInt>,
         preview_width -> Nullable<Int4>,
         preview_height -> Nullable<Int4>,
+        blurhash -> Nullable<Text>,
     }
 }
 diesel::table! {
@@ -578,6 +581,7 @@ diesel::table! {
         actor_id -> Text,
         digest -> Text,
         received_at -> Timestamptz,
+        featured_removed_object -> Nullable<Text>,
     }
 }
 diesel::table! {
@@ -659,6 +663,37 @@ diesel::table! {
         refresh_after -> Timestamptz,
     }
 }
+
+diesel::table! {
+    account_decks (account_id) {
+        account_id -> Text,
+        revision -> BigInt,
+        layout -> Jsonb,
+    }
+}
+
+diesel::table! {
+    profile_pins (owner_id, position) {
+        owner_id -> Text,
+        position -> Int2,
+        note_id -> Text,
+    }
+}
+
+diesel::table! {
+    federation_featured (account_id) {
+        account_id -> Text,
+        collection_uri -> Text,
+        revision -> Text,
+        initialized -> Bool,
+        next_attempt_at -> Timestamptz,
+    }
+}
+
+diesel::joinable!(profile_pins -> notes (note_id));
+diesel::allow_tables_to_appear_in_same_query!(profile_pins, notes);
+diesel::allow_tables_to_appear_in_same_query!(profile_pins, accounts);
+diesel::allow_tables_to_appear_in_same_query!(federation_featured, accounts);
 
 diesel::joinable!(account_authenticators -> accounts (account_id));
 diesel::joinable!(federation_actors -> accounts (account_id));

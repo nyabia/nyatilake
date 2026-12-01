@@ -336,7 +336,7 @@ mod tests {
         let base = origin();
         let activity = serde_json::json!({"type":"Create","object":{
             "id":format!("{base}/ap/notes/grant_note"),
-            "attachment":[{"url":format!("{base}/media/grant_file")}]
+            "attachment":[{"url":format!("{base}/media/grant_file"),"blurhash":"000000","sensitive":true}]
         }});
         let grants = grants::table.filter(grants::note_id.eq("grant_note"));
         let mut wrong = activity.clone();
@@ -353,6 +353,8 @@ mod tests {
             .unwrap();
         let link = url::Url::parse(authorized["object"]["attachment"][0]["url"].as_str().unwrap()).unwrap();
         assert_eq!(link.path(), "/ap/media/grant_file");
+        assert_eq!(authorized["object"]["attachment"][0]["blurhash"], "000000");
+        assert_eq!(authorized["object"]["attachment"][0]["sensitive"], true);
         let stored = grants.select((grants::account_id, grants::secret))
             .get_result::<Grant>(&mut conn).await.unwrap();
         assert_eq!(stored.account_id, "grant_reader");

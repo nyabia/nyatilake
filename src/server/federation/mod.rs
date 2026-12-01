@@ -4,6 +4,7 @@ pub mod attachments;
 pub mod context;
 pub mod delivery;
 mod discovery;
+pub(in crate::server) mod featured;
 pub mod fetch;
 mod identity;
 pub(super) use identity::source_urls;
@@ -16,6 +17,7 @@ pub mod nodeinfo;
 pub mod outgoing;
 pub(super) mod policy;
 pub(crate) mod private_media;
+mod profile_fields;
 pub(super) mod properties;
 pub mod public;
 mod question;
@@ -138,8 +140,9 @@ async fn person(
             accounts::extension_properties,
             accounts::avatar_media_id,
             accounts::banner_media_id,
+            accounts::profile_fields,
         ))
-        .first::<(String, String, String, serde_json::Value, Option<String>, Option<String>)>(conn)
+        .first::<(String, String, String, serde_json::Value, Option<String>, Option<String>, serde_json::Value)>(conn)
         .await
         .optional()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -174,6 +177,7 @@ async fn person(
         "endpoints": {"sharedInbox": format!("{}/inbox", origin())},
         "publicKey": {"id": identity.key, "owner": uri, "publicKeyPem": public_key}
     });
+    featured::advertise(&mut person, &uri);
     if user.3.as_object().is_some_and(|fields| !fields.is_empty()) {
         let declared = properties::active(conn)
             .await
@@ -188,6 +192,9 @@ async fn person(
             }
         }
     }
+    let fields = serde_json::from_value(user.6).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    profile_fields::emit(&mut person, fields);
+
     super::emojis::add_profile_tags(conn, &user.1, &user.2, &bio, &mut person)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

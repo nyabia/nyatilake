@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1,
+  "id": "org.example.deck-notice",
+  "name": "Deck notice example",
+  "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "capabilities": ["deck-widget"],
+  "webapp": {
+    "widgets": [{ "id": "notice", "label": "안내", "module": "notice.json" }]
+  }
+}

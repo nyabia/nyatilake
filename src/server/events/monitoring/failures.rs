@@ -211,7 +211,7 @@ fn peer_host(inbox: &str) -> Option<String> {
 fn activity_kind(kind: Option<&str>) -> String {
     match kind {
         Some(kind @ ("Create" | "Update" | "Delete" | "Announce" | "Follow" | "Accept"
-        | "Reject" | "Undo" | "Like" | "EmojiReact")) => kind.to_owned(),
+        | "Reject" | "Undo" | "Like" | "EmojiReact" | "Add" | "Remove")) => kind.to_owned(),
         _ => "Other".to_owned(),
     }
 }

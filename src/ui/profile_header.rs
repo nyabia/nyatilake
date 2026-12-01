@@ -5,7 +5,7 @@ use super::{
 use crate::{
     api,
     mfm_view::Mfm,
-    models::{Account, Relationship},
+    models::{Account, ProfileField, Relationship},
 };
 use dioxus::prelude::*;
 use lucide_dioxus::WavesHorizontal;
@@ -71,8 +71,10 @@ pub(super) fn ProfileLookupError(
 #[component]
 pub(super) fn ProfileHeader(
     user: Account,
+    avatar_ears: bool,
     relationship: Option<Relationship>,
     #[props(default)] mention_icons: std::collections::BTreeMap<String, String>,
+    profile_fields: Vec<ProfileField>,
     #[props(default)] on_change: EventHandler<()>,
 ) -> Element {
     let state = use_context::<AppState>();
@@ -109,9 +111,15 @@ pub(super) fn ProfileHeader(
                 } else { WavesHorizontal {} }
             }
             div { class: "profile-details",
-                div { class: "profile-top", Avatar { account: account.clone(), large: true } }
+                div { class: "profile-top", Avatar { account: account.clone(), large: true, initial_ears: avatar_ears } }
                 h1 { DisplayName { account: account.clone() } } p { class: "profile-username", "@{account.handle()}" }
                 if !account.bio.is_empty() { div { class: "profile-bio", if account.host.is_some() { "{account.bio}" } else { Mfm { text: account.bio, mention_icons } } } }
+                if let Some(welcome) = account.extension_properties.get(crate::models::FOLLOW_WELCOME).and_then(crate::models::follow_welcome) {
+                    div { class: "profile-welcome", strong { {crate::ui::i18n::Message::FollowWelcomeTitle.text()} } p { "{welcome}" } }
+                }
+                if !profile_fields.is_empty() {
+                    ProfileFields { fields: profile_fields, local: account.host.is_none() }
+                }
                 if let Some(me) = (state.account)() {
                     if me.id == account.id { Link { to: Route::Settings { section: super::SettingsSection::Profile }, class: "button profile-edit", "프로필 수정" } }
                     else if let Some(rel) = relationship {
@@ -153,6 +161,29 @@ pub(super) fn ProfileHeader(
                     }
                 }
                 if let Some(message) = error() { ErrorNotice { message } }
+            }
+        }
+    }
+}
+
+#[component]
+fn ProfileFields(fields: Vec<ProfileField>, local: bool) -> Element {
+    let rel = if local { "me nofollow noopener noreferrer" } else { "nofollow noopener noreferrer" };
+    rsx! {
+        dl { class: "profile-fields", aria_label: crate::ui::i18n::Message::ProfileFieldTitle.text(),
+            for field in fields {
+                div { class: "profile-field",
+                    dt { dir: "auto", "{field.name}" }
+                    dd { dir: "auto",
+                        for part in field.value {
+                            if let Some(href) = part.href {
+                                a { href, rel, target: "_blank", "{part.text}" }
+                            } else {
+                                "{part.text}"
+                            }
+                        }
+                    }
+                }
             }
         }
     }

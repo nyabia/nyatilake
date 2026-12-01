@@ -64,7 +64,6 @@ pub(super) fn use_attachment_actions(
     draft: DraftState,
     modal_open: Option<Signal<bool>>,
     error: Signal<Option<String>>,
-    busy: Signal<bool>,
     invalidate: Callback<()>,
 ) -> AttachmentActions {
     let state = use_context::<AppState>();
@@ -86,8 +85,7 @@ pub(super) fn use_attachment_actions(
 
     let mut report = error;
     let open = use_callback(move |action: AttachmentAction| {
-        if *busy.peek()
-            || active.peek().is_some()
+        if active.peek().is_some()
             || state.account.peek().is_none()
             || !action.is_supported()
         {

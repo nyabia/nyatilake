@@ -6,14 +6,18 @@ mod bookmarks;
 pub(crate) mod cat_display;
 mod composer;
 mod deck_order;
+mod deck_widgets;
 mod feed;
 mod i18n;
+pub(crate) mod image_crop;
+mod image_crop_source;
 mod legal;
 mod note_navigation;
 mod pages;
 pub(crate) use note_navigation::{local_domain, profile_link};
 pub(crate) use shared::{EmojiText, Twemoji};
 mod profile_header;
+mod profile_pins;
 pub(crate) use profile_header::profile_error_message;
 mod revisions;
 use revisions::RevisionPage;
@@ -100,6 +104,7 @@ pub struct AppState {
     display: cat_display::Session,
     pub viewer_revision: Signal<u64>,
     pub revision: Signal<u64>,
+    profile_pins_revision: Signal<u64>,
     pub incoming: Signal<u64>,
     extension_revision: Signal<u64>,
     pub home_incoming: Signal<u64>,
@@ -116,7 +121,6 @@ pub struct AppState {
     default_visibility_ready: Signal<bool>,
     default_visibility_epoch: Signal<u64>,
     last_published: Signal<Option<Visibility>>,
-    deck_order: Signal<deck_order::DeckOrder>,
     pub sidebar_expanded: Signal<Option<bool>>,
     pub composer_open: Signal<bool>,
     composer_preview: Signal<Option<bool>>,
@@ -126,6 +130,9 @@ pub struct AppState {
     reply_draft: composer::DraftState,
     pub composer_trigger: Signal<Option<std::rc::Rc<MountedData>>>,
     pub composer_draft: composer::DraftState,
+    composer_edit: Signal<Option<String>>,
+    edit_sessions: Signal<HashMap<String, composer::EditSession>>,
+    publications: Signal<Vec<composer::publishing::Publication>>,
     /// Open redraft of the viewer's own note, kept across dialog close.
     pub redraft: Signal<Option<composer::RedraftSession>>,
     /// Whether the composer currently shows the redraft draft instead of the
@@ -165,6 +172,7 @@ impl AppState {
             self.changed_notes.write().clear();
             self.deleted_notes.write().clear();
             if viewer_changed {
+                self.clear_publications();
                 self.default_visibility.set(None);
                 self.default_visibility_ready.set(false);
                 self.default_visibility_epoch += 1;
@@ -175,6 +183,8 @@ impl AppState {
                 self.reply_draft.clear();
                 self.reply_draft_target.set(None);
                 self.reply_drafts.write().clear();
+                self.composer_edit.set(None);
+                self.edit_sessions.write().clear();
                 self.redraft.set(None);
                 self.composer_redraft.set(false);
                 self.redraft_draft.clear();
@@ -240,6 +250,7 @@ impl AppState {
         if (self.composer_open)() && !(self.composer_redraft)() {
             return;
         }
+        self.suspend_edit();
         if parent.is_none() {
             self.refresh_recent_scope();
             self.sync_standalone_default(false);
@@ -274,6 +285,10 @@ impl AppState {
     /// overwrite unsent writing, and only the note currently being edited is
     /// allowed to reuse the composer.
     pub fn open_redraft(mut self, note: Note, trigger: Option<std::rc::Rc<MountedData>>) {
+        if self.has_queued_redraft(&note.id) {
+            return;
+        }
+        self.suspend_edit();
         let same = self
             .redraft
             .peek()
@@ -658,6 +673,7 @@ impl AppState {
 
     pub fn close_composer(mut self) {
         self.composer_open.set(false);
+        self.suspend_edit();
         if let Some(trigger) = self.composer_trigger.peek().clone() {
             dioxus::core::spawn_forever(async move {
                 #[cfg(feature = "web")]
@@ -808,6 +824,7 @@ pub fn App() -> Element {
         display: cat_display::Session::new(),
         viewer_revision: Signal::new(0),
         revision: Signal::new(0),
+        profile_pins_revision: Signal::new(0),
         extension_revision: Signal::new(0),
 
         incoming: Signal::new(0),
@@ -827,7 +844,6 @@ pub fn App() -> Element {
         ),
         default_visibility_epoch: Signal::new(0),
         last_published: Signal::new(session.as_ref().and_then(|s| composer::last_scope(&s.account.id))),
-        deck_order: Signal::new(deck_order::DeckOrder::default()),
 
         sidebar_expanded: Signal::new(None),
         composer_open: Signal::new(false),
@@ -838,6 +854,9 @@ pub fn App() -> Element {
         reply_draft: composer::DraftState::new(Visibility::Public),
         composer_trigger: Signal::new(None),
         composer_draft: composer::DraftState::new(Visibility::Public),
+        composer_edit: Signal::new(None),
+        edit_sessions: Signal::new(HashMap::new()),
+        publications: Signal::new(Vec::new()),
         redraft: Signal::new(None),
         composer_redraft: Signal::new(false),
         redraft_draft: composer::DraftState::new(Visibility::Public),
@@ -854,8 +873,8 @@ pub fn App() -> Element {
         bookmark_revision: Signal::new(0),
         deleted_notes: Signal::new(HashSet::new()),
     });
-    deck_order::use_saved_order();
     let state = use_context::<AppState>();
+    composer::publishing::use_unload_warning(state);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     state.display.watch(state.interactive, state.account);
     use_effect(move || appearance::apply_document_appearance(&(state.appearance)()));
@@ -946,6 +965,9 @@ fn LiveUpdates(account_id: String) -> Element {
                                         }
                                         if event.follow_requests {
                                             state.follow_requests_incoming += 1;
+                                        }
+                                        if event.profile_pins {
+                                            state.profile_pins_revision += 1;
                                         }
 
                                         if event.home {

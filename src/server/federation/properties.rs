@@ -6,6 +6,7 @@ use crate::{
     extensions::PropertyKind,
     server::{db, extensions::active_manifests},
 };
+use crate::models::{follow_welcome, FOLLOW_WELCOME};
 use diesel_async::AsyncPgConnection;
 use dioxus::prelude::ServerFnError;
 use serde_json::{json, Map, Value};
@@ -19,7 +20,7 @@ pub(crate) const CAT_IRI: &str = "https://misskey-hub.net/ns#isCat";
 pub(super) type Declarations = BTreeMap<String, (PropertyKind, Option<String>)>;
 
 pub(super) async fn active(conn: &mut AsyncPgConnection) -> Result<Declarations, ServerFnError> {
-    let mut declared = Declarations::new();
+    let mut declared = Declarations::from([(FOLLOW_WELCOME.to_owned(), (PropertyKind::String, None))]);
     for property in active_manifests(conn)
         .await?
         .into_iter()
@@ -70,9 +71,9 @@ pub(crate) fn public_projection(stored: &Value) -> BTreeMap<String, Value> {
         .into_iter()
         .flatten()
         .filter(|(iri, value)| {
-            public_iri(iri)
-                && (valid_value(PropertyKind::Boolean, value)
-                    || (iri.as_str() != CAT_IRI && valid_value(PropertyKind::String, value)))
+            if iri.as_str() == FOLLOW_WELCOME { return follow_welcome(value).is_some(); }
+            public_iri(iri) && (valid_value(PropertyKind::Boolean, value)
+                || (iri.as_str() != CAT_IRI && valid_value(PropertyKind::String, value)))
         })
         .map(|(iri, value)| (iri.clone(), value.clone()))
         .collect()
@@ -111,6 +112,8 @@ fn extract(raw: &Value, declared: &Declarations) -> Map<String, Value> {
             // The fixed context validator already rejects redefinition of
             // this term. Older Misskey peers also use it without a definition.
             Some(Cow::Borrowed(CAT_IRI))
+        } else if key == "_misskey_followedMessage" {
+            Some(Cow::Borrowed(FOLLOW_WELCOME))
         } else if let Some((definition, local)) = definitions.get(key) {
             scalar_target(definition)
                 .and_then(|target| expand(target, |prefix| declared_namespace(local, prefix)))
@@ -124,7 +127,8 @@ fn extract(raw: &Value, declared: &Declarations) -> Map<String, Value> {
         else {
             continue;
         };
-        let candidate = valid_value(*kind, value).then_some(value);
+        let valid = if iri == FOLLOW_WELCOME { follow_welcome(value).is_some() } else { valid_value(*kind, value) };
+        let candidate = valid.then_some(value);
         match seen.entry(iri) {
             Entry::Vacant(entry) => {
                 entry.insert(candidate);
@@ -179,6 +183,13 @@ pub(super) fn emit(person: &mut Value, stored: &Value, declared: &Declarations) 
             continue;
         };
         if !valid_value(*kind, value) {
+            continue;
+        }
+        if iri == FOLLOW_WELCOME {
+            if follow_welcome(value).is_some() {
+                person["_misskey_followedMessage"] = value.clone();
+                definitions.insert("_misskey_followedMessage".into(), Value::String(FOLLOW_WELCOME.into()));
+            }
             continue;
         }
         if iri == CAT_IRI {

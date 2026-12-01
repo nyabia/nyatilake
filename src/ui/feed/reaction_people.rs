@@ -1,51 +1,155 @@
-use super::ActionPopover;
 use crate::{
-    api,
-    models::{Reaction, ReactionParticipantPage},
-    ui::{note_navigation::profile_link, shared::{popover_open, Avatar, DisplayName, ReactionLabel}},
+    api, mfm_view::EmojiInfo,
+    models::{local_emoji_name, Note, Reaction, ReactionParticipantPage},
+    ui::{
+        i18n::{reaction_chip_label, Message},
+        note_navigation::{local_domain, profile_link},
+        shared::{Avatar, DisplayName, ReactionLabel},
+    },
 };
 use dioxus::{core::current_scope_id, prelude::*};
-use lucide_dioxus::Users;
+use lucide_dioxus::{Minus, Plus, Users, X};
+
+const REACTION_POPOVER: Asset = asset!("/assets/reaction-people.js", AssetOptions::js().with_minify(false));
+
+pub(in crate::ui) fn reaction_people_id(note: &Note) -> Option<String> {
+    (!note.reactions.is_empty()).then(|| format!("reaction-people-{}", current_scope_id().0))
+}
+
+#[derive(Clone, Default, PartialEq)]
+enum View {
+    #[default]
+    Closed,
+    #[cfg_attr(not(all(feature = "web", target_arch = "wasm32")), expect(dead_code, reason = "Only a browser popover event identifies the inspected emoji"))]
+    Chip(String),
+    All(Option<String>),
+}
 
 #[component]
-pub(in crate::ui) fn ReactionPeople(note_id: String, reactions: Vec<Reaction>, interactive: bool) -> Element {
-    let popup = format!("reaction-people-{}", current_scope_id().0);
-    let mut open = use_signal(|| false);
-    let mut selected = use_signal(|| None::<String>);
-    let choice = selected.read();
-    let active = choice.as_ref().and_then(|choice| reactions.iter().find(|r| &r.emoji == choice))
-        .or_else(|| reactions.first());
+pub(in crate::ui) fn ReactionPeople(
+    id: String,
+    note_id: String,
+    reactions: Vec<Reaction>,
+    interactive: bool,
+    #[props(default)] busy: bool,
+    on_react: Option<EventHandler<Option<String>>>,
+) -> Element {
+    let mut view = use_signal(View::default);
+    let current = view.read();
+    let active = match &*current {
+        View::Closed => None,
+        View::Chip(emoji) => reactions.iter().find(|r| &r.emoji == emoji),
+        View::All(emoji) => emoji.as_ref().and_then(|emoji| reactions.iter().find(|r| &r.emoji == emoji))
+            .or_else(|| reactions.first()),
+    };
+    let people = Message::ReactionPeople.text();
+    let heading = format!("{id}-heading");
+
     rsx! {
-        button { class: "text-button reaction-people-trigger", r#type: "button", disabled: !interactive,
-            aria_expanded: open(), aria_controls: &popup, "popovertarget": &popup,
-            Users {} "리액션한 사람 보기"
-        }
-        ActionPopover { id: popup.clone(), label: "리액션한 사람", on_toggle: move |event| {
-                let opened = popover_open(event);
-                if !opened { selected.set(None); }
-                open.set(opened);
-            },
-            button { class: "action-popover-option reaction-people-close", r#type: "button", autofocus: true,
-                "popovertarget": &popup, "popovertargetaction": "hide", "닫기"
+        document::Script { src: REACTION_POPOVER }
+        div { class: "reaction-list", role: "group", aria_label: Message::ReactionList.text(),
+            for reaction in &reactions {
+                button { key: "{reaction.emoji}", class: if reaction.mine { "reaction mine" } else { "reaction" },
+                    r#type: "button", disabled: !interactive, "data-reaction-popup": &id, "data-reaction-emoji": &reaction.emoji,
+                    "popovertarget": &id, aria_controls: &id, aria_haspopup: "dialog",
+                    aria_expanded: matches!(&*current, View::Chip(emoji) if emoji == &reaction.emoji),
+                    aria_label: reaction_chip_label(&reaction.emoji, reaction.count),
+                    ReactionContent { reaction: reaction.clone() }
+                }
             }
-            if open() {
-                div { class: "reaction-people-options", role: "group", aria_label: "리액션 선택",
+            button { class: "icon-button reaction-people-trigger", r#type: "button", disabled: !interactive,
+                "data-reaction-popup": &id, "popovertarget": &id, aria_controls: &id, aria_haspopup: "dialog",
+                aria_expanded: matches!(&*current, View::All(_)), aria_label: &people, title: &people,
+                Users {}
+            }
+        }
+        div { class: "note-action-popover reaction-people-popover", id: &id, "popover": "auto",
+            role: "dialog", aria_labelledby: &heading,
+            ontoggle: move |event| view.set(popover_view(event)),
+            div { class: "reaction-people-heading",
+                strong { id: heading, "{people}" }
+                button { class: "icon-button", r#type: "button", aria_label: Message::ReactionClose.text(),
+                    "data-reaction-close": "true", X {} }
+            }
+            if matches!(&*current, View::All(_)) {
+                div { class: "reaction-people-options", role: "group", aria_label: Message::ReactionChoose.text(),
                     for reaction in &reactions {
                         {let emoji = reaction.emoji.clone();
                         let pressed = active.is_some_and(|active| active.emoji == emoji);
-                        rsx! { button { key: "{emoji}", class: if pressed { "reaction mine" } else { "reaction" },
-                            r#type: "button", aria_pressed: pressed, aria_label: "{emoji} 리액션",
-                            onclick: move |_| selected.set(Some(emoji.clone())),
-                            ReactionLabel { emoji: reaction.emoji.clone(), icon_url: reaction.icon_url.clone() }
-                            small { "{reaction.count}" }
-                        } }}
+                        rsx! {
+                            button { key: "{emoji}", class: if pressed { "reaction mine" } else { "reaction" },
+                                r#type: "button", aria_pressed: pressed, aria_label: reaction_chip_label(&emoji, reaction.count),
+                                onclick: move |_| view.set(View::All(Some(emoji.clone()))),
+                                ReactionContent { reaction: reaction.clone() }
+                            }
+                        }}
                     }
                 }
-                if let Some(reaction) = active {
-                    PeoplePage { key: "{note_id}:{reaction.emoji}", note_id: note_id.clone(), emoji: reaction.emoji.clone() }
+            }
+            if let Some(reaction) = active {
+                ReactionPreview { emoji: reaction.emoji.clone(), icon_url: reaction.icon_url.clone() }
+                if let Some(react) = on_react.filter(|_| matches!(&*current, View::Chip(_)) && can_toggle(reaction)) {
+                    {let choice = (!reaction.mine).then(|| reaction.emoji.clone());
+                    let adding = choice.is_some();
+                    rsx! {
+                        button { class: "text-button reaction-inspect-action", r#type: "button", aria_disabled: busy,
+                            onclick: move |_| { if !busy { react.call(choice.clone()); } },
+                            if adding { Plus {} {Message::ReactionAdd.text()} }
+                            else { Minus {} {Message::ReactionRemove.text()} }
+                        }
+                    }}
                 }
+                {rsx! { PeoplePage { key: "{note_id}:{reaction.emoji}:{reaction.count}", note_id: note_id.clone(), emoji: reaction.emoji.clone() } }}
             }
         }
+    }
+}
+
+fn can_toggle(reaction: &Reaction) -> bool {
+    reaction.mine || nyatilake_mfm::is_display_emoji(&reaction.emoji)
+        || (local_emoji_name(&reaction.emoji).is_some() && reaction.icon_url.is_some())
+}
+
+#[component]
+fn ReactionContent(reaction: Reaction) -> Element {
+    rsx! {
+        span { class: "reaction-chip-preview", aria_hidden: true,
+            ReactionLabel { emoji: reaction.emoji, icon_url: reaction.icon_url }
+        }
+        small { aria_hidden: true, "{reaction.count}" }
+    }
+}
+
+#[component]
+fn ReactionPreview(emoji: String, icon_url: Option<String>) -> Element {
+    let label = local_emoji_name(&emoji).map(|_| local_domain()).filter(|host| !host.is_empty())
+        .map(|host| format!("{emoji} · {host}")).unwrap_or_else(|| emoji.clone());
+    rsx! {
+        EmojiInfo { label, glyph: rsx! { ReactionLabel { emoji, icon_url } } }
+    }
+}
+
+fn popover_view(event: ToggleEvent) -> View {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        use dioxus::web::WebEventExt;
+        use web_sys::{wasm_bindgen::JsCast, Element};
+
+        let Some(event) = event.data().try_as_web_event().and_then(|event| event.dyn_into::<web_sys::ToggleEvent>().ok()) else {
+            return View::Closed;
+        };
+        if event.new_state() != "open" {
+            return View::Closed;
+        }
+        event.target()
+            .and_then(|target| target.dyn_into::<Element>().ok())
+            .and_then(|element| element.get_attribute("data-inspect-emoji"))
+            .map_or(View::All(None), View::Chip)
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    {
+        let _ = event;
+        View::Closed
     }
 }
 
@@ -53,13 +157,13 @@ pub(in crate::ui) fn ReactionPeople(note_id: String, reactions: Vec<Reaction>, i
 fn PeoplePage(note_id: String, emoji: String) -> Element {
     let mut page = use_signal(|| None::<ReactionParticipantPage>);
     let mut busy = use_signal(|| false);
-    let mut error = use_signal(|| None::<String>);
+    let mut failed = use_signal(|| false);
     let fetch = use_callback(move |before: Option<String>| {
         if *busy.peek() { return; }
         let note_id = note_id.clone();
         let emoji = emoji.clone();
         busy.set(true);
-        error.set(None);
+        failed.set(false);
         spawn(async move {
             match api::reaction_participants(note_id, emoji, before).await {
                 Ok(next) => {
@@ -71,7 +175,7 @@ fn PeoplePage(note_id: String, emoji: String) -> Element {
                         *state = Some(next);
                     }
                 }
-                Err(err) => error.set(Some(err.to_string())),
+                Err(_) => failed.set(true),
             }
             busy.set(false);
         });
@@ -79,11 +183,10 @@ fn PeoplePage(note_id: String, emoji: String) -> Element {
     use_effect(move || fetch.call(None));
     let state = page.read();
     let cursor = state.as_ref().and_then(|page| page.next_cursor.clone());
-    let failure = error();
     rsx! {
         if let Some(current) = state.as_ref() {
             if current.items.is_empty() {
-                p { role: "status", "표시할 참여자가 없어요." }
+                p { role: "status", {Message::ReactionPeopleEmpty.text()} }
             } else {
                 ul { class: "reaction-people-list", role: "list",
                     for account in &current.items {
@@ -102,14 +205,14 @@ fn PeoplePage(note_id: String, emoji: String) -> Element {
                 }
             }
         }
-        if let Some(message) = &failure {
-            p { role: "alert", "{message}" }
+        if failed() {
+            p { role: "alert", {Message::ReactionPeopleError.text()} }
         }
-        if cursor.is_some() || failure.is_some() {
-            button { class: "load-more", r#type: "button", disabled: busy(), onclick: move |_| fetch.call(cursor.clone()),
-                if failure.is_some() { "다시 시도" } else { "참여자 더 보기" }
+        if cursor.is_some() || failed() {
+            button { class: "load-more", r#type: "button", aria_disabled: busy(), onclick: move |_| fetch.call(cursor.clone()),
+                if failed() { {Message::ReactionPeopleRetry.text()} } else { {Message::ReactionPeopleMore.text()} }
             }
         }
-        if busy() { p { role: "status", "참여자를 불러오는 중…" } }
+        if busy() { p { role: "status", {Message::ReactionPeopleLoading.text()} } }
     }
 }

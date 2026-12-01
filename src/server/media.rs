@@ -197,6 +197,7 @@ pub async fn append_imported(
             size_bytes: None,
             unavailable: true,
             sensitive: row.sensitive,
+            blurhash: None,
         });
     }
     Ok(())
@@ -230,19 +231,27 @@ pub(super) async fn read_upload(
     Ok((bytes, permit))
 }
 
-pub async fn upload(file: FileStream, high_quality: bool) -> Result<Attachment, ServerFnError> {
+pub async fn upload(
+    file: FileStream,
+    high_quality: bool,
+    expected_account_id: Option<&str>,
+) -> Result<Attachment, ServerFnError> {
+    let user = auth::mutation_user_for(expected_account_id).await?;
     let quality = if high_quality {
         NoteAttachmentQuality::High
     } else {
         NoteAttachmentQuality::Standard
     };
-    let user = auth::mutation_user().await?;
     let (bytes, permit) = read_upload(file).await?;
     let (processed, _permit) =
         tokio::task::spawn_blocking(move || (process_note_attachment(bytes, quality), permit))
             .await
             .map_err(db::internal)?;
-    let note_attachment::ProcessedNoteAttachment { viewer, preview } = processed?;
+    let note_attachment::ProcessedNoteAttachment {
+        viewer,
+        preview,
+        blurhash,
+    } = processed?;
 
     let id = Uuid::new_v4().to_string();
     let key = format!("attachments/{id}.webp");
@@ -270,6 +279,7 @@ pub async fn upload(file: FileStream, high_quality: bool) -> Result<Attachment, 
             .as_ref()
             .and_then(|p| p.dimensions)
             .map(|(_, h)| h as i32),
+        blurhash,
     };
     let charged = size + preview_size.unwrap_or_default();
 
@@ -311,6 +321,7 @@ pub async fn upload(file: FileStream, high_quality: bool) -> Result<Attachment, 
                         media::preview_size_bytes.eq(row.preview_size_bytes),
                         media::preview_width.eq(row.preview_width),
                         media::preview_height.eq(row.preview_height),
+                        media::blurhash.eq(row.blurhash.as_deref()),
                     ))
                     .execute(conn)
                     .await

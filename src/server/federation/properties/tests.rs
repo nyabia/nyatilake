@@ -16,6 +16,21 @@ fn declarations() -> Declarations {
 }
 
 #[test]
+fn misskey_welcome_is_public_bounded_and_removed_on_refresh() {
+    let declared = Declarations::from([(FOLLOW_WELCOME.into(), (PropertyKind::String, None))]);
+    let message = "냥".repeat(256);
+    let mut actor = json!({"type":"Person", "@context":[AS]});
+    emit(&mut actor, &json!({(FOLLOW_WELCOME):message}), &declared);
+    context::validate(&actor).unwrap();
+    let stored = Value::Object(extract(&actor, &declared));
+    assert_eq!(stored[FOLLOW_WELCOME], message);
+    for value in [Value::Null, json!("  "), json!("냥".repeat(257)), json!(["not public text"])] {
+        actor["_misskey_followedMessage"] = value;
+        assert_eq!(refresh(stored.clone(), &actor, &declared), json!({}));
+    }
+}
+
+#[test]
 fn declared_scalars_use_iris_not_remote_key_spelling() {
     let mut actor = json!({
         "@context": [AS, {"demo": VOCAB, "other": VOCAB,

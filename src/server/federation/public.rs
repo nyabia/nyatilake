@@ -1,8 +1,8 @@
 use super::{db, identity, origin};
-use crate::server::schema::{accounts, follows, notes};
+use crate::server::{posts, schema::{accounts, follows, notes}};
 use crate::server::sql::federation_has_rule;
 use diesel::{dsl::not, prelude::*};
-use diesel_async::RunQueryDsl;
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
     extract::{Path, Query},
     http::{header, StatusCode},
@@ -21,6 +21,9 @@ pub(super) fn response(value: Value) -> Response {
 }
 #[derive(Queryable)]
 struct Note {
+    id: String,
+    deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    reference_only: bool,
     renote_of: Option<String>,
     pure_renote: bool,
     misskey_id: Option<String>,
@@ -63,16 +66,23 @@ async fn public_object_uri(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-async fn local_note(conn: &mut diesel_async::AsyncPgConnection, id: &str) -> Result<Note, StatusCode> {
-    notes::table
+async fn local_note(conn: &mut AsyncPgConnection, id: &str, web_path: bool) -> Result<Note, StatusCode> {
+    let query = notes::table
         .inner_join(accounts::table)
-        .filter(notes::id.eq(id))
-        .filter(notes::deleted_at.is_null())
         .filter(notes::visibility.eq_any(["public", "home"]))
         .filter(accounts::host.is_null())
         .filter(not(accounts::is_suspended))
+        .into_boxed();
+    let query = if web_path {
+        query.filter(notes::id.eq_any(posts::note_ids_for_path(id)))
+    } else {
+        query.filter(notes::id.eq(id))
+    };
+
+    query
         .select((
-            notes::renote_of, notes::pure_renote, notes::misskey_id, notes::author_id, notes::text,
+            notes::id, notes::deleted_at, notes::reference_only, notes::renote_of, notes::pure_renote,
+            notes::misskey_id, notes::author_id, notes::text,
             notes::is_mfm, notes::cw, notes::visibility, notes::allow_quotes, notes::reply_to,
             notes::reply_recipient_ids, notes::created_at,
         ))
@@ -83,12 +93,44 @@ async fn local_note(conn: &mut diesel_async::AsyncPgConnection, id: &str) -> Res
         .ok_or(StatusCode::NOT_FOUND)
 }
 
+/// A deleted, formerly public/local object remains identified by its own URI,
+/// including when a redraft publishes a replacement. Never expose that link here.
+fn tombstone(note: &Note, deleted_at: chrono::DateTime<chrono::Utc>) -> Value {
+    json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": identity::note_uri(&note.id, note.misskey_id.as_deref()),
+        "type": "Tombstone",
+        "formerType": "Note",
+        "deleted": deleted_at.to_rfc3339(),
+    })
+}
+
 pub async fn note(Path(id): Path<String>) -> Response {
+    serve_note(&id, false).await
+}
+
+pub(super) async fn web_note(id: &str) -> Response {
+    serve_note(id, true).await
+}
+
+async fn serve_note(id: &str, web_path: bool) -> Response {
     let result=async {
         let mut conn=db::connection().await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-        let n=local_note(&mut conn, &id).await?;
+        let n = local_note(&mut conn, id, web_path).await?;
+        if let Some(deleted_at) = n.deleted_at {
+            if n.reference_only {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            return Ok((StatusCode::GONE, tombstone(&n, deleted_at)));
+        }
+        let id = n.id;
+
         let (attachments, sensitive) = super::outgoing::attachments(&mut conn, &id, &n.visibility)
             .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let context = super::context::note_context(
+            json!({"misskey":"https://misskey-hub.net/ns#","_misskey_content":"misskey:_misskey_content","_misskey_quote":"misskey:_misskey_quote","quoteUrl":"as:quoteUrl"}),
+            &attachments,
+        );
         let reply=public_object_uri(&mut conn, n.reply_to.as_deref()).await?;
         let public="https://www.w3.org/ns/activitystreams#Public";
         let author=identity::actor(&mut conn,&n.author_id).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.uri;
@@ -96,7 +138,7 @@ pub async fn note(Path(id): Path<String>) -> Response {
         let (to,cc)=if n.visibility=="public" {(vec![public.to_owned()],vec![followers])} else {(vec![followers],vec![public.to_owned()])};
 
         let document = n.is_mfm.then(|| nyatilake_mfm::parse(&n.text));
-        let mut object = json!({"@context":["https://www.w3.org/ns/activitystreams",{"misskey":"https://misskey-hub.net/ns#","_misskey_content":"misskey:_misskey_content","_misskey_quote":"misskey:_misskey_quote","quoteUrl":"as:quoteUrl"}],
+        let mut object = json!({"@context":context,
             "id":identity::note_uri(&id, n.misskey_id.as_deref()),"type":"Note","attributedTo":author,"url":format!("{}/notes/{}",origin(),n.misskey_id.clone().unwrap_or_else(|| crate::models::note_path_id(&id))),"published":n.created_at.to_rfc3339(),
             "to":to,"cc":cc,"summary":n.cw.map(|s|if n.is_mfm { nyatilake_mfm::to_html(&nyatilake_mfm::parse(&s)) } else { super::outgoing::html_text(&s) }),
             "inReplyTo":reply,"attachment":attachments,"sensitive":sensitive});
@@ -128,12 +170,17 @@ pub async fn note(Path(id): Path<String>) -> Response {
             super::super::emojis::add_note_tags(&mut conn, document, &mut object)
                 .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         }
-        Ok::<_,StatusCode>(object)
+        Ok::<_, StatusCode>((StatusCode::OK, object))
     }.await;
-    match result {
-        Ok(v) => response(v),
-        Err(e) => e.into_response(),
-    }
+    let mut result = match result {
+        Ok((status, value)) => (status, response(value)).into_response(),
+        Err(error) => error.into_response(),
+    };
+    result.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    result
 }
 #[derive(Deserialize)]
 pub struct Page {
@@ -252,7 +299,11 @@ pub async fn announce_activity(Path(id): Path<String>) -> Response {
 pub async fn create_activity(Path(id): Path<String>) -> Response {
     let result=async {
         let mut conn=db::connection().await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-        let note=local_note(&mut conn, &id).await?;
+        let note = local_note(&mut conn, &id, false).await?;
+        if note.deleted_at.is_some() {
+            return Err(StatusCode::NOT_FOUND);
+        }
+
         let author=identity::actor(&mut conn,&note.author_id).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.uri;
         let followers=format!("{author}/followers");
         let public="https://www.w3.org/ns/activitystreams#Public";

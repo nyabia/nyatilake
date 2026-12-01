@@ -1,4 +1,4 @@
-use crate::{extensions::PropertyKind, models::Account};
+use crate::{extensions::PropertyKind, models::{Account, ProfileFieldsEditor}};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,8 @@ pub struct Field {
 pub struct Editor {
     pub account: Account,
     pub fields: Vec<Field>,
+    #[serde(default)]
+    pub profile_fields: ProfileFieldsEditor,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,5 +1,5 @@
 use super::*;
-use crate::server::{extensions::{active_attachment_actions, active_manifests}, schema::outbox};
+use crate::server::{extensions::{active_attachment_actions, active_deck_widgets, active_manifests}, schema::outbox};
 use uuid::Uuid;
 
 fn example(id: &str, iri: &str, kind: &str, version: &str, capabilities: &[&str], extra: &str) -> Bundle {
@@ -138,6 +138,43 @@ async fn declarative_attachment_install_update_and_revocation() {
         let v3 = example(&id, &format!("https://example.org/ns#{token}"), "boolean", "3.0.0", &["profile"], "");
         install(conn, &v3, update(false, false), &app).await.unwrap();
         assert_eq!(listed(conn, &app, &id).await, None);
+        Err(diesel::result::Error::RollbackTransaction)
+    }).await;
+    assert!(matches!(result, Err(diesel::result::Error::RollbackTransaction)));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn active_widget_catalog_respects_approval_and_preserves_disabled_provision() {
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    let result = conn.transaction::<(), diesel::result::Error, _>(async |conn| {
+        let app = url::Url::parse("https://app.example.org").unwrap();
+        let id = format!("org.example.clock-{}", Uuid::now_v7().simple());
+        let mut manifest: serde_json::Value = serde_json::from_slice(include_bytes!("../../../../plugins/deck-clock/manifest.json")).unwrap();
+        manifest["id"] = json!(id);
+        manifest["capabilities"] = json!(["profile", "deck-widget"]);
+        let load = |manifest: &serde_json::Value| Bundle::load(manifest.to_string().as_bytes(), |_| {
+            Ok(include_bytes!("../../../../plugins/deck-clock/clock.json").as_slice().into())
+        }).unwrap();
+
+        let approved = load(&manifest);
+        install(conn, &approved, Action::Provision, &app).await.unwrap();
+        let widget_id = format!("{id}/local-clock");
+        let visible = active_deck_widgets(conn).await.unwrap().into_iter().find(|widget| widget.id == widget_id).unwrap();
+        assert_eq!(visible.module.period_ms(), Some(1_000));
+        let stored = packages::table.find(&id).select(packages::manifest).first::<serde_json::Value>(conn).await?;
+        assert!(stored.pointer("/webapp/widgets").is_none());
+
+        set_enabled(conn, &id, &approved.digest, false).await.unwrap();
+        install(conn, &approved, Action::Provision, &app).await.unwrap();
+        assert!(!active_deck_widgets(conn).await.unwrap().iter().any(|widget| widget.id == widget_id));
+
+        manifest["id"] = json!(format!("{id}-denied"));
+        let unapproved = load(&manifest);
+        install(conn, &unapproved, Action::Install { approve: &["profile".into()] }, &app).await.unwrap();
+        assert!(!active_deck_widgets(conn).await.unwrap().iter().any(|widget| widget.id.starts_with(&unapproved.manifest.id)));
         Err(diesel::result::Error::RollbackTransaction)
     }).await;
     assert!(matches!(result, Err(diesel::result::Error::RollbackTransaction)));

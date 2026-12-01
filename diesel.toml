@@ -1,2 +1,2 @@
 [print_schema]
-file = "src/server/schema.rs"
+# The curated schema also declares views and cross-schema joins; migrations must not regenerate it.

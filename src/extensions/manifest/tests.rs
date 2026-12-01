@@ -86,6 +86,25 @@ fn attachment_action_requires_a_supported_point_capability_and_editor() {
 }
 
 #[test]
+fn deck_widget_declarations_require_the_capability_and_unique_local_assets() {
+    let bundled: Value = serde_json::from_slice(include_bytes!("../../../plugins/deck-clock/manifest.json")).unwrap();
+    let mut missing_grant = bundled.clone();
+    missing_grant["capabilities"] = json!(["presentation"]);
+    assert!(parse(&missing_grant).is_err());
+
+    let mut duplicate = bundled.clone();
+    let widgets = duplicate["webapp"]["widgets"].as_array_mut().unwrap();
+    widgets.push(widgets[0].clone());
+    assert!(parse(&duplicate).is_err());
+
+    for path in ["https://example.org/widget.json", "../clock.json", "script.js"] {
+        let mut outside = bundled.clone();
+        outside["webapp"]["widgets"][0]["module"] = json!(path);
+        assert!(parse(&outside).is_err(), "accepted {path}");
+    }
+}
+
+#[test]
 fn site_separation_uses_icann_and_private_suffixes() {
     use crate::extensions::separate_site;
     use url::Url;
