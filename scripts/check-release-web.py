@@ -57,6 +57,10 @@ if (location.pathname === '/') {
 if ((location.pathname === '/app' || location.pathname.startsWith('/app/')) &&
     !has(p => p.includes('_render_app') && p.endsWith('.wasm')))
     missing.push('app WASM');
+if (location.pathname === '/admin') {
+    if (!has(p => p.includes('_render_admin') && p.endsWith('.wasm'))) missing.push('admin WASM');
+    if (!document.querySelector('.admin-content .back-link')) missing.push('관리 화면');
+}
 if (location.pathname.startsWith('/app/profile/') && !document.querySelector('.sign-in-prompt'))
     missing.push('비로그인 앱 프로필의 로그인 안내');
 if (location.pathname === '/app' && !document.querySelector('.guest-timeline :is(.preview-notes, .preview-empty)'))
@@ -221,7 +225,7 @@ def run(args):
             "moz:firefoxOptions": options, "pageLoadStrategy": "eager",
             "timeouts": {"pageLoad": args.timeout * 1000, "script": (args.timeout + 2) * 1000}}}})["sessionId"]
         failed = False
-        for route in ("/login", "/", "/app"):
+        for route in ("/login", "/", "/app", "/admin"):
             try:
                 missing = check_route(call, session, args.origin + route, args.timeout)
                 if not missing:

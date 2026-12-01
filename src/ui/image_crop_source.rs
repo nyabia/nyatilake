@@ -81,7 +81,8 @@ async fn read_image_parts(response: web_sys::Response, parts: &web_sys::js_sys::
             return (remaining < max_bytes).then_some(());
         }
         let chunk = Reflect::get(&entry, &value).ok()?.dyn_into::<Uint8Array>().ok()?;
-        let Some(next) = remaining.checked_sub(u64::from(chunk.byte_length())) else {
+        // Uint8Array elements are bytes. Avoid sharing the byteLength shim with wasm-streams.
+        let Some(next) = remaining.checked_sub(u64::from(chunk.length())) else {
             let _ = reader.cancel();
             return None;
         };

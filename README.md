@@ -101,11 +101,11 @@ unset NYATILAKE_ACCOUNT_PASSWORD
 
 ```sh
 host=$(rustc -vV | awk '/^host:/ {print $2}')
-dx build --release --platform web @client --wasm-split \
-  @server --server --target "$host" --no-default-features --features server
+dx build --release --platform web @client --wasm-split --cargo-args=--locked \
+  @server --server --target "$host" --no-default-features --features server --cargo-args=--locked
 ```
 
-`target/dx/nyatilake/release/web/`의 서버와 `public/`을 함께 배치한다. Linux 런타임에는 `libpq.so.5`와 시스템 CA 인증서가 필요하다. 기존 도메인 교체는 [전환 절차](docs/cutover.md)를 따른다. Firefox와 geckodriver가 있는 환경에서는 실행 중인 후보에 `python3 scripts/check-release-web.py http://127.0.0.1:8080`을 실행해 공개·로그인·앱 화면을 확인한다.
+`target/dx/nyatilake/release/web/`의 서버와 `public/`을 함께 배치한다. Linux 런타임에는 `libpq.so.5`와 시스템 CA 인증서가 필요하다. 기존 도메인 교체는 [전환 절차](docs/cutover.md)를 따른다. Firefox와 geckodriver가 있는 환경에서는 실행 중인 후보에 `python3 scripts/check-release-web.py http://127.0.0.1:8080`을 실행해 공개·로그인 화면과 [앱·관리 모듈의 지연 로딩](docs/decisions/20261119-split-wasm-data.md)을 확인한다.
 여러 웹·워커를 순차 교체할 때는 [답글 수신자 전환 주의](docs/changelog/20261130-v0.1.0.md#답글-작성과-수신자)도 확인한다.
 
 ## 검증

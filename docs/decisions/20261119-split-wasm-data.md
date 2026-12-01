@@ -9,3 +9,9 @@ WASM 최종 링크에만 `-O0`을 전달해 각 템플릿 경로의 원래 바�
 모든 공개 페이지에서 앱 모듈을 미리 불러오는 방법은 로그인 방문자도 앱 코드를 내려받아야 한다. 특정 바이트 주소를 수정하는 방법은 다음 빌드에서 주소와 템플릿 구성이 달라지므로 채택하지 않았다. `--no-merge-data-segments`는 경로 중첩을 없앴지만 완성된 번들에서 CSS·아이콘·PWA·포커스 관리 스크립트가 누락됐다. 개발 빌드로만 검증하면 최적화 시점에 생기는 이 오류를 놓친다. [Firefox 인수 검사](../../scripts/check-release-web.py)
 
 Linux ARM64 최적화 배포본을 격리 서버에서 실행했다. Firefox에서 로그인·공개 홈·앱을 각각 직접 열어 세션 조회와 CSS·JS·WASM 로딩을 확인했고, 공개 경로에서는 앱·관리 모듈 요청이 없었다. 다른 브라우저 엔진과 CPU 아키텍처에서는 이 배포 검사를 실행하지 않았다.
+
+## 이미지 스트림과 WASM 분할
+
+이미지 편집기와 `wasm-streams`의 바이트 스트림이 같은 `Uint8Array.byteLength` 접근 함수를 쓰면, [Dioxus 0.7.10 분할기](https://github.com/DioxusLabs/dioxus/blob/v0.7.10/packages/wasm-split/wasm-split-cli/src/lib.rs)의 `build_call_graph`가 복원한 참조를 기본 모듈의 그래프에 합치지 않는다. 그 결과 기본 모듈의 함수 테이블에 남은 스트림 콜백이 여전히 쓰는 접근 함수를 삭제한다. 실패했던 WASM에서 이 참조를 그래프에 합친 대조 실험은 Walrus의 정리 단계와 모듈 생성을 모두 통과했다.
+
+[이미지 읽기](../../src/ui/image_crop_source.rs)에서는 `Uint8Array.length`로 받은 바이트를 센다. 원소 하나가 1바이트이므로 부분 뷰에서도 같은 길이를 얻고 복사가 필요 없다. 릴리스 최적화와 LTO, 앱·관리 지연 로딩은 유지한다. LTO를 끄는 방법은 빌드는 끝났지만 Firefox에서 로그인 직후 간접 호출의 타입이 맞지 않아 제외했다.
