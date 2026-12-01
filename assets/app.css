@@ -350,9 +350,6 @@
     flex-direction:column;
     gap:0.4375rem;
   }
-  .sidebar-nav > .compose-launch {
-    margin-block:0.25rem;
-  }
   .mobile-app-header,
   .mobile-bottom-nav,
   .mobile-drawer,
@@ -381,14 +378,31 @@
     margin-top:auto;
     padding-top:1rem;
   }
-  .sidebar-account {
-    display:flex;
-    flex-direction:column;
+  .sidebar .sidebar-bottom {
+    display:grid;
     gap:0.4375rem;
-    margin-top:0.75rem;
-    padding-top:0.75rem;
-    border-top:1px solid var(--border);
   }
+  .sidebar-account, .sidebar-status-tools {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:0.25rem;
+  }
+  .sidebar-account {
+    flex-wrap:wrap;
+    border-top:1px solid var(--border);
+    padding-block:0.5rem;
+  }
+  .sidebar-account .account-switch { flex:1; min-width:0; }
+  .sidebar-account .nav-item, .sidebar-status-tools .nav-item {
+    flex:none;
+    justify-content:center;
+    padding:0;
+    width:2.75rem;
+    height:2.75rem;
+  }
+  .sidebar-account .nav-item > span, .sidebar-status-tools .nav-item > span { display:none; }
+  .sidebar-account .error-notice { flex-basis:100%; }
   .sidebar-bottom .mode-switch + .nav-item {
     width:100%;
     margin-top:0.75rem;
@@ -2874,6 +2888,7 @@
       padding:0.75rem 0;
       font-size:0;
     }
+    .sidebar-account, .sidebar-status-tools { flex-direction:column; }
     .account-switch {
       padding:0.9375rem 0;
       justify-content:center;
@@ -3626,6 +3641,7 @@ html[data-theme="dark"] .mfm .mfm-mention-domain {
 }
 .deck-mode[hidden], .deck-mode [hidden] { display:none; }
 .deck-mode .deck-tabs {
+  display:none;
   flex:none;
   gap:0;
   margin:0;
@@ -3768,6 +3784,7 @@ html[data-theme="dark"] .mfm .mfm-mention-domain {
   .deck-stack { scroll-snap-align:start; }
 }
 @media (width <= 47.5em) {
+  .deck-mode .deck-tabs { display:flex; }
   .timeline-main:has(.deck-mode:not([hidden])) {
     --app-block-space:var(--app-chrome-height);
     padding:0 env(safe-area-inset-right) var(--app-nav-height) env(safe-area-inset-left);

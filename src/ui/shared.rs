@@ -574,14 +574,26 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                 nav { class: "sidebar-nav", aria_label: "앱 메뉴",
                     mobile_navigation::TimelineLink { active: active == "home" }
                     mobile_navigation::SidebarLinks { active: active.clone() }
-                    if account.is_some() { mobile_navigation::ComposeLauncher {} }
+                    if let Some(account) = account.as_ref() {
+                        Link { to: Route::AppProfile { username: account.username.clone() }, class: "nav-item", active_class: "active",
+                            aria_label: "내 프로필", title: "내 프로필", UserRound {} span { "내 프로필" } }
+                    }
                     div { class: "sidebar-bottom",
-                        mobile_navigation::NavigationStatus { change_mode }
+                        super::composer::publishing::TransferStatus {}
+                        if account.is_some() {
+                            div { class: "sidebar-status-tools",
+                                mobile_navigation::ConnectionStatus {}
+                                mobile_navigation::NotificationsLink { active: active == "notifications" }
+                            }
+                        }
+                        mobile_navigation::ManagementLinks { active: active.clone() }
+                        if account.is_some() { mobile_navigation::ModeSwitch { change_mode } }
                         if let Some(account) = account {
                             div { class: "sidebar-account",
                                 mobile_navigation::AccountProfile { account }
                                 LogoutButton { navigation: true }
                             }
+                            mobile_navigation::ComposeLauncher {}
                         }
                     }
                 }

@@ -116,10 +116,15 @@ pub(super) fn MobileNavigation(active: String, change_mode: EventHandler<Display
                         aria_label: "메뉴 닫기", title: "메뉴 닫기", onclick: move |_| close.call(()), X {} }
                 }
                 nav { class: "sidebar-nav", aria_label: "앱 메뉴",
-                    SidebarLinks { active, on_navigate: close }
+                    SidebarLinks { active: active.clone(), on_navigate: close }
+                    ManagementLinks { active, on_navigate: close }
                     div { class: "sidebar-bottom",
-                        NavigationStatus { change_mode }
-                        if account.is_some() { LogoutButton { navigation: true } }
+                        TransferStatus {}
+                        if account.is_some() {
+                            ConnectionStatus {}
+                            ModeSwitch { change_mode }
+                            LogoutButton { navigation: true }
+                        }
                     }
                 }
             }
@@ -160,16 +165,21 @@ pub(super) fn SidebarLinks(active: String, #[props(default)] on_navigate: Option
             }
             Link { to: Route::SearchPage {}, aria_label: "검색", title: "검색", class: nav_class(active == "search"),
                 aria_current: (active == "search").then_some("page"), onclick: follow, Search {} span { "검색" } }
-            if on_navigate.is_none() {
-                NotificationsLink { active: active == "notifications" }
-            }
             Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(),
                 class: nav_class(active == "bookmarks"), aria_current: (active == "bookmarks").then_some("page"),
                 onclick: follow, Bookmark {} span { {Message::Bookmarks.text()} } }
-            if account.as_ref().is_some_and(|account| account.is_admin) {
-                Link { to: Route::Admin {}, aria_label: "서버 관리", title: "서버 관리",
-                    class: "nav-item", onclick: follow, ShieldCheck {} span { "서버 관리" } }
-            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn ManagementLinks(active: String, #[props(default)] on_navigate: Option<EventHandler<()>>) -> Element {
+    let state = use_context::<AppState>();
+    let follow = move |_| { if let Some(close) = on_navigate { close.call(()); } };
+    rsx! {
+        if state.account.read().as_ref().is_some_and(|account| account.is_admin) {
+            Link { to: Route::Admin {}, aria_label: "서버 관리", title: "서버 관리",
+                class: "nav-item", onclick: follow, ShieldCheck {} span { "서버 관리" } }
         }
         Link { to: Route::Settings { section: SettingsSection::Profile }, aria_label: "설정", title: "설정",
             class: nav_class(active == "settings"), aria_current: (active == "settings").then_some("page"),
@@ -182,21 +192,25 @@ fn nav_class(active: bool) -> &'static str {
 }
 
 #[component]
-pub(super) fn NavigationStatus(change_mode: EventHandler<DisplayMode>) -> Element {
+pub(super) fn ConnectionStatus() -> Element {
+    let state = use_context::<AppState>();
+    rsx! {
+        p { class: "connection-status", role: "status", title: "{state.live}",
+            span { class: if (state.live)() == "실시간 연결됨" { "status-dot connected" } else { "status-dot" } }
+            span { "{state.live}" }
+        }
+    }
+}
+
+#[component]
+pub(super) fn ModeSwitch(change_mode: EventHandler<DisplayMode>) -> Element {
     let state = use_context::<AppState>();
     let mode = (state.mode)();
     let mode_busy = (state.mode_saving)();
     rsx! {
-        TransferStatus {}
-        if state.account.read().is_some() {
-            p { class: "connection-status", role: "status", title: "{state.live}",
-                span { class: if (state.live)() == "실시간 연결됨" { "status-dot connected" } else { "status-dot" } }
-                span { "{state.live}" }
-            }
-            div { class: "mode-switch sidebar-mode-switch", role: "group", aria_label: "화면 모드",
-                button { class: if mode == DisplayMode::Single { "selected" } else { "" }, title: "1칼럼", aria_label: "1칼럼 보기", aria_pressed: mode == DisplayMode::Single, disabled: mode_busy, onclick: move |_| change_mode.call(DisplayMode::Single), PanelTop {} span { "1칼럼" } }
-                button { class: if mode == DisplayMode::Deck { "selected" } else { "" }, title: "덱", aria_label: "덱 보기", aria_pressed: mode == DisplayMode::Deck, disabled: mode_busy, onclick: move |_| change_mode.call(DisplayMode::Deck), Columns3 {} span { "덱" } }
-            }
+        div { class: "mode-switch sidebar-mode-switch", role: "group", aria_label: "화면 모드",
+            button { class: if mode == DisplayMode::Single { "selected" } else { "" }, title: "1칼럼", aria_label: "1칼럼 보기", aria_pressed: mode == DisplayMode::Single, disabled: mode_busy, onclick: move |_| change_mode.call(DisplayMode::Single), PanelTop {} span { "1칼럼" } }
+            button { class: if mode == DisplayMode::Deck { "selected" } else { "" }, title: "덱", aria_label: "덱 보기", aria_pressed: mode == DisplayMode::Deck, disabled: mode_busy, onclick: move |_| change_mode.call(DisplayMode::Deck), Columns3 {} span { "덱" } }
         }
     }
 }
