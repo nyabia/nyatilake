@@ -65,14 +65,29 @@ public suffix rules. A sibling subdomain on the same site is not sufficient.
 `attachment-editor/v1` uses the embedding messages of
 [NyatiDraw](https://github.com/nyabia/nyatidraw) to return one PNG to the current
 draft. NyatiLake opens the declared URL in an isolated frame only after the user
-selects the action. The editor can see what the user draws there, but does not
-receive the app's session, draft, or existing attachments. The returned PNG
-uses the same attachment and publication path as a picked or pasted file.
+selects the action. The editor can see what the user draws there, but receives
+no NyatiLake login credentials, account ID, draft text, or existing attachments.
 
-The workbench covers the viewport. Use **닫기** and confirm to discard; tapping
-outside the drawing area or pressing Escape does not discard it. **완료**
-attaches a validated PNG to the invoking draft and closes only after the
-attachment is added. A rejected export leaves the workbench open.
+NyatiLake requests a new 1920×1080 canvas. If `ready.supportsCanvasBackground`
+is `true`, it requests `config.canvas.background: "white"`: a white bottom
+layer and a separate selected transparent drawing layer. Restored projects
+keep their own dimensions and layers. Other hosts' defaults are unaffected.
+
+If `ready.supportsRecovery` is `true` and browser storage and locking are
+available, `init.recoveryKey` identifies one unfinished drawing per NyatiLake
+origin, signed-in account, and action in this browser profile. Each launch
+still uses a fresh protocol session. The host stores only a random key; the
+editor keeps the layered project in its own IndexedDB. Once the editor shows
+**자동 복구 저장됨**, closing and reopening the action resumes that checkpoint.
+A second tab cannot edit it simultaneously. Browser data removal, storage
+failure, or checkpoint expiry can prevent recovery; export NTDR for a permanent copy.
+
+**완료** uploads one validated PNG and adds it to the invoking draft without
+publishing the post. Only then does the host retire its key and send
+`ack {requestId, attached:true}`. Closing without attaching or a failed upload
+preserves the last checkpoint. Without recovery, the PNG stays local until
+post submission; save the project before closing. Escape or a click outside
+the drawing does not discard it.
 
 ### Optional v1 editor capabilities
 
@@ -88,11 +103,10 @@ from `initialized`. Commands use the regular v1 envelope (`channel:
 | `project-download` | If in `initialized`, show **작업 파일** and send `request-project-download`; the editor performs its normal project download in place. |
 | `layer-preset` | If in `ready`, include `config.preset: { background: "white", drawingLayer: "transparent" }` in `init`. The editor must create an actual white bottom layer with the transparent drawing layer active. |
 
-[NyatiDraw's current v1 shim](https://github.com/nyabia/nyatidraw/blob/65b8324/apps/web/src/browser.js#L35-L129)
-does not advertise these capabilities or accept the host commands or preset.
-In that version, use the editor's own **완료** or **작업 파일** controls. It opens
-with a single transparent layer; use the editor's own white-background layer
-action if desired. NyatiLake does not alter the editor UI or fake a background.
+[NyatiDraw alpha.24](https://github.com/nyabia/nyatidraw/blob/65b8324/apps/web/src/browser.js#L35-L129)
+advertises neither recovery nor background support and opens with a single
+transparent layer. Use the editor's own **완료** or **작업 파일** controls when
+it does not advertise host commands. NyatiLake does not overlay a fake background.
 
 For NyatiDraw maintainers, [the editor-side patch](upstream-host-actions.patch)
 applies to `65b83249cb`. It connects the optional messages to the existing PNG

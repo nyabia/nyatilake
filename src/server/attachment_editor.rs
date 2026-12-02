@@ -48,8 +48,8 @@ async fn render_frame(
     let policy = frame_policy(&editor, nonce).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let app_origin = app.origin().ascii_serialization();
     let body = frame_document(
-        &action.url,
-        &action.protocol,
+        &action,
+        &user.id,
         &app_origin,
         session,
         nonce,
@@ -70,20 +70,21 @@ fn frame_policy(
 }
 
 fn frame_document(
-    editor_url: &str,
-    protocol: &str,
+    action: &crate::extensions::AttachmentAction,
+    account_id: &str,
     app_origin: &str,
     session: uuid::Uuid,
     nonce: uuid::fmt::Simple,
     max: u64,
 ) -> String {
-    let editor_url = editor_url
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;");
+    let attribute = |value: &str| value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+    let editor_url = attribute(&action.url);
+    let protocol = attribute(&action.protocol);
+    let action_id = attribute(&action.id);
+    let account_id = attribute(account_id);
     format!(
         r#"<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>외부 그림 편집기</title><style nonce="{nonce}">html,body,iframe{{display:block;width:100%;height:100%;margin:0;border:0;background:#25252a}}</style></head>
-<body data-editor-url="{editor_url}" data-editor-protocol="{protocol}" data-app-origin="{app_origin}" data-session="{}" data-max-bytes="{max}"><iframe id="nyatilake-editor-frame" title="외부 그림 편집기" sandbox="allow-scripts allow-same-origin allow-downloads" referrerpolicy="no-referrer"></iframe><script nonce="{nonce}" src="{BRIDGE}"></script></body></html>"#,
+<body data-editor-url="{editor_url}" data-editor-protocol="{protocol}" data-action-id="{action_id}" data-account-id="{account_id}" data-app-origin="{app_origin}" data-session="{}" data-max-bytes="{max}"><iframe id="nyatilake-editor-frame" title="외부 그림 편집기" sandbox="allow-scripts allow-same-origin allow-downloads" referrerpolicy="no-referrer"></iframe><script nonce="{nonce}" src="{BRIDGE}"></script></body></html>"#,
         session.simple()
     )
 }

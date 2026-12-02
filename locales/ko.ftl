@@ -534,6 +534,7 @@ image-next = 다음 이미지
 image-zoom-in = 확대
 image-zoom-out = 축소
 image-fit = 화면에 맞추기
+image-reading-width = 읽기 너비
 image-new-tab = 새 탭에서 열기
 image-close = 닫기
 image-load-failed = 원본 이미지를 불러오지 못했어요.

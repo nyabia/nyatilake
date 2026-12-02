@@ -4,7 +4,7 @@
 (() => {
   "use strict";
   const parentOrigin = location.origin;
-  const { editorUrl, editorProtocol, appOrigin, session, maxBytes } = document.body.dataset;
+  const { editorUrl, editorProtocol, actionId, accountId, appOrigin, session, maxBytes } = document.body.dataset;
   const editor = new URL(editorUrl);
   const frame = document.getElementById("nyatilake-editor-frame");
   const editorWindow = frame.contentWindow;
@@ -15,6 +15,10 @@
   let state = "waiting";
   let request = null;
   let capabilities = [];
+  let hostConfirmsUpload = false;
+  let recoverySlot;
+  let recoveryKey;
+  let releaseSlot;
   let closeEvent;
   let timer;
 
@@ -32,6 +36,7 @@
     state = "closed";
     window.removeEventListener("message", receive);
     frame.remove();
+    releaseSlot?.();
     sendHost(type);
   };
   const reject = (requestId, message) => sendEditor("error", { requestId, message });
@@ -60,9 +65,37 @@
       return null;
     }
   }
+  function initialize(config) {
+    state = "initializing";
+    sendEditor("init", recoveryKey ? { config, recoveryKey } : { config });
+  }
+  async function initializeRecovery(config) {
+    state = "acquiring";
+    recoverySlot = `nyatilake:attachment-recovery:${JSON.stringify([accountId, actionId, editor.origin])}`;
+    try {
+      await navigator.locks.request(recoverySlot, { ifAvailable: true }, async lock => {
+        if (state !== "acquiring") return;
+        if (!lock) {
+          close("recovery-busy");
+          return;
+        }
+        let key = localStorage.getItem(recoverySlot);
+        if (key === null) {
+          key = crypto.randomUUID().replaceAll("-", "");
+          localStorage.setItem(recoverySlot, key);
+        }
+        if (/^[0-9a-f]{32}$/.test(key) && key.length === 32) recoveryKey = key;
+        initialize(config);
+        if (recoveryKey) await new Promise(resolve => { releaseSlot = resolve; });
+      });
+    } catch {
+      // Without durable storage or mutual exclusion, do not issue a transient key.
+      if (state === "acquiring") initialize(config);
+    }
+  }
   async function submit(data) {
     const { requestId } = data;
-    const deadline = Date.now() + 12000;
+    const deadline = Date.now() + (recoveryKey ? 120000 : 12000);
     state = "validating";
     timer = setTimeout(() => {
       state = "active";
@@ -83,14 +116,21 @@
     clearTimeout(timer);
     state = "closing";
     closeEvent = event;
-    sendEditor("ack", { requestId: request });
-    timer = setTimeout(() => close(event), 1500);
+    const attached = event === "closed" && !!recoveryKey;
+    if (attached) {
+      try {
+        if (localStorage.getItem(recoverySlot) === recoveryKey) localStorage.removeItem(recoverySlot);
+      } catch { /* The editor can still clear the finished project on ACK. */ }
+    }
+    sendEditor("ack", attached ? { requestId: request, attached: true } : { requestId: request });
+    timer = setTimeout(() => close(event), attached ? 5000 : 1500);
   }
   function receive({ source, origin, data }) {
     if (!data || typeof data !== "object" || data.version !== 1 || data.session !== session) return;
     const { channel, requestId, type } = data;
     if (source === parent && origin === parentOrigin && channel === hostChannel) {
-      if (type === "start" && state === "waiting") {
+      if ((type === "start" || type === "start-with-upload-confirmation") && state === "waiting") {
+        hostConfirmsUpload = type === "start-with-upload-confirmation";
         state = "starting";
         editor.searchParams.set("nyatiMode", "embed");
         editor.searchParams.set("hostOrigin", parentOrigin);
@@ -112,12 +152,16 @@
     }
     if (source !== editorWindow || origin !== editor.origin || channel !== editorChannel) return;
     if (state === "starting" && type === "ready") {
-      state = "initializing";
-      const config = { canvas: { width: 1024, height: 768 } };
+      const config = { canvas: { width: 1920, height: 1080 } };
+      if (data.supportsCanvasBackground === true) config.canvas.background = "white";
       if (parseCapabilities(data.capabilities).includes("layer-preset")) {
         config.preset = { background: "white", drawingLayer: "transparent" };
       }
-      sendEditor("init", { config });
+      if (data.supportsRecovery === true && hostConfirmsUpload && accountId && actionId) {
+        void initializeRecovery(config);
+      } else {
+        initialize(config);
+      }
     } else if (state === "initializing" && type === "initialized") {
       clearTimeout(timer);
       state = "active";
@@ -125,6 +169,7 @@
       sendHost("opened", {
         hostComplete: capabilities.includes("host-complete"),
         projectDownload: capabilities.includes("project-download"),
+        recovery: !!recoveryKey,
       });
     } else if ((state === "starting" || state === "initializing") && type === "error") {
       close("unavailable");
@@ -141,5 +186,5 @@
     }
   }
   window.addEventListener("message", receive);
-  sendHost("broker-ready", { url: editorUrl, protocol: editorProtocol });
+  sendHost("broker-ready", { url: editorUrl, protocol: editorProtocol, accountId });
 })();

@@ -19,6 +19,8 @@ struct Revision {
 #[derive(Clone, PartialEq)]
 pub(super) struct Invocation {
     action: AttachmentAction,
+    account_id: String,
+    draft: DraftState,
     pub(super) session: uuid::Uuid,
     revision: Revision,
 }
@@ -41,7 +43,9 @@ impl AttachmentActions {
     fn owns_draft(self, state: AppState, invocation: &Invocation) -> bool {
         self.active.peek().as_ref() == Some(invocation)
             && self.modal_open.is_none_or(|open| *open.peek())
-            && state.account.peek().is_some()
+            && self.draft == invocation.draft
+            && self.draft.owner.peek().as_ref() == Some(&invocation.account_id)
+            && state.account.peek().as_ref().is_some_and(|account| account.id == invocation.account_id)
             && invocation.revision.viewer == *state.viewer_revision.peek()
             && invocation.revision.draft == *self.draft.generation.peek()
     }
@@ -85,10 +89,11 @@ pub(super) fn use_attachment_actions(
 
     let mut report = error;
     let open = use_callback(move |action: AttachmentAction| {
-        if active.peek().is_some()
-            || state.account.peek().is_none()
-            || !action.is_supported()
-        {
+        let owner = draft.owner.peek();
+        let Some(account_id) = owner.as_ref().filter(|id| {
+            state.account.peek().as_ref().is_some_and(|account| &account.id == *id)
+        }) else { return };
+        if active.peek().is_some() || !action.is_supported() {
             return;
         }
         if draft.files.peek().len() >= MAX_ATTACHMENTS {
@@ -98,6 +103,8 @@ pub(super) fn use_attachment_actions(
         report.set(None);
         active.set(Some(Invocation {
             action,
+            account_id: account_id.clone(),
+            draft,
             session: uuid::Uuid::new_v4(),
             revision: current_revision(state, draft),
         }));
@@ -111,10 +118,11 @@ pub(super) fn use_attachment_actions(
         let viewer = (state.viewer_revision)();
         let generation = (draft.generation)();
         let shown = modal_open.is_none_or(|open| open());
-        let opened = active.read().as_ref().map(|invocation| invocation.revision);
-        if opened.is_some_and(|opened| {
-            !shown || opened.viewer != viewer || opened.draft != generation
-        }) {
+        let stale = active.read().as_ref().is_some_and(|opened| {
+            !shown || opened.draft != draft || opened.revision.viewer != viewer
+                || opened.revision.draft != generation
+        });
+        if stale {
             cancel.call(());
         }
     });
@@ -194,6 +202,7 @@ pub(super) fn AttachmentEditor(actions: AttachmentActions, invocation: Invocatio
 struct EditorControls {
     complete: bool,
     download: bool,
+    recovery: bool,
     send: Option<Callback<EditorCommand>>,
     blocked: bool,
     attached: bool,
@@ -263,8 +272,12 @@ fn Workbench(
                         }
                     },
                     div { class: "attachment-editor-discard-panel", role: "alertdialog",
-                        aria_modal: "true", aria_label: "그림을 버리고 닫을까요?",
-                        p { "그림을 버리고 닫을까요? 지금까지 그린 내용은 첨부되지 않아요." }
+                        aria_modal: "true", aria_label: "그림 편집기를 닫을까요?",
+                        p { if controls.recovery {
+                            "지금 닫으면 그림은 첨부되지 않아요. 이 브라우저에서 같은 계정으로 다시 열면 편집기가 마지막으로 저장한 작업을 이어갈 수 있어요."
+                        } else {
+                            "지금 닫으면 그림은 첨부되지 않아요. 자동 복구를 사용할 수 없으니 필요한 작업 파일을 먼저 저장해 주세요."
+                        } }
                         div { class: "attachment-editor-discard-actions",
                             button { class: "button button-primary", r#type: "button",
                                 onmounted: move |event| {
@@ -273,7 +286,7 @@ fn Workbench(
                                 onclick: move |_| discarding.set(false), "계속 편집"
                             }
                             button { class: "button", r#type: "button", "data-attachment-editor-discard": "",
-                                onclick: move |_| actions.cancel.call(()), "버리고 닫기"
+                                onclick: move |_| actions.cancel.call(()), "첨부하지 않고 닫기"
                             }
                         }
                     }

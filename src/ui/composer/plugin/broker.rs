@@ -52,6 +52,7 @@ struct Commands {
     broker: Rc<Broker>,
     complete: bool,
     download: bool,
+    recovery: bool,
 }
 
 impl Broker {
@@ -172,12 +173,15 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
         let current = *phase.peek();
         match (field(&data, "type").as_string().as_deref(), current) {
             (Some("broker-ready"), Phase::Connecting) => {
+                let owner = field(&data, "accountId").as_string();
+                let start = if owner.is_some() { "start-with-upload-confirmation" } else { "start" };
                 if field(&data, "url").as_string().as_deref()
                     != Some(invocation.action.url.as_str())
                     || field(&data, "protocol").as_string().as_deref()
                         != Some(invocation.action.protocol.as_str())
+                    || owner.as_ref().is_some_and(|id| id != &invocation.account_id)
                     || !actions.is_current(state, &invocation)
-                    || !broker.send("start", None, None)
+                    || !broker.send(start, None, None)
                 {
                     phase.set(Phase::Unavailable);
                     return;
@@ -189,8 +193,13 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                     broker,
                     complete: field(&data, "hostComplete").as_bool() == Some(true),
                     download: field(&data, "projectDownload").as_bool() == Some(true),
+                    recovery: field(&data, "recovery").as_bool() == Some(true),
                 }));
                 phase.set(Phase::Drawing);
+            }
+            (Some("recovery-busy"), Phase::Loading) => {
+                notice.set(Some("다른 창에서 이 그림을 편집 중이에요. 그 창을 닫고 다시 열어 주세요.".into()));
+                phase.set(Phase::Unavailable);
             }
             (Some("unavailable"), Phase::Loading | Phase::Connecting) => {
                 notice.set(Some("외부 그림 편집기를 시작하지 못했어요. 최신 WebGPU 지원 브라우저에서 다시 시도해 주세요.".into()));
@@ -224,41 +233,33 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                 let invocation = invocation.clone();
                 notice.set(None);
                 phase.set(Phase::Checking);
+                let recovery = commands.peek().as_ref().is_some_and(|commands| commands.recovery);
                 spawn(async move {
-                    let active = crate::api::attachment_actions();
-                    futures_util::pin_mut!(active);
-                    let result = select(active, TimeoutFuture::new(8000)).await;
+                    let prepare = prepare_attachment(actions, state, &invocation, file, recovery);
+                    futures_util::pin_mut!(prepare);
+                    let remaining = (deadline - Date::now()).max(0.0) as u32;
+                    let result = select(prepare, TimeoutFuture::new(remaining)).await;
                     if !actions.owns_draft(state, &invocation) {
                         return;
                     }
-                    let message = match result {
-                        Either::Left((Ok(entries), _))
-                            if actions.is_current(state, &invocation)
-                                && entries.contains(&invocation.action) =>
-                        {
-                            if Date::now() < deadline {
-                                None
-                            } else {
-                                Some("그림 확인 시간이 초과되었어요. 다시 시도해 주세요.")
-                            }
-                        }
-                        Either::Left(_) => Some(UNAVAILABLE),
-                        Either::Right(_) => Some("그림 편집 확장을 확인하지 못했어요."),
+                    let result = match result {
+                        Either::Left((result, _)) if Date::now() < deadline => result,
+                        _ => Err("그림 첨부 시간이 초과되었어요. 다시 시도해 주세요.".into()),
                     };
-                    if let Some(message) = message {
-                        reject_completion(&broker, phase, notice, &request, message.into());
-                        return;
-                    }
                     let mut draft = actions.draft;
-                    let files = draft.files.peek().len();
-                    match pending_file(files, *state.max_upload_bytes.peek(), file) {
+                    match result {
                         Ok(file) => {
+                            if !actions.is_current(state, &invocation) || draft.files.peek().len() >= MAX_ATTACHMENTS {
+                                let message = if actions.is_current(state, &invocation) { attachment_limit_error() } else { UNAVAILABLE.into() };
+                                reject_completion(&broker, phase, notice, &request, message);
+                                return;
+                            }
                             // Seal this invocation before acknowledging its single attachment.
                             phase.set(Phase::Closing);
                             draft.files.write().push(file);
                             actions.invalidate.call(());
                             if broker.send("accepted", Some(&request), None) {
-                                TimeoutFuture::new(2000).await;
+                                TimeoutFuture::new(if recovery { 6000 } else { 2000 }).await;
                             }
                             if actions.owns_draft(state, &invocation) {
                                 actions.cancel.call(());
@@ -276,22 +277,26 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
     let commands = commands.read();
     let complete = commands.as_ref().is_some_and(|commands| commands.complete);
     let download = commands.as_ref().is_some_and(|commands| commands.download);
+    let recovery = commands.as_ref().is_some_and(|commands| commands.recovery);
     let notice = notice.read();
     let status = match current {
         Phase::Connecting | Phase::Loading => "외부 그림 편집기를 여는 중…",
+        Phase::Checking if recovery => "그림을 업로드하고 첨부하는 중…",
         Phase::Checking => "그림 첨부를 확인하는 중…",
         Phase::Closing => "그림을 첨부했어요.",
         Phase::Unavailable => notice.as_deref().unwrap_or(UNAVAILABLE),
         Phase::Drawing if !approved => UNAVAILABLE,
-        Phase::Drawing => notice.as_deref().unwrap_or(if complete {
-            ""
-        } else {
-            "편집기 안의 ‘완료’를 누르면 그림을 첨부해요."
+        Phase::Drawing => notice.as_deref().unwrap_or(match (recovery, complete) {
+            (true, true) => "편집기의 저장 상태를 확인하세요. ‘완료’를 누르면 PNG를 업로드해 첨부해요.",
+            (true, false) => "편집기의 저장 상태를 확인하세요. 편집기 안의 ‘완료’를 누르면 PNG를 업로드해 첨부해요.",
+            (false, true) => "자동 복구를 사용할 수 없어요. 닫기 전에 필요한 작업 파일을 저장해 주세요.",
+            (false, false) => "자동 복구를 사용할 수 없어요. 닫기 전 작업 파일을 저장하거나 편집기 안의 ‘완료’로 첨부해 주세요.",
         }),
     };
     let controls = EditorControls {
         complete,
         download,
+        recovery,
         send: Some(send),
         blocked: current != Phase::Drawing || !approved,
         attached: current == Phase::Closing,
@@ -326,6 +331,32 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
             }
         }
     }
+}
+
+async fn prepare_attachment(
+    actions: AttachmentActions,
+    state: AppState,
+    invocation: &Invocation,
+    file: File,
+    recovery: bool,
+) -> Result<PendingFile, String> {
+    let mut pending = pending_file(actions.draft.files.peek().len(), *state.max_upload_bytes.peek(), file)?;
+    let active = crate::api::attachment_actions().await.map_err(|_| UNAVAILABLE.to_owned())?;
+    if !actions.is_current(state, invocation) || !active.contains(&invocation.action) {
+        return Err(UNAVAILABLE.into());
+    }
+
+    if recovery {
+        let png = pending.local_file().expect("browser PNG is a local file").clone();
+        let attachment = crate::media_api::upload_media(None, Some(invocation.account_id.clone()), png.into())
+            .await.map_err(|_| "그림을 업로드하지 못했어요. 로그인 상태와 연결을 확인하고 다시 시도해 주세요.".to_owned())?;
+        pending.set_uploaded(attachment);
+    }
+    let viewer = crate::api::current_account().await.map_err(|_| UNAVAILABLE.to_owned())?;
+    if !viewer.is_some_and(|account| account.id == invocation.account_id) {
+        return Err("이 그림을 열었던 계정으로 다시 로그인해 주세요.".into());
+    }
+    Ok(pending)
 }
 
 fn pending_file(files: usize, max_bytes: u64, file: File) -> Result<PendingFile, String> {

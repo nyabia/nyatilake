@@ -107,6 +107,7 @@ messages! {
     ImageZoomIn => "image-zoom-in",
     ImageZoomOut => "image-zoom-out",
     ImageFit => "image-fit",
+    ImageReadingWidth => "image-reading-width",
     ImageNewTab => "image-new-tab",
     ImageClose => "image-close",
     ImageLoadFailed => "image-load-failed",
