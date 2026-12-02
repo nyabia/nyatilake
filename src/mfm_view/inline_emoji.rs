@@ -22,7 +22,12 @@ pub(super) fn InlineCustomEmoji(
     };
     let class = if doubled { "inline-custom-emoji inline-custom-emoji-lone" } else { "inline-custom-emoji" };
     if !inspect {
-        return rsx! { img { class, src, alt: &shortcode, title: &shortcode, onerror: move |_| failed.set(true) } };
+        return rsx! {
+            EmojiBubble { label: shortcode.clone(), linked: true,
+                glyph: rsx! { img { src: src.clone(), alt: "", loading: "lazy" } },
+                img { class, src, alt: &shortcode, onerror: move |_| failed.set(true) }
+            }
+        };
     }
 
     let label = identifier(&shortcode, author_host);
@@ -75,47 +80,6 @@ fn identifier(shortcode: &str, host: Option<String>) -> String {
 }
 
 fn mount_emoji_details(id: &str) {
-    let eval = document::eval(
-        r#"const popup = document.getElementById(await dioxus.recv());
-        if (!popup?.showPopover) return;
-        const wrapper = popup.parentElement;
-        const trigger = popup.previousElementSibling;
-        const link = trigger.closest('a');
-        const focusTarget = link ?? trigger;
-        const open = () => popup.matches(':popover-open');
-        if (!CSS.supports('position-area: bottom span-all')) {
-            popup.addEventListener('beforetoggle', event => {
-                if (event.newState !== 'open') return;
-                const rect = trigger.getBoundingClientRect();
-                popup.style.left = `${Math.max(4, Math.min(rect.left, window.innerWidth - 236))}px`;
-                const placeAbove = rect.bottom + 100 > window.innerHeight;
-                popup.style.top = `${placeAbove ? rect.top : rect.bottom}px`;
-                popup.style.transform = placeAbove ? 'translateY(-100%)' : '';
-            });
-        }
-        let transient = false;
-        const show = () => {
-            if (!open()) {
-                transient = true;
-                popup.showPopover({source: trigger});
-            }
-        };
-        const hide = () => { if (transient && open()) popup.hidePopover(); };
-        wrapper.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') show(); });
-        wrapper.addEventListener('pointerleave', () => {
-            if (!focusTarget.matches(':focus-visible')) hide();
-        });
-        focusTarget.addEventListener('focus', () => {
-            if (!focusTarget.matches(':focus-visible')) return;
-            if (!link || link.querySelector('.body-emoji-linked') === trigger) show();
-        });
-        focusTarget.addEventListener('blur', () => { if (!wrapper.matches(':hover')) hide(); });
-        if (link) return; // Activating an explicit link must still navigate.
-        trigger.addEventListener('click', event => {
-            if (transient && open()) event.preventDefault();
-            transient = false;
-        });
-    "#,
-    );
+    let eval = document::eval(include_str!("emoji_hover.js"));
     let _ = eval.send(id);
 }

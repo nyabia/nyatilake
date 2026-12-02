@@ -114,7 +114,7 @@ fn mount_guide() -> document::Eval {
         const canFocus = node => node instanceof HTMLElement && node !== document.body
             && !node.closest('[inert],[hidden],[aria-hidden="true"]') && !node.matches(':disabled') && visible(node);
         const blocked = () => dialog.hasAttribute('data-shortcut-guide-blocked')
-            || document.querySelector('dialog[open],:popover-open')
+            || document.querySelector('dialog[open],:popover-open:not(.column-info-popover)')
             || Array.from(document.querySelectorAll('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).some(visible);
         let invoker;
 

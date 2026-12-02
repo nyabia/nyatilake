@@ -9,6 +9,8 @@ pub(super) const OTP_INPUT_PATTERN: &str = "[0-9]{6}";
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 const SIDEBAR_STORAGE_KEY: &str = "nyatilake:sidebar-expanded";
 
+mod column_info;
+pub(super) use column_info::{ColumnInfo, ColumnInfoKind};
 mod disclosure;
 mod display_name;
 mod emoji;
@@ -62,9 +64,34 @@ fn SidebarMore(notifications_active: bool) -> Element {
             "popovertarget": MENU, "data-shortcut-guide-return": "",
             Ellipsis {} span { "{label}" }
         }
-        div { id: MENU, class: "sidebar-more-menu", popover: "auto", role: "group", aria_label: label,
+        div { id: MENU, class: "sidebar-menu", popover: "auto", role: "group", aria_label: label,
+            mobile_navigation::AdminLink { on_navigate: move |_| hide_popover(MENU) }
             shortcut_guide::ShortcutGuideButton { return_to: TRIGGER }
             mobile_navigation::NotificationsLink { active: notifications_active, on_navigate: move |_| hide_popover(MENU) }
+        }
+    }
+}
+
+#[component]
+fn SidebarAccount(account: Account) -> Element {
+    const MENU: &str = "sidebar-account-menu";
+    let label = Message::NavigationAccount.text();
+    let opener_label = format!("{label} · @{}", account.username);
+    let profile = Route::AppProfile { username: account.username.clone() };
+    let identity = rsx! {
+        span { class: "account-label", strong { "{account.display_name}" } small { "@{account.username}" } }
+    };
+
+    rsx! {
+        button { id: "sidebar-account-trigger", class: "account-switch", r#type: "button",
+            aria_label: opener_label, title: &label, aria_controls: MENU, "popovertarget": MENU,
+            Avatar { account }
+            {identity}
+        }
+        div { id: MENU, class: "sidebar-menu sidebar-account-menu", popover: "auto", role: "group", aria_label: label,
+            LogoutButton { navigation: true, confirm: true }
+            Link { to: profile, class: "nav-item", active_class: "active",
+                onclick: move |_| hide_popover(MENU), UserRound {} span { "내 프로필" } }
         }
     }
 }
@@ -432,7 +459,7 @@ pub fn ReactionLabel(emoji: String, #[props(default)] icon_url: Option<String>) 
         return text;
     }
     rsx! {
-        img { src: src.clone(), alt: "{emoji}", title: "{emoji}", class: "reaction-emoji", loading: "lazy",
+        img { src: src.clone(), alt: "{emoji}", class: "reaction-emoji", loading: "lazy",
             onerror: move |_| broken.set(Some(src.clone())) }
     }
 }
@@ -535,6 +562,10 @@ pub fn PublicFooter(site: SiteInfo) -> Element {
 pub fn AppShell(#[props(default)] active: String, children: Element) -> Element {
     let mut state = use_context::<AppState>();
     let account = (state.account)();
+    let site = use_site_info();
+    let site = site.read();
+    let short_name = site.as_ref().and_then(|info| info.as_ref().ok())
+        .map(|info| info.short_name.trim()).filter(|name| !name.is_empty()).unwrap_or("NyatiLake");
     let expanded = (state.sidebar_expanded)();
     let mut expand_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut collapse_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
@@ -632,31 +663,23 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
             mobile_navigation::MobileNavigation { active: active.clone() }
             aside { inert: (state.composer_open)().then_some(""), id: "app-sidebar", class: "sidebar",
                 div { class: "sidebar-header",
-                    Brand {}
+                    Brand { name: short_name.to_owned() }
                     button { class: "nav-item sidebar-toggle sidebar-toggle-expand", r#type: "button", aria_label: "사이드바 펼치기", title: "사이드바 펼치기", aria_expanded: false, aria_controls: "app-sidebar", onmounted: move |event| expand_button.set(Some(event.data())), onclick: move |_| toggle_sidebar(true), ChevronRight {} }
                     button { class: "nav-item sidebar-toggle sidebar-toggle-collapse", r#type: "button", aria_label: "사이드바 접기", title: "사이드바 접기", aria_expanded: true, aria_controls: "app-sidebar", onmounted: move |event| collapse_button.set(Some(event.data())), onclick: move |_| toggle_sidebar(false), ChevronLeft {} }
                 }
                 nav { class: "sidebar-nav", aria_label: "앱 메뉴",
                     mobile_navigation::TimelineLink { active: active == "home" }
                     mobile_navigation::SidebarLinks { active: active.clone() }
-                    if let Some(account) = account.as_ref() {
-                        Link { to: Route::AppProfile { username: account.username.clone() }, class: "nav-item", active_class: "active",
-                            aria_label: "내 프로필", title: "내 프로필", UserRound {} span { "내 프로필" } }
+                    mobile_navigation::SettingsLink { active: active == "settings" }
+                    if account.is_some() {
                         SidebarMore { notifications_active: active == "notifications" }
                     }
                     div { class: "sidebar-bottom",
-                        if account.is_some() {
-                            mobile_navigation::ConnectionStatus {}
-                        }
-                        mobile_navigation::ManagementLinks { active: active.clone() }
-                        if account.is_some() {
-                            mobile_navigation::ModeSwitch { change_mode }
-                        }
                         if let Some(account) = account {
-                            div { class: "sidebar-account",
-                                mobile_navigation::AccountProfile { account }
-                                LogoutButton { navigation: true }
-                            }
+                            mobile_navigation::ModeSwitch { change_mode }
+                            hr { class: "sidebar-account-divider" }
+                            mobile_navigation::ConnectionStatus { desktop: true }
+                            SidebarAccount { account }
                             mobile_navigation::ComposeLauncher {}
                         }
                     }

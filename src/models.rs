@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 
 pub const DEFAULT_SOFTWARE_URL: &str = "https://github.com/nyabia/nytailake";
 pub const DEFAULT_DISPLAY_TIMEZONE: &str = "UTC";
+pub(crate) const DEFAULT_SITE_SHORT_NAME: &str = "NyatiLake";
 
 fn default_software_url() -> String {
     DEFAULT_SOFTWARE_URL.to_owned()
@@ -39,9 +40,20 @@ fn default_display_timezone() -> String {
     DEFAULT_DISPLAY_TIMEZONE.to_owned()
 }
 
+fn default_site_short_name() -> String {
+    DEFAULT_SITE_SHORT_NAME.to_owned()
+}
+
+pub(crate) fn display_site_short_name(value: Option<String>) -> String {
+    value.filter(|value| !value.is_empty()).unwrap_or_else(default_site_short_name)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteInfo {
     pub name: String,
+    /// Local display label, independent of the federated server name.
+    #[serde(default = "default_site_short_name")]
+    pub short_name: String,
     pub description: String,
     #[serde(default = "default_software_url")]
     pub software_url: String,
@@ -60,6 +72,7 @@ impl Default for SiteInfo {
     fn default() -> Self {
         Self {
             name: String::new(),
+            short_name: default_site_short_name(),
             description: String::new(),
             software_url: default_software_url(),
             has_rules: false,
@@ -93,6 +106,8 @@ pub struct ServerRules {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteSettings {
     pub name: String,
+    #[serde(default)]
+    pub short_name: Option<String>,
     pub description: String,
     #[serde(default)]
     pub software_url: Option<String>,
@@ -783,13 +798,14 @@ mod tests {
     use serde_json::{from_value, json, to_value};
 
     #[test]
-    fn reads_existing_site_payloads_without_a_software_url() {
+    fn reads_existing_site_payloads_without_display_overrides() {
         let public = from_value::<SiteInfo>(json!({
             "name": "Lake", "description": "", "has_rules": false,
             "has_terms": false, "has_privacy": false
         }))
         .unwrap();
         assert_eq!(public.software_url, DEFAULT_SOFTWARE_URL);
+        assert_eq!(public.short_name, "NyatiLake");
         assert_eq!(SiteInfo::default().software_url, DEFAULT_SOFTWARE_URL);
 
         let admin = from_value::<SiteSettings>(json!({
@@ -798,6 +814,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(admin.software_url, None);
+        assert_eq!(admin.short_name, None);
     }
 
     #[test]

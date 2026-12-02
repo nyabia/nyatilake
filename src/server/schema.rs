@@ -192,6 +192,7 @@ diesel::table! {
         guest_content -> Text,
         federation_mode -> Text,
         display_timezone -> Text,
+        short_name -> Text,
     }
 }
 diesel::table! {

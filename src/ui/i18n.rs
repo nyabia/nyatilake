@@ -113,6 +113,8 @@ messages! {
     AdminHeading => "admin-heading",
     AdminRestricted => "admin-restricted",
     AdminGeneral => "admin-general",
+    AdminShortName => "admin-short-name",
+    AdminShortNameHint => "admin-short-name-hint",
     AdminSoftwareUrl => "admin-software-url",
     AdminSoftwareUrlHint => "admin-software-url-hint",
     AdminDisplayTimezone => "admin-display-timezone",
@@ -157,6 +159,13 @@ messages! {
     ProfileFieldMoveDown => "profile-field-move-down",
     ProfileFieldRemove => "profile-field-remove",
     DeckModeHint => "deck-mode-hint",
+    ColumnInfoHome => "column-info-home",
+    ColumnInfoLocal => "column-info-local",
+    ColumnInfoSocial => "column-info-social",
+    ColumnInfoNotifications => "column-info-notifications",
+    ColumnInfoWidgets => "column-info-widgets",
+    ColumnInfoEmpty => "column-info-empty",
+    ColumnInfoEmptyDeck => "column-info-empty-deck",
     DeckOptions => "deck-options",
     DeckKind => "deck-kind",
     DeckKindSearch => "deck-kind-search",
@@ -370,6 +379,11 @@ messages! {
     ShortcutGuideSubmit => "shortcut-guide-submit",
     MobileColumns => "mobile-columns",
     NavigationMore => "navigation-more",
+    NavigationAccount => "navigation-account",
+    SwitchToSingle => "navigation-switch-to-single",
+    SwitchToDeck => "navigation-switch-to-deck",
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    LogoutConfirm => "logout-confirm",
     MobileColumnSearch => "mobile-column-search",
     MobileColumnNoMatch => "mobile-column-no-match",
     Login => "login",
@@ -689,6 +703,12 @@ pub(super) fn column_top_label(column: &str) -> String {
     let mut args = FluentArgs::new();
     args.set("column", column);
     format_message("column-scroll-top", Some(&args))
+}
+
+pub(super) fn column_info_label(column: &str) -> String {
+    let mut args = FluentArgs::new();
+    args.set("column", column);
+    format_message("column-info-label", Some(&args))
 }
 
 pub(super) fn deck_gear_label(cell: String) -> String {

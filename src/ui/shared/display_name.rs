@@ -49,8 +49,10 @@ fn NameEmojiImage(emoji: NameEmoji) -> Element {
         move |_| broken.set(Some(url.clone()))
     };
     rsx! {
-        img { class: "inline-custom-emoji", src: emoji.url, alt: "{shortcode}",
-            title: "{shortcode}", loading: "lazy", decoding: "async",
-            referrerpolicy: "no-referrer", onerror }
+        crate::mfm_view::EmojiBubble { label: shortcode.clone(), linked: true,
+            glyph: rsx! { img { src: emoji.url.clone(), alt: "", loading: "lazy", referrerpolicy: "no-referrer" } },
+            img { class: "inline-custom-emoji", src: emoji.url, alt: "{shortcode}",
+                loading: "lazy", decoding: "async", referrerpolicy: "no-referrer", onerror }
+        }
     }
 }

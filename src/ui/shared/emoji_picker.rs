@@ -194,6 +194,7 @@ pub(in crate::ui) fn EmojiCatalog(
     let mut scroll_target = use_signal(|| None::<EmojiGroup>);
     let open_custom = use_signal(CustomExpansion::new);
     let scope = current_scope_id().0;
+    let catalog_id = format!("emoji-catalog-{scope}");
 
     let select_category = use_callback(move |group| {
         category.set(Some(group));
@@ -292,7 +293,12 @@ pub(in crate::ui) fn EmojiCatalog(
     let no_results = searching && !has_unicode
         && matches!(&page, Some(PageState::Ready(page)) if page.names.is_empty());
     rsx! {
-        section { class: "emoji-catalog", aria_label: Message::EmojiPicker.text(),
+        section { class: "emoji-catalog", id: &catalog_id, aria_label: Message::EmojiPicker.text(),
+            onmounted: { let catalog_id = catalog_id.clone(); move |_| {
+                let eval = document::eval(include_str!("emoji_picker/hover.js"));
+                let _ = eval.send(&catalog_id);
+            } },
+            span { class: "emoji-picker-info", popover: "manual", aria_hidden: "true" }
             div { class: "emoji-search-row",
                 input { class: "emoji-search", r#type: "search", aria_label: Message::EmojiPickerSearchLabel.text(),
                     placeholder: Message::EmojiPickerSearchPlaceholder.text(), value: input(), maxlength: "102",

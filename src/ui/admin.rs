@@ -8,8 +8,8 @@ use super::{i18n::Message, pages::commit_api_error, route_query, shared::*, AppS
 use crate::{
     api,
     models::{
-        AccountMediaQuota, SiteSettings, SiteSettingsGroup,
-        DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SOFTWARE_URL,
+        display_site_short_name, AccountMediaQuota, SiteSettings, SiteSettingsGroup,
+        DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SITE_SHORT_NAME, DEFAULT_SOFTWARE_URL,
     },
 };
 use dioxus::prelude::*;
@@ -341,6 +341,7 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
                         Ok(settings) => {
                             site.set(Some(Ok(crate::models::SiteInfo {
                                 name: settings.name.clone(),
+                                short_name: display_site_short_name(settings.short_name.clone()),
                                 description: settings.description.clone(),
                                 software_url: settings
                                     .software_url
@@ -369,6 +370,11 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
                 h2 { "{Message::AdminGeneral.text()}" }
                 label { r#for: "site-name", "서버 이름" }
                 input { id: "site-name", maxlength: "100", value: "{draft.read().name}", disabled: busy(), oninput: move |e| draft.write().name = e.value() }
+                label { r#for: "site-short-name", {Message::AdminShortName.text()} }
+                input { id: "site-short-name", placeholder: DEFAULT_SITE_SHORT_NAME,
+                    aria_describedby: "site-short-name-hint", value: draft.read().short_name.as_deref().unwrap_or(""),
+                    disabled: busy(), oninput: move |e| draft.write().short_name = Some(e.value()) }
+                p { class: "section-description", id: "site-short-name-hint", {Message::AdminShortNameHint.text()} }
                 label { r#for: "site-description", "서버 소개" }
                 textarea { id: "site-description", rows: "3", maxlength: "2000", value: "{draft.read().description}", disabled: busy(), oninput: move |e| draft.write().description = e.value() }
                 label { r#for: "site-software-url", {Message::AdminSoftwareUrl.text()} }

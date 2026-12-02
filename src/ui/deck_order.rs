@@ -4,7 +4,7 @@ mod mobile;
 mod scroll;
 mod sync;
 
-pub(super) use mobile::{DeckScope, MobileMore, MobileWorkspace, use_global_publication_origin, use_single_column};
+pub(super) use mobile::{DeckScope, MobileColumnInfo, MobileMore, MobileWorkspace, use_global_publication_origin, use_single_column};
 use self::{controls::{Gear, WidgetEditor}, layout::*, mobile::DeckSession, sync::SyncNotice};
 use super::{
     AppState, Route,
@@ -13,11 +13,11 @@ use super::{
     i18n::{Message, deck_cell_label, deck_gear_label},
     note_navigation::{Column, NotePlacement},
     pages::{ColumnIcon, TimelineFeed, TimelineNote},
-    shared::{Loading, MobileColumns},
+    shared::{ColumnInfo, ColumnInfoKind, Loading, MobileColumns},
 };
 use crate::{api, extensions::DeckWidget, models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck}};
 use dioxus::prelude::*;
-use lucide_dioxus::{LayoutGrid, Menu, Plus};
+use lucide_dioxus::{LayoutGrid, Menu, Plus, SquareDashed};
 use std::{borrow::Cow, cell::RefCell, cmp::Reverse, rc::Rc};
 
 #[derive(Clone)]
@@ -145,7 +145,7 @@ impl StackKeys {
 #[component]
 pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlacement>, shown: bool) -> Element {
     let session = use_context::<DeckSession>();
-    let DeckSession { sync, viewer, retry, change: on_change, picked, .. } = &session;
+    let DeckSession { sync, viewer, retry, change: on_change, picked, widget_names, .. } = &session;
     let (sync, retry, on_change, mut picked) = (*sync, *retry, *on_change, *picked);
     let desktop = (use_context::<MobileColumns>().narrow)() == Some(false);
     let shown = shown && desktop;
@@ -162,9 +162,6 @@ pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlace
 
     let key_map = use_hook(|| Rc::new(RefCell::new(StackKeys::default())));
     let stack_keys = use_memo(move || sync.saved.read().as_ref().map_or_else(Vec::new, |saved| key_map.borrow_mut().update(&saved.layout)));
-    let widget_names = use_memo(move || sync.saved.read().as_ref().map_or_else(Default::default, |saved| {
-        saved.layout.widget_names(&Message::DeckWidget.text())
-    }));
     let names = widget_names.read();
     let keys = stack_keys.read();
     let receipt = sync.saved.read();
@@ -221,7 +218,10 @@ pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlace
                 if layout.is_some() {
                     if track_shown && !has_cards {
                         div { class: "deck-empty-layout", "data-timeline-shortcuts": shortcuts.then_some(""),
-                            p { {Message::DeckEmptyLayout.text()} }
+                            div { class: "deck-empty-layout-label",
+                                p { {Message::DeckEmptyLayout.text()} }
+                                ColumnInfo { label: Message::DeckStart.text(), kind: ColumnInfoKind::EmptyDeck }
+                            }
                             button { id: "deck-start", r#type: "button", class: "button button-primary", disabled: !editable,
                                 onclick: move |_| on_change.call(DeckChange::Start { id: uuid::Uuid::new_v4().to_string() }),
                                 Plus {} {Message::DeckStart.text()}
@@ -285,11 +285,11 @@ pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlace
     }
 }
 
-#[component]
-fn KindIcon(column: Option<Column>) -> Element {
-    match column {
-        Some(column) => rsx! { ColumnIcon { column } },
-        None => rsx! { LayoutGrid {} },
+fn kind_icon(kind: &DeckKind) -> Element {
+    match kind {
+        DeckKind::Empty => rsx! { SquareDashed {} },
+        DeckKind::Widgets { .. } => rsx! { LayoutGrid {} },
+        _ => rsx! { ColumnIcon { column: column_for(kind).expect("built-in feed") } },
     }
 }
 
@@ -312,6 +312,7 @@ fn DeckCard(
 ) -> Element {
     let rendering_key = kind_key(&cell.kind);
     let label = widget_name.as_deref().map_or_else(|| kind_label(&cell.kind), Cow::Borrowed);
+    let cell_label = deck_cell_label(&label, number);
     let column = column_for(&cell.kind);
     let origin = use_hook(|| PublicationOrigin::DeckCell(cell.id.as_str().into()));
     let mut style = String::new();
@@ -352,8 +353,17 @@ fn DeckCard(
         section { id: "deck-cell-{cell.id}", class: "feed-slot deck-cell {height} {width_class}", style, "data-shortcut-key": "{cell.id}",
             onpointerdown: move |_| select.call(pointer_id.clone()), onfocusin: move |_| select.call(focus_id.clone()),
             header { class: "deck-cell-heading",
-                super::shared::ColumnTitle { label: label.to_string(), KindIcon { column } }
+                super::shared::ColumnTitle { label: label.to_string(), {kind_icon(&cell.kind)} }
                 div { class: "deck-cell-heading-actions",
+                    if shown {
+                        ColumnInfo { key: "{rendering_key}", label: cell_label.clone(),
+                            kind: match column {
+                                Some(column) => ColumnInfoKind::Feed(column),
+                                None if is_widget => ColumnInfoKind::Widgets,
+                                None => ColumnInfoKind::Empty,
+                            },
+                        }
+                    }
                     if is_widget {
                         button { class: "icon-button deck-widget-toggle", r#type: "button",
                             aria_label: Message::DeckWidgetOptions.text(), title: Message::DeckWidgetOptions.text(),
@@ -363,7 +373,7 @@ fn DeckCard(
                         }
                     }
                     Gear {
-                        cell: cell.clone(), label: deck_gear_label(deck_cell_label(&label, number)),
+                        cell: cell.clone(), label: deck_gear_label(cell_label),
                         editable, can_add, directions, on_change,
                     }
                 }

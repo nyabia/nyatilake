@@ -1,5 +1,6 @@
 use super::{auth, db, schema::site_settings as site};
 use crate::models::{
+    display_site_short_name,
     PolicyKind, ServerRule, ServerRules, SiteInfo, SiteSettings, SiteSettingsGroup,
     DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SOFTWARE_URL, SERVER_RULE_HINT_LIMIT, SERVER_RULE_LIMIT,
     SERVER_RULE_TEXT_LIMIT, SERVER_RULE_TOTAL_BYTES,
@@ -15,6 +16,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
 
     let (
         name,
+        short_name,
         description,
         software_url,
         rules,
@@ -28,6 +30,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
         .find(true)
         .select((
             site::name,
+            site::short_name,
             site::description,
             site::software_url,
             site::rules,
@@ -39,6 +42,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
             site::display_timezone,
         ))
         .first::<(
+            String,
             String,
             String,
             Option<String>,
@@ -55,6 +59,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
 
     Ok(SiteInfo {
         name,
+        short_name: display_site_short_name(Some(short_name)),
         description,
         software_url: software_url.unwrap_or_else(|| DEFAULT_SOFTWARE_URL.to_owned()),
         has_rules: !rules.trim().is_empty() || has_rule_entries,
@@ -115,6 +120,7 @@ fn project_rules(rules: ServerRules) -> String {
 async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings, ServerFnError> {
     let (
         name,
+        short_name,
         description,
         software_url,
         rules,
@@ -128,6 +134,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
         .find(true)
         .select((
             site::name,
+            site::short_name,
             site::description,
             site::software_url,
             site::rules,
@@ -140,6 +147,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
         ))
 
         .first::<(
+            String,
             String,
             String,
             Option<String>,
@@ -156,6 +164,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
 
     Ok(SiteSettings {
         name,
+        short_name: Some(short_name),
         description,
         software_url,
         rules,
@@ -213,6 +222,12 @@ pub async fn update(
         ));
     }
 
+    let short_name = input
+        .short_name
+        .as_deref()
+        .filter(|_| general)
+        .map(validate_short_name)
+        .transpose()?;
     let software_url = input
         .software_url
         .as_deref()
@@ -234,6 +249,7 @@ pub async fn update(
     diesel::update(site::table.find(true))
         .set((
             general.then(|| site::name.eq(&input.name)),
+            short_name.map(|value| site::short_name.eq(value)),
             general.then(|| site::description.eq(&input.description)),
             rule_entries.as_ref().map(|entries| site::rule_entries.eq(entries)),
             software_url.map(|value| site::software_url.eq(value)),
@@ -280,6 +296,17 @@ fn validate_rules(entries: &[ServerRule]) -> Result<(), ServerFnError> {
         return Err(auth::error(400, "서버 규칙과 설명의 합계는 32 KiB까지 입력할 수 있습니다."));
     }
     Ok(())
+}
+
+fn validate_short_name(input: &str) -> Result<&str, ServerFnError> {
+    let value = input.trim();
+    if input.chars().any(char::is_control) || value.chars().count() > 24 {
+        return Err(auth::error(
+            400,
+            "사이드바 짧은 이름은 제어 문자 없이 24자까지 입력할 수 있습니다.",
+        ));
+    }
+    Ok(value)
 }
 
 fn validate_display_timezone(input: &str) -> Result<String, ServerFnError> {

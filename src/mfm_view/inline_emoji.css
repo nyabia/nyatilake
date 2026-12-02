@@ -2,10 +2,6 @@
     height: calc(var(--inline-custom-emoji-height, 1.5em) * 2);
     max-width: min(16em, 100%);
 }
-.body-emoji-trigger,
-.body-emoji-linked {
-    anchor-name: var(--body-emoji-anchor);
-}
 .body-emoji-linked { display: inline-block; }
 .body-emoji-trigger {
     appearance: none;
@@ -49,12 +45,17 @@
 .emoji-info-glyph img { block-size: 3.75rem; inline-size: auto; max-inline-size: 100%; object-fit: contain; }
 .emoji-info-glyph span.unicode-emoji { font-size: 3rem; block-size:auto; }
 .emoji-info small { color: var(--muted); }
-@supports (position-area: bottom span-all) {
-    .body-emoji-details {
-        position-area: bottom span-all;
-        position-anchor: var(--body-emoji-anchor);
-        justify-self: anchor-center;
-        position-try-fallbacks: flip-block;
-        position-visibility: anchors-visible;
-    }
+.emoji-picker-info {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    max-inline-size: min(11rem, calc(100vw - .5rem));
+    padding: .125rem .375rem;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: var(--tooltip-bg);
+    color: var(--tooltip-ink);
+    font-size: .8125em;
+    overflow-wrap: anywhere;
+    pointer-events: none;
 }

@@ -12,11 +12,12 @@ use crate::{
         i18n::Message,
         note_navigation::{Column, NotePlacement, current_placement},
         pages::{ColumnIcon, TimelineFeed, TimelineNote},
-        shared::{Loading, MobileColumn, MobileColumns, popover_open, use_mobile_columns},
+        shared::{ColumnInfo, ColumnInfoKind, Loading, MobileColumn, MobileColumns, popover_open, use_mobile_columns},
     },
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{Ellipsis, LayoutGrid};
+use std::collections::BTreeMap;
 
 const PICKER_ID: &str = "mobile-column-picker";
 
@@ -27,6 +28,7 @@ pub(super) struct DeckSession {
     pub(super) retry: Callback<()>,
     pub(super) change: Callback<DeckChange>,
     pub(super) picked: Signal<Option<String>>,
+    pub(super) widget_names: Memo<BTreeMap<String, String>>,
     single: Signal<Column>,
 }
 
@@ -109,7 +111,10 @@ pub(in crate::ui) fn DeckScope(viewer: Viewer, desktop_visible: bool, children: 
     use_context_provider(|| mobile);
     let picked = use_signal(|| None);
     let single = use_signal(|| Column::Home);
-    use_context_provider(|| DeckSession { sync, viewer, retry, change, picked, single });
+    let widget_names = use_memo(move || sync.saved.read().as_ref().map_or_else(Default::default, |saved| {
+        saved.layout.widget_names(&Message::DeckWidget.text())
+    }));
+    use_context_provider(|| DeckSession { sync, viewer, retry, change, picked, widget_names, single });
 
     use_effect(move || {
         let removed = match &*mobile.selected.read() {
@@ -126,7 +131,7 @@ pub(in crate::ui) fn DeckScope(viewer: Viewer, desktop_visible: bool, children: 
 #[component]
 pub(in crate::ui) fn MobileMore(route: Route) -> Element {
     let mut mobile = use_context::<MobileColumns>();
-    let DeckSession { sync, viewer, retry, .. } = use_context::<DeckSession>();
+    let DeckSession { sync, viewer, retry, widget_names, .. } = use_context::<DeckSession>();
     let nav = navigator();
     let mut filter = use_signal(String::new);
     let mut open = use_signal(|| false);
@@ -143,9 +148,9 @@ pub(in crate::ui) fn MobileMore(route: Route) -> Element {
     let options = use_memo(move || {
         let saved = sync.saved.read();
         let Some(saved) = saved.as_ref() else { return Vec::new(); };
-        let mut names = saved.layout.widget_names(&Message::DeckWidget.text());
+        let names = widget_names.read();
         cells(&saved.layout).filter_map(|cell| {
-            names.remove(&cell.id).map(|name| (cell.id.clone(), name))
+            names.get(&cell.id).map(|name| (cell.id.clone(), name.clone()))
         }).collect::<Vec<_>>()
     });
 
@@ -202,6 +207,27 @@ pub(in crate::ui) fn MobileMore(route: Route) -> Element {
             SyncNotice { sync, retry }
         }
     }
+}
+
+#[component]
+pub(in crate::ui) fn MobileColumnInfo(route: Route) -> Element {
+    let mobile = use_context::<MobileColumns>();
+    let names = use_context::<DeckSession>().widget_names;
+    if (mobile.narrow)() != Some(true) { return VNode::empty(); }
+    let column = match route {
+        Route::Timeline {} => {
+            let selected = mobile.selected.read();
+            if let MobileColumn::Widget(id) = &*selected {
+                if let Some(name) = names.read().get(id) {
+                    return rsx! { ColumnInfo { key: "{id}", label: name.clone(), kind: ColumnInfoKind::Widgets } };
+                }
+            }
+            mobile_feed(&selected)
+        }
+        Route::Notifications {} => Column::Notifications,
+        _ => return VNode::empty(),
+    };
+    rsx! { ColumnInfo { key: "{column.key()}", label: column.label(), kind: ColumnInfoKind::Feed(column) } }
 }
 
 fn close_picker() {

@@ -334,16 +334,14 @@ fn EmojiChoice(
     rsx! {
         button { r#type: "button", disabled, aria_label: label,
             aria_pressed: pressed.map(|pressed| if pressed { "true" } else { "false" }),
-            title: local.is_none().then_some(label),
             onclick: {
                 let value = value.clone();
                 move |_| on_select.call(value.clone())
             },
             if let Some(name) = local {
                 img { class: "emoji-catalog-image", src: "/emoji-icons/{name}", alt: "", loading: "lazy" }
-                span { class: "emoji-catalog-code", aria_hidden: "true", "{value}" }
             } else {
-                Twemoji { emoji: value.clone() }
+                Twemoji { emoji: value.clone(), no_title: true }
             }
         }
     }

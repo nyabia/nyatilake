@@ -485,7 +485,7 @@ fn use_timeline_shortcuts() {
 
                 const columns = target?.closest(scopeSelector)
                     ?? Array.from(document.querySelectorAll(scopeSelector)).find(visible);
-                if (!visible(columns) || document.querySelector('dialog[open], :popover-open')
+                if (!visible(columns) || document.querySelector('dialog[open], :popover-open:not(.column-info-popover)')
                     || Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')).some(visible)) return;
 
                 if (key === 'n') {
@@ -613,7 +613,7 @@ pub fn Timeline(
                 div { class: "feed-columns",
                     div { class: "feed-slot",
                         if shown { TransferStatus { origin: PublicationOrigin::Feed(Column::Notifications) } }
-                        TimelineFeed { key: "{viewer}", column: Column::Notifications, active: true, shown }
+                        TimelineFeed { key: "{viewer}", column: Column::Notifications, active: true, shown, standalone: true }
                     }
                 }
             }
@@ -653,6 +653,9 @@ fn SingleTimeline(
                             ColumnIcon { column } "{column.label()}"
                         }
                     }
+                    if shown {
+                        ColumnInfo { key: "{active.key()}", label: active.label(), kind: ColumnInfoKind::Feed(active) }
+                    }
                 }
             }
             div { class: "feed-columns", "data-timeline-shortcuts": shortcuts.then_some(""),
@@ -679,7 +682,7 @@ fn SingleTimeline(
 pub(super) fn ColumnIcon(column: Column) -> Element {
     match column {
         Column::Home => rsx! { House {} },
-        Column::Local => rsx! { Globe {} },
+        Column::Local => rsx! { Server {} },
         Column::Social => rsx! { Users {} },
         Column::Notifications => rsx! { Bell {} },
     }
@@ -691,6 +694,7 @@ pub(super) fn TimelineFeed(
     active: bool,
     shown: bool,
     deck_cell: Option<String>,
+    #[props(default)] standalone: bool,
 ) -> Element {
     use_context_provider(|| deck_cell.as_deref()
         .map_or(PublicationOrigin::Feed(column), |id| PublicationOrigin::DeckCell(id.into())));
@@ -701,7 +705,7 @@ pub(super) fn TimelineFeed(
                 Column::Home => rsx! { FeedColumn { active, shown, kind: FeedKind::Home } },
                 Column::Local => rsx! { FeedColumn { active, shown, kind: FeedKind::Local } },
                 Column::Social => rsx! { FeedColumn { active, shown, kind: FeedKind::Social } },
-                Column::Notifications => rsx! { NotificationsColumn { active, shown } },
+                Column::Notifications => rsx! { NotificationsColumn { active, shown, standalone } },
             }
         }
     }
@@ -933,7 +937,7 @@ fn PublicBackLink() -> Element {
 pub fn ProfilePage(username: String) -> Element {
     let viewer = (use_context::<AppState>().viewer_revision)();
     rsx! {
-        main { class: "public-content detail-page",
+        main { class: "public-content detail-page profile-page",
             PublicBackLink {}
             for username in [username] {
                 SuspenseBoundary { key: "{viewer}-{username}", fallback: |_| rsx! { Loading {} },

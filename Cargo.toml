@@ -17,7 +17,7 @@ wasm-splitter = { version = "=0.7.10", optional = true }
 dioxus-primitives = { git = "https://github.com/DioxusLabs/dioxus-components", rev = "9a758255ea26e2b20c8cecf4c1c946feb9e71da7" }
 web-sys = { version = "0.3", features = ["BeforeUnloadEvent", "Blob", "CanvasRenderingContext2d", "Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomRect", "DragEvent", "Element", "EventTarget", "File", "FileList", "FilePropertyBag", "FileReader", "HtmlCanvasElement", "HtmlDialogElement", "HtmlDocument", "HtmlElement", "HtmlIFrameElement", "HtmlImageElement", "HtmlInputElement", "HtmlTextAreaElement", "ImageBitmap", "ImageBitmapOptions", "ImageOrientation", "IntersectionObserver", "IntersectionObserverEntry", "Location", "MessageEvent", "Navigator", "Node", "ResizeQuality", "Selection", "Storage", "ToggleEvent", "Url", "VisualViewport", "Window"], optional = true }
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
-lucide-dioxus = { version = "=3.63.0", features = ["account", "accessibility", "arrows", "layout", "notifications", "communication", "files", "social", "text", "navigation", "security", "emoji", "multimedia", "home", "mail", "weather"] }
+lucide-dioxus = { version = "=3.63.0", features = ["account", "accessibility", "arrows", "layout", "notifications", "communication", "devices", "files", "social", "text", "navigation", "security", "emoji", "multimedia", "home", "mail", "weather"] }
 nyatilake-mfm = { path = "crates/nyatilake-mfm" }
 wasmtime = { version = "=51.0.0", default-features = false, features = ["cranelift", "runtime", "std", "anyhow"], optional = true }
 serde = { version = "1", features = ["derive"] }

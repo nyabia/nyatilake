@@ -12,7 +12,7 @@ use lucide_dioxus::ArrowDown;
 #[component]
 pub(super) fn AppProfile(username: String) -> Element {
     rsx! {
-        section { class: "public-content detail-page",
+        section { class: "public-content detail-page profile-page",
             AppProfileDetail { key: "{username}", username }
         }
     }

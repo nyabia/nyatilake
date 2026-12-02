@@ -191,7 +191,7 @@ pub(in crate::ui) fn twemoji_src(emoji: &str) -> Option<String> {
 /// character, so assistive technology and a failed image load both keep the
 /// emoji readable as plain text.
 #[component]
-pub(crate) fn Twemoji(emoji: String) -> Element {
+pub(crate) fn Twemoji(emoji: String, #[props(default)] no_title: bool) -> Element {
     let mut failed = use_signal(|| false);
     let Some(src) = twemoji_src(&emoji) else {
         return rsx! { span { class: "unicode-emoji", "{emoji}" } };
@@ -200,7 +200,7 @@ pub(crate) fn Twemoji(emoji: String) -> Element {
         return rsx! { span { class: "unicode-emoji", "{emoji}" } };
     }
     rsx! {
-        img { class: "unicode-emoji", src, alt: "{emoji}", title: "{emoji}",
+        img { class: "unicode-emoji", src, alt: "{emoji}", title: (!no_title).then_some(emoji.as_str()),
             loading: "lazy", decoding: "async", draggable: "false",
             onerror: move |_| failed.set(true)
         }

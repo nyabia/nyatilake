@@ -2,7 +2,7 @@ use super::{
     areas::InlineComposer,
     composer::publishing::use_publication_origin,
     i18n::Message,
-    note_navigation::{card_body_clicked, use_note_link, NoteLink, NotePlacement},
+    note_navigation::{card_body_clicked, use_note_link, Column, NoteLink, NotePlacement},
     shared::*,
     AppState, Route,
 };
@@ -608,34 +608,27 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
         .map(|slot| slot.height_px)
         .sum();
 
-    let (label, empty, description) = match kind {
+    let (column, empty, description) = match kind {
         FeedKind::Home => (
-            "홈",
+            Column::Home,
             "홈에 표시할 글이 없어요",
             "팔로우한 계정의 글과 내가 쓴 글이 여기에 표시돼요.",
         ),
         FeedKind::Local => (
-            "로컬",
+            Column::Local,
             "아직 공개 글이 없어요",
             "이 서버에 올라온 공개 글을 시간순으로 볼 수 있어요.",
         ),
         FeedKind::Social => (
-            "소셜",
+            Column::Social,
             "소셜에 표시할 글이 없어요",
             "홈과 로컬 타임라인의 글을 함께 볼 수 있어요.",
         ),
     };
+    let label = column.label();
 
     rsx! {
         section { class: if active { "feed-column" } else { "feed-column hidden-column" }, aria_label: "{label} 타임라인",
-            header { class: "column-heading",
-                ColumnTitle { label, match kind {
-                    FeedKind::Home => rsx! { House {} },
-                    FeedKind::Local => rsx! { Globe {} },
-                    FeedKind::Social => rsx! { Users {} },
-                } }
-            }
-
             div { class: "feed-scroll", onmounted: mount_scroll,
                 onscroll: move |event| {
                     let top = event.scroll_top();
@@ -704,7 +697,7 @@ fn MeasuredPage(notes: Vec<Note>, on_height: EventHandler<f64>) -> Element {
 }
 
 #[component]
-pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
+pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Element {
     let (mount_scroll, scroll) = use_feed_scroll(shown);
     let state = use_context::<AppState>();
     let mut requests_before = use_signal(|| None::<String>);
@@ -778,9 +771,15 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
     }));
 
     let notification_page = data.read();
+    let scope = current_scope_id().0;
     rsx! {
         section { class: if active { "feed-column notification-column" } else { "feed-column hidden-column" },
-            header { class: "column-heading", ColumnTitle { label: "알림", Bell {} } }
+            if shown && standalone {
+                header { class: "column-heading",
+                    ColumnTitle { label: Column::Notifications.label(), Bell {} }
+                    ColumnInfo { label: Column::Notifications.label(), kind: ColumnInfoKind::Feed(Column::Notifications) }
+                }
+            }
             div { class: "feed-scroll", onmounted: mount_scroll,
                 onscroll: move |event| { scroll.observe(event.scroll_top()); },
 
@@ -790,8 +789,8 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
                 match request_page {
                     Some(Ok(page)) => rsx! {
                         if !page.items.is_empty() {
-                            section { aria_labelledby: "follow-requests-heading",
-                                h3 { class: "follow-requests-heading", id: "follow-requests-heading", "받은 팔로우 신청" }
+                            section { aria_labelledby: "follow-requests-heading-{scope}",
+                                h3 { class: "follow-requests-heading", id: "follow-requests-heading-{scope}", "받은 팔로우 신청" }
                                 for request in page.items {
                                     div { class: "notification", key: "{request.id}",
                                         Avatar { account: request.account.clone() }

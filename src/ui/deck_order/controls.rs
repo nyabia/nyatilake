@@ -1,4 +1,4 @@
-use super::{CellEdit, DeckChange, Direction, WidgetPresentation, Widgets, kind_key, kind_label};
+use super::{CellEdit, DeckChange, Direction, WidgetPresentation, Widgets, kind_icon, kind_key, kind_label};
 use crate::{
     models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
     ui::{i18n::Message, shared::popover_open},
@@ -190,6 +190,7 @@ fn KindPicker(group: String, draft: Signal<Draft>) -> Element {
             div { class: "deck-kind-options",
                 for (kind, value, label) in matches {
                     label { class: "deck-mode-option", key: "{value}",
+                        span { class: "deck-kind-icon", aria_hidden: "true", {kind_icon(&kind)} }
                         input {
                             r#type: "radio", name: "{group}", value, checked: selected == value,
                             onchange: move |_| draft.write().kind = kind.clone(),
