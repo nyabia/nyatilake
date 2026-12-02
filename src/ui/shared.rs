@@ -42,6 +42,33 @@ pub(super) use note_heading::{
     use_note_header_context, NoteHeading, RenoteAttribution, UnavailableRenote, VisibilityIcon,
 };
 
+fn hide_popover(id: &str) {
+    let eval = document::eval(
+        r#"const popup = document.getElementById(await dioxus.recv());
+        if (popup?.matches(":popover-open")) popup.hidePopover();"#,
+    );
+    let _ = eval.send(id);
+}
+
+#[component]
+fn SidebarMore(notifications_active: bool) -> Element {
+    const MENU: &str = "sidebar-more-menu";
+    const TRIGGER: &str = "sidebar-more-trigger";
+    let label = Message::NavigationMore.text();
+
+    rsx! {
+        button { id: TRIGGER, class: if notifications_active { "nav-item active" } else { "nav-item" },
+            r#type: "button", aria_label: &label, title: &label, aria_controls: MENU,
+            "popovertarget": MENU, "data-shortcut-guide-return": "",
+            Ellipsis {} span { "{label}" }
+        }
+        div { id: MENU, class: "sidebar-more-menu", popover: "auto", role: "group", aria_label: label,
+            shortcut_guide::ShortcutGuideButton { return_to: TRIGGER }
+            mobile_navigation::NotificationsLink { active: notifications_active, on_navigate: move |_| hide_popover(MENU) }
+        }
+    }
+}
+
 #[component]
 pub(super) fn ColumnTitle(label: String, children: Element) -> Element {
     let action = super::i18n::column_top_label(&label);
@@ -615,15 +642,14 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                     if let Some(account) = account.as_ref() {
                         Link { to: Route::AppProfile { username: account.username.clone() }, class: "nav-item", active_class: "active",
                             aria_label: "내 프로필", title: "내 프로필", UserRound {} span { "내 프로필" } }
+                        SidebarMore { notifications_active: active == "notifications" }
                     }
                     div { class: "sidebar-bottom",
                         if account.is_some() {
                             mobile_navigation::ConnectionStatus {}
-                            mobile_navigation::NotificationsLink { active: active == "notifications" }
                         }
                         mobile_navigation::ManagementLinks { active: active.clone() }
                         if account.is_some() {
-                            shortcut_guide::ShortcutGuideButton {}
                             mobile_navigation::ModeSwitch { change_mode }
                         }
                         if let Some(account) = account {

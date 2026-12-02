@@ -144,7 +144,7 @@ pub(super) fn MobileNavigation(active: String) -> Element {
                     SidebarLinks { active: active.clone(), on_navigate: close }
                     ManagementLinks { active, on_navigate: close }
                     if account.is_some() {
-                        super::shortcut_guide::ShortcutGuideButton { before_open: Some(close), return_to: Some(TRIGGER_ID) }
+                        super::shortcut_guide::ShortcutGuideButton { before_open: Some(close), return_to: TRIGGER_ID }
                     }
                     div { class: "sidebar-bottom",
                         if account.is_some() {
@@ -167,9 +167,10 @@ pub(super) fn TimelineLink(active: bool) -> Element {
 }
 
 #[component]
-pub(super) fn NotificationsLink(active: bool) -> Element {
+pub(super) fn NotificationsLink(active: bool, #[props(default)] on_navigate: Option<EventHandler<()>>) -> Element {
     rsx! {
         Link { to: Route::Notifications {}, aria_label: "알림", title: "알림",
+            onclick: move |_| { if let Some(close) = on_navigate { close.call(()); } },
             class: nav_class(active), aria_current: active.then_some("page"), Bell {} span { "알림" } }
     }
 }

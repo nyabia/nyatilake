@@ -11,6 +11,14 @@ pub(in crate::ui) fn ImageViewer(
     on_step: EventHandler<isize>, on_close: EventHandler<()>,
 ) -> Element {
     let mut zoom = use_signal(|| FIT);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let contain_escape = use_hook(|| {
+        use web_sys::wasm_bindgen::closure::Closure;
+        std::rc::Rc::new(Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(|event: web_sys::KeyboardEvent| {
+            // Keep native dialog cancellation; the composer's document listener must not consume the same Escape.
+            if event.key() == "Escape" { event.stop_propagation(); }
+        }))
+    });
     let resize = use_callback(move |delta: isize| {
         let next = zoom.peek().saturating_add_signed(delta).min(ZOOM.len() - 1);
         zoom.set(next);
@@ -29,7 +37,10 @@ pub(in crate::ui) fn ImageViewer(
                 {
                     use web_sys::wasm_bindgen::JsCast;
                     if let Some(dialog) = _event.data().downcast::<web_sys::Element>()
-                        .and_then(|el| el.dyn_ref::<web_sys::HtmlDialogElement>()) { let _ = dialog.show_modal(); }
+                        .and_then(|el| el.dyn_ref::<web_sys::HtmlDialogElement>()) {
+                        let _ = dialog.add_event_listener_with_callback("keydown", contain_escape.as_ref().as_ref().unchecked_ref());
+                        let _ = dialog.show_modal();
+                    }
                 }
             },
             oncancel: move |event: Event<CancelData>| {
@@ -59,7 +70,9 @@ pub(in crate::ui) fn ImageViewer(
             div { class: "attachment-viewer-actions",
                 if total > 1 { span { class: "attachment-viewer-position", role: "status", "{index + 1} / {total}" } }
                 button { r#type: "button", disabled: zoom() == 0, aria_label: Message::ImageZoomOut.text(), title: Message::ImageZoomOut.text(), onclick: move |_| resize.call(-1), ZoomOut {} }
-                button { r#type: "button", class: "viewer-scale", aria_label: Message::ImageFit.text(), title: Message::ImageFit.text(), onclick: move |_| zoom.set(FIT), "{percent}%" }
+                button { r#type: "button", class: "viewer-scale", aria_label: Message::ImageFit.text(), title: Message::ImageFit.text(), onclick: move |_| zoom.set(FIT),
+                    if zoom() == FIT { {Message::ImageFit.text()} } else { "{percent}%" }
+                }
                 button { r#type: "button", disabled: zoom() + 1 == ZOOM.len(), aria_label: Message::ImageZoomIn.text(), title: Message::ImageZoomIn.text(), onclick: move |_| resize.call(1), ZoomIn {} }
                 a { href: url, target: "_blank", rel: "noopener noreferrer", aria_label: Message::ImageNewTab.text(), title: Message::ImageNewTab.text(), ExternalLink {} span { {Message::ImageNewTab.text()} } }
                 button { r#type: "button", autofocus: true, aria_label: Message::ImageClose.text(), title: Message::ImageClose.text(), onclick: move |_| on_close.call(()), X {} span { {Message::ImageClose.text()} } }

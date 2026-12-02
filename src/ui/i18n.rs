@@ -369,7 +369,7 @@ messages! {
     ShortcutGuideComposer => "shortcut-guide-composer",
     ShortcutGuideSubmit => "shortcut-guide-submit",
     MobileColumns => "mobile-columns",
-    MobileMore => "mobile-more",
+    NavigationMore => "navigation-more",
     MobileColumnSearch => "mobile-column-search",
     MobileColumnNoMatch => "mobile-column-no-match",
     Login => "login",

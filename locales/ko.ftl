@@ -552,6 +552,6 @@ shortcut-guide-composer = 작성창
 shortcut-guide-submit = 작성 내용 제출하기
 
 mobile-columns = 칼럼 선택
-mobile-more = 더 보기
+navigation-more = 더 보기
 mobile-column-search = 칼럼 이름 검색
 mobile-column-no-match = 검색 결과가 없어요.

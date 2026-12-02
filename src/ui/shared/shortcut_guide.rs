@@ -4,23 +4,20 @@ use dioxus::prelude::*;
 use lucide_dioxus::{Keyboard, X};
 
 const DIALOG_ID: &str = "shortcut-guide";
-const DESKTOP_TRIGGER: &str = "shortcut-guide-sidebar";
 const OPEN_EVENT: &str = "nyatilake:open-shortcut-guide";
 
 #[component]
 pub(in crate::ui) fn ShortcutGuideButton(
     #[props(default)] before_open: Option<EventHandler<()>>,
-    #[props(default)] return_to: Option<&'static str>,
+    return_to: &'static str,
 ) -> Element {
     let label = Message::ShortcutGuideMenu.text();
     rsx! {
         button { class: "nav-item shortcut-guide-launch", r#type: "button",
-            id: return_to.is_none().then_some(DESKTOP_TRIGGER),
-            "data-shortcut-guide-return": return_to.is_none().then_some(""),
             aria_label: &label, title: &label, aria_haspopup: "dialog", aria_controls: DIALOG_ID, aria_keyshortcuts: "?",
             onclick: move |_| {
                 if let Some(close) = before_open { close.call(()); }
-                request_open(return_to.unwrap_or(DESKTOP_TRIGGER));
+                request_open(return_to);
             },
             Keyboard {} span { "{label}" }
         }
@@ -100,6 +97,8 @@ fn ShortcutRow(label: String, children: Element) -> Element {
 fn request_open(opener: &str) {
     let eval = document::eval(r#"
         const [id, type, opener] = await dioxus.recv();
+        const menu = document.getElementById(opener)?.popoverTargetElement;
+        if (menu?.matches(':popover-open')) menu.hidePopover();
         document.getElementById(id)?.dispatchEvent(new CustomEvent(type, {detail: opener}));
     "#);
     let _ = eval.send((DIALOG_ID, OPEN_EVENT, opener));

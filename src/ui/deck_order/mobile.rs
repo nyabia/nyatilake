@@ -151,7 +151,7 @@ pub(in crate::ui) fn MobileMore(route: Route) -> Element {
 
     let query = filter.read().trim().to_lowercase();
     let selected = mobile.selected.read();
-    let label = Message::MobileMore.text();
+    let label = Message::NavigationMore.text();
     let show_notifications = Column::Notifications.label().contains(query.as_str());
     let widgets = options.read();
     let matching = widgets.iter().filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(query.as_str()));

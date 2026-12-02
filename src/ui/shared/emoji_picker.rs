@@ -1,7 +1,7 @@
 mod groups;
 mod preferences;
 
-use super::{emoji::EmojiGroup, ErrorNotice};
+use super::{emoji::EmojiGroup, hide_popover, ErrorNotice};
 use crate::{
     api,
     models::EmojiPage,
@@ -377,14 +377,6 @@ pub(in crate::ui) fn EmojiCatalog(
           }
         }
     }
-}
-
-fn hide_popover(id: &str) {
-    let eval = document::eval(
-        r#"const popup = document.getElementById(await dioxus.recv());
-        if (popup?.matches(":popover-open")) popup.hidePopover();"#,
-    );
-    let _ = eval.send(id);
 }
 
 fn desktop_picker_autofocus() -> bool {
