@@ -359,7 +359,7 @@ pub(super) fn card_body_clicked(event: &MouseEvent) -> bool {
         selection.is_none_or(|selection| selection.is_collapsed())
             && target.is_some_and(|target| {
                 !matches!(
-                    target.closest("a, button, input, textarea, select, summary, label, video, audio, [role=button], .note-action-popover, .composer, .inline-confirm, [contenteditable]"),
+                    target.closest("a, button, input, textarea, select, summary, label, video, audio, [role=button], .shared-note, .note-action-popover, .composer, .inline-confirm, [contenteditable]"),
                     Ok(Some(_))
                 )
             })

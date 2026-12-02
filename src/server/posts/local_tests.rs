@@ -4,6 +4,8 @@ use crate::server::schema::{accounts, blocks, follows, misskey_note_recipients, 
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
 async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
+    use clap::Parser;
+    super::super::CONFIG.get_or_init(|| super::super::config::Config::parse_from(["test"]));
     let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
     db::migrate(url.clone(), None).await.unwrap();
     let mut conn = AsyncPgConnection::establish(&url).await.unwrap();

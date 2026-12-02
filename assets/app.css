@@ -1270,13 +1270,12 @@
     border-inline-start:2px solid var(--muted);
     overflow-wrap:anywhere;
   }
-  .shared-note strong {
+  .shared-note-author {
     font-size:0.875rem;
   }
-  .shared-note p {
-    line-height:1.65;
-  }
-  .shared-note span {
+  .shared-note-plain { white-space:pre-wrap; }
+  .shared-note-original { font-size:0.875rem; text-decoration:underline; text-underline-offset:.18em; }
+  .shared-note-nested, .shared-note-meta {
     color:var(--muted);
     font-size:0.75rem;
   }

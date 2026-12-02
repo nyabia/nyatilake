@@ -443,15 +443,23 @@ pub fn SharedNote(preview: Option<RenotePreview>) -> Element {
             .is_some_and(|app| app.deleted_notes.read().contains(&p.id))
     }) {
         Some(note) => rsx! {
-            super::note_navigation::NoteLink { id: if note.id.is_empty() { note.public_id.clone() } else { note.id.clone() }, public_id: note.public_id, class: "shared-note",
-                strong { "{note.author}" }
+            div { class: "shared-note",
+                strong { class: "shared-note-author", "{note.author}" }
                 if let Some(title) = &note.title { p { "{title}" } }
-                if !note.excerpt.is_empty() {
-                    p { crate::mfm_view::ExcerptWithEmojis { text: note.excerpt, emojis: note.excerpt_emojis,
+                if let Some(body) = note.html {
+                    div { class: "note-body",
+                        crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id: note.remote_emojis.then(|| note.id.clone()), inspect_emojis: true }
+                    }
+                } else if !note.excerpt.is_empty() {
+                    p { class: "shared-note-plain", crate::mfm_view::ExcerptWithEmojis { text: note.excerpt, emojis: note.excerpt_emojis,
                         remote_emoji_note_id: note.remote_emojis.then(|| note.id.clone()) } }
                 }
-                if note.poll { span { "투표 · " } }
-                span { "원문 보기" }
+                if note.has_nested_quote { p { class: "shared-note-nested", {Message::QuoteHasNested.text()} } }
+                if note.poll { span { class: "shared-note-meta", "투표 · " } }
+                super::note_navigation::NoteLink {
+                    id: if note.id.is_empty() { note.public_id.clone() } else { note.id }, public_id: note.public_id,
+                    class: "shared-note-original", {Message::QuoteOpenOriginal.text()}
+                }
             }
         },
         None => rsx! { span { "원문을 볼 수 없습니다." } },

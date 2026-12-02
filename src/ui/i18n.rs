@@ -380,6 +380,8 @@ messages! {
     MobileColumns => "mobile-columns",
     MobileOtherColumns => "mobile-other-columns",
     MobileLiveReconnect => "mobile-live-reconnect",
+    QuoteHasNested => "quote-has-nested",
+    QuoteOpenOriginal => "quote-open-original",
     NavigationMore => "navigation-more",
     NavigationAccount => "navigation-account",
     SwitchToSingle => "navigation-switch-to-single",

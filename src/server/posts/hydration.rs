@@ -1,4 +1,5 @@
 mod batches;
+mod previews;
 
 use super::{
     emoji_excerpt, parse_visibility, reaction_icon_route, remote_reaction_icons, visible_notes,
@@ -16,7 +17,7 @@ use crate::server::{
     },
 };
 use diesel::{
-    dsl::{case_when, count_star},
+    dsl::count_star,
     prelude::*,
     sql_types::{Integer, Nullable, Text},
 };
@@ -107,10 +108,6 @@ pub(in crate::server) async fn hydrate(
             .into_iter()
             .collect()
     };
-    let targets: Vec<_> = rows
-        .iter()
-        .filter_map(|row| row.renote_of.as_deref())
-        .collect();
     let shares: Vec<_> = rows
         .iter()
         .filter(|r| r.renote_of.is_some())
@@ -118,33 +115,8 @@ pub(in crate::server) async fn hydrate(
         .collect();
 
     let blocked_shares = blocked_renotes(conn, &shares).await.map_err(db::internal)?;
-    let previews = if targets.is_empty() {
-        Vec::new()
-    } else {
-        visible_notes(viewer)
-            .filter(notes::id.eq_any(targets))
-            .select((
-                notes::id,
-                notes::misskey_id,
-                notes::author_id,
-                text_prefix(
-                    case_when(notes::cw.is_not_null(), notes::cw.assume_not_null())
-                        .otherwise(notes::text),
-                    280,
-                ),
-                notes::cw.is_not_null(),
-                case_when(
-                    notes::is_mfm
-                        .and(notes::cw.is_null())
-                        .and(text_prefix(notes::text, 280).like("%:%")),
-                    notes::text,
-                ),
-                notes::visibility.eq("public"),
-            ))
-            .load::<(String, Option<String>, String, String, bool, Option<String>, bool)>(conn)
-            .await
-            .map_err(db::internal)?
-    };
+    let previews = previews::load(conn, &rows, viewer, &blocked_shares, &target_positions)
+        .await.map_err(db::internal)?;
 
     let history_ids: Vec<_> = rows
         .iter()
@@ -152,8 +124,8 @@ pub(in crate::server) async fn hydrate(
         .chain(
             previews
                 .iter()
-                .filter(|(_, _, _, _, cw, ..)| !cw)
-                .map(|(id, ..)| id.clone()),
+                .filter(|source| !source.cw)
+                .map(|source| source.id.clone()),
         )
         .collect();
     let mut history = note_history::read(conn, &history_ids, viewer)
@@ -173,7 +145,7 @@ pub(in crate::server) async fn hydrate(
     let author_ids: Vec<_> = rows
         .iter()
         .map(|n| n.author_id.clone())
-        .chain(previews.iter().map(|(_, _, author, ..)| author.clone()))
+        .chain(previews.iter().map(|source| source.author_id.clone()))
         .collect();
     let users = accounts::table
         .filter(accounts::id.eq_any(&author_ids))
@@ -189,7 +161,7 @@ pub(in crate::server) async fn hydrate(
         .chain(
             previews
                 .iter()
-                .map(|(id, _, author_id, ..)| (id, author_id)),
+                .map(|source| (&source.id, &source.author_id)),
         )
         .filter(|(_, author_id)| {
             user_map
@@ -198,6 +170,9 @@ pub(in crate::server) async fn hydrate(
         })
         .map(|(id, _)| id.clone())
         .collect();
+    let excerpt_documents: HashMap<_, _> = previews.iter().filter_map(|source| {
+        source.mfm_source.as_ref().map(|text| (source.id.clone(), nyatilake_mfm::parse(text)))
+    }).collect();
     let mut body_emoji_names = HashMap::new();
     for row in &rows {
         if row.is_mfm && row.text.contains(':') {
@@ -213,14 +188,6 @@ pub(in crate::server) async fn hydrate(
         }
     }
 
-    let excerpt_documents: HashMap<_, _> = previews
-        .iter()
-        .filter_map(|(id, _, _, _, _, source, _)| {
-            source
-                .as_ref()
-                .map(|source| (id.clone(), nyatilake_mfm::parse(source)))
-        })
-        .collect();
     let following: HashSet<String> = if let Some(viewer) = viewer {
         follows::table
             .filter(follows::follower_id.eq(viewer))
@@ -338,8 +305,8 @@ pub(in crate::server) async fn hydrate(
         .chain(
             previews
                 .iter()
-                .filter(|(_, _, _, excerpt, cw, ..)| !cw && excerpt.contains(':'))
-                .map(|(id, ..)| id.as_str()),
+                .filter(|source| source.needs_remote_body())
+                .map(|source| source.id.as_str()),
         )
         .filter(|id| !local_body_sources.contains(*id))
         .collect();
@@ -412,43 +379,12 @@ pub(in crate::server) async fn hydrate(
     };
     let renotes: HashMap<_, _> = previews
         .into_iter()
-        .filter_map(|(id, old, author, excerpt, cw, _, public)| {
-            let content = history.get(&id).filter(|_| !cw);
-            let author = user_map.get(&author)?;
-
-            let html_emojis = if cw {
-                Vec::new()
-            } else {
-                remote_body_icons
-                    .get(&id)
-                    .into_iter()
-                    .flat_map(|body| &body.html_emojis)
-                    .filter(|emoji| {
-                        excerpt
-                            .get(emoji.start..)
-                            .is_some_and(|text| text.starts_with(&emoji.token()))
-                    })
-                    .cloned()
-                    .collect()
-            };
-            let (excerpt, excerpt_emojis) = excerpt_documents
-                .get(&id)
-                .and_then(|parsed| emoji_excerpt(parsed, body_icons(&id), 280))
-                .unwrap_or((excerpt, html_emojis));
-
-            Some((
-                id.clone(),
-                (public, RenotePreview {
-                    id: id.clone(),
-                    remote_emojis: author.host.is_some() && !excerpt_emojis.is_empty(),
-                    poll: content.is_some_and(|c| c.poll.is_some()),
-                    title: content.and_then(|c| c.title.clone()),
-                    public_id: old.unwrap_or_else(|| note_path_id(&id)),
-                    author: author.display_name.clone(),
-                    excerpt,
-                    excerpt_emojis,
-                }),
-            ))
+        .filter_map(|source| {
+            let id = source.id.clone();
+            let author = user_map.get(&source.author_id)?;
+            let preview = source.project(author, excerpt_documents.get(&id), body_icons(&id),
+                remote_body_icons.get(&id), &local_domain, history.get(&id));
+            Some((id, preview))
         })
         .collect();
     let remote_icons =
@@ -542,8 +478,7 @@ pub(in crate::server) async fn hydrate(
                     .filter(|_| !blocked_shares.contains(&row.id))
                     .filter(|id| !row.pure_renote || target_positions.contains_key(*id))
                     .and_then(|id| renotes.get(id))
-                    .filter(|(public, _)| row.pure_renote || *public)
-                    .map(|(_, preview)| preview.clone()),
+                    .and_then(|preview| preview.for_share(row.pure_renote)),
                 renote_target: None,
                 has_renote: row.renote_of.is_some(),
                 public_id: row.misskey_id.unwrap_or_else(|| note_path_id(&row.id)),

@@ -328,6 +328,10 @@ pub struct RenotePreview {
     pub public_id: String,
     pub author: String,
     pub excerpt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<HtmlBody>,
+    #[serde(default)]
+    pub has_nested_quote: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excerpt_emojis: Vec<EmojiOccurrence>,
     #[serde(default)]

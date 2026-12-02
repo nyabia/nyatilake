@@ -9,6 +9,8 @@ pub use publication::{create_as, delete_as};
 use hydration::hydrate;
 #[cfg(test)]
 mod local_tests;
+#[cfg(test)]
+mod quote_tests;
 
 use super::{
     auth,

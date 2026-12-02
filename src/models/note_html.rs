@@ -11,6 +11,8 @@
 #[cfg(feature = "server")]
 mod mentions;
 #[cfg(feature = "server")]
+mod quote_excerpt;
+#[cfg(feature = "server")]
 pub use mentions::MentionTags;
 
 use serde::{Deserialize, Serialize};
