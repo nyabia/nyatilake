@@ -26,14 +26,21 @@ pub(super) fn jump(id: String, focus: bool) {
     let _ = eval.send((id, focus));
 }
 
-pub(super) fn use_scroll_watch(on_select: Callback<String>) -> Callback<MountedEvent> {
+pub(super) fn use_scroll_watch(active: bool, on_select: Callback<String>) -> Callback<MountedEvent> {
     let mut watcher = use_signal(|| None::<document::Eval>);
+
+    use_effect(use_reactive((&active,), move |(active,)| {
+        if !active { stop_track(watcher); }
+    }));
     use_drop(move || {
         if let Some(eval) = *watcher.peek() {
             let _ = eval.send(());
         }
     });
+
     use_callback(move |_| {
+        stop_track(watcher);
+
         let eval = document::eval(r#"
             const track = document.getElementById('deck-track');
             if (!track) return;
@@ -78,6 +85,7 @@ pub(super) fn use_scroll_watch(on_select: Callback<String>) -> Callback<MountedE
             finally { track.removeEventListener('scrollend', settled, true); }
         "#);
         watcher.set(Some(eval));
+
         spawn(async move {
             let mut eval = eval;
             while let Ok(id) = eval.recv::<String>().await {
@@ -85,4 +93,10 @@ pub(super) fn use_scroll_watch(on_select: Callback<String>) -> Callback<MountedE
             }
         });
     })
+}
+
+fn stop_track(mut watcher: Signal<Option<document::Eval>>) {
+    if let Some(eval) = watcher.write().take() {
+        let _ = eval.send(());
+    }
 }

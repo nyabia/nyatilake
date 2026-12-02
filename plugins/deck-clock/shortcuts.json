@@ -1,0 +1,9 @@
+{
+  "protocol": "deck-widget/v1",
+  "refresh": "static",
+  "rows": [
+    { "style": "secondary", "value": { "kind": "shortcut", "label": "검색", "destination": "search" } },
+    { "style": "secondary", "value": { "kind": "shortcut", "label": "북마크", "destination": "bookmarks" } },
+    { "style": "secondary", "value": { "kind": "shortcut", "label": "알림", "destination": "notifications" } }
+  ]
+}

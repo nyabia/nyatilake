@@ -88,6 +88,11 @@ fn attachment_action_requires_a_supported_point_capability_and_editor() {
 #[test]
 fn deck_widget_declarations_require_the_capability_and_unique_local_assets() {
     let bundled: Value = serde_json::from_slice(include_bytes!("../../../plugins/deck-clock/manifest.json")).unwrap();
+    let valid = parse(&bundled).unwrap();
+    let web = valid.webapp.unwrap();
+    assert!(web.module.is_none());
+    assert_eq!(web.widgets.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["local-clock", "monthly-calendar", "app-shortcuts"]);
     let mut missing_grant = bundled.clone();
     missing_grant["capabilities"] = json!(["presentation"]);
     assert!(parse(&missing_grant).is_err());

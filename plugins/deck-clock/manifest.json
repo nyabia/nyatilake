@@ -1,11 +1,15 @@
 {
   "manifest_version": 1,
   "id": "io.github.nyabia.deck-clock",
-  "name": "덱 시계",
-  "version": "1.0.0",
+  "name": "기본 위젯팩",
+  "version": "1.1.0",
   "license": "AGPL-3.0-only",
   "capabilities": ["deck-widget"],
   "webapp": {
-    "widgets": [{ "id": "local-clock", "label": "날짜와 시각", "module": "clock.json" }]
+    "widgets": [
+      { "id": "local-clock", "label": "날짜와 시각", "module": "clock.json" },
+      { "id": "monthly-calendar", "label": "달력", "module": "calendar.json" },
+      { "id": "app-shortcuts", "label": "바로가기", "module": "shortcuts.json" }
+    ]
   }
 }

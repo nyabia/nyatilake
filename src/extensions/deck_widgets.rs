@@ -49,6 +49,16 @@ pub(crate) enum WidgetStyle {
 pub(crate) enum WidgetValue {
     Text { text: String },
     LocalTime { format: String },
+    MonthGrid {},
+    Shortcut { label: String, destination: WidgetDestination },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum WidgetDestination {
+    Search,
+    Bookmarks,
+    Notifications,
 }
 
 impl WidgetModule {
@@ -73,10 +83,12 @@ impl WidgetModule {
         ensure!(bytes.len() <= Self::MAX_BYTES, "widget module exceeds 4 KiB");
         let module: Self = serde_json::from_slice(bytes).context("invalid widget module")?;
         ensure!((1..=8).contains(&module.rows.len()), "expected 1 to 8 widget rows");
-        let mut uses_clock = false;
+        let mut uses_local_date = false;
         for row in &module.rows {
             match &row.value {
                 WidgetValue::Text { text } => ensure!(widget_text(text), "invalid widget text"),
+                WidgetValue::MonthGrid {} => uses_local_date = true,
+                WidgetValue::Shortcut { label, .. } => ensure!(widget_text(label), "invalid shortcut label"),
                 WidgetValue::LocalTime { format } => {
                     ensure!(format.len() <= 100 && widget_text(format), "invalid local time format");
                     let items = StrftimeItems::new(format).parse().context("invalid local time format")?;
@@ -84,11 +96,12 @@ impl WidgetModule {
                     let mut sample = String::new();
                     write!(sample, "{formatted}").context("invalid local time format")?;
                     ensure!(widget_text(&sample), "local time format must produce visible text");
-                    uses_clock = true;
+                    uses_local_date = true;
                 }
             }
         }
-        ensure!(uses_clock == module.period_ms().is_some(), "local-time rows require second/minute refresh; text-only widgets require static");
+        ensure!(uses_local_date == module.period_ms().is_some(),
+            "local-time and month-grid rows require second/minute refresh; other widgets require static");
         Ok(module)
     }
 }
@@ -116,6 +129,33 @@ mod tests {
         ] {
             let mut invalid = bundled.clone();
             invalid[field] = value;
+            assert!(WidgetModule::parse(invalid.to_string().as_bytes()).is_err(), "accepted {invalid}");
+        }
+    }
+
+    #[test]
+    fn month_grid_requires_local_refresh_and_shortcuts_only_take_known_destinations() {
+        let raw = include_bytes!("../../plugins/deck-clock/calendar.json");
+        assert_eq!(WidgetModule::parse(raw).unwrap().period_ms(), Some(60_000));
+        let mut calendar: Value = serde_json::from_slice(raw).unwrap();
+        calendar["refresh"] = json!("static");
+        assert!(WidgetModule::parse(calendar.to_string().as_bytes()).is_err());
+        calendar["refresh"] = json!("minute");
+        calendar["rows"][0]["value"]["offset"] = json!(1);
+        assert!(WidgetModule::parse(calendar.to_string().as_bytes()).is_err());
+
+        let raw = include_bytes!("../../plugins/deck-clock/shortcuts.json");
+        assert_eq!(WidgetModule::parse(raw).unwrap().period_ms(), None);
+        let shortcuts: Value = serde_json::from_slice(raw).unwrap();
+        for (field, value) in [
+            ("destination", json!("https://example.org")),
+            ("destination", json!("/admin")),
+            ("destination", json!("admin")),
+            ("url", json!("/search")),
+            ("label", json!("")),
+        ] {
+            let mut invalid = shortcuts.clone();
+            invalid["rows"][0]["value"][field] = value;
             assert!(WidgetModule::parse(invalid.to_string().as_bytes()).is_err(), "accepted {invalid}");
         }
     }

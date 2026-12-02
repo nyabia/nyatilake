@@ -45,11 +45,8 @@ impl Bundle {
         })
     }
 
-    pub(super) fn builtin_deck_clock() -> anyhow::Result<Self> {
-        Self::load(include_bytes!("../../../plugins/deck-clock/manifest.json"), |path| {
-            ensure!(path == "clock.json", "unknown built-in deck clock asset: {path}");
-            Ok(Cow::Borrowed(include_bytes!("../../../plugins/deck-clock/clock.json")))
-        })
+    pub(super) fn builtin_deck_pack() -> anyhow::Result<Self> {
+        Self::load(include_bytes!("../../../plugins/deck-clock/manifest.json"), builtin_deck_asset)
     }
 
     pub(super) fn load(
@@ -111,6 +108,16 @@ impl Bundle {
     }
 }
 
+fn builtin_deck_asset(path: &str) -> anyhow::Result<Cow<'static, [u8]>> {
+    let bytes: &[u8] = match path {
+        "clock.json" => include_bytes!("../../../plugins/deck-clock/clock.json"),
+        "calendar.json" => include_bytes!("../../../plugins/deck-clock/calendar.json"),
+        "shortcuts.json" => include_bytes!("../../../plugins/deck-clock/shortcuts.json"),
+        _ => anyhow::bail!("unknown built-in deck widget asset: {path}"),
+    };
+    Ok(Cow::Borrowed(bytes))
+}
+
 pub(super) fn checksum(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
 }
@@ -166,13 +173,23 @@ mod tests {
     #[test]
     fn widget_asset_bytes_are_part_of_the_pinned_package_digest() {
         let manifest = include_bytes!("../../../plugins/deck-clock/manifest.json");
-        let asset = include_bytes!("../../../plugins/deck-clock/clock.json");
-        let bundled = Bundle::builtin_deck_clock().unwrap();
-        let changed = Bundle::load(manifest, |_| Ok(Cow::Owned([asset.as_slice(), b"\n"].concat()))).unwrap();
+        let bundled = Bundle::builtin_deck_pack().unwrap();
+        let changed = Bundle::load(manifest, |path| {
+            let bytes = builtin_deck_asset(path)?;
+            if path == "calendar.json" {
+                Ok(Cow::Owned([bytes.as_ref(), b"\n"].concat()))
+            } else {
+                Ok(bytes)
+            }
+        }).unwrap();
 
         assert_ne!(bundled.digest, changed.digest);
         assert!(bundled.server_digest().is_none());
         assert!(bundled.web_digest().is_none());
+        assert!(bundled.artifacts.is_empty());
+        let shipped = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/deck-clock"));
+        assert_eq!(Bundle::from_dir(shipped).unwrap().digest, bundled.digest);
+
         let directory = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/deck-clock/examples/static"));
         let non_clock = Bundle::from_dir(directory).unwrap();
         assert_eq!(non_clock.widgets[0].module.period_ms(), None);

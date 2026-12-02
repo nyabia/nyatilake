@@ -1,0 +1,8 @@
+{
+  "protocol": "deck-widget/v1",
+  "refresh": "second",
+  "rows": [
+    { "style": "secondary", "value": { "kind": "local-time", "format": "%Y-%m-%d" } },
+    { "style": "primary", "value": { "kind": "local-time", "format": "%H:%M:%S" } }
+  ]
+}

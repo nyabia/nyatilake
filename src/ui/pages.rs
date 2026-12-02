@@ -1,6 +1,6 @@
 use super::{
     composer::publishing::TransferStatus,
-    deck_order::{DeckWorkspace, Viewer},
+    deck_order::{DeckWorkspace, MobileWorkspace},
     feed::{FeedColumn, NotificationsColumn},
     i18n::{account_form_title, Message},
     note_navigation::{Column, NotePlacement, Workspace},
@@ -430,8 +430,10 @@ pub fn Timeline(
     let state = use_context::<AppState>();
     let notifications = matches!(use_route::<Route>(), Route::Notifications {});
     let detail = note_id.is_some();
-    let account = state.account.read();
-    let signed_in = account.is_some();
+    let signed_in = state.account.read().is_some();
+    let mobile = try_use_context::<MobileColumns>();
+    let narrow = mobile.filter(|_| signed_in).map_or(Some(false), |mobile| (mobile.narrow)());
+    let desktop = narrow == Some(false);
     let viewer = (state.viewer_revision)();
     use_timeline_shortcuts();
 
@@ -441,13 +443,16 @@ pub fn Timeline(
         } else if shown && !detail {
             document::Title { "타임라인 · NyatiLake" }
         }
-        if deck {
-            if let Some(account) = account.as_ref() {
-                DeckWorkspace { key: "{viewer}-{account.id}", viewer: Viewer::new(state, viewer, &account.id),
-                    note_id: if notifications { None } else { note_id.clone() },
-                    placement: placement.clone(), shown: shown && !notifications,
-                }
+        if deck && signed_in {
+            DeckWorkspace { key: "{viewer}",
+                note_id: if notifications { None } else { note_id.clone() },
+                placement: placement.clone(), shown: shown && !notifications,
             }
+        }
+        if signed_in && narrow == Some(true) {
+            MobileWorkspace { key: "{viewer}", note_id: note_id.clone(), placement: placement.clone(), shown, notifications }
+        } else if signed_in && narrow.is_none() && shown {
+            Loading {}
         }
         if notifications && !signed_in {
             SignInPrompt {}
@@ -460,9 +465,9 @@ pub fn Timeline(
                 SuspenseBoundary { fallback: |_| rsx! { Loading { label: Message::PublicPreviewLoading.text() } }, PublicPreview { limit: 6 } }
             }
         } else if !deck || !signed_in {
-            SingleTimeline { key: "{viewer}", signed_in, note_id, placement, shown: shown && !notifications }
+            SingleTimeline { key: "{viewer}", signed_in, note_id, placement, desktop, shown: shown && !notifications }
         }
-        if notifications && signed_in {
+        if notifications && signed_in && desktop {
             div { class: "workspace notifications-mode",
                 div { class: "feed-columns",
                     div { class: "feed-slot",
@@ -480,27 +485,16 @@ fn SingleTimeline(
     signed_in: bool,
     note_id: Option<String>,
     placement: Option<NotePlacement>,
+    desktop: bool,
     shown: bool,
 ) -> Element {
     let interactive = (use_context::<AppState>().interactive)();
-    let mut mobile = use_context::<MobileColumns>();
     let mut selected = use_signal(|| Column::Home);
     let detail = note_id.is_some();
     let target = placement.as_ref().map_or(Column::Home, |place| place.column);
     let active = if detail { target } else { selected() };
     let shortcuts = shown && !detail && signed_in && interactive;
-    use_effect(use_reactive((&shown, &detail), move |(shown, detail)| {
-        if shown && !detail {
-            if let Some(column) = (mobile.requested)() {
-                selected.set(column);
-                mobile.requested.set(None);
-            }
-            let current = Some(selected());
-            if *mobile.current.peek() != current {
-                mobile.current.set(current);
-            }
-        }
-    }));
+    if !desktop { return VNode::empty(); }
 
     rsx! {
         div { class: "workspace single-mode", hidden: !shown,

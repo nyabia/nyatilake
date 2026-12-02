@@ -1,18 +1,37 @@
-# 덱 시계
+# 기본 위젯팩
 
-덱에서 **날짜와 시각**을 선택하면 브라우저의 현재 현지 날짜와 시각을 초 단위로 표시합니다. 서버의 시간대 설정을 따르지 않습니다. 처음 시작할 때 다른 기본 확장과 같은 설치 과정을 거치며, 관리자가 끄거나 별도 버전을 설치한 뒤에는 재시작해도 그 선택을 유지합니다. 덱에는 `io.github.nyabia.deck-clock/local-clock` 키가 저장되므로 패키지를 다시 켜면 기존 칸에서 시계를 다시 사용할 수 있습니다.
+덱에 위젯 칼럼을 추가한 뒤 원하는 위젯을 골라 한 칼럼에 함께 놓을 수 있습니다.
+
+| 위젯 | 하는 일 | 저장 키의 위젯 ID |
+|---|---|---|
+| 날짜와 시각 | 기기의 현지 날짜와 시각을 초 단위로 표시합니다. | `local-clock` |
+| 달력 | 기기의 이번 달을 일요일부터 토요일까지 보여 주고 오늘을 표시합니다. | `monthly-calendar` |
+| 바로가기 | 앱 안의 검색·북마크·알림을 엽니다. | `app-shortcuts` |
+
+기본 설치 때는 팩을 자동으로 설치합니다. 기존 기본판 1.0.0의 바이트와 정확히 일치하고 다른 버전을 설치한 기록이 없으면, 서버가 시작할 때 1.1.0으로 올립니다. 관리자가 꺼 둔 상태와 기존 승인은 그대로 유지합니다. 별도 패키지나 버전을 설치했거나 같은 버전이 다른 digest로 고정되어 있으면 덮어쓰지 않습니다. 새로운 권한을 자동으로 승인하지 않습니다.
+
+패키지 ID `io.github.nyabia.deck-clock`과 기존 `local-clock` ID는 바뀌지 않아 배치가 이어집니다. 새 버전의 서버와 웹 파일을 함께 배포하세요.
 
 ## 다른 위젯 만들기
 
-[매니페스트](manifest.json)의 `capabilities`에 `deck-widget`을, `webapp.widgets`에 `{ "id", "label", "module" }` 항목을 선언합니다. 패키지마다 최대 8개이며 `id`는 패키지 안에서 유일한 영소문자·숫자·하이픈 1~32자입니다(양끝에는 하이픈 불가). 저장 키는 `패키지 ID/위젯 ID`이므로 배치가 이어져야 하면 이름, 형식 및 모듈 파일을 바꾸더라도 두 ID는 유지합니다. `label`은 덱 종류 목록에 표시하는 패키지 문자열입니다. `module`은 패키지 안에 있는 일반 `.json` 파일이어야 합니다. 경로 탈출, 심볼릭 링크, URL, 실행할 코드와 알 수 없는 필드는 허용하지 않습니다.
+[매니페스트](manifest.json)의 `capabilities`에 `deck-widget`을, `webapp.widgets`에 `{ "id", "label", "module" }` 항목을 선언합니다. 패키지마다 최대 8개이며 `id`는 패키지 안에서 유일한 영소문자·숫자·하이픈 1~32자입니다(양끝에는 하이픈 불가). 저장 키는 `패키지 ID/위젯 ID`이므로 배치가 이어져야 하면 이름, 형식 및 모듈 파일을 바꾸더라도 두 ID는 유지합니다. `label`은 위젯 선택 목록에 표시하는 패키지 문자열입니다. `module`은 패키지 안에 있는 일반 `.json` 파일이어야 합니다. 경로 탈출, 심볼릭 링크, URL, 실행할 코드와 알 수 없는 필드는 허용하지 않습니다.
 
-[`clock.json`](clock.json)은 `deck-widget/v1` 모듈 예시입니다. 최대 4 KiB, 위에서 아래로 1~8개 `rows`, 두 가지 `style`(`primary`, `secondary`)을 지원합니다. 행의 `value`는 `{ "kind": "text", "text": "…" }` 또는 `{ "kind": "local-time", "format": "%Y-%m-%d" }`입니다. 호스트는 출력 문자열만 그립니다. 텍스트는 300 UTF-8 바이트까지, 제어 문자 없는 형식은 100 바이트까지 받습니다. [Chrono 형식](https://docs.rs/chrono/latest/chrono/format/strftime/index.html) 중 날짜·시각에서 실제로 표시할 수 있는 형식을 사용합니다. `refresh`는 정적 행만 있으면 `static`, 현지 시각을 읽는 행이 있으면 `second` 또는 `minute`입니다. 모듈은 계정 데이터·DOM·네트워크를 받지 않으며 JavaScript, WASM, HTML 및 사용자 CSS를 실행하지 않습니다.
+`deck-widget/v1` 모듈은 최대 4 KiB이며 위에서 아래로 1~8개 `rows`를 그립니다. 각 행에 `style`(`primary` 또는 `secondary`)과 다음 중 하나를 `value`로 지정합니다. `style`은 텍스트와 시각 문자열의 크기·색에만 적용합니다.
 
-독립된 두 번째 예제는 시각을 읽지 않으며 타이머가 없습니다. 서버 바이너리의 `extensions install plugins/deck-clock/examples/static`으로 설치하면 같은 목록에서 **안내**를 선택할 수 있습니다. 승인된 활성 모듈은 로그인한 덱의 `GET /api/extensions/deck-widgets` 응답에 함께 실립니다. 서버에는 검증한 선언을 저장하고, 패키지 SHA-256에는 매니페스트 원본과 선언 순서대로 각 모듈의 원본 바이트 해시가 포함됩니다. 모듈 형식만 바꿔도 새 버전을 지정해야 합니다. 개별 위젯·틱·화면 복귀에는 모듈 요청이 없습니다.
+| 행 `value` | 동작 |
+|---|---|
+| `{ "kind": "text", "text": "…" }` | 일반 텍스트를 표시합니다. |
+| `{ "kind": "local-time", "format": "%Y-%m-%d" }` | 현지 시각을 [Chrono 형식](https://docs.rs/chrono/latest/chrono/format/strftime/index.html)으로 표시합니다. [시계 예제](clock.json) |
+| `{ "kind": "month-grid" }` | 기기의 현재 월을 달력으로 표시합니다. [달력 예제](calendar.json) |
+| `{ "kind": "shortcut", "label": "검색", "destination": "search" }` | 사용자가 눌렀을 때 지정된 앱 화면을 엽니다. 목적지는 `search`, `bookmarks`, `notifications`만 허용합니다. [바로가기 예제](shortcuts.json) |
+
+텍스트·바로가기 레이블은 300 UTF-8 바이트까지, 제어 문자 없는 시각 형식은 100 바이트까지 받습니다. `refresh`는 현지 시각이나 달력을 읽는 행이 있으면 `second` 또는 `minute`, 그렇지 않으면 `static`입니다. 모듈은 계정 데이터·DOM·네트워크를 받지 않으며 JavaScript, WASM, HTML 및 사용자 CSS를 실행하지 않습니다.
+
+정적 [안내 예제](examples/static/manifest.json)는 시각을 읽지 않으며 타이머가 없습니다. 서버 바이너리의 `extensions install plugins/deck-clock/examples/static`으로 별도 설치하면 위젯 목록에서 **안내**를 선택할 수 있습니다. 승인된 활성 모듈은 로그인한 덱의 `GET /api/extensions/deck-widgets` 응답에 함께 실립니다. 서버에는 검증한 선언을 저장하고, 패키지 SHA-256에는 매니페스트 원본과 선언 순서대로 각 모듈의 원본 바이트 해시가 포함됩니다. 모듈 형식만 바꿔도 새 버전을 지정해야 합니다. 개별 위젯·틱·화면 복귀에는 모듈 요청이 없습니다.
 
 ## 브라우저 비교 측정
 
-별도 포트에서 실제 배포 위젯 `WidgetView`와 같은 Dioxus 마크업·가시성 검사·타이머·현지 시계를 쓰는 직접 Rust 구현을 비교할 수 있습니다. 직접 구현의 두 날짜 형식은 컴파일 시 상수이며 JSON 역직렬화와 형식 파싱을 거치지 않습니다. 이 페이지는 로그인이나 데이터베이스가 필요 없으며 실제 앱에 포함되지 않습니다.
+별도 포트에서 기본판 시계와 같은 선언·표시기·가시성 검사·타이머·현지 시계를 쓰는 구현을 직접 Rust 구현과 비교할 수 있습니다. 직접 구현의 두 날짜 형식은 컴파일 시 상수이며 JSON 역직렬화와 형식 파싱을 거치지 않습니다. 이 페이지는 로그인이나 데이터베이스가 필요 없으며 실제 앱에 포함되지 않습니다.
 
 ```sh
 dx serve --package deck-widget-bench --web --port 8819 --release --keep-names

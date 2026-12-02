@@ -1,9 +1,11 @@
 mod controls;
 mod layout;
+mod mobile;
 mod scroll;
 mod sync;
 
-use self::{controls::Gear, layout::*, sync::{SyncNotice, use_deck_sync}};
+pub(super) use mobile::{DeckScope, MobileMore, MobileWorkspace};
+use self::{controls::Gear, layout::*, mobile::DeckSession, sync::SyncNotice};
 use super::{
     AppState,
     composer::publishing::TransferStatus,
@@ -13,9 +15,9 @@ use super::{
     pages::{ColumnIcon, TimelineFeed, TimelineNote},
     shared::{Loading, MobileColumns},
 };
-use crate::{api, extensions::DeckWidget, models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth}};
+use crate::{api, extensions::DeckWidget, models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck}};
 use dioxus::prelude::*;
-use lucide_dioxus::{ArrowLeft, LayoutGrid, Plus};
+use lucide_dioxus::{LayoutGrid, Plus};
 use std::{borrow::Cow, cell::RefCell, cmp::Reverse, rc::Rc};
 
 #[derive(Clone)]
@@ -43,7 +45,7 @@ impl Viewer {
 }
 
 #[derive(Clone, PartialEq)]
-enum Widgets {
+pub(super) enum Widgets {
     Loading,
     Failed,
     Ready { items: Rc<Vec<DeckWidget>> },
@@ -92,19 +94,17 @@ fn use_widgets(viewer: Viewer, shown: bool) -> (Widgets, Callback<()>) {
     (widgets, use_callback(move |_| retry += 1))
 }
 
-fn kind_key(kind: &DeckKind) -> Cow<'static, str> {
+fn kind_key(kind: &DeckKind) -> &'static str {
     match kind {
-        DeckKind::Widget(id) => Cow::Owned(format!("widget:{id}")),
-        DeckKind::Empty => Cow::Borrowed("empty"),
-        _ => Cow::Borrowed(column_for(kind).expect("built-in feed").key()),
+        DeckKind::Widgets { .. } => "widgets",
+        DeckKind::Empty => "empty",
+        _ => column_for(kind).expect("built-in feed").key(),
     }
 }
 
-fn kind_label<'a>(kind: &DeckKind, widgets: &'a Widgets) -> Cow<'a, str> {
+fn kind_label(kind: &DeckKind) -> Cow<'static, str> {
     match kind {
-        DeckKind::Widget(key) => widgets.find(key).map_or_else(
-            || Cow::Owned(Message::DeckWidget.text()), |widget| Cow::Borrowed(widget.label.as_str()),
-        ),
+        DeckKind::Widgets { .. } => Cow::Owned(Message::DeckWidgetContainer.text()),
         DeckKind::Empty => Cow::Owned(Message::DeckEmpty.text()),
         _ => Cow::Borrowed(column_for(kind).expect("built-in feed").label()),
     }
@@ -143,25 +143,27 @@ impl StackKeys {
 }
 
 #[component]
-pub(super) fn DeckWorkspace(viewer: Viewer, note_id: Option<String>, placement: Option<NotePlacement>, shown: bool) -> Element {
-    let sync = use_deck_sync(viewer.clone(), shown);
+pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlacement>, shown: bool) -> Element {
+    let DeckSession { sync, viewer, retry, change: on_change } = use_context::<DeckSession>();
+    let desktop = (use_context::<MobileColumns>().narrow)() == Some(false);
+    let shown = shown && desktop;
     let mut picked = use_signal(|| None::<String>);
-    let mut temporary = use_signal(|| None::<Column>);
     let mut jump = use_signal(|| None::<String>);
-    let submit_viewer = viewer.clone();
-    let on_change = use_callback(move |change: DeckChange| sync.submit(submit_viewer.clone(), change));
     let select = use_callback(move |id: String| {
         if picked.peek().as_ref() != Some(&id) { picked.set(Some(id)); }
     });
     let select_and_jump = use_callback(move |id: String| {
-        temporary.set(None);
         select.call(id.clone());
         jump.set(Some(id));
     });
-    let mount_track = scroll::use_scroll_watch(select);
+    let mount_track = scroll::use_scroll_watch(desktop, select);
 
     let key_map = use_hook(|| Rc::new(RefCell::new(StackKeys::default())));
     let stack_keys = use_memo(move || sync.saved.read().as_ref().map_or_else(Vec::new, |saved| key_map.borrow_mut().update(&saved.layout)));
+    let widget_names = use_memo(move || sync.saved.read().as_ref().map_or_else(Default::default, |saved| {
+        saved.layout.widget_names(&Message::DeckWidget.text())
+    }));
+    let names = widget_names.read();
     let keys = stack_keys.read();
     let receipt = sync.saved.read();
     let layout = receipt.as_ref().map(|receipt| &receipt.layout);
@@ -169,8 +171,7 @@ pub(super) fn DeckWorkspace(viewer: Viewer, note_id: Option<String>, placement: 
     let detail = note_id.is_some();
     let loaded = layout.is_some() || sync.failed_to_load();
     let fallback_note = detail && loaded && note_target.is_none();
-    let fallback_feed = (!detail).then(|| temporary()).flatten();
-    let track_shown = shown && !fallback_note && fallback_feed.is_none();
+    let track_shown = shown && !fallback_note;
     let has_cards = layout.is_some_and(|layout| !layout.stacks.is_empty());
     let (widgets, retry_widgets) = use_widgets(viewer.clone(), track_shown && has_cards);
     let can_add = layout.is_some_and(|layout| cells(layout).count() < DeckLayout::MAX_CELLS);
@@ -184,25 +185,14 @@ pub(super) fn DeckWorkspace(viewer: Viewer, note_id: Option<String>, placement: 
         picked.read().as_deref().and_then(|id| cell(layout, id)).or_else(|| cells(layout).next())
     });
     let active_id = active.map(|cell| cell.id.as_str());
-    let active_column = fallback_feed.or_else(|| active.and_then(|cell| column_for(&cell.kind)));
     let editable = sync.editable();
-    let mut mobile = use_context::<MobileColumns>();
 
-    use_effect(use_reactive((&shown, &detail, &loaded), move |(shown, detail, loaded)| {
-        if !shown || detail || !loaded { return; }
-        let Some(column) = (mobile.requested)() else { return; };
-        let saved = sync.saved.peek();
-        let match_id = saved.as_ref().and_then(|saved| cells(&saved.layout).find(|cell| column_for(&cell.kind) == Some(column))).map(|cell| cell.id.clone());
-        mobile.requested.set(None);
-        temporary.set(match_id.is_none().then_some(column));
-        if let Some(id) = match_id { select_and_jump.call(id); }
-    }));
-    use_effect(use_reactive((&shown, &detail, &active_column), move |(shown, detail, column)| {
-        if shown && !detail && *mobile.current.peek() != column { mobile.current.set(column); }
-    }));
     use_effect(use_reactive((&track_shown, &note_target), move |(shown, note_target)| {
-        if shown {
-            if let Some(id) = note_target.or_else(|| picked.peek().clone()) { select_and_jump.call(id); }
+        if !shown {
+            return;
+        }
+        if let Some(id) = note_target.or_else(|| picked.peek().clone()) {
+            select_and_jump.call(id);
         }
     }));
     use_effect(move || {
@@ -211,19 +201,21 @@ pub(super) fn DeckWorkspace(viewer: Viewer, note_id: Option<String>, placement: 
             scroll::jump(id, false);
         }
     });
+
     let mut move_focus = sync.focus;
-    use_effect(move || {
+    use_effect(use_reactive((&desktop,), move |(desktop,)| {
         if let Some(id) = move_focus() {
             move_focus.set(None);
             if !id.is_empty() { select.call(id.clone()); }
-            scroll::jump(id, true);
+            if desktop { scroll::jump(id, true); }
         }
-    });
+    }));
 
     let shortcuts = shown && !detail && (viewer.state.interactive)();
+    if !desktop { return VNode::empty(); }
     rsx! {
         div { class: "workspace deck-mode", hidden: !shown,
-            SyncNotice { sync, viewer }
+            SyncNotice { sync, retry }
             if track_shown && !has_cards { TimelineTransferStatus {} }
             if shown && !fallback_note {
                 if layout.is_some() {
@@ -264,6 +256,7 @@ pub(super) fn DeckWorkspace(viewer: Viewer, note_id: Option<String>, placement: 
                                             let expanded = note_target.as_deref() == Some(cell.id.as_str());
                                             rsx! {
                                                 DeckCard { key: "{cell.id}", cell: cell.clone(), number: first_number + row, widgets: widgets.clone(),
+                                                    deck: sync.saved, widget_name: names.get(&cell.id).cloned(),
                                                     editable, can_add,
                                                     directions: Direction::ALL.map(|direction| can_move(layout, stack_index, row, direction)),
                                                     show_transfer: track_shown && active_id == Some(cell.id.as_str()),
@@ -288,24 +281,6 @@ pub(super) fn DeckWorkspace(viewer: Viewer, note_id: Option<String>, placement: 
                     }
                 }
             }
-            if shown {
-                if let Some(column) = fallback_feed {
-                    div { class: "deck-fallback",
-                        header { class: "deck-cell-heading",
-                            super::shared::ColumnTitle { label: column.label(), ColumnIcon { column } }
-                            button { r#type: "button", class: "button button-small", onclick: move |_| temporary.set(None),
-                                ArrowLeft {} {Message::DeckReturn.text()}
-                            }
-                        }
-                        TimelineTransferStatus {}
-                        div { class: "feed-columns", "data-timeline-shortcuts": shortcuts.then_some(""), "data-shortcut-key": column.key(),
-                            div { key: "{column.key()}", class: "feed-slot", "data-shortcut-key": column.key(),
-                                TimelineFeed { column, active: true, shown: true }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -316,10 +291,9 @@ fn TimelineTransferStatus() -> Element {
 }
 
 #[component]
-fn KindIcon(kind: DeckKind) -> Element {
-    match column_for(&kind) {
+fn KindIcon(column: Option<Column>) -> Element {
+    match column {
         Some(column) => rsx! { ColumnIcon { column } },
-        None if kind == DeckKind::Empty => rsx! { LayoutGrid {} },
         None => rsx! { LayoutGrid {} },
     }
 }
@@ -327,6 +301,8 @@ fn KindIcon(kind: DeckKind) -> Element {
 #[component]
 fn DeckCard(
     cell: DeckCell,
+    deck: Signal<Option<SavedDeck>>,
+    widget_name: Option<String>,
     number: usize,
     widgets: Widgets,
     editable: bool,
@@ -341,7 +317,7 @@ fn DeckCard(
     retry_widgets: EventHandler<()>,
 ) -> Element {
     let rendering_key = kind_key(&cell.kind);
-    let label = kind_label(&cell.kind, &widgets);
+    let label = widget_name.as_deref().map_or_else(|| kind_label(&cell.kind), Cow::Borrowed);
     let column = column_for(&cell.kind);
     let mut style = String::new();
     let mut width_class = "";
@@ -366,28 +342,53 @@ fn DeckCard(
         section { id: "deck-cell-{cell.id}", class: "feed-slot deck-cell {height} {width_class}", style, "data-shortcut-key": "{cell.id}",
             onpointerdown: move |_| select.call(pointer_id.clone()), onfocusin: move |_| select.call(focus_id.clone()),
             header { class: "deck-cell-heading",
-                super::shared::ColumnTitle { label: label.clone(), KindIcon { kind: cell.kind.clone() } }
-                Gear { cell: cell.clone(), label: deck_gear_label(deck_cell_label(&label, number)), widgets: widgets.clone(), editable, can_add, directions, on_change, retry_widgets }
+                super::shared::ColumnTitle { label: label.to_string(), KindIcon { column } }
+                Gear {
+                    cell: cell.clone(), deck, widget_name: widget_name.clone(),
+                    label: deck_gear_label(deck_cell_label(&label, number)),
+                    widgets: widgets.clone(), editable, can_add, directions, on_change, retry_widgets,
+                }
             }
             if show_transfer { TimelineTransferStatus {} }
             div { class: "deck-cell-body",
                 if let Some(column) = column {
                     TimelineFeed { key: "{rendering_key}", column, active: shown, shown: shown && !opened, deck_cell: Some(cell.id.clone()) }
-                } else if let DeckKind::Widget(key) = &cell.kind {
-                    if let Some(widget) = widgets.find(key) {
-                        if shown { WidgetView { key: "{widget.id}-{widget.digest}", widget: widget.clone() } }
-                    } else {
-                        p { class: "deck-cell-placeholder", match widgets {
-                            Widgets::Loading => Message::DeckWidgetLoading.text(),
-                            Widgets::Failed => Message::DeckWidgetLoadError.text(),
-                            Widgets::Ready { .. } => Message::DeckWidgetUnavailable.text(),
-                        } }
-                    }
+                } else if let DeckKind::Widgets { widgets: ids, .. } = &cell.kind {
+                    if shown { WidgetContents { widgets, ids: ids.clone() } }
                 } else {
                     p { class: "deck-cell-placeholder", {Message::DeckEmptyCell.text()} }
                 }
                 if let Some(id) = note_id {
                     TimelineNote { id, column: column.unwrap_or_default(), placement }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn WidgetContents(widgets: Widgets, ids: Vec<String>) -> Element {
+    if ids.is_empty() {
+        return rsx! { p { class: "deck-cell-placeholder", {Message::DeckWidgetEmpty.text()} } };
+    }
+    let status = match widgets {
+        Widgets::Loading => Some(Message::DeckWidgetLoading),
+        Widgets::Failed => Some(Message::DeckWidgetLoadError),
+        Widgets::Ready { .. } => None,
+    };
+    if let Some(status) = status {
+        return rsx! { p { class: "deck-cell-placeholder", role: "status", {status.text()} } };
+    }
+
+    rsx! {
+        div { class: "deck-widget-contents",
+            for id in &ids {
+                if let Some(widget) = widgets.find(id) {
+                    WidgetView { key: "{id}", widget: widget.clone() }
+                } else {
+                    p { key: "{id}", class: "deck-cell-placeholder", title: "{id}",
+                        {Message::DeckWidgetUnavailable.text()}
+                    }
                 }
             }
         }

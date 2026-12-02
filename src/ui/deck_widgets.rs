@@ -1,11 +1,11 @@
-use crate::extensions::{DeckWidget, WidgetModule, WidgetStyle, WidgetValue};
-use chrono::{DateTime, FixedOffset};
+use super::Route;
+use crate::extensions::{DeckWidget, WidgetDestination, WidgetModule, WidgetValue};
+use chrono::{Datelike, NaiveDate};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-#[path = "deck_widgets/browser.rs"]
-mod browser;
+mod surface;
+use surface::{prepare_clock, text_row, use_surface};
 
 #[component]
 pub(super) fn WidgetView(widget: DeckWidget) -> Element {
@@ -15,75 +15,86 @@ pub(super) fn WidgetView(widget: DeckWidget) -> Element {
 
 #[component]
 fn ModuleView(module: Rc<WidgetModule>) -> Element {
-    use_surface(module, prepare_clock)
-}
-
-pub(super) fn use_surface<F>(
-    module: Rc<WidgetModule>,
-    prepare: impl Fn(&WidgetModule) -> Option<(u32, F)> + 'static,
-) -> Element
-where
-    F: Fn(DateTime<FixedOffset>) -> Vec<String> + 'static,
-{
-    let values = use_signal(Vec::<String>::new);
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    let mut clock = use_signal(|| None::<browser::Clock>);
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    use_drop(move || clock.set(None));
-
-    let rendered = values.read();
-    let mut sampled = rendered.iter();
-    let body = rsx! {
-        for row in &module.rows {
-            {
-                let class = match row.style {
-                    WidgetStyle::Primary => "deck-widget-primary",
-                    WidgetStyle::Secondary => "deck-widget-secondary",
-                };
-                let text = match &row.value {
-                    WidgetValue::Text { text } => text,
-                    WidgetValue::LocalTime { .. } => sampled.next().map_or("", String::as_str),
-                };
-                rsx! { span { class, "{text}" } }
-            }
-        }
-    };
-    rsx! {
-        div {
-            class: "deck-widget",
-            onmounted: move |_event: MountedEvent| {
-                #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                if let Some(target) = _event.data().downcast::<web_sys::Element>() {
-                    if let Some((period, sample)) = prepare(&module) {
-                        // The mounted callback runs before any clock sample, including on hydration.
-                        clock.set(browser::Clock::mount(target, period, sample, values));
+    use_surface(module, prepare_clock, |module, sample| {
+        let mut times = sample.times.iter();
+        rsx! {
+            for row in &module.rows {
+                {
+                    match &row.value {
+                        WidgetValue::Text { text } => text_row(row.style, text),
+                        WidgetValue::LocalTime { .. } => text_row(row.style, times.next().map_or("", String::as_str)),
+                        WidgetValue::MonthGrid {} => rsx! {
+                            if let Some(today) = sample.date {
+                                MonthGrid { today }
+                            }
+                        },
+                        WidgetValue::Shortcut { label, destination } => rsx! {
+                            Link { to: shortcut_route(*destination), class: "button deck-widget-shortcut", "{label}" }
+                        },
                     }
                 }
-                #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-                let _ = &prepare;
-            },
-            {body}
+            }
+        }
+    })
+}
+
+fn shortcut_route(destination: WidgetDestination) -> Route {
+    match destination {
+        WidgetDestination::Search => Route::SearchPage {},
+        WidgetDestination::Bookmarks => Route::Bookmarks {},
+        WidgetDestination::Notifications => Route::Notifications {},
+    }
+}
+
+#[component]
+fn MonthGrid(today: NaiveDate) -> Element {
+    let (year, month, current) = (today.year(), today.month(), today.day());
+    rsx! {
+        table { class: "deck-widget-calendar",
+            caption { "{year}년 {month}월" }
+            thead {
+                tr {
+                    for label in ["일", "월", "화", "수", "목", "금", "토"] {
+                        th { key: "{label}", scope: "col", "{label}" }
+                    }
+                }
+            }
+            tbody {
+                for (week_index, week) in month_weeks(today).enumerate() {
+                    tr { key: "{week_index}",
+                        for (column, day) in week.into_iter().enumerate() {
+                            td { key: "{column}",
+                                if let Some(day) = day {
+                                    if day == current {
+                                        span { aria_current: "date", "{day}" }
+                                    } else {
+                                        "{day}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-pub(super) fn prepare_clock(module: &WidgetModule) -> Option<(u32, impl Fn(DateTime<FixedOffset>) -> Vec<String>)> {
-    use chrono::format::StrftimeItems;
-
-    let period = module.period_ms()?;
-    let formats = module.rows.iter().filter_map(|row| match &row.value {
-        WidgetValue::Text { .. } => None,
-        WidgetValue::LocalTime { format } => Some(StrftimeItems::new(format).parse_to_owned()),
-    }).collect::<Result<Vec<_>, _>>().ok()?;
-    let sample = move |now: DateTime<FixedOffset>| {
-        formats.iter().map(|format| now.format_with_items(format.iter()).to_string()).collect()
-    };
-    Some((period, sample))
+fn month_weeks(date: NaiveDate) -> impl Iterator<Item = [Option<u32>; 7]> {
+    let first_column = date.with_day(1).unwrap().weekday().num_days_from_sunday();
+    let last_day = (28..=31).rev().find(|&day| date.with_day(day).is_some()).unwrap();
+    (0..(first_column + last_day).div_ceil(7)).map(move |week| {
+        std::array::from_fn(|column| {
+            let cell = week * 7 + column as u32 + 1;
+            ((first_column + 1)..=(first_column + last_day)).contains(&cell).then(|| cell - first_column)
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::DateTime;
 
     #[test]
     fn packaged_clock_rolls_the_browser_local_date_at_midnight() {
@@ -92,7 +103,22 @@ mod tests {
         let before = DateTime::parse_from_rfc3339("2026-11-30T23:59:59+09:00").unwrap();
         let after = DateTime::parse_from_rfc3339("2026-12-01T00:00:00+09:00").unwrap();
 
-        assert_eq!(render(before), ["2026-11-30", "23:59:59"]);
-        assert_eq!(render(after), ["2026-12-01", "00:00:00"]);
+        assert_eq!(render(before).times, ["2026-11-30", "23:59:59"]);
+        assert_eq!(render(after).times, ["2026-12-01", "00:00:00"]);
+    }
+
+    #[test]
+    fn calendar_uses_the_local_day_and_places_leap_and_six_week_months() {
+        let module = serde_json::from_slice(include_bytes!("../../plugins/deck-clock/calendar.json")).unwrap();
+        let (_, render) = prepare_clock(&module).unwrap();
+        let local = DateTime::parse_from_rfc3339("2024-02-29T00:00:00+09:00").unwrap();
+        let date = render(local).date.unwrap();
+        assert_eq!(date.day(), 29);
+
+        let weeks: Vec<_> = month_weeks(date).collect();
+        assert_eq!(weeks[0], [None, None, None, None, Some(1), Some(2), Some(3)]);
+        assert_eq!(weeks[4], [Some(25), Some(26), Some(27), Some(28), Some(29), None, None]);
+        let august = NaiveDate::from_ymd_opt(2026, 8, 30).unwrap();
+        assert_eq!(month_weeks(august).nth(5), Some([Some(30), Some(31), None, None, None, None, None]));
     }
 }

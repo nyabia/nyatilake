@@ -2,8 +2,8 @@
 #[path = "../../../src/extensions/deck_widgets.rs"]
 mod extensions;
 #[cfg(target_arch = "wasm32")]
-#[path = "../../../src/ui/deck_widgets.rs"]
-mod deck_widgets;
+#[path = "../../../src/ui/deck_widgets/surface.rs"]
+mod surface;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
@@ -12,12 +12,12 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    eprintln!("Use dx serve --web --example deck_widget_bench --features deck-widget-bench");
+    eprintln!("Use dx serve --package deck-widget-bench --web");
 }
 
 #[cfg(target_arch = "wasm32")]
 mod harness {
-    use super::{deck_widgets::{prepare_clock, use_surface, WidgetView}, extensions::*};
+    use super::{extensions::*, surface::{prepare_clock, text_row, use_surface, WidgetSample}};
     use chrono::{format::{Item, Numeric, Pad}, DateTime, FixedOffset, Local};
     use dioxus::prelude::*;
     use std::{hint::black_box, rc::Rc};
@@ -46,11 +46,17 @@ mod harness {
     pub(super) fn Bench() -> Element {
         let mut case = use_signal(|| Case::Off);
         let mut timings = use_signal(String::new);
-        let pack = use_hook(|| {
+        let (pack_key, pack) = use_hook(|| {
             let manifest: serde_json::Value = serde_json::from_slice(include_bytes!("../manifest.json")).unwrap();
             let widget = &manifest["webapp"]["widgets"][0];
             let id = format!("{}/{}", manifest["id"].as_str().unwrap(), widget["id"].as_str().unwrap());
-            DeckWidget { id, label: widget["label"].as_str().unwrap().into(), digest: "bundled".into(), module: serde_json::from_slice(MODULE).unwrap() }
+            let widget = DeckWidget {
+                id,
+                label: widget["label"].as_str().unwrap().into(),
+                digest: "bundled".into(),
+                module: serde_json::from_slice(MODULE).unwrap(),
+            };
+            (format!("{}@{}", widget.id, widget.digest), Rc::new(widget.module))
         });
         let native = use_hook(|| Rc::new(native_template()));
         rsx! {
@@ -64,7 +70,7 @@ mod harness {
                 div { style: "height:8rem;overflow:auto;margin-top:1rem;border:1px solid",
                     match case() {
                         Case::Off => rsx! {},
-                        Case::Package => rsx! { WidgetView { widget: pack } },
+                        Case::Package => rsx! { PackageClock { key: "{pack_key}", module: pack } },
                         Case::Native => rsx! { NativeClock { module: native } },
                     }
                     div { style: "height:12rem;pointer-events:none", aria_hidden: "true" }
@@ -75,8 +81,21 @@ mod harness {
     }
 
     #[component]
+    fn PackageClock(module: Rc<WidgetModule>) -> Element {
+        use_surface(module, prepare_clock, render_clock)
+    }
+
+    #[component]
     fn NativeClock(module: Rc<WidgetModule>) -> Element {
-        use_surface(module, |_| Some((1_000, sample_native)))
+        use_surface(module, |_| Some((1_000, sample_native)), render_clock)
+    }
+
+    fn render_clock(module: &WidgetModule, sample: &WidgetSample) -> Element {
+        rsx! {
+            for (index, row) in module.rows.iter().enumerate() {
+                {text_row(row.style, sample.times.get(index).map_or("", String::as_str))}
+            }
+        }
     }
 
     fn native_template() -> WidgetModule {
@@ -88,8 +107,11 @@ mod harness {
         }
     }
 
-    fn sample_native(now: DateTime<FixedOffset>) -> Vec<String> {
-        vec![now.format_with_items(DATE.iter()).to_string(), now.format_with_items(TIME.iter()).to_string()]
+    fn sample_native(now: DateTime<FixedOffset>) -> WidgetSample {
+        WidgetSample {
+            times: vec![now.format_with_items(DATE.iter()).to_string(), now.format_with_items(TIME.iter()).to_string()],
+            date: None,
+        }
     }
 
     fn measure() -> String {

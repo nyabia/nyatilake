@@ -3,8 +3,8 @@ use crate::{
     api,
     models::{Account, DisplayMode},
     ui::{
-        composer::publishing::TransferStatus, note_navigation::Column, pages::ColumnIcon, AppState,
-        Route, SettingsSection,
+        AppState, Route, SettingsSection, composer::publishing::TransferStatus,
+        deck_order::MobileMore, note_navigation::Column, pages::ColumnIcon,
     },
 };
 use dioxus::prelude::*;
@@ -19,35 +19,59 @@ mod drawer_browser;
 const DRAWER_ID: &str = "mobile-drawer";
 const TRIGGER_ID: &str = "mobile-menu-trigger";
 
+#[derive(Clone, PartialEq)]
+pub(in crate::ui) enum MobileColumn {
+    Feed(Column),
+    Widget(String),
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct MobileColumns {
-    pub current: Signal<Option<Column>>,
-    pub requested: Signal<Option<Column>>,
+    pub narrow: Signal<Option<bool>>,
+    pub selected: Signal<MobileColumn>,
+}
+
+pub(in crate::ui) fn use_mobile_columns() -> MobileColumns {
+    let narrow = use_signal(|| None);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    drawer_browser::use_narrow_viewport(narrow);
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    use_effect(move || {
+        let mut narrow = narrow;
+        narrow.set(Some(false));
+    });
+
+    let selected = use_signal(|| MobileColumn::Feed(Column::Home));
+    MobileColumns { narrow, selected }
 }
 
 #[component]
 pub(super) fn ColumnShortcuts() -> Element {
-    let mut tabs = use_context::<MobileColumns>();
+    let mut mobile = use_context::<MobileColumns>();
     let nav = navigator();
-    let timeline = matches!(use_route::<Route>(), Route::Timeline {});
+    let route = use_route::<Route>();
+    let timeline = matches!(route, Route::Timeline {});
+    let selected = mobile.selected.read();
+    if (mobile.narrow)() != Some(true) { return VNode::empty(); }
     rsx! {
-        nav { class: "mobile-column-shortcuts", aria_label: "타임라인 선택",
+        nav { class: "mobile-column-shortcuts", aria_label: Message::MobileColumns.text(),
             for column in [Column::Home, Column::Local, Column::Social] {
-                button { r#type: "button", aria_pressed: timeline && (tabs.current)() == Some(column),
+                button { key: "{column.key()}", r#type: "button", aria_pressed: timeline && *selected == MobileColumn::Feed(column),
                     onclick: move |_| {
-                        tabs.requested.set(Some(column));
+                        mobile.selected.set(MobileColumn::Feed(column));
                         if !timeline { nav.push(Route::Timeline {}); }
                     },
                     ColumnIcon { column }
                     span { "{column.label()}" }
                 }
             }
+            MobileMore { route }
         }
     }
 }
 
 #[component]
-pub(super) fn MobileNavigation(active: String, change_mode: EventHandler<DisplayMode>) -> Element {
+pub(super) fn MobileNavigation(active: String) -> Element {
     let state = use_context::<AppState>();
     let route = use_route::<Route>();
     let account = (state.account)();
@@ -122,7 +146,6 @@ pub(super) fn MobileNavigation(active: String, change_mode: EventHandler<Display
                         TransferStatus {}
                         if account.is_some() {
                             ConnectionStatus {}
-                            ModeSwitch { change_mode }
                             LogoutButton { navigation: true }
                         }
                     }

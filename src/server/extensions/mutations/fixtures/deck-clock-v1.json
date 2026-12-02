@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1,
+  "id": "io.github.nyabia.deck-clock",
+  "name": "덱 시계",
+  "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "capabilities": ["deck-widget"],
+  "webapp": {
+    "widgets": [{ "id": "local-clock", "label": "날짜와 시각", "module": "clock.json" }]
+  }
+}

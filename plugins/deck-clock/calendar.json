@@ -1,0 +1,5 @@
+{
+  "protocol": "deck-widget/v1",
+  "refresh": "minute",
+  "rows": [{ "style": "primary", "value": { "kind": "month-grid" } }]
+}

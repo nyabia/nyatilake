@@ -16,12 +16,17 @@ use serde_json::json;
 use std::collections::HashMap;
 
 const BUILTIN_ISCAT: &str = "io.github.nyabia.iscat";
-const BUILTIN_DECK_CLOCK: &str = "io.github.nyabia.deck-clock";
+const BUILTIN_DECK_PACK: &str = "io.github.nyabia.deck-clock";
+const BUILTIN_DECK_PACK_V1_DIGEST: &str = "5c6351a3f7b02ba7eef5329893e1a8fd77b6325f8cb66182305b9cc139f94a45";
 
 enum Action<'a> {
     Install { approve: &'a [String] },
     Update { approve_new: bool, approve_editor_destination: bool },
-    Provision,
+    Provision { predecessor: Option<&'static str> },
+}
+
+fn provision_candidate(installed: Option<&str>, predecessor: Option<&str>) -> bool {
+    installed.is_none() || installed == predecessor
 }
 
 fn conflict(message: impl Into<String>) -> ServerFnError {
@@ -132,7 +137,10 @@ fn approved<'a>(manifest: &'a Manifest, existing: Option<(&Installed, &Manifest)
             }
             Ok(requested.iter().filter(|group| approve.contains(group)).map(String::as_str).collect())
         }
-        Action::Install { .. } | Action::Provision => Ok(requested.iter().map(String::as_str).collect()),
+        Action::Install { .. } => Ok(requested.iter().map(String::as_str).collect()),
+        Action::Provision { .. } => Ok(requested.iter()
+            .filter(|group| existing.is_none_or(|(row, _)| row.approved.contains(group)))
+            .map(String::as_str).collect()),
         Action::Update { approve_new, .. } => {
             let (row, previous) = existing.ok_or_else(|| missing(&manifest.id))?;
             let mut active = Vec::new();
@@ -163,17 +171,30 @@ async fn install(
         let id = &manifest.id;
         let row = packages::table.find(id).select(Installed::as_select())
             .first::<Installed>(conn).await.optional()?;
-        match (&action, &row) {
-            (Action::Provision, Some(_)) => return Ok(()),
+        let automatic = match (&action, &row) {
+            (Action::Provision { predecessor }, row) => {
+                if !provision_candidate(row.as_ref().map(|row| row.digest.as_str()), *predecessor) {
+                    return Ok(());
+                }
+                true
+            }
             (Action::Install { .. }, Some(_)) => return Err(conflict("extension already installed; use extensions update").into()),
             (Action::Update { .. }, None) => return Err(missing(id).into()),
             (Action::Update { .. }, Some(row)) if row.digest == bundle.digest => return Ok(()),
-            _ => {}
+            _ => false,
+        };
+
+        // An exact predecessor can also be the result of a deliberate rollback.
+        if let Some(row) = row.as_ref().filter(|_| automatic) {
+            let other_version = diesel::dsl::exists(pins::table.filter(pins::id.eq(id)).filter(pins::digest.ne(&row.digest)));
+            if diesel::select(other_version).get_result::<bool>(conn).await? {
+                return Ok(());
+            }
         }
 
         if let Some(attachment) = manifest.attachment() {
             if !attachment.editor().is_some_and(|editor| separate_site(app, &editor)) {
-                if matches!(action, Action::Provision) {
+                if automatic {
                     tracing::warn!(extension = id.as_str(), "built-in attachment editor must be on a separate HTTPS site; not provisioning");
                     return Ok(());
                 }
@@ -184,10 +205,21 @@ async fn install(
         let pinned = pins::table.find((id, &manifest.version)).select(pins::digest)
             .first::<String>(conn).await.optional()?;
         if pinned.as_ref().is_some_and(|digest| digest != &bundle.digest) {
+            if automatic {
+                tracing::warn!(extension = id.as_str(), version = manifest.version.as_str(), "built-in extension version pinned to another digest; not provisioning");
+                return Ok(());
+            }
             return Err(conflict(format!("{} {} is already pinned to another digest", id, manifest.version)).into());
         }
 
         let previous = row.as_ref().map(|row| Manifest::deserialize(&row.manifest).map_err(db::internal)).transpose()?;
+        if automatic && previous.as_ref().is_some_and(|old| {
+            manifest.capabilities.iter().any(|group| !old.grants(group))
+                || manifest.attachment().is_some_and(|new| old.attachment().is_none_or(|old| old.url != new.url))
+        }) {
+            tracing::warn!(extension = id.as_str(), "built-in extension update requires new approvals; not provisioning");
+            return Ok(());
+        }
         if let (Action::Update { approve_editor_destination: false, .. }, Some(attachment)) =
             (&action, manifest.attachment())
         {
@@ -235,28 +267,37 @@ async fn install(
     }).await.map_err(|e| e.0)
 }
 
-// Unlike the attachment actions in NyatiDraw's manifest, built-in deck widget
-// declarations are stored in a separate column that older replicas ignore.
+type Loader = fn() -> anyhow::Result<Bundle>;
+
+async fn provision_builtin(
+    conn: &mut AsyncPgConnection,
+    app: &url::Url,
+    id: &str,
+    load: Loader,
+    predecessor: Option<&'static str>,
+) -> anyhow::Result<()> {
+    let digest = packages::table.find(id).select(packages::digest)
+        .first::<String>(conn).await.optional().map_err(db::internal)?;
+    if !provision_candidate(digest.as_deref(), predecessor) {
+        return Ok(());
+    }
+
+    let bundle = tokio::task::spawn_blocking(load).await?
+        .with_context(|| format!("validate built-in extension {id}"))?;
+    anyhow::ensure!(bundle.manifest.id == id, "unexpected built-in extension ID: {}", bundle.manifest.id);
+    install(conn, &bundle, Action::Provision { predecessor }, app).await?;
+    Ok(())
+}
+
+async fn provision_deck_pack(conn: &mut AsyncPgConnection, app: &url::Url) -> anyhow::Result<()> {
+    provision_builtin(conn, app, BUILTIN_DECK_PACK, Bundle::builtin_deck_pack, Some(BUILTIN_DECK_PACK_V1_DIGEST)).await
+}
+
 pub(crate) async fn provision() -> anyhow::Result<()> {
     let mut conn = db::connection().await?;
     let app = url::Url::parse(&crate::server::config().public_url)?;
-    type Loader = fn() -> anyhow::Result<Bundle>;
-    let builtins: [(&str, Loader); 2] = [
-        (BUILTIN_ISCAT, Bundle::builtin),
-        (BUILTIN_DECK_CLOCK, Bundle::builtin_deck_clock),
-    ];
-    for (id, load) in builtins {
-        let exists = diesel::select(diesel::dsl::exists(packages::table.find(id)))
-            .get_result::<bool>(&mut conn).await.map_err(db::internal)?;
-        if exists {
-            continue;
-        }
-        let bundle = tokio::task::spawn_blocking(load).await?
-            .with_context(|| format!("validate built-in extension {id}"))?;
-        anyhow::ensure!(bundle.manifest.id == id, "unexpected built-in extension ID: {}", bundle.manifest.id);
-        install(&mut conn, &bundle, Action::Provision, &app).await?;
-    }
-    Ok(())
+    provision_builtin(&mut conn, &app, BUILTIN_ISCAT, Bundle::builtin, None).await?;
+    provision_deck_pack(&mut conn, &app).await
 }
 
 pub(crate) async fn run_cli(command: &ExtensionCommand) -> anyhow::Result<()> {

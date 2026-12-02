@@ -1,3 +1,4 @@
+use super::WidgetSample;
 use chrono::{DateTime, FixedOffset, Local};
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::{Rc, Weak}};
@@ -20,8 +21,8 @@ struct Ticker {
     visible: Cell<bool>,
     timeout: Cell<Option<i32>>,
     period: i64,
-    sample: Box<dyn Fn(DateTime<FixedOffset>) -> Vec<String>>,
-    values: Signal<Vec<String>>,
+    sample: Box<dyn Fn(DateTime<FixedOffset>) -> WidgetSample>,
+    values: Signal<WidgetSample>,
     on_tick: Closure<dyn FnMut()>,
 }
 
@@ -29,8 +30,8 @@ impl Clock {
     pub(super) fn mount(
         target: &Element,
         period: u32,
-        sample: impl Fn(DateTime<FixedOffset>) -> Vec<String> + 'static,
-        values: Signal<Vec<String>>,
+        sample: impl Fn(DateTime<FixedOffset>) -> WidgetSample + 'static,
+        values: Signal<WidgetSample>,
     ) -> Option<Self> {
         let document = target.owner_document()?;
         let window = document.default_view()?;
@@ -90,7 +91,11 @@ impl Ticker {
         let instant = Local::now().fixed_offset();
         let wait = self.period - instant.timestamp_millis().rem_euclid(self.period);
         let mut values = self.values;
-        values.set((self.sample)(instant));
+        let sample = (self.sample)(instant);
+        if *values.peek() != sample {
+            values.set(sample);
+        }
+
         self.timeout.set(self.window.set_timeout_with_callback_and_timeout_and_arguments_0(
             self.on_tick.as_ref().unchecked_ref(), wait as i32,
         ).ok());

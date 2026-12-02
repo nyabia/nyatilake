@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 mod deck_widgets;
 pub use deck_widgets::DeckWidget;
-pub(crate) use deck_widgets::{WidgetModule, WidgetStyle, WidgetValue};
+pub(crate) use deck_widgets::{WidgetDestination, WidgetModule, WidgetStyle, WidgetValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

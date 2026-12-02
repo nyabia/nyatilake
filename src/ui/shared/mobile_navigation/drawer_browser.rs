@@ -45,6 +45,20 @@ fn wrap_focus(backward: bool) -> Option<()> {
     target.dyn_ref::<HtmlElement>()?.focus().ok()
 }
 
+pub(super) fn use_narrow_viewport(mut narrow: Signal<Option<bool>>) {
+    let mut listener = use_signal(|| None::<ResizeListener>);
+    use_effect(move || {
+        let mut measure = move || {
+            let current = element::<HtmlElement>(TRIGGER_ID).is_some_and(|trigger| trigger_visible(&trigger));
+            if *narrow.peek() != Some(current) {
+                narrow.set(Some(current));
+            }
+        };
+        measure();
+        listener.set(ResizeListener::new(measure));
+    });
+}
+
 pub(super) fn use_close_on_resize(open: Signal<bool>, close: EventHandler<()>) {
     let mut listener = use_signal(|| None::<ResizeListener>);
     use_effect(move || {

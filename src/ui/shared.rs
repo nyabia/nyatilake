@@ -12,7 +12,7 @@ mod display_name;
 mod emoji;
 mod emoji_picker;
 mod mobile_navigation;
-pub(super) use mobile_navigation::{LogoutButton, MobileColumns};
+pub(super) use mobile_navigation::{LogoutButton, MobileColumn, MobileColumns, use_mobile_columns};
 mod note_heading;
 mod note_attachments;
 mod image_viewer;
@@ -542,9 +542,6 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
         }
     };
 
-    let current = use_signal(|| Some(super::note_navigation::Column::Home));
-    let requested = use_signal(|| None);
-    use_context_provider(|| MobileColumns { current, requested });
     let mut mode_busy = state.mode_saving;
     let mut mode_error = use_signal(|| None::<String>);
 
@@ -585,9 +582,17 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
             }
         });
     });
-    rsx! {
+
+    let revision = (state.viewer_revision)();
+    let viewer = account.as_ref().map(|account| {
+        super::deck_order::Viewer::new(state, revision, &account.id)
+    });
+    let route = use_route::<Route>();
+    let desktop_visible = (state.mode)() == DisplayMode::Deck
+        && matches!(route, Route::Timeline {} | Route::AppNote { .. });
+    let shell = rsx! {
         div { class: match expanded { Some(true) => "app-layout sidebar-expanded", Some(false) => "app-layout sidebar-collapsed", None => "app-layout" },
-            mobile_navigation::MobileNavigation { active: active.clone(), change_mode }
+            mobile_navigation::MobileNavigation { active: active.clone() }
             aside { inert: (state.composer_open)().then_some(""), id: "app-sidebar", class: "sidebar",
                 div { class: "sidebar-header",
                     Brand {}
@@ -624,6 +629,11 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                 {children}
             }
         }
+    };
+    if let Some(viewer) = viewer {
+        rsx! { super::deck_order::DeckScope { key: "{revision}", viewer, desktop_visible, {shell} } }
+    } else {
+        shell
     }
 }
 

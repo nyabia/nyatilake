@@ -29,25 +29,38 @@ struct Pending {
     conflict: bool,
 }
 
-pub(super) fn use_deck_sync(viewer: Viewer, shown: bool) -> DeckSync {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum DeckAccess {
+    Hidden,
+    Mobile,
+    Desktop,
+}
+
+pub(super) fn use_deck_sync(viewer: Viewer, access: DeckAccess) -> (DeckSync, Callback<()>, Callback<DeckChange>) {
     let sync = DeckSync {
         saved: use_signal(|| None),
         phase: use_signal(Phase::default),
         focus: use_signal(|| None),
     };
+    let mut opened_as = use_signal(|| DeckAccess::Hidden);
+    let retry_viewer = viewer.clone();
+    let retry = use_callback(move |_| {
+        opened_as.set(access);
+        sync.retry(retry_viewer.clone(), access == DeckAccess::Desktop);
+    });
+    let submit_viewer = viewer.clone();
+    let change = use_callback(move |change| sync.submit(submit_viewer.clone(), change));
+
     let interactive = viewer.state.interactive;
-    let mut was_visible = use_signal(|| false);
-    use_effect(use_reactive((&shown,), move |(shown,)| {
-        if !shown {
-            was_visible.set(false);
-        } else if interactive() && !*was_visible.peek() {
-            was_visible.set(true);
-            if matches!(*sync.phase.peek(), Phase::Idle) {
-                sync.read(viewer.clone());
-            }
+    use_effect(use_reactive((&access,), move |(access,)| {
+        if access == DeckAccess::Hidden {
+            opened_as.set(access);
+        } else if interactive() && *opened_as.peek() != access && matches!(*sync.phase.read(), Phase::Idle) {
+            opened_as.set(access);
+            sync.read(viewer.clone(), access == DeckAccess::Desktop);
         }
     }));
-    sync
+    (sync, retry, change)
 }
 
 impl DeckSync {
@@ -59,13 +72,13 @@ impl DeckSync {
         matches!(*self.phase.read(), Phase::LoadFailed)
     }
 
-    fn read(mut self, viewer: Viewer) {
+    fn read(mut self, viewer: Viewer, migrate_legacy: bool) {
         if !viewer.current() {
             return;
         }
         self.phase.set(Phase::Reading);
         spawn(async move {
-            let result = load(&viewer).await;
+            let result = load(&viewer, migrate_legacy).await;
             if !viewer.current() {
                 return;
             }
@@ -138,12 +151,12 @@ impl DeckSync {
         }
     }
 
-    fn retry(mut self, viewer: Viewer) {
+    fn retry(mut self, viewer: Viewer, migrate_legacy: bool) {
         let phase = self.phase.peek();
         match &*phase {
             Phase::LoadFailed => {
                 drop(phase);
-                self.read(viewer);
+                self.read(viewer, migrate_legacy);
             }
             Phase::RefreshFailed(pending) => {
                 let pending = pending.clone();
@@ -162,8 +175,8 @@ impl DeckSync {
 }
 
 #[component]
-pub(super) fn SyncNotice(sync: DeckSync, viewer: Viewer) -> Element {
-    let (message, retry, dismiss) = match &*sync.phase.read() {
+pub(super) fn SyncNotice(sync: DeckSync, retry: Callback<()>) -> Element {
+    let (message, retry_label, dismiss) = match &*sync.phase.read() {
         Phase::Idle => return VNode::empty(),
         Phase::Reading if sync.saved.read().is_none() => return VNode::empty(),
         Phase::Reading => (Message::DeckLoading, None, false),
@@ -177,13 +190,13 @@ pub(super) fn SyncNotice(sync: DeckSync, viewer: Viewer) -> Element {
         ),
         Phase::Stale => (Message::DeckStaleEdit, None, true),
     };
-    let announcement = if retry.is_some() || dismiss { "alert" } else { "status" };
+    let announcement = if retry_label.is_some() || dismiss { "alert" } else { "status" };
     let mut phase = sync.phase;
     rsx! {
         div { class: "deck-sync", role: announcement,
             span { {message.text()} }
-            if let Some(retry) = retry {
-                button { r#type: "button", class: "button button-small", onclick: move |_| sync.retry(viewer.clone()), {retry.text()} }
+            if let Some(label) = retry_label {
+                button { r#type: "button", class: "button button-small", onclick: move |_| retry.call(()), {label.text()} }
             }
             if dismiss {
                 button { r#type: "button", class: "button button-small", onclick: move |_| phase.set(Phase::Idle), {Message::DeckDismiss.text()} }
@@ -192,32 +205,36 @@ pub(super) fn SyncNotice(sync: DeckSync, viewer: Viewer) -> Element {
     }
 }
 
-async fn load(viewer: &Viewer) -> Result<SavedDeck, ServerFnError> {
+async fn load(viewer: &Viewer, migrate_legacy: bool) -> Result<SavedDeck, ServerFnError> {
     let receipt = api::deck_layout(viewer.account.to_string()).await?;
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    if receipt.revision == 0 && viewer.current() {
-        if let Some((storage, key, layout)) = legacy_for(&viewer.account, receipt.layout.clone()) {
-            return match api::save_deck_layout(viewer.account.to_string(), 0, layout).await {
-                Ok(saved) => {
-                    let _ = storage.remove_item(&key);
-                    Ok(saved)
-                }
-                Err(ServerFnError::ServerError { code: 409, .. }) => {
-                    api::deck_layout(viewer.account.to_string()).await
-                }
-                Err(error) => Err(error),
-            };
-        }
+    if migrate_legacy && receipt.revision == 0 && viewer.current() {
+        let Some((storage, key, layout)) = legacy_for(&viewer.account, &receipt.layout) else {
+            return Ok(receipt);
+        };
+
+        return match api::save_deck_layout(viewer.account.to_string(), 0, layout).await {
+            Ok(saved) => {
+                let _ = storage.remove_item(&key);
+                Ok(saved)
+            }
+            Err(ServerFnError::ServerError { code: 409, .. }) => {
+                api::deck_layout(viewer.account.to_string()).await
+            }
+            Err(error) => Err(error),
+        };
     }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    let _ = migrate_legacy;
     Ok(receipt)
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-fn legacy_for(account: &str, default: crate::models::DeckLayout) -> Option<(web_sys::Storage, String, crate::models::DeckLayout)> {
+fn legacy_for(account: &str, default: &crate::models::DeckLayout) -> Option<(web_sys::Storage, String, crate::models::DeckLayout)> {
     let storage = web_sys::window()?.local_storage().ok()??;
     let key = format!("nyatilake:deck:{account}");
     let value = storage.get_item(&key).ok()??;
-    let layout = legacy_layout(&value, default)?;
+    let layout = legacy_layout(&value, default.clone())?;
     Some((storage, key, layout))
 }
 

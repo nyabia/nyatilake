@@ -59,7 +59,7 @@ pub(super) fn column_for(kind: &DeckKind) -> Option<Column> {
         DeckKind::Local => Column::Local,
         DeckKind::Social => Column::Social,
         DeckKind::Notifications => Column::Notifications,
-        DeckKind::Empty | DeckKind::Widget(_) => return None,
+        DeckKind::Empty | DeckKind::Widgets { .. } => return None,
     })
 }
 
@@ -124,13 +124,25 @@ fn relocate(stacks: &mut Vec<Vec<DeckCell>>, stack: usize, row: usize, direction
 
 impl DeckChange {
     pub(super) fn apply(&self, original: &DeckLayout) -> Option<DeckLayout> {
-        let mut layout;
+        let mut layout = original.clone();
+        let names = original.widget_names(&Message::DeckWidget.text());
+        for cell in layout.stacks.iter_mut().flatten() {
+            if let DeckKind::Widgets { name, .. } = &mut cell.kind {
+                if name.is_none() { *name = names.get(&cell.id).cloned(); }
+            }
+        }
         match self {
             Self::Edit { id, edit } => {
                 let (stack, row) = position(original, id)?;
-                layout = original.clone();
+                if let Some(kind) = &edit.kind {
+                    let mut kind = kind.clone();
+                    if let DeckKind::Widgets { name: None, .. } = &kind {
+                        let name = layout.next_widget_name(&Message::DeckWidget.text(), id);
+                        if let DeckKind::Widgets { name: slot, .. } = &mut kind { *slot = Some(name); }
+                    }
+                    layout.stacks[stack][row].kind = kind;
+                }
                 let cell = &mut layout.stacks[stack][row];
-                if let Some(kind) = &edit.kind { cell.kind = kind.clone(); }
                 if let Some(width) = edit.width { cell.width = width; }
                 if let Some(height) = edit.height { cell.height = height; }
             }
@@ -139,7 +151,6 @@ impl DeckChange {
                 if cells(original).count() >= DeckLayout::MAX_CELLS || cell(original, id).is_some() {
                     return None;
                 }
-                layout = original.clone();
                 insert(&mut layout.stacks, anchor, *direction, empty(id));
             }
             Self::Move { id, direction } => {
@@ -147,12 +158,10 @@ impl DeckChange {
                 if !can_move(original, stack, row, *direction) {
                     return None;
                 }
-                layout = original.clone();
                 relocate(&mut layout.stacks, stack, row, *direction);
             }
             Self::Remove { id } => {
                 let (stack, row) = position(original, id)?;
-                layout = original.clone();
                 layout.stacks[stack].remove(row);
                 if layout.stacks[stack].is_empty() { layout.stacks.remove(stack); }
             }
@@ -244,5 +253,44 @@ mod tests {
         assert_eq!(cell.kind, DeckKind::Local);
         assert_eq!(cell.height, DeckHeight::Fit);
         assert_eq!(cell.width, DeckWidth::Pixels(280));
+    }
+
+    #[test]
+    fn widget_names_survive_rename_removal_and_reuse_gaps() {
+        fn change(deck: &DeckLayout, id: &str, name: Option<&str>) -> DeckLayout {
+            DeckChange::Edit { id: id.into(), edit: CellEdit {
+                kind: Some(DeckKind::Widgets { name: name.map(str::to_owned), widgets: vec!["missing:key".into()] }),
+                width: None, height: None,
+            }}.apply(deck).unwrap()
+        }
+        let deck = DeckLayout { stacks: vec![vec![empty("a"), empty("b"), empty("c"), empty("d")]] };
+        let mut deck = change(&deck, "a", None);
+        deck.stacks[0][1].width = DeckWidth::Pixels(300);
+        deck.stacks[0][1].height = DeckHeight::Fit;
+        let deck = change(&deck, "b", None);
+        let deck = change(&deck, "a", Some("개인용"));
+        assert_eq!(deck.widget_names("위젯")["b"], "위젯 2");
+        let deck = change(&deck, "c", None);
+        let deck = change(&deck, "d", None);
+        let names = deck.widget_names("위젯");
+        assert_eq!(names["a"], "개인용");
+        assert_eq!(names["b"], "위젯 2");
+        assert_eq!(names["c"], "위젯");
+        assert_eq!(names["d"], "위젯 3");
+        assert_eq!(cell(&deck, "b").unwrap().width, DeckWidth::Pixels(300));
+        assert_eq!(cell(&deck, "b").unwrap().height, DeckHeight::Fit);
+        let deck = DeckChange::Remove { id: "c".into() }.apply(&deck).unwrap();
+        assert_eq!(deck.widget_names("위젯")["b"], "위젯 2");
+        assert_eq!(deck.next_widget_name("위젯", ""), "위젯");
+    }
+
+    #[test]
+    fn editing_legacy_layout_freezes_other_generated_names() {
+        let deck: DeckLayout = serde_json::from_str(r#"{"stacks":[[
+            {"id":"a","kind":{"widget":"a"},"height":"fill"},
+            {"id":"b","kind":{"widget":"b"},"height":"fill"}
+        ]]}"#).unwrap();
+        let deck = DeckChange::Remove { id: "a".into() }.apply(&deck).unwrap();
+        assert_eq!(cell(&deck, "b").unwrap().kind, DeckKind::Widgets { name: Some("위젯 2".into()), widgets: vec!["b".into()] });
     }
 }

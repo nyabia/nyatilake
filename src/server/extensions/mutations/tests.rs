@@ -16,6 +16,10 @@ fn update(approve_new: bool, approve_editor_destination: bool) -> Action<'static
     Action::Update { approve_new, approve_editor_destination }
 }
 
+fn fresh_provision() -> Action<'static> {
+    Action::Provision { predecessor: None }
+}
+
 #[test]
 fn updates_do_not_approve_previously_declined_capabilities() {
     let id = "org.example.schema";
@@ -29,6 +33,7 @@ fn updates_do_not_approve_previously_declined_capabilities() {
     let current = Some((&row, &initial.manifest));
     assert!(approved(&updated.manifest, current, &update(false, false)).is_err());
     assert_eq!(approved(&updated.manifest, current, &update(true, false)).unwrap(), ["presentation", "composer"]);
+    assert_eq!(approved(&updated.manifest, current, &fresh_provision()).unwrap(), ["presentation"]);
 }
 
 #[tokio::test]
@@ -47,7 +52,7 @@ async fn activation_is_digest_checked_and_never_partially_committed() {
         let b = example(&other, &iri, "string", "1.0.0", &["profile"], "");
         let first = Action::Install { approve: &["presentation".to_string()] };
         install(conn, &a, first, &app).await.unwrap();
-        install(conn, &a, Action::Provision, &app).await.unwrap();
+        install(conn, &a, fresh_provision(), &app).await.unwrap();
         let active = active_manifests(conn).await.unwrap().into_iter().find(|manifest| manifest.id == id).unwrap();
         assert_eq!(active.federation.properties[0].label, None);
         let first_generation = packages::table.find(&id).select(packages::generation).get_result::<i64>(conn).await.unwrap();
@@ -55,7 +60,7 @@ async fn activation_is_digest_checked_and_never_partially_committed() {
         assert!(set_enabled(conn, &id, &b.digest, false).await.is_err());
         set_enabled(conn, &id, &a.digest, false).await.unwrap();
         set_enabled(conn, &id, &a.digest, false).await.unwrap();
-        install(conn, &a, Action::Provision, &app).await.unwrap();
+        install(conn, &a, fresh_provision(), &app).await.unwrap();
         assert!(install(conn, &b, Action::Install { approve: &[] }, &app).await.is_err());
         let incompatible = example(&id, &iri, "string", "1.1.0", &["profile", "presentation"], "");
         assert!(install(conn, &incompatible, update(false, false), &app).await.is_err());
@@ -124,13 +129,13 @@ async fn declarative_attachment_install_update_and_revocation() {
 
         set_enabled(conn, &id, &v1.digest, false).await.unwrap();
         assert_eq!(listed(conn, &app, &id).await, None);
-        install(conn, &v1, Action::Provision, &app).await.unwrap();
+        install(conn, &v1, fresh_provision(), &app).await.unwrap();
         assert_eq!(listed(conn, &app, &id).await, None);
 
         assert!(install(conn, &v2, update(true, false), &app).await.is_err());
         install(conn, &v2, update(false, true), &app).await.unwrap();
         assert_eq!(listed(conn, &app, &id).await, None);
-        install(conn, &v1, Action::Provision, &app).await.unwrap();
+        install(conn, &v1, fresh_provision(), &app).await.unwrap();
         assert!(set_enabled(conn, &id, &v1.digest, true).await.is_err());
         set_enabled(conn, &id, &v2.digest, true).await.unwrap();
         assert_eq!(listed(conn, &app, &id).await.as_deref(), Some(new_url));
@@ -152,15 +157,15 @@ async fn active_widget_catalog_respects_approval_and_preserves_disabled_provisio
     let result = conn.transaction::<(), diesel::result::Error, _>(async |conn| {
         let app = url::Url::parse("https://app.example.org").unwrap();
         let id = format!("org.example.clock-{}", Uuid::now_v7().simple());
-        let mut manifest: serde_json::Value = serde_json::from_slice(include_bytes!("../../../../plugins/deck-clock/manifest.json")).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_slice(include_bytes!("fixtures/deck-clock-v1.json")).unwrap();
         manifest["id"] = json!(id);
         manifest["capabilities"] = json!(["profile", "deck-widget"]);
         let load = |manifest: &serde_json::Value| Bundle::load(manifest.to_string().as_bytes(), |_| {
-            Ok(include_bytes!("../../../../plugins/deck-clock/clock.json").as_slice().into())
+            Ok(include_bytes!("fixtures/clock-v1.json").as_slice().into())
         }).unwrap();
 
         let approved = load(&manifest);
-        install(conn, &approved, Action::Provision, &app).await.unwrap();
+        install(conn, &approved, fresh_provision(), &app).await.unwrap();
         let widget_id = format!("{id}/local-clock");
         let visible = active_deck_widgets(conn).await.unwrap().into_iter().find(|widget| widget.id == widget_id).unwrap();
         assert_eq!(visible.module.period_ms(), Some(1_000));
@@ -168,7 +173,7 @@ async fn active_widget_catalog_respects_approval_and_preserves_disabled_provisio
         assert!(stored.pointer("/webapp/widgets").is_none());
 
         set_enabled(conn, &id, &approved.digest, false).await.unwrap();
-        install(conn, &approved, Action::Provision, &app).await.unwrap();
+        install(conn, &approved, fresh_provision(), &app).await.unwrap();
         assert!(!active_deck_widgets(conn).await.unwrap().iter().any(|widget| widget.id == widget_id));
 
         manifest["id"] = json!(format!("{id}-denied"));
@@ -178,6 +183,82 @@ async fn active_widget_catalog_respects_approval_and_preserves_disabled_provisio
         Err(diesel::result::Error::RollbackTransaction)
     }).await;
     assert!(matches!(result, Err(diesel::result::Error::RollbackTransaction)));
+}
+
+fn legacy_deck_pack(padding: &[u8]) -> Bundle {
+    let manifest = include_bytes!("fixtures/deck-clock-v1.json");
+    Bundle::load(&[manifest.as_slice(), padding].concat(), |_| {
+        Ok(include_bytes!("fixtures/clock-v1.json").as_slice().into())
+    }).unwrap()
+}
+
+#[test]
+fn legacy_builtin_digest_matches_the_shipped_v1_bytes() {
+    let pristine = legacy_deck_pack(b"");
+    assert_eq!(pristine.digest, BUILTIN_DECK_PACK_V1_DIGEST);
+    assert_ne!(legacy_deck_pack(b"\n").digest, pristine.digest);
+}
+
+async fn installed_deck_pack(conn: &mut AsyncPgConnection) -> Installed {
+    packages::table.find(BUILTIN_DECK_PACK).select(Installed::as_select()).first(conn).await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn builtin_deck_pack_provision_updates_only_pristine_installations() {
+    use diesel::result::Error::RollbackTransaction;
+
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    let result = conn.transaction::<(), diesel::result::Error, _>(async |conn| {
+        let app = url::Url::parse("https://app.example.org").unwrap();
+        let legacy = legacy_deck_pack(b"");
+        let current = Bundle::builtin_deck_pack().unwrap();
+        let custom_result = conn.transaction::<(), diesel::result::Error, _>(async |conn| {
+            let custom = legacy_deck_pack(b"\n");
+            install(conn, &custom, Action::Install { approve: &[] }, &app).await.unwrap();
+            provision_deck_pack(conn, &app).await.unwrap();
+            assert_eq!(installed_deck_pack(conn).await.digest, custom.digest);
+            Err(RollbackTransaction)
+        }).await;
+        assert!(matches!(custom_result, Err(RollbackTransaction)));
+
+        install(conn, &legacy, fresh_provision(), &app).await.unwrap();
+        let pinned_result = conn.transaction::<(), diesel::result::Error, _>(async |conn| {
+            diesel::insert_into(pins::table).values((
+                pins::id.eq(BUILTIN_DECK_PACK),
+                pins::version.eq(&current.manifest.version),
+                pins::digest.eq("0".repeat(64)),
+            )).execute(conn).await?;
+            provision_deck_pack(conn, &app).await.unwrap();
+            assert_eq!(installed_deck_pack(conn).await.digest, legacy.digest);
+            Err(RollbackTransaction)
+        }).await;
+        assert!(matches!(pinned_result, Err(RollbackTransaction)));
+
+        set_enabled(conn, BUILTIN_DECK_PACK, &legacy.digest, false).await.unwrap();
+        let disabled = installed_deck_pack(conn).await;
+        provision_deck_pack(conn, &app).await.unwrap();
+        provision_deck_pack(conn, &app).await.unwrap();
+        let upgraded = installed_deck_pack(conn).await;
+        assert_eq!(upgraded.digest, current.digest);
+        assert_eq!(upgraded.approved, disabled.approved);
+        assert_eq!(upgraded.generation, disabled.generation);
+        assert!(!upgraded.enabled);
+
+        set_enabled(conn, BUILTIN_DECK_PACK, &upgraded.digest, true).await.unwrap();
+        let catalog: Vec<_> = active_deck_widgets(conn).await.unwrap().into_iter()
+            .filter_map(|widget| widget.id.strip_prefix("io.github.nyabia.deck-clock/").map(str::to_owned))
+            .collect();
+        assert_eq!(catalog, ["local-clock", "monthly-calendar", "app-shortcuts"]);
+
+        install(conn, &legacy, update(false, false), &app).await.unwrap();
+        provision_deck_pack(conn, &app).await.unwrap();
+        assert_eq!(installed_deck_pack(conn).await.digest, legacy.digest);
+        Err(RollbackTransaction)
+    }).await;
+    assert!(matches!(result, Err(RollbackTransaction)));
 }
 
 #[tokio::test]
