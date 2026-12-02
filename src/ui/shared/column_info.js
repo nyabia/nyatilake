@@ -48,7 +48,8 @@ function watch() {
         close();
     }, capture);
     document.addEventListener('beforetoggle', event => {
-        if (event.newState === 'open' && event.target !== panel) close();
+        if ((event.newState === 'open' && event.target !== panel)
+            || (event.newState === 'closed' && event.target.contains(trigger))) close();
     }, capture);
 
     let frame = 0;
@@ -85,7 +86,11 @@ function watch() {
 }
 
 function show() {
-    if (isOpen() || trigger.closest('[hidden], [inert]') || document.querySelector(otherOverlay)) return;
+    if (isOpen() || trigger.closest('[hidden], [inert], [popover]:not(:popover-open)')) return;
+    // An enclosing picker is the surface this trigger belongs to, not a competing overlay.
+    for (const overlay of document.querySelectorAll(otherOverlay)) {
+        if (!overlay.contains(trigger)) return;
+    }
     document.querySelector(info)?.hidePopover();
     panel.showPopover();
     trigger.setAttribute('aria-expanded', 'true');

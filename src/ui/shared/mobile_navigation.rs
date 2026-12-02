@@ -1,10 +1,10 @@
-use super::{Avatar, Brand, ErrorNotice, Message};
+use super::{Brand, ErrorNotice, Message};
 use crate::{
     api,
-    models::{Account, DisplayMode},
+    models::DisplayMode,
     ui::{
         AppState, Route, SettingsSection,
-        deck_order::{MobileColumnInfo, MobileMore, use_global_publication_origin}, note_navigation::Column, pages::ColumnIcon,
+        deck_order::{MobileOtherColumns, MobilePrimary, use_global_publication_origin}, note_navigation::Column,
     },
 };
 use dioxus::prelude::*;
@@ -17,7 +17,7 @@ use lucide_dioxus::{
 mod drawer_browser;
 
 const DRAWER_ID: &str = "mobile-drawer";
-const TRIGGER_ID: &str = "mobile-menu-trigger";
+pub(super) const TRIGGER_ID: &str = "mobile-menu-trigger";
 
 #[derive(Clone, PartialEq)]
 pub(in crate::ui) enum MobileColumn {
@@ -41,37 +41,13 @@ pub(in crate::ui) fn use_mobile_columns() -> MobileColumns {
         narrow.set(Some(false));
     });
 
-    let selected = use_signal(|| MobileColumn::Feed(Column::Home));
+    let state = use_context::<AppState>();
+    let selected = use_signal(|| MobileColumn::Feed(Column::from(*state.mobile_primary_feed.peek())));
     MobileColumns { narrow, selected }
 }
 
 #[component]
-pub(super) fn ColumnShortcuts() -> Element {
-    let mut mobile = use_context::<MobileColumns>();
-    let nav = navigator();
-    let route = use_route::<Route>();
-    let timeline = matches!(route, Route::Timeline {});
-    let selected = mobile.selected.read();
-    if (mobile.narrow)() != Some(true) { return VNode::empty(); }
-    rsx! {
-        nav { class: "mobile-column-shortcuts", aria_label: Message::MobileColumns.text(),
-            for column in [Column::Home, Column::Local, Column::Social] {
-                button { key: "{column.key()}", r#type: "button", aria_pressed: timeline && *selected == MobileColumn::Feed(column),
-                    onclick: move |_| {
-                        mobile.selected.set(MobileColumn::Feed(column));
-                        if !timeline { nav.push(Route::Timeline {}); }
-                    },
-                    ColumnIcon { column }
-                    span { "{column.label()}" }
-                }
-            }
-            MobileMore { route }
-        }
-    }
-}
-
-#[component]
-pub(super) fn MobileNavigation(active: String) -> Element {
+pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
     let state = use_context::<AppState>();
     let route = use_route::<Route>();
     let account = (state.account)();
@@ -94,7 +70,7 @@ pub(super) fn MobileNavigation(active: String) -> Element {
     drawer_browser::use_close_on_resize(open, close);
 
     rsx! {
-        header { class: "mobile-app-header", inert: (state.composer_open)().then_some(""),
+        nav { class: "mobile-bottom-nav", aria_label: "하단 메뉴", inert: (state.composer_open)().then_some(""),
             button { id: TRIGGER_ID, class: "icon-button", r#type: "button", aria_label: "메뉴", title: "메뉴",
                 aria_haspopup: "dialog", aria_expanded: open(), aria_controls: DRAWER_ID,
                 "data-shortcut-guide-return": "",
@@ -104,18 +80,15 @@ pub(super) fn MobileNavigation(active: String) -> Element {
                 }, Menu {}
             }
             if account.is_some() {
-                ColumnShortcuts {}
-                MobileColumnInfo { route }
-            }
-        }
-        nav { class: "mobile-bottom-nav", aria_label: "하단 메뉴", inert: (state.composer_open)().then_some(""),
-            if let Some(account) = account.as_ref() {
-                AccountProfile { account: account.clone() }
-            }
-            TimelineLink { active: active == "home" }
-            if account.is_some() {
+                MobileOtherColumns {}
+                MobilePrimary {}
                 NotificationsLink { active: active == "notifications" }
                 ComposeLauncher {}
+                if state.live.read().as_str() == crate::ui::LIVE_RECONNECTING {
+                    p { class: "mobile-live-reconnect", role: "status",
+                        Activity {} {Message::MobileLiveReconnect.text()}
+                    }
+                }
             }
         }
         dialog { id: DRAWER_ID, class: "mobile-drawer", aria_label: "앱 메뉴",
@@ -139,21 +112,22 @@ pub(super) fn MobileNavigation(active: String) -> Element {
             div { class: "mobile-drawer-scrim", aria_hidden: "true", onclick: move |_| close.call(()) }
             div { class: "mobile-drawer-panel",
                 div { class: "mobile-drawer-heading",
-                    Brand { on_navigate: close }
+                    Brand { name: short_name, on_navigate: close }
                     button { class: "icon-button", r#type: "button", autofocus: true,
                         aria_label: "메뉴 닫기", title: "메뉴 닫기", onclick: move |_| close.call(()), X {} }
                 }
-                nav { class: "sidebar-nav", aria_label: "앱 메뉴",
-                    SidebarLinks { active: active.clone(), on_navigate: close }
-                    AdminLink { on_navigate: close }
-                    SettingsLink { active: active == "settings", on_navigate: close }
-                    if account.is_some() {
-                        super::shortcut_guide::ShortcutGuideButton { before_open: Some(close), return_to: TRIGGER_ID }
-                    }
-                    div { class: "sidebar-bottom",
-                        if account.is_some() {
-                            ConnectionStatus {}
-                            LogoutButton { navigation: true }
+                if open() {
+                    nav { class: "sidebar-nav", aria_label: "앱 메뉴",
+                        TimelineLink { active: active == "home", on_navigate: close }
+                        SidebarLinks { active: active.clone(), on_navigate: close }
+                        SettingsLink { active: active == "settings", on_navigate: close }
+                        if let Some(account) = account {
+                            super::SidebarMore { notifications_active: active == "notifications", close_drawer: close }
+                            div { class: "sidebar-bottom",
+                                hr { class: "sidebar-account-divider" }
+                                ConnectionStatus {}
+                                super::SidebarAccount { account, close_drawer: close }
+                            }
                         }
                     }
                 }
@@ -163,9 +137,10 @@ pub(super) fn MobileNavigation(active: String) -> Element {
 }
 
 #[component]
-pub(super) fn TimelineLink(active: bool) -> Element {
+pub(super) fn TimelineLink(active: bool, #[props(default)] on_navigate: Option<EventHandler<()>>) -> Element {
     rsx! {
         Link { to: Route::Timeline {}, aria_label: "타임라인", title: "타임라인",
+            onclick: move |_| { if let Some(close) = on_navigate { close.call(()); } },
             class: nav_class(active), aria_current: active.then_some("page"), House {} span { "타임라인" } }
     }
 }
@@ -231,17 +206,13 @@ fn nav_class(active: bool) -> &'static str {
 }
 
 #[component]
-pub(super) fn ConnectionStatus(#[props(default)] desktop: bool) -> Element {
+pub(super) fn ConnectionStatus() -> Element {
     let state = use_context::<AppState>();
     let connected = (state.live)() == "실시간 연결됨";
     rsx! {
         p { class: "connection-status", role: "status", title: "{state.live}",
-            if desktop {
-                span { class: if connected { "connection-icon connected" } else { "connection-icon" }, aria_hidden: "true",
-                    if connected { Activity {} } else { X {} }
-                }
-            } else {
-                span { class: if connected { "status-dot connected" } else { "status-dot" } }
+            span { class: if connected { "connection-icon connected" } else { "connection-icon" }, aria_hidden: "true",
+                if connected { Activity {} } else { X {} }
             }
             span { "{state.live}" }
         }
@@ -270,17 +241,6 @@ pub(super) fn ModeSwitch(change_mode: EventHandler<DisplayMode>) -> Element {
 }
 
 #[component]
-fn AccountProfile(account: Account) -> Element {
-    let username = account.username.clone();
-    rsx! {
-        Link { to: Route::AppProfile { username }, class: "account-switch",
-            aria_label: "내 프로필", title: "내 프로필",
-            Avatar { account }
-        }
-    }
-}
-
-#[component]
 pub(super) fn ComposeLauncher() -> Element {
     let state = use_context::<AppState>();
     let origin = use_global_publication_origin();
@@ -290,7 +250,7 @@ pub(super) fn ComposeLauncher() -> Element {
             aria_haspopup: "dialog", r#type: "button", disabled: !(state.interactive)(),
             onmounted: move |event| opener.set(Some(event.data())),
             onclick: move |_| state.open_composer(None, opener.peek().clone(), origin()),
-            PencilLine {} span { class: "desktop-compose-label", "새 글 쓰기" } span { class: "mobile-compose-label", "글쓰기" }
+            PencilLine {} span { "새 글 쓰기" }
         }
     }
 }

@@ -40,6 +40,17 @@ pub(super) enum Column {
     Notifications,
 }
 
+impl From<crate::models::FeedKind> for Column {
+    fn from(feed: crate::models::FeedKind) -> Self {
+        use crate::models::FeedKind;
+        match feed {
+            FeedKind::Home => Self::Home,
+            FeedKind::Local => Self::Local,
+            FeedKind::Social => Self::Social,
+        }
+    }
+}
+
 impl Column {
     pub const ALL: [Self; 4] = [Self::Home, Self::Local, Self::Social, Self::Notifications];
 

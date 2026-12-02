@@ -206,6 +206,9 @@ pub struct AppState {
     pub visible_notes: Signal<HashMap<String, usize>>,
     pub mode: Signal<DisplayMode>,
     pub mode_saving: Signal<bool>,
+    pub mobile_primary_feed: Signal<FeedKind>,
+    mobile_primary_feed_saving: Signal<bool>,
+    mobile_primary_feed_epoch: Signal<u64>,
     pub appearance: Signal<Appearance>,
     /// The viewer's fixed default composer scope; `None` means "last used".
     pub default_visibility: Signal<Option<Visibility>>,
@@ -266,6 +269,9 @@ impl AppState {
                 self.default_visibility.set(None);
                 self.default_visibility_ready.set(false);
                 self.default_visibility_epoch += 1;
+                self.mobile_primary_feed.set(FeedKind::Home);
+                self.mobile_primary_feed_saving.set(false);
+                self.mobile_primary_feed_epoch += 1;
                 self.last_published
                     .set(account.as_ref().and_then(|user| composer::last_scope(&user.id)));
                 self.appearance.set(Appearance::default());
@@ -343,7 +349,11 @@ impl AppState {
         }
     }
 
-    fn apply_settings(mut self, settings: UserSettings, visibility_epoch: u64) {
+    fn settings_epochs(self) -> (u64, u64) {
+        (*self.default_visibility_epoch.peek(), *self.mobile_primary_feed_epoch.peek())
+    }
+
+    fn apply_settings(mut self, settings: UserSettings, (visibility_epoch, mobile_feed_epoch): (u64, u64)) {
         self.follow_locked.set(settings.follow_locked);
         self.set_account(Some(settings.account));
         self.mode.set(settings.display_mode);
@@ -351,6 +361,11 @@ impl AppState {
         self.max_upload_bytes.set(settings.max_upload_bytes);
         if *self.default_visibility_epoch.peek() == visibility_epoch {
             self.set_default_visibility(settings.default_visibility);
+        }
+        if *self.mobile_primary_feed_epoch.peek() == mobile_feed_epoch
+            && *self.mobile_primary_feed.peek() != settings.mobile_primary_feed
+        {
+            self.mobile_primary_feed.set(settings.mobile_primary_feed);
         }
     }
 
@@ -848,6 +863,8 @@ struct SessionView {
     account: Account,
     display_mode: DisplayMode,
     #[serde(default)]
+    mobile_primary_feed: FeedKind,
+    #[serde(default)]
     appearance: Appearance,
     #[serde(default)]
     default_visibility: Option<Visibility>,
@@ -863,18 +880,16 @@ impl SessionView {
             let Some(user) = crate::server::auth::current_user().await.map_err(|_| ())? else {
                 return Ok(None);
             };
-            let appearance = crate::server::settings::appearance_for(&user.id)
-                .await
-                .unwrap_or_default();
-            let default_visibility = crate::server::settings::default_visibility_for(&user.id)
-                .await
-                .ok();
+            let preferences = crate::server::settings::preferences_for(&user.id).await;
+            let default_visibility_ready = preferences.is_ok();
+            let preferences = preferences.unwrap_or_default();
             Ok(Some(Self {
                 account: user.account(false),
                 display_mode: user.display_mode(),
-                appearance,
-                default_visibility: default_visibility.flatten(),
-                default_visibility_ready: default_visibility.is_some(),
+                mobile_primary_feed: preferences.mobile_primary_feed,
+                appearance: preferences.appearance,
+                default_visibility: preferences.default_visibility,
+                default_visibility_ready,
                 max_upload_bytes: crate::server::config().upload_limit_bytes,
             }))
         }
@@ -891,6 +906,7 @@ impl SessionView {
             Ok(settings) if settings.account.id == account.id => Self {
                 account: settings.account,
                 display_mode: settings.display_mode,
+                mobile_primary_feed: settings.mobile_primary_feed,
                 appearance: settings.appearance,
                 default_visibility: settings.default_visibility,
                 default_visibility_ready: true,
@@ -899,6 +915,7 @@ impl SessionView {
             _ => Self {
                 account,
                 display_mode: DisplayMode::Single,
+                mobile_primary_feed: FeedKind::Home,
                 appearance: Appearance::default(),
                 default_visibility: None,
                 default_visibility_ready: false,
@@ -959,6 +976,9 @@ pub fn App() -> Element {
         visible_notes: Signal::new(HashMap::new()),
         mode: Signal::new(session.as_ref().map(|s| s.display_mode).unwrap_or_default()),
         mode_saving: Signal::new(false),
+        mobile_primary_feed: Signal::new(session.as_ref().map(|s| s.mobile_primary_feed).unwrap_or_default()),
+        mobile_primary_feed_saving: Signal::new(false),
+        mobile_primary_feed_epoch: Signal::new(0),
         appearance: Signal::new(state_appearance.clone()),
         default_visibility: Signal::new(session.as_ref().and_then(|s| s.default_visibility)),
         default_visibility_ready: Signal::new(
@@ -1040,6 +1060,7 @@ fn SessionConnection(recover_session: bool) -> Element {
             Ok(Some(session)) => {
                 state.set_account(Some(session.account));
                 state.mode.set(session.display_mode);
+                state.mobile_primary_feed.set(session.mobile_primary_feed);
                 state.appearance.set(session.appearance);
                 state.max_upload_bytes.set(session.max_upload_bytes);
                 if session.default_visibility_ready {
@@ -1054,6 +1075,8 @@ fn SessionConnection(recover_session: bool) -> Element {
     let _ = recover_session;
     rsx! { if let Some(account) = (state.account)() { LiveUpdates { key: "{account.id}", account_id: account.id } } }
 }
+
+pub(super) const LIVE_RECONNECTING: &str = "다시 연결 중";
 
 #[component]
 fn LiveUpdates(account_id: String) -> Element {
@@ -1073,7 +1096,7 @@ fn LiveUpdates(account_id: String) -> Element {
                         if attempts == 0 {
                             "연결 중"
                         } else {
-                            "다시 연결 중"
+                            LIVE_RECONNECTING
                         }
                         .into(),
                     );
@@ -1154,7 +1177,7 @@ fn LiveUpdates(account_id: String) -> Element {
 
                                         if event.account || event.reset {
                                             let viewer_revision = *state.viewer_revision.peek();
-                                            let visibility_epoch = *state.default_visibility_epoch.peek();
+                                            let settings_epochs = state.settings_epochs();
                                             match api::settings().await {
                                                 Ok(settings) => {
                                                     if settings.account.id != _account_id
@@ -1162,7 +1185,7 @@ fn LiveUpdates(account_id: String) -> Element {
                                                     {
                                                         break;
                                                     }
-                                                    state.apply_settings(settings, visibility_epoch);
+                                                    state.apply_settings(settings, settings_epochs);
                                                 }
                                                 Err(error) if state.expire_session(viewer_revision, &error) => return,
                                                 Err(_) => break,
@@ -1176,7 +1199,7 @@ fn LiveUpdates(account_id: String) -> Element {
                     }
 
                     attempts = attempts.saturating_add(1);
-                    state.live.set("다시 연결 중".into());
+                    state.live.set(LIVE_RECONNECTING.into());
                     let delay = (1_000_u32.saturating_mul(2_u32.pow(attempts.min(4)))).min(20_000);
                     gloo_timers::future::TimeoutFuture::new(delay).await;
                 }

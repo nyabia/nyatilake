@@ -214,6 +214,7 @@ diesel::table! {
         accent_color -> Nullable<Text>,
         font_size -> Text,
         default_visibility -> Nullable<Text>,
+        mobile_primary_feed -> Text,
     }
 }
 diesel::joinable!(account_appearance -> accounts (account_id));

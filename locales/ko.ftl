@@ -422,6 +422,8 @@ settings-font-size-normal = 보통
 settings-font-size-large = 크게
 settings-font-size-very-large = 아주 크게
 settings-font-size-hint = 보통이 기본이며, 크게는 기존 106.25%와 같습니다. 글자 크기는 공개 화면과 앱 전체에 적용됩니다.
+settings-mobile-primary-feed = 모바일 기본 타임라인
+settings-mobile-primary-feed-hint = 모바일 하단 가운데 버튼으로 열 타임라인을 고르세요. PC의 화면 구성은 바뀌지 않습니다.
 
 settings-default-visibility = 기본 공개 범위
 settings-default-visibility-last = 마지막 사용
@@ -562,6 +564,8 @@ shortcut-guide-composer = 작성창
 shortcut-guide-submit = 작성 내용 제출하기
 
 mobile-columns = 칼럼 선택
+mobile-other-columns = 칼럼
+mobile-live-reconnect = 실시간 연결이 끊겼어요. 다시 연결 중이에요.
 navigation-more = 더 보기
 navigation-account = 계정 메뉴
 navigation-switch-to-single = 1칼럼 보기로 전환

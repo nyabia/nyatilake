@@ -469,6 +469,14 @@ pub async fn update_display_settings(
     crate::server::settings::update_display(display_mode).await
 }
 
+#[post("/api/settings/mobile-primary-feed")]
+pub async fn update_mobile_primary_feed(
+    feed: FeedKind,
+    expected_account_id: Option<String>,
+) -> Result<FeedKind, ServerFnError> {
+    crate::server::settings::update_mobile_primary_feed(feed, expected_account_id.as_deref()).await
+}
+
 #[get("/api/settings/deck?expected_account")]
 pub async fn deck_layout(expected_account: String) -> Result<SavedDeck, ServerFnError> {
     crate::server::settings::deck::get(&expected_account).await

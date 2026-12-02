@@ -294,12 +294,12 @@ pub fn AccountForm(joining: bool) -> Element {
                             let account_id = account.id.clone();
                             state.set_account(Some(account));
                             let viewer_revision = *state.viewer_revision.peek();
-                            let visibility_epoch = *state.default_visibility_epoch.peek();
+                            let settings_epochs = state.settings_epochs();
                             if let Ok(settings) = api::settings().await {
                                 if settings.account.id == account_id
                                     && viewer_revision == *state.viewer_revision.peek()
                                 {
-                                    state.apply_settings(settings, visibility_epoch);
+                                    state.apply_settings(settings, settings_epochs);
                                 }
                             }
                             if joining {

@@ -6,7 +6,8 @@ use super::{
     i18n::Message,
     image_crop::{CropEditor, CropTarget},
     image_crop_source::{load_owned_image, same_file, stored_image_id},
-    note_navigation::settings_has_app_origin,
+    note_navigation::{settings_has_app_origin, Column},
+    pages::ColumnIcon,
     search::RemoteProfileLookup, shared::*, AppState, Route,
 };
 use crate::{api, models::*};
@@ -116,7 +117,10 @@ pub(super) fn SettingsScreen(section: SettingsSection, mobile: bool) -> Element 
                         match section {
                             SettingsSection::Profile => rsx! { profile::ProfileSettings { key: "{account.id}" } },
                             SettingsSection::Theme => rsx! { ThemeSettings {} },
-                            SettingsSection::Display => rsx! { DisplaySettings {} },
+                            SettingsSection::Display => rsx! {
+                                DisplaySettings {}
+                                {rsx! { MobilePrimaryFeedSettings { key: "{account.id}", account_id: account.id } }}
+                            },
                             SettingsSection::Privacy | SettingsSection::Storage => rsx! { LoadedSettings { key: "{section.slug()}", section } },
                             SettingsSection::Account => rsx! {
                                 section { id: "login-security", class: "settings-card", aria_labelledby: "login-security-title",
@@ -462,6 +466,73 @@ fn DisplaySettings() -> Element {
             }
             if let Some(message) = error() { ErrorNotice { message } }
             SaveSettings { busy: saving(), saved: saved() }
+        }
+    }
+}
+
+#[component]
+fn MobilePrimaryFeedSettings(account_id: String) -> Element {
+    let mut state = use_context::<AppState>();
+    let mut busy = state.mobile_primary_feed_saving;
+    let mut draft = use_signal(|| None::<FeedKind>);
+    let mut error = use_signal(|| None::<String>);
+    let mut saved = use_signal(|| false);
+    let selected = draft().unwrap_or_else(|| (state.mobile_primary_feed)());
+    let choices = [
+        (FeedKind::Home, Column::Home),
+        (FeedKind::Local, Column::Local),
+        (FeedKind::Social, Column::Social),
+    ];
+
+    rsx! {
+        form { id: "mobile-primary-feed-settings", class: "settings-card", onsubmit: move |event| {
+            event.prevent_default();
+            if *busy.peek() || !state.account.peek().as_ref().is_some_and(|user| user.id == account_id) {
+                return;
+            }
+            let account_id = account_id.clone();
+            let epoch = *state.mobile_primary_feed_epoch.peek();
+            busy.set(true);
+            saved.set(false);
+            error.set(None);
+            spawn_forever(async move {
+                let result = api::update_mobile_primary_feed(selected, Some(account_id)).await;
+                if *state.mobile_primary_feed_epoch.peek() != epoch {
+                    return;
+                }
+                match result {
+                    Ok(feed) => {
+                        state.mobile_primary_feed_epoch += 1;
+                        state.mobile_primary_feed.set(feed);
+                        if let Ok(mut draft) = draft.try_write() { *draft = None; }
+                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
+                    }
+                    Err(err) => {
+                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
+                    }
+                }
+                busy.set(false);
+            });
+        },
+            fieldset { class: "layout-preference", disabled: busy(), aria_describedby: "mobile-primary-feed-hint",
+                legend { Smartphone {} {Message::SettingsMobilePrimaryFeed.text()} }
+                div { class: "layout-options",
+                    for (feed, column) in choices {
+                        label {
+                            key: "{column.key()}",
+                            class: if selected == feed { "layout-option selected" } else { "layout-option" },
+                            input { r#type: "radio", name: "mobile-primary-feed", value: column.key(), checked: selected == feed,
+                                onchange: move |_| { draft.set(Some(feed)); saved.set(false); }
+                            }
+                            ColumnIcon { column }
+                            strong { {column.label()} }
+                        }
+                    }
+                }
+            }
+            p { id: "mobile-primary-feed-hint", class: "section-description", {Message::SettingsMobilePrimaryFeedHint.text()} }
+            if let Some(message) = error() { ErrorNotice { message } }
+            SaveSettings { busy: busy(), saved: saved() }
         }
     }
 }

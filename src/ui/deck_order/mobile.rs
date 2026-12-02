@@ -16,7 +16,7 @@ use crate::{
     },
 };
 use dioxus::prelude::*;
-use lucide_dioxus::{Ellipsis, LayoutGrid};
+use lucide_dioxus::{ChevronUp, LayoutGrid};
 use std::collections::BTreeMap;
 
 const PICKER_ID: &str = "mobile-column-picker";
@@ -128,106 +128,163 @@ pub(in crate::ui) fn DeckScope(viewer: Viewer, desktop_visible: bool, children: 
     children
 }
 
-#[component]
-pub(in crate::ui) fn MobileMore(route: Route) -> Element {
-    let mut mobile = use_context::<MobileColumns>();
-    let DeckSession { sync, viewer, retry, widget_names, .. } = use_context::<DeckSession>();
+fn use_select_column(mut mobile: MobileColumns, timeline: bool) -> Callback<MobileColumn> {
     let nav = navigator();
-    let mut filter = use_signal(String::new);
-    let mut open = use_signal(|| false);
-    let timeline = matches!(route, Route::Timeline {});
-    let notifications = matches!(route, Route::Notifications {});
-    let composer = viewer.state.composer_open;
-    use_effect(use_reactive((&route,), move |_| {
-        if *open.peek() { close_picker(); }
-    }));
-    use_effect(move || {
-        if composer() && *open.peek() { close_picker(); }
-    });
-
-    let options = use_memo(move || {
-        let saved = sync.saved.read();
-        let Some(saved) = saved.as_ref() else { return Vec::new(); };
-        let names = widget_names.read();
-        cells(&saved.layout).filter_map(|cell| {
-            names.get(&cell.id).map(|name| (cell.id.clone(), name.clone()))
-        }).collect::<Vec<_>>()
-    });
-
-    let query = filter.read().trim().to_lowercase();
-    let selected = mobile.selected.read();
-    let label = Message::NavigationMore.text();
-    let show_notifications = Column::Notifications.label().contains(query.as_str());
-    let widgets = options.read();
-    let matching = widgets.iter().filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(query.as_str()));
-    let loaded = sync.saved.read().is_some();
-    let no_matches = loaded && !show_notifications && matching.clone().next().is_none();
-    let current = notifications || (timeline && matches!(&*selected, MobileColumn::Widget(_)));
-
-    rsx! {
-        button { class: if current { "mobile-more-trigger selected" } else { "mobile-more-trigger" },
-            r#type: "button", aria_label: label.clone(), aria_expanded: open(),
-            aria_controls: PICKER_ID, "popovertarget": PICKER_ID,
-            onclick: move |_| { if !open() { filter.set(String::new()); } },
-            Ellipsis {} span { "{label}" }
+    use_callback(move |target: MobileColumn| {
+        if timeline && *mobile.selected.peek() == target {
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            {
+                let selector = match target {
+                    MobileColumn::Feed(_) => ".mobile-workspace .feed-slot:not([hidden]) .feed-slot-list:not([hidden]) .feed-scroll",
+                    MobileColumn::Widget(_) => ".mobile-workspace .mobile-widget-surface",
+                };
+                let Some(doc) = web_sys::window().and_then(|window| window.document()) else { return; };
+                if let Ok(Some(surface)) = doc.query_selector(selector) {
+                    surface.set_scroll_top(0);
+                }
+            }
+            return;
         }
-        div { id: PICKER_ID, class: "mobile-more-picker", popover: "auto", role: "group", aria_label: label,
-            ontoggle: move |event| open.set(popover_open(event)),
-            input { r#type: "search", aria_label: Message::MobileColumnSearch.text(),
-                placeholder: Message::MobileColumnSearch.text(), value: "{filter}",
-                oninput: move |event| filter.set(event.value()),
-            }
-            if show_notifications {
-                button { class: "action-popover-option", r#type: "button", aria_pressed: notifications,
-                    "popovertarget": PICKER_ID, "popovertargetaction": "hide",
-                    onclick: move |_| { if !notifications { nav.push(Route::Notifications {}); } },
-                    ColumnIcon { column: Column::Notifications } span { {Column::Notifications.label()} }
-                }
-            }
-            for (id, name) in matching {
-                {
-                    let pressed = timeline && matches!(&*selected, MobileColumn::Widget(current) if current == id);
-                    let id = id.clone();
-                    rsx! {
-                        button { key: "{id}", class: "action-popover-option", r#type: "button", aria_pressed: pressed,
-                            "popovertarget": PICKER_ID, "popovertargetaction": "hide",
-                            onclick: move |_| {
-                                mobile.selected.set(MobileColumn::Widget(id.clone()));
-                                if !timeline { nav.push(Route::Timeline {}); }
-                            },
-                            LayoutGrid {} span { "{name}" }
-                        }
-                    }
-                }
-            }
-            if no_matches { p { class: "deck-cell-placeholder", role: "status", {Message::MobileColumnNoMatch.text()} } }
-            if !loaded && !sync.failed_to_load() {
-                Loading { label: Message::DeckLoading.text() }
-            }
-            SyncNotice { sync, retry }
+
+        mobile.selected.set(target);
+        if !timeline { nav.push(Route::Timeline {}); }
+    })
+}
+
+#[component]
+pub(in crate::ui) fn MobilePrimary() -> Element {
+    let mobile = use_context::<MobileColumns>();
+    let state = use_context::<DeckSession>().viewer.state;
+    let primary = Column::from((state.mobile_primary_feed)());
+    let timeline = matches!(use_route::<Route>(), Route::Timeline {});
+    let select = use_select_column(mobile, timeline);
+    let active = timeline && (mobile.narrow)() == Some(true) && *mobile.selected.read() == MobileColumn::Feed(primary);
+    rsx! {
+        button { id: "mobile-primary-feed", r#type: "button", class: if active { "nav-item active" } else { "nav-item" },
+            aria_current: active.then_some("page"), onclick: move |_| select.call(MobileColumn::Feed(primary)),
+            ColumnIcon { column: primary } span { {primary.label()} }
         }
     }
 }
 
 #[component]
-pub(in crate::ui) fn MobileColumnInfo(route: Route) -> Element {
+pub(in crate::ui) fn MobileOtherColumns() -> Element {
     let mobile = use_context::<MobileColumns>();
-    let names = use_context::<DeckSession>().widget_names;
+    // Unmount the native top-layer popover and its help panels on a desktop resize.
     if (mobile.narrow)() != Some(true) { return VNode::empty(); }
-    let column = match route {
-        Route::Timeline {} => {
-            let selected = mobile.selected.read();
-            if let MobileColumn::Widget(id) = &*selected {
-                if let Some(name) = names.read().get(id) {
-                    return rsx! { ColumnInfo { key: "{id}", label: name.clone(), kind: ColumnInfoKind::Widgets } };
-                }
-            }
-            mobile_feed(&selected)
-        }
-        Route::Notifications {} => Column::Notifications,
-        _ => return VNode::empty(),
+    rsx! { MobileColumnPicker {} }
+}
+
+#[component]
+fn MobileColumnPicker() -> Element {
+    let mobile = use_context::<MobileColumns>();
+    let DeckSession { viewer, widget_names, .. } = use_context::<DeckSession>();
+    let state = viewer.state;
+    let route = use_route::<Route>();
+    let primary = Column::from((state.mobile_primary_feed)());
+    let timeline = matches!(route, Route::Timeline {});
+    let selected = mobile.selected.read();
+    let names = widget_names.read();
+    let other = match (timeline, &*selected) {
+        (true, MobileColumn::Feed(column)) if *column != primary => Some((Some(*column), column.label())),
+        (true, MobileColumn::Widget(id)) => names.get(id).map(|name| (None, name.as_str())),
+        _ => None,
     };
-    rsx! { ColumnInfo { key: "{column.key()}", label: column.label(), kind: ColumnInfoKind::Feed(column) } }
+    let current = match route {
+        Route::Notifications {} => Some(Column::Notifications),
+        Route::Timeline {} if *selected == MobileColumn::Feed(primary) => Some(primary),
+        _ => None,
+    };
+
+    let mut open = use_signal(|| false);
+    use_effect(use_reactive((&route,), move |_| {
+        if *open.peek() { close_picker(); }
+    }));
+    use_effect(move || {
+        if (state.composer_open)() && *open.peek() { close_picker(); }
+    });
+
+    let action = Message::MobileColumns.text();
+    let label = other.map_or_else(|| action.clone(), |(_, name)| format!("{action}: {name}"));
+    rsx! {
+        button { id: "mobile-other-columns", class: if other.is_some() { "nav-item active" } else { "nav-item" }, r#type: "button",
+            "data-has-selection": other.map(|_| ""), aria_current: other.map(|_| "page"), aria_label: label.clone(), title: label,
+            aria_expanded: open(), aria_controls: PICKER_ID, "popovertarget": PICKER_ID,
+            if let Some((column, name)) = other {
+                ChevronUp { class: "mobile-column-caret" }
+                if let Some(column) = column { ColumnIcon { column } } else { LayoutGrid {} }
+                span { class: "mobile-column-trigger-label", "{name}" }
+            } else {
+                ChevronUp {} span { class: "mobile-column-trigger-label", {Message::MobileOtherColumns.text()} }
+            }
+        }
+        div { id: PICKER_ID, class: "mobile-more-picker", popover: "auto", role: "group", aria_label: action,
+            ontoggle: move |event| open.set(popover_open(event)),
+            if open() { MobilePickerContents { primary, current, timeline } }
+        }
+    }
+}
+
+#[component]
+fn MobilePickerContents(primary: Column, current: Option<Column>, timeline: bool) -> Element {
+    let mobile = use_context::<MobileColumns>();
+    let select = use_select_column(mobile, timeline);
+    let DeckSession { sync, retry, widget_names, .. } = use_context::<DeckSession>();
+    let mut filter = use_signal(String::new);
+    let query = filter.read().trim().to_lowercase();
+    let matches = |name: &str| query.is_empty() || name.to_lowercase().contains(query.as_str());
+
+    let mut feeds = Column::ALL.into_iter().filter(|&column| {
+        column != Column::Notifications && column != primary && matches(column.label())
+    }).peekable();
+    let saved = sync.saved.read();
+    let names = widget_names.read();
+    let mut widgets = saved.iter().flat_map(|saved| cells(&saved.layout)).filter_map(|cell| {
+        let name = names.get(&cell.id)?;
+        matches(name).then_some((&cell.id, name))
+    }).peekable();
+    let no_matches = saved.is_some() && feeds.peek().is_none() && widgets.peek().is_none();
+    let selected = mobile.selected.read();
+
+    rsx! {
+        if let Some(column) = current {
+            div { class: "mobile-column-picker-heading",
+                span { {column.label()} }
+                ColumnInfo { key: "{column.key()}", label: column.label(), kind: ColumnInfoKind::Feed(column) }
+            }
+        }
+        input { r#type: "search", aria_label: Message::MobileColumnSearch.text(),
+            placeholder: Message::MobileColumnSearch.text(), value: "{filter}", oninput: move |event| filter.set(event.value()),
+        }
+        for column in feeds {
+            MobilePickerRow { key: "{column.key()}", target: MobileColumn::Feed(column), label: column.label(),
+                pressed: timeline && *selected == MobileColumn::Feed(column), select }
+        }
+        for (id, name) in widgets {
+            MobilePickerRow { key: "{id}", target: MobileColumn::Widget(id.clone()), label: name.clone(),
+                pressed: timeline && matches!(&*selected, MobileColumn::Widget(current) if current == id), select }
+        }
+        if no_matches { p { class: "deck-cell-placeholder", role: "status", {Message::MobileColumnNoMatch.text()} } }
+        if saved.is_none() && !sync.failed_to_load() { Loading { label: Message::DeckLoading.text() } }
+        SyncNotice { sync, retry }
+    }
+}
+
+#[component]
+fn MobilePickerRow(target: MobileColumn, label: String, pressed: bool, select: Callback<MobileColumn>) -> Element {
+    let (icon, kind) = match &target {
+        MobileColumn::Feed(column) => (rsx! { ColumnIcon { column: *column } }, ColumnInfoKind::Feed(*column)),
+        MobileColumn::Widget(_) => (rsx! { LayoutGrid {} }, ColumnInfoKind::Widgets),
+    };
+    rsx! {
+        div { class: "mobile-column-picker-row",
+            button { class: "action-popover-option", r#type: "button", aria_pressed: pressed,
+                "popovertarget": PICKER_ID, "popovertargetaction": "hide", onclick: move |_| select.call(target.clone()),
+                {icon} span { "{label}" }
+            }
+            ColumnInfo { label, kind }
+        }
+    }
 }
 
 fn close_picker() {

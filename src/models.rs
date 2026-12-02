@@ -602,6 +602,8 @@ pub struct UserSettings {
     pub appearance: Appearance,
     pub account: Account,
     pub display_mode: DisplayMode,
+    #[serde(default)]
+    pub mobile_primary_feed: FeedKind,
     pub media_used_bytes: i64,
     pub media_quota_bytes: Option<i64>,
     pub max_upload_bytes: u64,
@@ -844,6 +846,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(settings.default_visibility, None);
+        assert_eq!(settings.mobile_primary_feed, super::FeedKind::Home);
         assert!(to_value(&settings).unwrap().get("default_visibility").is_none());
 
         let fixed = from_value::<super::UserSettings>(json!({
@@ -855,9 +858,12 @@ mod tests {
             "media_used_bytes": 0,
             "media_quota_bytes": null,
             "max_upload_bytes": 1024,
-            "default_visibility": "followers"
+            "default_visibility": "followers",
+            "mobile_primary_feed": "social"
         }))
         .unwrap();
         assert_eq!(fixed.default_visibility, Some(super::Visibility::Followers));
+        assert_eq!(fixed.mobile_primary_feed, super::FeedKind::Social);
+        assert_eq!(to_value(fixed).unwrap()["mobile_primary_feed"], "social");
     }
 }

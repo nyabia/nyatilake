@@ -6,8 +6,8 @@ use super::{
     schema::{account_appearance, accounts, media, site_settings},
 };
 use crate::models::{
-    Account, AccountMediaQuota, Appearance, ColorTheme, DisplayMode, FontSize, UpdateSettings,
-    UserSettings, Visibility,
+    Account, AccountMediaQuota, Appearance, ColorTheme, DisplayMode, FeedKind, FontSize,
+    UpdateSettings, UserSettings, Visibility,
 };
 use diesel::{prelude::*, OptionalExtension};
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -60,18 +60,18 @@ async fn for_user(user: db::UserRow) -> Result<UserSettings, ServerFnError> {
     let follow_locked = super::relationships::follow_approval_required(&mut conn, &user.id)
         .await
         .map_err(db::internal)?;
-    let appearance = read_appearance(&mut conn, &user.id).await?;
-    let default_visibility = read_default_visibility(&mut conn, &user.id).await?;
+    let preferences = read_preferences(&mut conn, &user.id).await?;
     Ok(UserSettings {
         follow_locked,
         federation_enabled: super::config().federation_enabled,
-        appearance,
+        appearance: preferences.appearance,
         account: user.account(false),
         display_mode: user.display_mode(),
+        mobile_primary_feed: preferences.mobile_primary_feed,
         media_used_bytes: used,
         media_quota_bytes: quota,
         max_upload_bytes: super::config().upload_limit_bytes,
-        default_visibility,
+        default_visibility: preferences.default_visibility,
     })
 }
 
@@ -111,29 +111,66 @@ pub async fn update_display(display_mode: DisplayMode) -> Result<DisplayMode, Se
         .display_mode())
 }
 
-pub async fn appearance_for(user_id: &str) -> Result<Appearance, ServerFnError> {
-    let mut conn = db::connection().await?;
-    read_appearance(&mut conn, user_id).await
+#[derive(Default)]
+pub(crate) struct AccountPreferences {
+    pub appearance: Appearance,
+    pub default_visibility: Option<Visibility>,
+    pub mobile_primary_feed: FeedKind,
 }
 
-/// Thin read for SSR session bootstrap; `None` means "last used".
-pub async fn default_visibility_for(user_id: &str) -> Result<Option<Visibility>, ServerFnError> {
+/// Read the private preferences needed to bootstrap the viewer without loading quota data.
+pub(crate) async fn preferences_for(user_id: &str) -> Result<AccountPreferences, ServerFnError> {
     let mut conn = db::connection().await?;
-    read_default_visibility(&mut conn, user_id).await
+    read_preferences(&mut conn, user_id).await
 }
 
-async fn read_default_visibility(
+pub async fn update_mobile_primary_feed(
+    feed: FeedKind,
+    expected_account_id: Option<&str>,
+) -> Result<FeedKind, ServerFnError> {
+    let user = auth::mutation_user_for(expected_account_id).await?;
+    let mut conn = db::connection().await?;
+    store_mobile_primary_feed(&mut conn, &user.id, feed).await?;
+    Ok(feed)
+}
+
+async fn store_mobile_primary_feed(
     conn: &mut diesel_async::AsyncPgConnection,
-    user_id: &str,
-) -> Result<Option<Visibility>, ServerFnError> {
-    let stored = account_appearance::table
-        .find(user_id)
-        .select(account_appearance::default_visibility)
-        .first::<Option<String>>(conn)
+    account_id: &str,
+    feed: FeedKind,
+) -> Result<(), ServerFnError> {
+    let stored = match feed {
+        FeedKind::Home => "home",
+        FeedKind::Local => "local",
+        FeedKind::Social => "social",
+    };
+    (*conn)
+        .transaction::<_, db::TransactionError, _>(async |conn| {
+            super::posts::ensure_outbox_budget(conn).await?;
+            diesel::insert_into(account_appearance::table)
+                .values((
+                    account_appearance::account_id.eq(account_id),
+                    account_appearance::mobile_primary_feed.eq(stored),
+                ))
+                .on_conflict(account_appearance::account_id)
+                .do_update()
+                .set(account_appearance::mobile_primary_feed.eq(stored))
+                .execute(conn)
+                .await
+                .map_err(db::internal)?;
+
+            super::posts::emit_event(
+                conn,
+                "settings.updated",
+                account_id,
+                1,
+                serde_json::json!({"account_id": account_id}),
+            )
+            .await?;
+            Ok(())
+        })
         .await
-        .optional()
-        .map_err(db::internal)?;
-    Ok(stored.flatten().as_deref().map(parse_visibility))
+        .map_err(|error| error.0)
 }
 
 /// Stores only the preference column; appearance and every other preference
@@ -208,28 +245,40 @@ fn visibility_name(value: Visibility) -> &'static str {
     }
 }
 
-async fn read_appearance(
+async fn read_preferences(
     conn: &mut diesel_async::AsyncPgConnection,
     user_id: &str,
-) -> Result<Appearance, ServerFnError> {
+) -> Result<AccountPreferences, ServerFnError> {
     let row = account_appearance::table
         .find(user_id)
         .select((
             account_appearance::theme,
             account_appearance::accent_color,
             account_appearance::font_size,
+            account_appearance::default_visibility,
+            account_appearance::mobile_primary_feed,
         ))
-        .first::<(String, Option<String>, String)>(conn)
+        .first::<(String, Option<String>, String, Option<String>, String)>(conn)
         .await
         .optional()
         .map_err(db::internal)?;
-    Ok(row.map_or_else(Appearance::default, |(theme, accent_color, font_size)| {
-        Appearance {
+
+    let Some((theme, accent_color, font_size, visibility, feed)) = row else {
+        return Ok(AccountPreferences::default());
+    };
+    Ok(AccountPreferences {
+        appearance: Appearance {
             theme: theme_from_db(&theme),
-            font_size: font_size_from_db(&font_size),
             accent_color,
-        }
-    }))
+            font_size: font_size_from_db(&font_size),
+        },
+        default_visibility: visibility.as_deref().map(parse_visibility),
+        mobile_primary_feed: match feed.as_str() {
+            "local" => FeedKind::Local,
+            "social" => FeedKind::Social,
+            _ => FeedKind::Home,
+        },
+    })
 }
 
 pub async fn update_appearance(input: Appearance) -> Result<Appearance, ServerFnError> {
@@ -695,9 +744,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            read_default_visibility(&mut conn, "visibility_owner")
+            read_preferences(&mut conn, "visibility_owner")
                 .await
-                .unwrap(),
+                .unwrap()
+                .default_visibility,
             None,
         );
         assert_eq!(
@@ -729,5 +779,57 @@ mod tests {
                 .unwrap(),
             2,
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn mobile_primary_feed_is_per_account_and_survives_unrelated_writes() {
+        crate::server::CONFIG
+            .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(url.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+
+        let owner = "mobile_feed_owner";
+        let other = "mobile_feed_other";
+        for id in [owner, other] {
+            diesel::insert_into(accounts::table)
+                .values((
+                    accounts::id.eq(id),
+                    accounts::username.eq(id),
+                    accounts::display_name.eq(id),
+                    accounts::password_hash.eq("!"),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        assert_eq!(read_preferences(&mut conn, owner).await.unwrap().mobile_primary_feed, FeedKind::Home);
+
+        store_mobile_primary_feed(&mut conn, owner, FeedKind::Local).await.unwrap();
+        store_appearance(&mut conn, owner, "dark", None, "large").await.unwrap();
+        store_default_visibility(&mut conn, owner, Some("followers")).await.unwrap();
+        diesel::update(accounts::table.find(owner))
+            .set(accounts::display_mode.eq("deck"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(read_preferences(&mut conn, owner).await.unwrap().mobile_primary_feed, FeedKind::Local);
+        assert_eq!(read_preferences(&mut conn, other).await.unwrap().mobile_primary_feed, FeedKind::Home);
+
+        store_mobile_primary_feed(&mut conn, owner, FeedKind::Social).await.unwrap();
+        let preferences = read_preferences(&mut conn, owner).await.unwrap();
+        assert_eq!(preferences.mobile_primary_feed, FeedKind::Social);
+        assert_eq!(preferences.appearance.theme, ColorTheme::Dark);
+        assert_eq!(preferences.appearance.font_size, FontSize::Large);
+        assert_eq!(preferences.default_visibility, Some(Visibility::Followers));
+        assert_eq!(
+            accounts::table.find(owner).select(accounts::display_mode).first::<String>(&mut conn).await.unwrap(),
+            "deck"
+        );
+
+        store_mobile_primary_feed(&mut conn, owner, FeedKind::Home).await.unwrap();
+        assert_eq!(read_preferences(&mut conn, owner).await.unwrap().mobile_primary_feed, FeedKind::Home);
     }
 }

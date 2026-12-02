@@ -4,7 +4,7 @@ mod mobile;
 mod scroll;
 mod sync;
 
-pub(super) use mobile::{DeckScope, MobileColumnInfo, MobileMore, MobileWorkspace, use_global_publication_origin, use_single_column};
+pub(super) use mobile::{DeckScope, MobileOtherColumns, MobilePrimary, MobileWorkspace, use_global_publication_origin, use_single_column};
 use self::{controls::{Gear, WidgetEditor}, layout::*, mobile::DeckSession, sync::SyncNotice};
 use super::{
     AppState, Route,

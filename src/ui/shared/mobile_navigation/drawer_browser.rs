@@ -35,7 +35,7 @@ pub(super) fn wrap_tab(backward: bool) -> bool {
 fn wrap_focus(backward: bool) -> Option<()> {
     let dialog = element::<HtmlDialogElement>(DRAWER_ID)?;
     let active = dialog.owner_document()?.active_element()?;
-    let stops = dialog.query_selector_all("a[href], button:not(:disabled)").ok()?;
+    let stops = dialog.query_selector_all(":is(a[href],button:not(:disabled)):not([popover]:not(:popover-open) *)").ok()?;
     let first = stops.item(0)?;
     let last = stops.item(stops.length() - 1)?;
     let (boundary, target) = if backward { (first, last) } else { (last, first) };

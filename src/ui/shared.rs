@@ -53,28 +53,39 @@ fn hide_popover(id: &str) {
 }
 
 #[component]
-fn SidebarMore(notifications_active: bool) -> Element {
-    const MENU: &str = "sidebar-more-menu";
-    const TRIGGER: &str = "sidebar-more-trigger";
+fn SidebarMore(notifications_active: bool, #[props(default)] close_drawer: Option<EventHandler<()>>) -> Element {
+    let (menu, trigger, guide_return) = if close_drawer.is_some() {
+        ("drawer-more-menu", "drawer-more-trigger", mobile_navigation::TRIGGER_ID)
+    } else {
+        ("sidebar-more-menu", "sidebar-more-trigger", "sidebar-more-trigger")
+    };
+    let leave = move |_| {
+        hide_popover(menu);
+        if let Some(close) = close_drawer { close.call(()); }
+    };
     let label = Message::NavigationMore.text();
 
     rsx! {
-        button { id: TRIGGER, class: if notifications_active { "nav-item active" } else { "nav-item" },
-            r#type: "button", aria_label: &label, title: &label, aria_controls: MENU,
-            "popovertarget": MENU, "data-shortcut-guide-return": "",
+        button { id: trigger, class: if notifications_active { "nav-item active" } else { "nav-item" },
+            r#type: "button", aria_label: &label, title: &label, aria_controls: menu,
+            "popovertarget": menu, "data-shortcut-guide-return": "",
             Ellipsis {} span { "{label}" }
         }
-        div { id: MENU, class: "sidebar-menu", popover: "auto", role: "group", aria_label: label,
-            mobile_navigation::AdminLink { on_navigate: move |_| hide_popover(MENU) }
-            shortcut_guide::ShortcutGuideButton { return_to: TRIGGER }
-            mobile_navigation::NotificationsLink { active: notifications_active, on_navigate: move |_| hide_popover(MENU) }
+        div { id: menu, class: "sidebar-menu", popover: "auto", role: "group", aria_label: label,
+            mobile_navigation::AdminLink { on_navigate: leave }
+            shortcut_guide::ShortcutGuideButton { return_to: guide_return, before_open: close_drawer }
+            mobile_navigation::NotificationsLink { active: notifications_active, on_navigate: leave }
         }
     }
 }
 
 #[component]
-fn SidebarAccount(account: Account) -> Element {
-    const MENU: &str = "sidebar-account-menu";
+fn SidebarAccount(account: Account, #[props(default)] close_drawer: Option<EventHandler<()>>) -> Element {
+    let (menu, trigger) = if close_drawer.is_some() {
+        ("drawer-account-menu", "drawer-account-trigger")
+    } else {
+        ("sidebar-account-menu", "sidebar-account-trigger")
+    };
     let label = Message::NavigationAccount.text();
     let opener_label = format!("{label} · @{}", account.username);
     let profile = Route::AppProfile { username: account.username.clone() };
@@ -83,15 +94,18 @@ fn SidebarAccount(account: Account) -> Element {
     };
 
     rsx! {
-        button { id: "sidebar-account-trigger", class: "account-switch", r#type: "button",
-            aria_label: opener_label, title: &label, aria_controls: MENU, "popovertarget": MENU,
+        button { id: trigger, class: "account-switch", r#type: "button",
+            aria_label: opener_label, title: &label, aria_controls: menu, "popovertarget": menu,
             Avatar { account }
             {identity}
         }
-        div { id: MENU, class: "sidebar-menu sidebar-account-menu", popover: "auto", role: "group", aria_label: label,
+        div { id: menu, class: "sidebar-menu sidebar-account-menu", popover: "auto", role: "group", aria_label: label,
             LogoutButton { navigation: true, confirm: true }
             Link { to: profile, class: "nav-item", active_class: "active",
-                onclick: move |_| hide_popover(MENU), UserRound {} span { "내 프로필" } }
+                onclick: move |_| {
+                    hide_popover(menu);
+                    if let Some(close) = close_drawer { close.call(()); }
+                }, UserRound {} span { "내 프로필" } }
         }
     }
 }
@@ -660,7 +674,7 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
         && matches!(route, Route::Timeline {} | Route::AppNote { .. });
     let shell = rsx! {
         div { class: match expanded { Some(true) => "app-layout sidebar-expanded", Some(false) => "app-layout sidebar-collapsed", None => "app-layout" },
-            mobile_navigation::MobileNavigation { active: active.clone() }
+            mobile_navigation::MobileNavigation { active: active.clone(), short_name: short_name.to_owned() }
             aside { inert: (state.composer_open)().then_some(""), id: "app-sidebar", class: "sidebar",
                 div { class: "sidebar-header",
                     Brand { name: short_name.to_owned() }
@@ -678,7 +692,7 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                         if let Some(account) = account {
                             mobile_navigation::ModeSwitch { change_mode }
                             hr { class: "sidebar-account-divider" }
-                            mobile_navigation::ConnectionStatus { desktop: true }
+                            mobile_navigation::ConnectionStatus {}
                             SidebarAccount { account }
                             mobile_navigation::ComposeLauncher {}
                         }
