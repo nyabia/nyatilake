@@ -64,6 +64,10 @@ fn quote_default_scope(scope: Option<Visibility>) -> Option<Visibility> {
     scope.filter(|scope| matches!(scope, Visibility::Public | Visibility::Home))
 }
 
+fn private_reply_scope_changed(parent: Visibility, chosen: Visibility) -> bool {
+    matches!(parent, Visibility::Followers | Visibility::Specified) && chosen != parent
+}
+
 const QUOTE_SCOPE_REQUIRED: &str = "인용은 공개 또는 홈으로만 게시할 수 있어요. 공개 범위를 직접 골라 주세요.";
 const NEW_SCOPE_REQUIRED: &str = "기본 공개 범위를 확인하지 못했어요. 게시하려면 공개 범위를 직접 골라 주세요.";
 
@@ -159,9 +163,8 @@ pub fn Composer(
     };
     let display_scope = current_scope();
     let scope_message = if quoting { QUOTE_SCOPE_REQUIRED } else { NEW_SCOPE_REQUIRED };
-    let reply_mention_count = use_memo(move || {
-        if replying { reply.read().recipients(&text.read()).len() } else { 0 }
-    });
+    let private_scope_change = replying && private_reply_scope_changed(parent_visibility, visibility());
+    let reply_mention_count = if replying { reply.read().recipients(&text.read()).len() } else { 0 };
 
     let mut error = use_signal(|| None::<String>);
     let mut confirm = use_signal(|| None::<RedraftConfirm>);
@@ -439,10 +442,18 @@ pub fn Composer(
                 error.set(Some("본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into()));
                 return;
             };
-            fields
+            if private_scope_change
+                && draft_visibility != Visibility::Specified
+                && fields.1.is_none()
+            {
+                (fields.0, Some(Vec::new()))
+            } else {
+                fields
+            }
         } else {
             (Vec::new(), None)
         };
+        let draft_text = text.peek().clone();
         let draft_poll = poll.peek().clone();
         let draft_cw = cw_open().then(|| cw.peek().clone()).filter(|value| !value.trim().is_empty());
         // The server stores this only for public notes; the checkbox is only
@@ -466,7 +477,7 @@ pub fn Composer(
         let input = CreateNote {
             recipient_handles,
             reply_recipient_handles,
-            text: text.peek().clone(),
+            text: draft_text,
             quote_id: seed.map_or_else(|| submit_quote.clone(), |seed| seed.input.quote_id.clone()),
             allow_quotes: allow,
             poll: draft_poll,
@@ -582,9 +593,7 @@ pub fn Composer(
             error.set(Some("투표 선택지를 모두 입력해 주세요.".into()));
             return;
         }
-        if draft_visibility == Visibility::Specified && replying
-            && reply.peek().recipients(&draft_text).is_empty()
-        {
+        if draft_visibility == Visibility::Specified && replying && reply.peek().recipients(&draft_text).is_empty() {
             error.set(Some("본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into()));
             return;
         }
@@ -862,6 +871,11 @@ pub fn Composer(
                             }
                         }
                     }
+                    if private_scope_change && !edit_active {
+                        p { class: "composer-direct-hint", role: "status",
+                            "답글만 선택한 범위로 공개됩니다. 원글은 그대로이며, 알릴 사람이 있으면 직접 멘션하세요."
+                        }
+                    }
                     if reply_to.is_some() && reply.read().manual {
                         label { class: "composer-direct-hint",
                             if visibility() == Visibility::Specified { "지정 공개 수신자" }
@@ -1087,8 +1101,8 @@ pub fn Composer(
                     if reply_to.is_some() {
                         button { class: if reply.read().manual { "icon-button active" } else { "icon-button" },
                             r#type: "button", aria_label: "답글 수신자 직접 지정",
-                            title: if reply.read().manual { format!("수신자 직접 지정 · {}명", reply_mention_count()) }
-                                else { format!("본문 멘션 · {}명 (자동)", reply_mention_count()) },
+                            title: if reply.read().manual { format!("수신자 직접 지정 · {reply_mention_count}명") }
+                                else { format!("본문 멘션 · {reply_mention_count}명 (자동)") },
                             aria_pressed: reply.read().manual, disabled: input_disabled,
                             onclick: move |_| {
                                 reply.write().toggle(&mut text.write());
@@ -1142,14 +1156,19 @@ pub fn Composer(
                 div { class: "composer-submit",
                     if !edit_active {
                         VisibilityPicker { value: display_scope,
-                            // The server forbids widening a followers/direct original,
-                            // and a home original cannot become public.
-                            disabled: input_disabled || matches!(parent_visibility, Visibility::Followers | Visibility::Specified),
+                            disabled: input_disabled
+                                || (redraft_active
+                                    && matches!(parent_visibility, Visibility::Followers | Visibility::Specified)),
                             limited: limited_visibility,
-                            no_public: (redraft_active || reply_to.is_some()) && parent_visibility == Visibility::Home,
+                            no_public: redraft_active && parent_visibility == Visibility::Home,
                             on_select: move |value| {
                                 visibility.set(value);
                                 visibility_chosen.set(true);
+                                if replying
+                                    && private_reply_scope_changed(parent_visibility, value)
+                                {
+                                    reply.write().discard_generated_prefix(&mut text.write());
+                                }
                                 invalidate_request.call(());
                             }
                         }
@@ -1160,7 +1179,7 @@ pub fn Composer(
                             edit_conflict
                         } else {
                             display_scope.is_none()
-                                || (replying && visibility() == Visibility::Specified && reply_mention_count() == 0)
+                                || (replying && visibility() == Visibility::Specified && reply_mention_count == 0)
                                 || (!reply.read().has_body(&text.read()) && !files.read().iter().any(|file| !file.unavailable()) && poll.read().is_none())
                         },
                         if edit_active {

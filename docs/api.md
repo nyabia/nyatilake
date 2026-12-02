@@ -29,9 +29,9 @@
 | 첨부 순서 | `POST /api/notes`의 `input.attachment_ids` | 배열의 첫 번째 ID가 첫 첨부다. 조회 응답의 `attachments`와 ActivityPub Note의 `attachment`도 같은 순서다. 파일 이름·ID·업로드 완료 시각으로 재정렬하지 않는다. |
 | 지우고 다시쓰기 | `GET /api/notes/{original_id}/redraft`, `POST /api/notes/redraft`, `POST /api/notes/redraft/delete-original` | 작성자만 원글에서 `input`과 첨부가 든 초안을 받는다. 전송은 `original_id`, 초안의 `request_id`를 유지한 `input`, `original_deleted: false`로 새 글과 기존 글 삭제를 한꺼번에 처리한다. 먼저 지울 때만 `delete-original`에 `original_id`·`request_id`를 보내고 이후 전송에서 `original_deleted: true`를 쓴다. |
 | 원격 사이트 아이콘 | `GET /site-icons/{host}` | 원격 홈페이지·매니페스트에서 확인한 아이콘의 WebP 사본을 원격 미디어와 같은 저장소·전달 정책으로 제공한다. 아이콘이 없으면 404다. |
-| 다이렉트 | `POST /api/notes` | `input.visibility: "specified"`는 글을 지정 수신자에게만 보낸다. 비어 있지 않은 `input.recipient_handles`를 보내면 그 목록을 사용하고, 그렇지 않으면 본문의 MFM 계정 멘션을 사용한다. 답글은 본문 멘션을 읽을 때 코드·plain·링크 라벨·자기 계정을 제외하며 수신자가 1~32명이어야 한다. 다이렉트 원글에는 지정 공개로만 답할 수 있고, 수신자는 원글의 작성자와 지정 수신자 중에서만 고른다. 빈 목록으로 원래 참여자 전원에게 보내지 않는다. |
+| 다이렉트 | `POST /api/notes` | `input.visibility: "specified"`는 글을 지정 수신자에게만 보낸다. 비어 있지 않은 `input.recipient_handles`를 보내면 그 목록을 사용하고, 그렇지 않으면 본문의 MFM 계정 멘션을 사용한다. 답글에서는 코드·plain·링크 라벨·자기 계정을 제외하며 수신자가 1~32명이어야 한다. 다이렉트 원글에 다이렉트로 답할 때는 원래 참여자 중에서만 고른다. 빈 목록으로 원래 참여자 전원에게 보내지 않는다. |
 | 게시 계정 확인 | 위 글 작성·다시쓰기·먼저 삭제 및 `POST /api/media/upload` | 작성창은 전송을 시작한 계정의 `expected_account_id`를 함께 보낸다. 글 API에서는 JSON, 업로드에서는 쿼리 인자다. 다른 탭에서 로그인 계정이 바뀌면 서버는 `412`로 거절한다. 이전 클라이언트는 생략할 수 있다. |
-| 답글 수신자 | `POST /api/notes`의 `input.reply_to`, `input.reply_recipient_handles` | `reply_to`에는 읽을 수 있는 원글의 내부 ID를 지정한다. 선택 필드 `reply_recipient_handles`는 답글에서만 쓸 수 있고, 최대 32개의 계정 주소를 받으며 비어 있지 않은 `recipient_handles`와 함께 쓸 수 없다. 비지정 공개 범위에서는 생략 또는 `null`이면 원글 작성자를 암묵적 답글 대상으로 유지하고, 배열이면 그 목록으로 대체한다. `[]`는 암묵적 답글 대상을 없애되 별도의 본문 멘션과 기존 공개 범위를 바꾸지 않는다. 지정 공개에서도 이 필드는 명시 수신자 목록으로 사용할 수 있지만 빈 목록은 거절한다. 구 서버와 호환해야 하는 지정 공개 답글에는 `reply_recipient_handles`를 생략하고 비어 있지 않은 `recipient_handles`만 보낸다. |
+| 답글 범위와 수신자 | `POST /api/notes`의 `input.reply_to`, `input.visibility`, `input.reply_recipient_handles` | `reply_to`에는 읽을 수 있는 원글의 내부 ID를 지정한다. 내 답글의 공개 범위는 원글과 별도로 정한다. 팔로워 원글에 팔로워 범위로 답할 때는 기존 팔로워 집합을 유지한다. `reply_recipient_handles`는 답글에만 허용하는 최대 32명의 목록이며 비어 있지 않은 `recipient_handles`와 함께 쓸 수 없다. 비지정 답글에서 생략하면 보통 원글 작성자에게 답글 알림을 보내지만, 비공개 원글과 범위가 달라지면 자동으로 보내지 않는다. `[]`는 자동 수신자를 끄고 본문 멘션은 그대로 둔다. 지정 공개에서 수동 목록은 비워 둘 수 없다. 구 서버와 호환할 때는 지정 공개 답글에 비어 있지 않은 `recipient_handles`만 보낸다. 원글을 볼 수 없는 조회자에게는 답글의 부모 ID·작성자·첨부도 노출하지 않는다. |
 | 답글 초안의 멘션 | `Note.body_mention_handles` | 원글 본문에서 읽은 MFM 또는 HTML 멘션 핸들이다. 비어 있으면 생략한다. 코드·일반 링크 라벨과 단순 ActivityPub 배달 주소는 포함하지 않는다. 답글 초안에 넣을 후보이며, 저장한 수동 답글 대상이나 지정 공개 열람 권한과는 별개다. |
 | 인용 | `POST /api/notes` | `quote_id`는 공개 원문의 내부 ID다. 자신의 공개 글에 `allow_quotes: true`를 지정하면 다른 계정이 카드로 인용할 수 있다. 기본값은 false다. 카드 표시 권한을 확인할 수 없는 원문은 링크로 게시한다. |
 | 투표 | `POST /api/notes`, `POST /api/polls/vote` | 작성할 때 `poll.choices` 2~10개, `multiple`, 선택적인 `expires_in_seconds`를 보낸다. 기표는 `note_id`와 0부터 시작하는 `choice`를 받고 현재 집계를 반환한다. |
@@ -111,7 +111,7 @@ curl -fsS -b "$COOKIE_JAR" -G "$BASE_URL/api/search" \
 curl -fsS -b "$COOKIE_JAR" "$BASE_URL/api/notes/$NOTE_ID/replies"
 ```
 
-홈 원글에 `public`으로 답글을 달 수 없으며, 팔로워 공개 원글에는 같은 공개 범위로만 답할 수 있다. 팔로워 공개 답글의 기준은 원글의 공개 대상 계정으로 유지된다. 직접 지정할 때에도 해당 계정이나 그 팔로워만 선택할 수 있다. 연합을 켠 서버에서 원격 팔로워의 범위를 확인할 수 없으면 게시를 거절한다.
+팔로워 원글에 팔로워 범위로 답한 경우에는 원글의 공개 대상 계정과 그 팔로워만 알림 대상으로 지정할 수 있다. 연합을 켠 서버에서 원격 팔로워 범위를 확인할 수 없으면 그 범위로는 게시하지 않는다. 공개·홈으로 변경한 답글을 연합으로 보낼 때는 비공개 원글의 `inReplyTo` 주소를 첨부하지 않는다.
 
 비지정 답글의 명시 대상은 본문 멘션과 별개로 저장하며, 글 수정 뒤에도 유지한다. 원글 작성자가 대상이면 답글 알림을, 다른 명시 대상과 읽을 수 있는 본문 멘션에는 멘션 알림을 보낸다. 같은 계정에 알림을 중복 생성하지 않는다. 작성자를 명시 대상에서 빼도 그 사람을 본문에서 멘션하면 멘션 알림을 받을 수 있다.
 

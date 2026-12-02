@@ -3,7 +3,7 @@ use super::super::{ap_media_url, context, note_content, quotes};
 use crate::models::valid_media_blurhash;
 use crate::server::{
     auth, emojis, note_history, polls,
-    schema::{accounts, media, misskey_note_attachments, misskey_note_recipients},
+    schema::{accounts, media, misskey_note_attachments, misskey_note_recipients, notes},
 };
 use diesel::{dsl::not, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -26,6 +26,22 @@ async fn followers_uri(conn: &mut AsyncPgConnection, account_id: &str) -> Result
     } else {
         followers_uri.ok_or_else(|| auth::error(409, "팔로워 공개 범위를 확인할 수 없습니다."))
     }
+}
+
+async fn shared_parent<'a>(
+    conn: &mut AsyncPgConnection,
+    note: &'a OutNote,
+) -> Result<Option<&'a str>, ServerFnError> {
+    let Some(parent) = note.reply_to.as_deref() else { return Ok(None) };
+    // Private thread URIs can travel only inside the original audience.
+    let allowed = notes::table.find(parent)
+        .filter(notes::deleted_at.is_null())
+        .filter(notes::visibility.eq_any(["public", "home"])
+            .or(notes::visibility.eq("followers").and(notes::visibility.eq(&note.visibility))
+                .and(notes::audience_id.eq(&note.audience_id)))
+            .or(notes::visibility.eq("specified").and(notes::visibility.eq(&note.visibility))));
+    let shared = diesel::select(diesel::dsl::exists(allowed)).get_result::<bool>(conn).await.map_err(internal)?;
+    Ok(shared.then_some(parent))
 }
 
 pub(super) async fn compose(
@@ -89,7 +105,8 @@ pub(super) async fn compose(
             json!({"misskey":"https://misskey-hub.net/ns#","_misskey_content":"misskey:_misskey_content"}),
             &attachments,
         );
-        let reply = if let Some(parent) = &note.reply_to {
+        let shared_parent = shared_parent(conn, note).await?;
+        let reply = if let Some(parent) = shared_parent {
             Some(identity::object_uri(conn, parent).await.map_err(internal)?)
         } else {
             None
@@ -104,7 +121,7 @@ pub(super) async fn compose(
         } else {
             let followers_of = (note.visibility == "followers").then_some(note.audience_id.as_str());
             note_content::set_mentions(
-                conn, &mut object, note_id, &note.author_id, note.reply_to.as_deref(),
+                conn, &mut object, note_id, &note.author_id, shared_parent,
                 note.reply_recipient_ids.as_deref(), followers_of,
             )
                 .await.map_err(internal)?;

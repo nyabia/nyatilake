@@ -206,6 +206,13 @@ impl ReplyDraft {
         handles
     }
 
+    pub(super) fn discard_generated_prefix(&mut self, text: &mut String) {
+        if !self.prefix.is_empty() && text.starts_with(&self.prefix) {
+            text.drain(..self.prefix.len());
+        }
+        self.prefix.clear();
+    }
+
     pub(super) fn has_body(&self, text: &str) -> bool {
         !text.strip_prefix(&self.prefix).unwrap_or(text).trim().is_empty()
     }

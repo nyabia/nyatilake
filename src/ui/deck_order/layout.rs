@@ -1,4 +1,4 @@
-use crate::{models::{DeckCell, DeckHeight, DeckKind, DeckLayout}, ui::{i18n::Message, note_navigation::{Column, NotePlacement, Workspace}}};
+use crate::{models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth}, ui::{i18n::Message, note_navigation::{Column, NotePlacement, Workspace}}};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Direction { Up, Down, Left, Right }
@@ -19,7 +19,7 @@ impl Direction {
 #[derive(Clone)]
 pub(super) struct CellEdit {
     pub kind: Option<DeckKind>,
-    pub width: Option<Option<u16>>,
+    pub width: Option<DeckWidth>,
     pub height: Option<DeckHeight>,
 }
 
@@ -86,7 +86,7 @@ pub(super) fn can_move(layout: &DeckLayout, stack: usize, row: usize, direction:
 }
 
 fn empty(id: &str) -> DeckCell {
-    DeckCell { id: id.to_owned(), kind: DeckKind::Empty, width: None, height: DeckHeight::Fill }
+    DeckCell { id: id.to_owned(), kind: DeckKind::Empty, width: DeckWidth::Auto, height: DeckHeight::Fill }
 }
 
 fn insert(stacks: &mut Vec<Vec<DeckCell>>, anchor: (usize, usize), direction: Direction, cell: DeckCell) {
@@ -238,11 +238,11 @@ mod tests {
         let mut latest = DeckLayout::default();
         latest.stacks[0][0].kind = DeckKind::Local;
         latest.stacks[0][0].height = DeckHeight::Fit;
-        let change = DeckChange::Edit { id: "home".into(), edit: CellEdit { kind: None, width: Some(Some(280)), height: None } };
+        let change = DeckChange::Edit { id: "home".into(), edit: CellEdit { kind: None, width: Some(DeckWidth::Pixels(280)), height: None } };
         let edited = change.apply(&latest).unwrap();
         let cell = cell(&edited, "home").unwrap();
         assert_eq!(cell.kind, DeckKind::Local);
         assert_eq!(cell.height, DeckHeight::Fit);
-        assert_eq!(cell.width, Some(280));
+        assert_eq!(cell.width, DeckWidth::Pixels(280));
     }
 }

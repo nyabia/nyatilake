@@ -129,14 +129,6 @@ pub(super) async fn create_locked(
         None
     };
     let direct_parent = parent.as_ref().filter(|n| n.visibility == "specified");
-    if direct_parent.is_some() && input.visibility != Visibility::Specified {
-        return Err(auth::error(403, "다이렉트 글의 공개 범위를 넓힐 수 없습니다.").into());
-    }
-    if parent.as_ref().is_some_and(|n| n.visibility == "home")
-        && input.visibility == Visibility::Public
-    {
-        return Err(auth::error(403, "원글보다 공개 범위를 넓힐 수 없습니다.").into());
-    }
     let recipients = if input.visibility == Visibility::Specified {
         let handles = input.reply_recipient_handles.as_deref().unwrap_or(&input.recipient_handles);
         if input.reply_to.is_some() && handles.is_empty() {
@@ -147,17 +139,17 @@ pub(super) async fn create_locked(
         Vec::new()
     };
 
-    if parent.as_ref().is_some_and(|n| n.visibility == "followers")
-        && input.visibility != Visibility::Followers
-    {
-        return Err(auth::error(400, "팔로워 공개 글의 답글은 원글의 공개 범위를 유지해야 합니다.").into());
-    }
     let audience = parent
         .as_ref()
-        .filter(|n| n.visibility == "followers")
+        .filter(|n| n.visibility == "followers" && input.visibility == Visibility::Followers)
         .map_or(user_id, |n| n.audience_id.as_str());
+    let private_scope_changed = parent.as_ref().is_some_and(|n|
+        matches!(n.visibility.as_str(), "specified" | "followers")
+            && n.visibility != visibility_name(input.visibility));
     let reply_recipients = match (input.visibility, input.reply_recipient_handles.as_deref()) {
-        (Visibility::Specified, _) | (_, None) => None,
+        (Visibility::Specified, _) => None,
+        (_, None) if private_scope_changed => Some(Vec::new()),
+        (_, None) => None,
         (visibility, Some(handles)) => Some(direct::select_reply(
             conn, user_id, handles, (visibility == Visibility::Followers).then_some(audience),
         ).await?),

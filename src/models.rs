@@ -1,7 +1,7 @@
 mod media_blurhash;
 pub(crate) use media_blurhash::valid_media_blurhash;
 mod deck;
-pub use deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, SavedDeck};
+pub use deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck};
 mod mentions;
 mod monitoring;
 pub use monitoring::{ConsumerSnapshot, QueueFailure, QueueFailurePage, QueueSnapshot};

@@ -141,7 +141,6 @@ messages! {
     ProfileFieldMoveDown => "profile-field-move-down",
     ProfileFieldRemove => "profile-field-remove",
     DeckModeHint => "deck-mode-hint",
-    DeckTabs => "deck-tabs",
     DeckOptions => "deck-options",
     DeckKind => "deck-kind",
     DeckEmpty => "deck-empty",
@@ -150,6 +149,7 @@ messages! {
     DeckStart => "deck-start",
     DeckWidth => "deck-width",
     DeckWidthAuto => "deck-width-auto",
+    DeckWidthFill => "deck-width-fill",
     DeckWidthPixels => "deck-width-pixels",
     DeckHeight => "deck-height",
     DeckHeightFill => "deck-height-fill",
@@ -596,16 +596,16 @@ pub(super) fn deck_cell_label(column: &str, number: usize) -> String {
     format_message("deck-cell-label", Some(&args))
 }
 
+pub(super) fn column_top_label(column: &str) -> String {
+    let mut args = FluentArgs::new();
+    args.set("column", column);
+    format_message("column-scroll-top", Some(&args))
+}
+
 pub(super) fn deck_gear_label(cell: String) -> String {
     let mut args = FluentArgs::new();
     args.set("cell", cell);
     format_message("deck-gear-label", Some(&args))
-}
-
-pub(super) fn deck_open_feed(column: &str) -> String {
-    let mut args = FluentArgs::new();
-    args.set("column", column);
-    format_message("deck-open-feed", Some(&args))
 }
 
 pub(super) fn admin_member_joined(date: String) -> String {

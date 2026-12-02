@@ -792,7 +792,7 @@ async fn profile_handles_match_cached_and_imported_accounts() {
 
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
-async fn reply_selection_persists_separately_from_body_mentions_and_cannot_widen_audience() {
+async fn reply_scope_is_independent_without_disclosing_private_thread_participants() {
     use crate::server::schema::note_mentions;
     use clap::Parser;
 
@@ -824,12 +824,8 @@ async fn reply_selection_persists_separately_from_body_mentions_and_cannot_widen
         mentions: vec!["reply_body".into()],
         execution: None,
     };
-    assert!(publication::create_locked(
-        &mut conn, "reply_writer", prepared(Visibility::Public, vec!["reply_selected".into()]), None,
-    ).await.is_err());
-
     let reply = publication::create_locked(
-        &mut conn, "reply_writer", prepared(Visibility::Home, vec!["reply_selected".into()]), None,
+        &mut conn, "reply_writer", prepared(Visibility::Public, vec!["reply_selected".into()]), None,
     ).await.unwrap();
     let selected = notes::table.find(&reply).select(notes::reply_recipient_ids)
         .get_result::<Option<Vec<String>>>(&mut conn).await.unwrap().unwrap();
@@ -872,6 +868,17 @@ async fn reply_selection_persists_separately_from_body_mentions_and_cannot_widen
             misskey_note_recipients::note_id.eq("reply_target"),
             misskey_note_recipients::account_id.eq("reply_writer"),
         )).execute(&mut conn).await.unwrap();
+    let mut public = current_reply(Visibility::Public, "원글과 별도로 공개할 내 답글", "public_answer");
+    let mentions = publication::prepare_recipients(&mut public, &user).await.unwrap();
+    let widened = publication::create_locked(
+        &mut conn, &user.id, publication::Prepared { input: public, mentions, execution: None }, None,
+    ).await.unwrap();
+    let row = visible_row(&mut conn, None, &widened).await.unwrap();
+    let child = hydrate(&mut conn, vec![row], None).await.unwrap().pop().unwrap();
+    assert!(child.reply_to.is_none() && child.reply_to_handle.is_none());
+    assert!(visible_row(&mut conn, None, "reply_target").await.is_err());
+    assert_eq!(notices::table.filter(notices::note_id.eq(&widened))
+        .count().get_result::<i64>(&mut conn).await.unwrap(), 0);
     for invalid in [vec![], vec!["reply_selected".into()]] {
         assert!(publication::create_locked(
             &mut conn, "reply_writer", prepared(Visibility::Specified, invalid), None,

@@ -878,6 +878,66 @@ mod tests {
     }
 
     #[test]
+    fn gts_hcard_bare_label_binds_the_declared_qualified_mention() {
+        // Real shape from https://bakedbean.xyz/@makatofu/117714137105938154: the
+        // anchor is the mentioned account's profile page, the label is a bare
+        // `@user`, and the declared tag href is the actor's canonical AP id.
+        let body = parse_with(
+            "<p><span class=\"h-card\" translate=\"no\"><a href=\"https://my.nekopara.love/@Grinoy_d\" class=\"u-url mention\">@<span>Grinoy_d</span></a></span> 사회주의자 키타 이쿠요</p>",
+            r#"[{"type":"Mention","href":"https://my.nekopara.love/ap/users/117185568403397123","name":"@Grinoy_d@my.nekopara.love"}]"#,
+        )
+        .expect("projection");
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        assert_eq!(
+            children[0],
+            HtmlInline::Mention {
+                acct: Some("grinoy_d@my.nekopara.love".into()),
+                external_url: Some("https://my.nekopara.love/@Grinoy_d".into()),
+                children: vec![
+                    HtmlInline::Text("@".into()),
+                    HtmlInline::Text("Grinoy_d".into()),
+                ],
+            }
+        );
+        assert_eq!(body.link_urls(), Vec::<String>::new());
+
+        // Two distinct accounts share the bare name `@A`; only the declaration whose
+        // host is the anchor's own authority may bind.
+        let body = parse_with(
+            "<p><a class=\"u-url mention\" href=\"https://peer.example/@A\">@A</a></p>",
+            r#"[{"type":"Mention","href":"https://author.example/ap/users/1","name":"@A@author.example"},
+                {"type":"Mention","href":"https://peer.example/ap/users/2","name":"@A@peer.example"}]"#,
+        )
+        .expect("projection");
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        assert_eq!(
+            children[0],
+            HtmlInline::Mention {
+                acct: Some("a@peer.example".into()),
+                external_url: Some("https://peer.example/@A".into()),
+                children: vec![HtmlInline::Text("@A".into())],
+            }
+        );
+
+        // The same bare label on a different host than the declared account's own
+        // host does not bind: the anchor only cross-checks, it never invents identity.
+        let body = parse_with(
+            "<p><a class=\"u-url mention\" href=\"https://other.example/@Grinoy_d\">@Grinoy_d</a></p>",
+            r#"[{"type":"Mention","href":"https://my.nekopara.love/ap/users/117185568403397123","name":"@Grinoy_d@my.nekopara.love"}]"#,
+        )
+        .expect("projection");
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        assert!(matches!(&children[0], HtmlInline::Link { url, .. }
+            if url == "https://other.example/@Grinoy_d"));
+    }
+
+    #[test]
     fn misskey_profile_anchors_bind_without_mistaking_an_ordinary_link_for_a_mention() {
         let body = parse_with(
             r#"<p><a class="u-url mention" href="/@cat">@cat</a>

@@ -33,6 +33,29 @@ pub(super) use note_heading::{
 };
 
 #[component]
+pub(super) fn ColumnTitle(label: String, children: Element) -> Element {
+    let action = super::i18n::column_top_label(&label);
+    let scope = dioxus::core::current_scope_id().0;
+    rsx! {
+        h2 {
+            button { id: "column-title-{scope}", r#type: "button", class: "column-title-button",
+                aria_label: "{action}", title: "{action}", onclick: move |_| {
+                    let eval = document::eval(r#"
+                        const button = document.getElementById('column-title-' + await dioxus.recv());
+                        const card = button?.closest('.deck-cell, .deck-fallback, .feed-column');
+                        if (!card) return;
+                        const panel = [...card.querySelectorAll('.feed-scroll')].find(el => el.getClientRects().length);
+                        (panel ?? card.querySelector('.deck-cell-body'))?.scrollTo({top: 0, behavior: 'instant'});
+                    "#);
+                    let _ = eval.send(scope);
+                },
+                {children} span { "{label}" }
+            }
+        }
+    }
+}
+
+#[component]
 pub(super) fn ReplyAttribution(parent: String, handle: Option<String>) -> Element {
     rsx! {
         super::note_navigation::NoteLink { id: parent, class: "reply-context reply-parent",
@@ -581,10 +604,8 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                     div { class: "sidebar-bottom",
                         super::composer::publishing::TransferStatus {}
                         if account.is_some() {
-                            div { class: "sidebar-status-tools",
-                                mobile_navigation::ConnectionStatus {}
-                                mobile_navigation::NotificationsLink { active: active == "notifications" }
-                            }
+                            mobile_navigation::ConnectionStatus {}
+                            mobile_navigation::NotificationsLink { active: active == "notifications" }
                         }
                         mobile_navigation::ManagementLinks { active: active.clone() }
                         if account.is_some() { mobile_navigation::ModeSwitch { change_mode } }

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -11,8 +11,54 @@ pub struct DeckLayout {
 pub struct DeckCell {
     pub id: String,
     pub kind: DeckKind,
-    pub width: Option<u16>,
+    #[serde(default)]
+    pub width: DeckWidth,
     pub height: DeckHeight,
+}
+
+/// Wire form of a deck column width: `null` is auto, an integer is a pixel
+/// width, and `"fill"` shares the track's leftover space with other fill cells.
+/// Older clients decode `width` as `Option<u16>`, so they reject `"fill"`;
+/// auto and pixel cells keep their exact previous encoding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeckWidth {
+    #[default]
+    Auto,
+    Fill,
+    Pixels(u16),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum WireWidth {
+    Pixels(u16),
+    Fill(FillMarker),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FillMarker {
+    Fill,
+}
+
+impl Serialize for DeckWidth {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => Option::<WireWidth>::None.serialize(serializer),
+            Self::Fill => WireWidth::Fill(FillMarker::Fill).serialize(serializer),
+            Self::Pixels(px) => WireWidth::Pixels(*px).serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DeckWidth {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match Option::<WireWidth>::deserialize(deserializer)? {
+            None => Self::Auto,
+            Some(WireWidth::Pixels(px)) => Self::Pixels(px),
+            Some(WireWidth::Fill(FillMarker::Fill)) => Self::Fill,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +91,7 @@ impl Default for DeckLayout {
         use DeckKind::{Home, Local, Notifications, Social};
         let stacks = [("home", Home), ("local", Local), ("social", Social), ("notifications", Notifications)]
             .into_iter()
-            .map(|(id, kind)| vec![DeckCell { id: id.into(), kind, width: None, height: DeckHeight::Fill }])
+            .map(|(id, kind)| vec![DeckCell { id: id.into(), kind, width: DeckWidth::Auto, height: DeckHeight::Fill }])
             .collect();
         Self { stacks }
     }
@@ -66,9 +112,51 @@ impl DeckLayout {
             ids.len() < Self::MAX_CELLS && !cell.id.is_empty() && cell.id.len() <= 64
                 && cell.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
                 && ids.insert(cell.id.as_str())
-                && cell.width.is_none_or(|px| Self::WIDTH.contains(&px))
+                && !matches!(cell.width, DeckWidth::Pixels(px) if !Self::WIDTH.contains(&px))
                 && !matches!(cell.height, DeckHeight::Pixels(px) if !Self::HEIGHT.contains(&px))
                 && !matches!(&cell.kind, DeckKind::Widget(key) if key.is_empty() || key.len() > 384 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/".contains(&b)))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(value: &str) -> DeckCell {
+        serde_json::from_str(value).unwrap()
+    }
+
+    #[test]
+    fn stored_widths_decode_legacy_null_pixels_and_fill() {
+        assert_eq!(cell(r#"{"id":"a","kind":"home","width":null,"height":"fill"}"#).width, DeckWidth::Auto);
+        assert_eq!(cell(r#"{"id":"a","kind":"home","width":420,"height":"fill"}"#).width, DeckWidth::Pixels(420));
+        assert_eq!(cell(r#"{"id":"a","kind":"home","width":"fill","height":"fill"}"#).width, DeckWidth::Fill);
+        assert_eq!(cell(r#"{"id":"a","kind":"home","height":"fill"}"#).width, DeckWidth::Auto);
+    }
+
+    #[test]
+    fn width_round_trips_without_changing_legacy_encodings() {
+        let auto = DeckWidth::Auto;
+        assert_eq!(serde_json::to_string(&auto).unwrap(), "null");
+        let pixels = DeckWidth::Pixels(420);
+        assert_eq!(serde_json::to_string(&pixels).unwrap(), "420");
+        let fill = DeckWidth::Fill;
+        assert_eq!(serde_json::to_string(&fill).unwrap(), "\"fill\"");
+        assert_eq!(serde_json::from_str::<DeckWidth>("\"fill\"").unwrap(), DeckWidth::Fill);
+        assert!(serde_json::from_str::<DeckWidth>("\"wide\"").is_err());
+        assert!(serde_json::from_str::<DeckWidth>("-1").is_err());
+        assert!(serde_json::from_str::<DeckWidth>("70000").is_err());
+    }
+
+    #[test]
+    fn validation_accepts_fill_and_still_bounds_pixel_widths() {
+        let mut layout = DeckLayout::default();
+        layout.stacks[0][0].width = DeckWidth::Fill;
+        assert!(layout.valid());
+        layout.stacks[0][0].width = DeckWidth::Pixels(DeckLayout::WIDTH.start() - 1);
+        assert!(!layout.valid());
+        layout.stacks[0][0].width = DeckWidth::Pixels(*DeckLayout::WIDTH.end());
+        assert!(layout.valid());
     }
 }

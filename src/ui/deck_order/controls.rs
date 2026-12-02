@@ -1,22 +1,36 @@
 use super::{CellEdit, DeckChange, Direction, Widgets, kind_key, kind_label};
-use crate::{models::{DeckCell, DeckHeight, DeckKind, DeckLayout}, ui::{i18n::Message, shared::popover_open}};
+use crate::{
+    models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth},
+    ui::{i18n::Message, shared::popover_open},
+};
 use dioxus::prelude::*;
-use lucide_dioxus::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Settings, Trash, X};
+use lucide_dioxus::{
+    ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Columns2, Minimize, RefreshCw, Ruler,
+    Settings, StretchHorizontal, StretchVertical, Trash, X,
+};
 
 #[derive(Clone, PartialEq)]
 struct Draft {
     kind: DeckKind,
-    fixed_width: bool,
+    width_mode: WidthMode,
     width: String,
     height_mode: HeightMode,
     height: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum WidthMode { Auto, Fill, Fixed }
+
+#[derive(Clone, Copy, PartialEq)]
 enum HeightMode { Fill, Fit, Fixed }
 
 impl Draft {
     fn new(cell: &DeckCell) -> Self {
+        let (width_mode, width) = match cell.width {
+            DeckWidth::Auto => (WidthMode::Auto, 360),
+            DeckWidth::Fill => (WidthMode::Fill, 360),
+            DeckWidth::Pixels(px) => (WidthMode::Fixed, px),
+        };
         let (height_mode, height) = match cell.height {
             DeckHeight::Fill => (HeightMode::Fill, 320),
             DeckHeight::Fit => (HeightMode::Fit, 320),
@@ -24,15 +38,19 @@ impl Draft {
         };
         Self {
             kind: cell.kind.clone(),
-            fixed_width: cell.width.is_some(),
-            width: cell.width.unwrap_or(360).to_string(),
+            width_mode,
+            width: width.to_string(),
             height_mode,
             height: height.to_string(),
         }
     }
 
     fn edit(&self, cell: &DeckCell) -> Option<CellEdit> {
-        let width = if self.fixed_width { Some(pixel_value(&self.width, DeckLayout::WIDTH)?) } else { None };
+        let width = match self.width_mode {
+            WidthMode::Auto => DeckWidth::Auto,
+            WidthMode::Fill => DeckWidth::Fill,
+            WidthMode::Fixed => DeckWidth::Pixels(pixel_value(&self.width, DeckLayout::WIDTH)?),
+        };
         let height = match self.height_mode {
             HeightMode::Fill => DeckHeight::Fill,
             HeightMode::Fit => DeckHeight::Fit,
@@ -62,6 +80,14 @@ fn kind_from_key(key: &str) -> Option<DeckKind> {
     })
 }
 
+fn width_mode_value(mode: WidthMode) -> &'static str {
+    match mode { WidthMode::Auto => "auto", WidthMode::Fill => "fill", WidthMode::Fixed => "fixed" }
+}
+
+fn height_mode_value(mode: HeightMode) -> &'static str {
+    match mode { HeightMode::Fill => "fill", HeightMode::Fit => "fit", HeightMode::Fixed => "fixed" }
+}
+
 #[component]
 pub(super) fn Gear(
     cell: DeckCell,
@@ -78,6 +104,8 @@ pub(super) fn Gear(
     let id = format!("deck-gear-{}", cell.id);
     let popup = format!("{id}-popup");
     let heading = format!("{popup}-title");
+    let width_group = format!("{popup}-width");
+    let height_group = format!("{popup}-height");
     let for_open = cell.clone();
     let for_submit = cell.clone();
     let popup_for_submit = popup.clone();
@@ -88,8 +116,6 @@ pub(super) fn Gear(
     let kind = kind_key(&form.kind);
     let unknown = matches!(&form.kind, DeckKind::Widget(key) if widgets.find(key).is_none());
     let can_apply = form.edit(&cell).is_none_or(|edit| edit.has_changes());
-    let width_mode = if form.fixed_width { "fixed" } else { "auto" };
-    let height_mode = match form.height_mode { HeightMode::Fill => "fill", HeightMode::Fit => "fit", HeightMode::Fixed => "fixed" };
 
     rsx! {
         button { class: "icon-button deck-gear", id, r#type: "button", title: Message::DeckOptions.text(),
@@ -101,11 +127,11 @@ pub(super) fn Gear(
             },
             div { class: "deck-gear-heading",
                 strong { id: heading, {Message::DeckOptions.text()} }
-                button { class: "icon-button", r#type: "button", aria_label: Message::DeckClose.text(),
+                button { class: "icon-button", r#type: "button", title: Message::DeckClose.text(), aria_label: Message::DeckClose.text(),
                     "popovertarget": popup.clone(), "popovertargetaction": "hide", X {}
                 }
             }
-            form { class: "deck-gear-form", onsubmit: move |event| {
+            form { class: "deck-gear-form", id: "{popup}-form", onsubmit: move |event| {
                 event.prevent_default();
                 let Some(edit) = draft.peek().edit(&for_submit) else { invalid.set(true); return; };
                 if editable && edit.has_changes() {
@@ -136,28 +162,79 @@ pub(super) fn Gear(
                         }
                     }
                     if matches!(widgets, Widgets::Failed) {
-                        button { r#type: "button", class: "button button-small", onclick: move |_| retry_widgets.call(()), {Message::DeckWidgetLoadError.text()} {Message::DeckRetry.text()} }
-                    }
-                    label { {Message::DeckWidth.text()}
-                        select { value: width_mode, onchange: move |event| draft.write().fixed_width = event.value() == "fixed",
-                            option { value: "auto", selected: !form.fixed_width, {Message::DeckWidthAuto.text()} }
-                            option { value: "fixed", selected: form.fixed_width, {Message::DeckFixed.text()} }
+                        div { role: "status", {Message::DeckWidgetLoadError.text()} }
+                        button { r#type: "button", class: "icon-button", title: Message::DeckRetry.text(), aria_label: Message::DeckRetry.text(),
+                            onclick: move |_| retry_widgets.call(()),
+                            RefreshCw {}
                         }
                     }
-                    if form.fixed_width {
+                    div { class: "deck-mode-fieldset", role: "group", aria_labelledby: "{width_group}",
+                        span { id: "{width_group}", class: "deck-mode-legend", {Message::DeckWidth.text()} }
+                        div { class: "deck-mode-options",
+                            for mode in [WidthMode::Auto, WidthMode::Fill, WidthMode::Fixed] {
+                                {
+                                    let (option_label, name) = match mode {
+                                        WidthMode::Auto => (Message::DeckWidthAuto.text(), width_group.clone()),
+                                        WidthMode::Fill => (Message::DeckWidthFill.text(), width_group.clone()),
+                                        WidthMode::Fixed => (Message::DeckFixed.text(), width_group.clone()),
+                                    };
+                                    let value = width_mode_value(mode);
+                                    rsx! {
+                                        label { key: "{value}", class: "deck-mode-option", title: option_label.clone(),
+                                            input { r#type: "radio", name: "{name}", value: "{value}", checked: form.width_mode == mode,
+                                                onchange: move |event| {
+                                                    if event.value() == value { draft.write().width_mode = mode; invalid.set(false); }
+                                                }
+                                            }
+                                            match mode {
+                                                WidthMode::Auto => rsx! { Columns2 {} },
+                                                WidthMode::Fill => rsx! { StretchHorizontal {} },
+                                                WidthMode::Fixed => rsx! { Ruler {} },
+                                            }
+                                            span { class: "sr-only", "{option_label}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if form.width_mode == WidthMode::Fixed {
                         label { {Message::DeckWidthPixels.text()}
                             input { r#type: "number", required: true, min: DeckLayout::WIDTH.start().to_string(), max: DeckLayout::WIDTH.end().to_string(),
                                 value: "{form.width}", oninput: move |event| { draft.write().width = event.value(); invalid.set(false); }
                             }
                         }
                     }
-                    label { {Message::DeckHeight.text()}
-                        select { value: height_mode, onchange: move |event| {
-                            draft.write().height_mode = match event.value().as_str() { "fit" => HeightMode::Fit, "fixed" => HeightMode::Fixed, _ => HeightMode::Fill };
-                        },
-                            option { value: "fill", selected: form.height_mode == HeightMode::Fill, {Message::DeckHeightFill.text()} }
-                            option { value: "fit", selected: form.height_mode == HeightMode::Fit, {Message::DeckHeightFit.text()} }
-                            option { value: "fixed", selected: form.height_mode == HeightMode::Fixed, {Message::DeckFixed.text()} }
+                    div { class: "deck-mode-fieldset", role: "group", aria_labelledby: "{height_group}",
+                        span { id: "{height_group}", class: "deck-mode-legend", {Message::DeckHeight.text()} }
+                        div { class: "deck-mode-options",
+                            for mode in [HeightMode::Fill, HeightMode::Fit, HeightMode::Fixed] {
+                                {
+                                    let (option_label, name) = match mode {
+                                        HeightMode::Fill => (Message::DeckHeightFill.text(), height_group.clone()),
+                                        HeightMode::Fit => (Message::DeckHeightFit.text(), height_group.clone()),
+                                        HeightMode::Fixed => (Message::DeckFixed.text(), height_group.clone()),
+                                    };
+                                    let value = height_mode_value(mode);
+                                    rsx! {
+                                        label { key: "{value}", class: "deck-mode-option", title: option_label.clone(),
+                                            input { r#type: "radio", name: "{name}", value: "{value}", checked: form.height_mode == mode,
+                                                onchange: move |event| {
+                                                    if event.value() != value { return; }
+                                                    draft.write().height_mode = mode;
+                                                    invalid.set(false);
+                                                }
+                                            }
+                                            match mode {
+                                                HeightMode::Fill => rsx! { StretchVertical {} },
+                                                HeightMode::Fit => rsx! { Minimize {} },
+                                                HeightMode::Fixed => rsx! { Ruler {} },
+                                            }
+                                            span { class: "sr-only", "{option_label}" }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     if form.height_mode == HeightMode::Fixed {
@@ -168,7 +245,6 @@ pub(super) fn Gear(
                         }
                     }
                     if invalid() { p { role: "alert", {Message::DeckInvalidSize.text()} } }
-                    button { class: "button button-primary button-small", r#type: "submit", disabled: !can_apply, {Message::DeckApply.text()} }
                 }
             }
             DirectionButtons { label: Message::DeckInsert.text(), popup: popup.clone(), enabled: [editable && can_add; 4], on_direction: move |direction| {
@@ -177,10 +253,15 @@ pub(super) fn Gear(
             DirectionButtons { label: Message::DeckMove.text(), popup: popup.clone(), enabled: directions.map(|allowed| editable && allowed), on_direction: move |direction| {
                 on_change.call(DeckChange::Move { id: move_anchor.clone(), direction });
             } }
-            button { r#type: "button", class: "button button-small deck-remove", disabled: !editable,
-                "popovertarget": popup, "popovertargetaction": "hide",
-                onclick: move |_| on_change.call(DeckChange::Remove { id: remove_id.clone() }),
-                Trash {} {Message::DeckRemove.text()}
+            div { class: "deck-gear-actions",
+                button { r#type: "button", class: "icon-button", title: Message::DeckRemove.text(), aria_label: Message::DeckRemove.text(), disabled: !editable,
+                    "popovertarget": popup.clone(), "popovertargetaction": "hide",
+                    onclick: move |_| on_change.call(DeckChange::Remove { id: remove_id.clone() }),
+                    Trash {}
+                }
+                button { r#type: "submit", form: "{popup}-form", class: "button button-primary", title: Message::DeckApply.text(), aria_label: Message::DeckApply.text(), disabled: !editable || !can_apply,
+                    Check {}
+                }
             }
         }
     }

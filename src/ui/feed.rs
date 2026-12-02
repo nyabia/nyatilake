@@ -586,11 +586,11 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
     rsx! {
         section { class: if active { "feed-column" } else { "feed-column hidden-column" }, aria_label: "{label} 타임라인",
             header { class: "column-heading",
-                h2 { match kind {
+                ColumnTitle { label, match kind {
                     FeedKind::Home => rsx! { House {} },
                     FeedKind::Local => rsx! { Globe {} },
                     FeedKind::Social => rsx! { Users {} },
-                } "{label}" }
+                } }
             }
 
             div { class: "feed-scroll", onmounted: mount_scroll,
@@ -729,7 +729,7 @@ pub fn NotificationsColumn(active: bool, shown: bool) -> Element {
     let notification_page = data.read();
     rsx! {
         section { class: if active { "feed-column notification-column" } else { "feed-column hidden-column" },
-            header { class: "column-heading", h2 { Bell {} "알림" } }
+            header { class: "column-heading", ColumnTitle { label: "알림", Bell {} } }
             div { class: "feed-scroll", onmounted: mount_scroll,
                 onscroll: move |event| { scroll.observe(event.scroll_top()); },
 

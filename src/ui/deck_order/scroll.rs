@@ -22,13 +22,6 @@ pub(super) fn jump(id: String, focus: bool) {
         if (focus && document.activeElement === document.body) {
             document.getElementById('deck-gear-' + id)?.focus({preventScroll: true});
         }
-        const tab = document.getElementById('deck-tab-' + id);
-        if (!tab?.getClientRects().length) return;
-        const tabBounds = tab.getBoundingClientRect();
-        const bar = tab.parentElement;
-        const barBounds = bar.getBoundingClientRect();
-        if (tabBounds.left < barBounds.left) bar.scrollLeft += tabBounds.left - barBounds.left;
-        else if (tabBounds.right > barBounds.right) bar.scrollLeft += tabBounds.right - barBounds.right;
     "#);
     let _ = eval.send((id, focus));
 }

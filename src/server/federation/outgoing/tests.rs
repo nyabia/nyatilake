@@ -261,6 +261,19 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
     assert_eq!(activity["object"]["tag"], mentions);
     assert!(activity["cc"].as_array().unwrap().contains(&json!("https://peer.example/stays")));
     assert!(!activity["cc"].as_array().unwrap().contains(&json!("https://peer.example/new")));
+
+    diesel::update(notes::table.find("explicit_mention")).set(notes::reply_recipient_ids.eq(Some(Vec::<String>::new())))
+        .execute(&mut conn).await.unwrap();
+    let note = read_note(&mut conn, "explicit_mention").await.unwrap();
+    for private in ["specified", "followers"] {
+        diesel::update(notes::table.find("edit_note")).set(notes::visibility.eq(private)).execute(&mut conn).await.unwrap();
+        let targets = super::audience::collect(&mut conn, "explicit_mention", &note, NoteChange::Create).await.unwrap();
+        assert!(targets.iter().all(|recipient| !recipient.explicit));
+        let (_, activity) = super::activity::compose(&mut conn, "explicit_mention", &note, &targets, NoteChange::Create).await.unwrap();
+        assert!(activity["object"]["inReplyTo"].is_null());
+        assert!(!activity["cc"].as_array().unwrap().contains(&json!("https://peer.example/stays")));
+        assert!(activity["object"]["tag"].is_null());
+    }
 }
 
 #[tokio::test]

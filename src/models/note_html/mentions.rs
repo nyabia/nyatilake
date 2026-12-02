@@ -145,36 +145,26 @@ impl MentionTags {
     fn marked(&self, profile: &url::Url, children: &[HtmlInline]) -> Option<Binding> {
         let mut label = String::new();
         collect_inline_text(children, &mut label);
-        let acct = mention_acct(&label, self.author_host.as_deref(), &self.local_domain)?;
-        let mut indexed = None;
-        let mut declared = false;
-        for entry in self.entries.values() {
-            let Some(handle) = entry.acct.as_deref().filter(|handle| handle.eq_ignore_ascii_case(&acct)) else {
-                continue;
-            };
-            declared = true;
-            if entry.indexed {
-                if indexed.is_some_and(|other| other != handle) {
-                    return None;
-                }
-                indexed = Some(handle);
-            }
-        }
-        if let Some(handle) = indexed {
-            return Some(Binding { acct: Some(handle.to_owned()), indexed: true });
-        }
-        if declared {
-            return Some(Binding { acct: Some(acct), indexed: false });
+        let authority = &profile[url::Position::BeforeHost..url::Position::AfterPort];
+        // For a marked bare label the profile host disambiguates declared handles;
+        // an unrecognized third-party URL alone is not evidence of an account.
+        let name = label.split_whitespace().next()?;
+        let candidate = mention_acct(name, Some(authority), &self.local_domain)?;
+        if let Some(entry) = self.entries.values()
+            .filter(|entry| entry.acct.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&candidate)))
+            .max_by_key(|entry| entry.indexed)
+        {
+            return Some(entry.clone());
         }
 
-        let host = &profile[url::Position::BeforeHost..url::Position::AfterPort];
+        let candidate = mention_acct(&label, self.author_host.as_deref(), &self.local_domain)?;
         let path = profile.path();
         let name = path
             .strip_prefix("/@")
             .or_else(|| path.strip_prefix("/users/"))?;
-        let (user, domain) = acct.split_once('@').unwrap_or((&acct, &self.local_domain));
-        (host.eq_ignore_ascii_case(domain) && name.eq_ignore_ascii_case(user))
-            .then_some(Binding { acct: Some(acct), indexed: false })
+        let (user, domain) = candidate.split_once('@').unwrap_or((&candidate, &self.local_domain));
+        (authority.eq_ignore_ascii_case(domain) && name.eq_ignore_ascii_case(user))
+            .then_some(Binding { acct: Some(candidate), indexed: false })
     }
 
     pub(super) fn project(
