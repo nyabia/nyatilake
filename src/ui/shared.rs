@@ -4,6 +4,8 @@ use dioxus::prelude::Link;
 use dioxus::prelude::*;
 use lucide_dioxus::*;
 
+pub(super) const OTP_INPUT_PATTERN: &str = "[0-9]{6}";
+
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 const SIDEBAR_STORAGE_KEY: &str = "nyatilake:sidebar-expanded";
 
@@ -20,6 +22,14 @@ pub(super) use image_viewer::ImageViewer;
 mod concealed_attachment;
 pub(super) use concealed_attachment::ConcealedAttachment;
 pub(super) use note_attachments::NoteAttachments;
+mod query_search;
+pub(super) use query_search::QuerySearchForm;
+mod search_select;
+pub(super) use search_select::SearchSelect;
+mod settings_navigation;
+pub(super) use settings_navigation::{SettingsNavigation, SettingsNavigationLink};
+mod shortcut_guide;
+pub(super) use shortcut_guide::ShortcutGuide;
 pub use disclosure::Disclosure;
 pub(super) use display_name::DisplayName;
 pub(super) use emoji::{grouped_unicode, unicode_matches};
@@ -607,13 +617,15 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                             aria_label: "내 프로필", title: "내 프로필", UserRound {} span { "내 프로필" } }
                     }
                     div { class: "sidebar-bottom",
-                        super::composer::publishing::TransferStatus {}
                         if account.is_some() {
                             mobile_navigation::ConnectionStatus {}
                             mobile_navigation::NotificationsLink { active: active == "notifications" }
                         }
                         mobile_navigation::ManagementLinks { active: active.clone() }
-                        if account.is_some() { mobile_navigation::ModeSwitch { change_mode } }
+                        if account.is_some() {
+                            shortcut_guide::ShortcutGuideButton {}
+                            mobile_navigation::ModeSwitch { change_mode }
+                        }
                         if let Some(account) = account {
                             div { class: "sidebar-account",
                                 mobile_navigation::AccountProfile { account }

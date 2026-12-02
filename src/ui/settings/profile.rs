@@ -57,35 +57,48 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
                 busy.set(false);
             });
         },
-            label { r#for: "display-name", "표시 이름" }
-            input { id: "display-name", value: "{name}", maxlength: "50", required: true, readonly: busy(),
-                oninput: move |event| { name.set(event.value()); saved.set(false); }
-            }
-            label { r#for: "bio", "소개" }
-            textarea { id: "bio", rows: "3", value: "{bio}", maxlength: "500", readonly: busy(),
-                oninput: move |event| { bio.set(event.value()); saved.set(false); }
-            }
-            label { r#for: "follow-welcome", {Message::FollowWelcomeTitle.text()} }
-            textarea { id: "follow-welcome", rows: "2", maxlength: "256", readonly: busy(), aria_describedby: "follow-welcome-hint",
-                value: edits.read().get(crate::models::FOLLOW_WELCOME).cloned()
-                    .unwrap_or_else(|| base.read().extension_properties.get(crate::models::FOLLOW_WELCOME).cloned())
-                    .and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
-                oninput: move |event| {
-                    let text = event.value();
-                    let next = (!text.trim().is_empty()).then_some(Value::String(text));
-                    edits.write().insert(crate::models::FOLLOW_WELCOME.into(), next);
-                    saved.set(false);
+            section { class: "settings-form-section", aria_labelledby: "profile-basics-title",
+                h3 { id: "profile-basics-title", {Message::ProfileBasics.text()} }
+                div { class: "settings-field",
+                    label { r#for: "display-name", "표시 이름" }
+                    input { id: "display-name", value: "{name}", maxlength: "50", required: true, readonly: busy(),
+                        oninput: move |event| { name.set(event.value()); saved.set(false); }
+                    }
+                }
+                div { class: "settings-field",
+                    label { r#for: "bio", "소개" }
+                    textarea { id: "bio", rows: "3", value: "{bio}", maxlength: "500", readonly: busy(),
+                        oninput: move |event| { bio.set(event.value()); saved.set(false); }
+                    }
+                }
+                div { class: "settings-field",
+                    label { r#for: "follow-welcome", {Message::FollowWelcomeTitle.text()} }
+                    textarea { id: "follow-welcome", rows: "2", maxlength: "256", readonly: busy(), aria_describedby: "follow-welcome-hint",
+                        value: edits.read().get(crate::models::FOLLOW_WELCOME).cloned()
+                            .unwrap_or_else(|| base.read().extension_properties.get(crate::models::FOLLOW_WELCOME).cloned())
+                            .and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+                        oninput: move |event| {
+                            let text = event.value();
+                            let next = (!text.trim().is_empty()).then_some(Value::String(text));
+                            edits.write().insert(crate::models::FOLLOW_WELCOME.into(), next);
+                            saved.set(false);
+                        }
+                    }
+                    p { class: "section-description", id: "follow-welcome-hint", {Message::FollowWelcomeHint.text()} }
                 }
             }
-            small { id: "follow-welcome-hint", {Message::FollowWelcomeHint.text()} }
             if !initial.fields.is_empty() {
-                fieldset { disabled: busy(),
-                    legend { {Message::PublicProfileFields.text()} }
-                    for field in initial.fields {
-                        PropertyInput { key: "{field.iri}",
-                            value: edits.read().get(&field.iri).cloned().unwrap_or_else(|| base.read().extension_properties.get(&field.iri).cloned()),
-                            field: field.clone(),
-                            onchange: move |value| { edits.write().insert(field.iri.clone(), value); saved.set(false); }
+                section { class: "settings-form-section", aria_labelledby: "profile-public-properties-title",
+                    h3 { id: "profile-public-properties-title", {Message::PublicProfileFields.text()} }
+                    p { class: "section-description", id: "profile-public-properties-hint", {Message::PublicProfileFieldsHint.text()} }
+                    fieldset { class: "settings-form-fields", disabled: busy(),
+                        aria_labelledby: "profile-public-properties-title", aria_describedby: "profile-public-properties-hint",
+                        for field in initial.fields {
+                            PropertyInput { key: "{field.iri}",
+                                value: edits.read().get(&field.iri).cloned().unwrap_or_else(|| base.read().extension_properties.get(&field.iri).cloned()),
+                                field: field.clone(),
+                                onchange: move |value| { edits.write().insert(field.iri.clone(), value); saved.set(false); }
+                            }
                         }
                     }
                 }
@@ -119,11 +132,16 @@ fn PropertyInput(field: Field, value: Option<Value>, onchange: EventHandler<Opti
             }
         },
         PropertyKind::String => rsx! {
-            label { "{field.label}" input { value: value.as_ref().and_then(Value::as_str).unwrap_or_default(),
-                oninput: move |event| onchange.call(Some(Value::String(event.value())))
-            } }
-            if value.is_some() {
-                button { r#type: "button", onclick: move |_| onchange.call(None), {Message::ProfileUnsetField.text()} }
+            div { class: "settings-field",
+                label {
+                    "{field.label}"
+                    input { value: value.as_ref().and_then(Value::as_str).unwrap_or_default(),
+                        oninput: move |event| onchange.call(Some(Value::String(event.value())))
+                    }
+                }
+                if value.is_some() {
+                    button { r#type: "button", onclick: move |_| onchange.call(None), {Message::ProfileUnsetField.text()} }
+                }
             }
         },
     }

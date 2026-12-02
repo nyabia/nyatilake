@@ -1,4 +1,4 @@
-use super::{feed::NoteCard, shared::*, AppState, Route};
+use super::{feed::NoteCard, route_query, shared::*, Route};
 use crate::{
     api,
     models::{SearchKind, SearchResults},
@@ -6,72 +6,53 @@ use crate::{
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronRight, Globe};
 
-#[component]
-pub fn Search() -> Element {
-    let state = use_context::<AppState>();
-    rsx! {
-        document::Title { "검색 · NyatiLake" }
-        if (state.account)().is_none() { SignInPrompt {} }
-        else { SearchForm {} }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchQuery {
+    kind: SearchKind,
+    q: String,
+}
+
+impl From<&str> for SearchQuery {
+    fn from(query: &str) -> Self {
+        let mut result = Self::default();
+        for (name, value) in route_query::pairs(query) {
+            match name.as_ref() {
+                "tab" => result.kind = if value == "notes" { SearchKind::Notes } else { SearchKind::Accounts },
+                "q" => result.q = route_query::search_term(&value),
+                _ => {}
+            }
+        }
+        result
+    }
+}
+
+impl std::fmt::Display for SearchQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let tab = match self.kind { SearchKind::Accounts => "accounts", SearchKind::Notes => "notes" };
+        route_query::write_pairs(f, [("tab", tab), ("q", &self.q)])
     }
 }
 
 #[component]
-fn SearchForm() -> Element {
-    let state = use_context::<AppState>();
-    let mut search_submission = state.search_submission;
+pub fn Search(query: SearchQuery) -> Element {
+    let nav = navigator();
+    let kind = query.kind;
+    let term = query.q.clone();
+    let search = query.q.clone();
     let settings = use_resource(|| async { api::settings().await });
-
-    let mut input = use_signal(|| {
-        search_submission
-            .peek()
-            .as_ref()
-            .map(|(term, _)| term.clone())
-            .unwrap_or_default()
-    });
-    let mut kind = use_signal(|| {
-        search_submission
-            .peek()
-            .as_ref()
-            .map(|(_, scope)| *scope)
-            .unwrap_or_default()
-    });
-
-    let mut submitted = use_signal(String::new);
     let mut page = use_signal(SearchResults::default);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let mut submitted = use_signal(|| false);
 
-    let run = use_callback(move |(scope, more): (SearchKind, bool)| {
-        if busy() {
-            return;
-        }
-        let term = if more {
-            submitted()
-        } else {
-            input().trim().to_owned()
-        };
-        let cursor = if more {
-            page.peek().next_cursor.clone()
-        } else {
-            None
-        };
-
-        kind.set(scope);
+    let run = use_callback(move |more: bool| {
+        if busy() || term.is_empty() { return; }
+        let cursor = if more { page.peek().next_cursor.clone() } else { None };
+        let term = term.clone();
         error.set(None);
-        if !more {
-            search_submission.set((!term.is_empty()).then(|| (term.clone(), scope)));
-            submitted.set(term.clone());
-            page.set(SearchResults::default());
-        }
-
-        if term.is_empty() {
-            return;
-        }
-
         busy.set(true);
         spawn(async move {
-            match api::search(term, scope, cursor).await {
+            match api::search(term, kind, cursor).await {
                 Ok(result) if more => {
                     let mut rows = page.write();
                     rows.accounts.extend(result.accounts);
@@ -82,32 +63,29 @@ fn SearchForm() -> Element {
                 Err(err) => error.set(Some(err.to_string())),
             }
             busy.set(false);
+            submitted.set(true);
         });
     });
-    use_future(move || async move {
-        if !input.peek().is_empty() {
-            run.call((kind(), false));
-        }
-    });
+    use_future(move || async move { run.call(false); });
+    let loading = busy() || (!search.is_empty() && !submitted());
+    let placeholder = if kind == SearchKind::Accounts { "이름 또는 @사용자@서버" } else { "글의 단어" };
     rsx! {
-        section {class:"settings-content search-content",
+        section { class: "settings-content search-content",
+            document::Title { "검색 · NyatiLake" }
             h1 { "검색" }
-            form { class:"search-form", role:"search", onsubmit:move |event| {event.prevent_default();run.call((kind(),false));},
-                label {r#for:"search-term", "검색어"}
-                div {
-                    input {id:"search-term", r#type:"search", name:"q", placeholder:if kind()==SearchKind::Accounts {"이름 또는 @사용자@서버"} else {"글의 단어"}, required:true, maxlength:"100", value:"{input}", oninput:move |e|input.set(e.value())}
-                    button {class:"button button-primary", r#type:"submit", disabled:busy(), "검색"}
+            nav { class: "query-tabs search-scopes", aria_label: "검색 대상",
+                for (scope, label) in [(SearchKind::Accounts, "계정"), (SearchKind::Notes, "글")] {
+                    Link { class: "query-tab", aria_current: (scope == kind).then_some("page"),
+                        to: Route::SearchPage { query: SearchQuery { kind: scope, q: search.clone() } }, "{label}" }
                 }
             }
-            div {class:"feed-tabs search-scopes",role:"group",aria_label:"검색 대상",
-                for (scope,label) in [(SearchKind::Accounts,"계정"),(SearchKind::Notes,"글")] {
-                    button {r#type:"button",class:if scope==kind() {"selected"} else {""},disabled:busy(),aria_pressed:scope==kind(), onclick:move |_|run.call((scope,false)), "{label}"}
-                }
+            QuerySearchForm { id: "search-term", label: "검색어", initial: query.q, placeholder,
+                on_submit: move |q| { nav.push(Route::SearchPage { query: SearchQuery { kind, q } }); }
             }
-            if let Some(message)=error() { ErrorNotice {message} }
-            if busy() {Loading {label:"검색 중"}}
-            else if !submitted().is_empty() && error().is_none() && page.read().accounts.is_empty() && page.read().notes.is_empty() {
-                p {class:"search-empty",role:"status","검색 결과가 없습니다."}
+            if let Some(message) = error() { ErrorNotice { message } }
+            if loading { Loading { label: "검색 중"} }
+            else if !search.is_empty() && error().is_none() && page.read().accounts.is_empty() && page.read().notes.is_empty() {
+                p { class: "search-empty", role: "status", "검색 결과가 없습니다." }
             }
             if !page.read().accounts.is_empty() {
                 div { class:"search-results",
@@ -125,9 +103,11 @@ fn SearchForm() -> Element {
                     for note in page.read().notes.iter() {NoteCard {key:"{note.id}",note:note.clone()}}
                 }
             }
-            if kind()==SearchKind::Accounts && !busy() && !submitted().is_empty() && page.read().accounts.is_empty() && settings.read().as_ref().is_some_and(|s|s.as_ref().is_ok_and(|v|v.federation_enabled)) { RemoteProfileLookup {} }
+            if kind == SearchKind::Accounts && !loading && !search.is_empty() && page.read().accounts.is_empty() && settings.read().as_ref().is_some_and(|s| s.as_ref().is_ok_and(|v| v.federation_enabled)) {
+                RemoteProfileLookup {}
+            }
             if page.read().next_cursor.is_some() {
-                button {class:"button search-more",r#type:"button",disabled:busy(),onclick:move |_|run.call((kind(),true)), "더 보기"}
+                button { class: "button search-more", r#type: "button", disabled: busy(), onclick: move |_| run.call(true), "더 보기" }
             }
         }
     }

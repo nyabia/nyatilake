@@ -1,10 +1,51 @@
 use super::Route;
-use crate::ui::{i18n::Message, note_navigation::use_note_link, AppState};
+use crate::ui::{composer::publishing::use_publication_origin, i18n::Message, note_navigation::use_note_link, AppState};
 use crate::{api, models::{Note, Visibility}};
 use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
 use lucide_dioxus::{Copy, EllipsisVertical, ExternalLink, MessageCircle, Pencil, PencilLine, Pin, Trash, Users};
 use std::rc::Rc;
+
+#[derive(Clone, PartialEq, Props)]
+pub(super) struct NoteMenuItemProps {
+    #[props(into)]
+    label: String,
+    href: Option<String>,
+    action: Option<&'static str>,
+    popup: Option<String>,
+    popup_action: Option<&'static str>,
+    reaction_popup: Option<String>,
+    #[props(default)]
+    danger: bool,
+    #[props(default)]
+    disabled: bool,
+    onclick: Option<EventHandler<MouseEvent>>,
+    #[props(extends = GlobalAttributes)]
+    attributes: Vec<Attribute>,
+    children: Element,
+}
+
+#[component]
+pub(super) fn NoteMenuItem(props: NoteMenuItemProps) -> Element {
+    let class = if props.danger { "action-popover-option note-menu-item danger" } else { "action-popover-option note-menu-item" };
+    let content = rsx! {
+        span { class: "note-menu-icon", aria_hidden: true, {props.children} }
+        span { class: "note-menu-label", "{props.label}" }
+    };
+    if let Some(url) = props.href {
+        return rsx! {
+            a { class, href: url, target: "_blank", rel: "external nofollow noopener noreferrer", {content} }
+        };
+    }
+    rsx! {
+        button { class, r#type: "button", disabled: props.disabled, "data-action": props.action,
+            "popovertarget": props.popup, "popovertargetaction": props.popup_action,
+            "data-reaction-popup": props.reaction_popup,
+            onclick: move |event| { if let Some(handler) = props.onclick { handler.call(event); } },
+            ..props.attributes, {content}
+        }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 enum CopyFeedback {
@@ -39,6 +80,7 @@ pub(in crate::ui) fn NoteMenu(
     }
     .to_string();
     let (_, open) = use_note_link(note_id, public_id);
+    let origin = use_publication_origin();
     let can_revise = owned_note.is_some();
     let pin_state = owned_note.as_ref()
         .filter(|note| matches!(note.visibility, Visibility::Public | Visibility::Home))
@@ -51,7 +93,7 @@ pub(in crate::ui) fn NoteMenu(
             OwnedAction::Edit => state.open_edit(
                 note.id.clone(), note.public_id.clone(), Some(note.attachments.clone()), trigger.peek().clone(),
             ),
-            OwnedAction::Redraft => state.open_redraft(note.clone(), trigger.peek().clone()),
+            OwnedAction::Redraft => state.open_redraft(note.clone(), trigger.peek().clone(), origin.clone()),
             OwnedAction::Pin(pinned) if !pin_busy() => {
                 pin_busy.set(true);
                 pin_error.set(None);
@@ -88,14 +130,13 @@ pub(in crate::ui) fn NoteMenu(
     };
     rsx! {
         button { class: "note-action note-more-trigger", r#type: "button", aria_label: Message::NoteActionMore.text(),
+            "data-note-shortcut": "more",
             "popovertarget": &id, disabled: !interactive, onmounted: move |event: MountedEvent| trigger.set(Some(event.data())),
             onclick: move |_| { feedback.set(CopyFeedback::Idle); pin_error.set(None); }, EllipsisVertical {}
         }
         div { class: "note-action-popover note-more-popover", id: &id, "popover": "auto",
             role: "group", aria_label: Message::NoteActionMore.text(),
-            button { r#type: "button", class: "action-popover-option", autofocus: true, onclick: copy,
-                Copy {} span { {Message::NoteActionCopy.text()} }
-            }
+            NoteMenuItem { label: Message::NoteActionCopy.text(), autofocus: true, onclick: copy, Copy {} }
             match feedback() {
                 CopyFeedback::Idle => rsx! {},
                 CopyFeedback::Copied => rsx! { small { class: "copy-feedback", role: "status", {Message::NoteActionCopied.text()} } },
@@ -120,49 +161,32 @@ pub(in crate::ui) fn NoteMenu(
                     }
                 },
             }
-            button { r#type: "button", class: "action-popover-option", "popovertarget": &id, "popovertargetaction": "hide",
-                onclick: open, MessageCircle {} span { {Message::NoteActionThread.text()} }
-            }
+            NoteMenuItem { label: Message::NoteActionThread.text(), popup: id.clone(), popup_action: "hide", onclick: open, MessageCircle {} }
             if let Some(url) = origin_url {
-                a { class: "action-popover-option", href: url, target: "_blank", rel: "external nofollow noopener noreferrer",
-                    ExternalLink {} span { {Message::NoteActionOrigin.text()} }
-                }
+                NoteMenuItem { label: Message::NoteActionOrigin.text(), href: url, ExternalLink {} }
             } else {
-                button { r#type: "button", class: "action-popover-option", disabled: true, title: Message::NoteOriginMissing.text(),
-                    ExternalLink {} span { {Message::NoteActionOrigin.text()} }
-                }
+                NoteMenuItem { label: Message::NoteActionOrigin.text(), disabled: true, title: Message::NoteOriginMissing.text(), ExternalLink {} }
             }
             if let Some(popup) = reaction_people {
-                button { r#type: "button", class: "action-popover-option",
-                    "data-reaction-popup": &popup, "popovertarget": &popup, aria_controls: &popup, aria_haspopup: "dialog",
-                    Users {} span { {Message::ReactionPeople.text()} }
-                }
+                NoteMenuItem { label: Message::ReactionPeople.text(), reaction_popup: popup.clone(),
+                    popup: popup.clone(), aria_controls: &popup, aria_haspopup: "dialog", Users {} }
             }
             if can_revise {
-                button { r#type: "button", class: "action-popover-option", "data-action": "edit", aria_haspopup: "dialog",
-                    "popovertarget": &id, "popovertargetaction": "hide",
-                    onclick: move |_| owner_action.call(OwnedAction::Edit),
-                    Pencil {} span { {Message::NoteActionEdit.text()} }
-                }
-                button { r#type: "button", class: "action-popover-option", "data-action": "redraft",
-                    "popovertarget": &id, "popovertargetaction": "hide",
-                    onclick: move |_| owner_action.call(OwnedAction::Redraft),
-                    PencilLine {} span { {Message::NoteActionRedraft.text()} }
-                }
+                NoteMenuItem { label: Message::NoteActionEdit.text(), action: "edit", aria_haspopup: "dialog",
+                    popup: id.clone(), popup_action: "hide", onclick: move |_| owner_action.call(OwnedAction::Edit), Pencil {} }
+                NoteMenuItem { label: Message::NoteActionRedraft.text(), action: "redraft", aria_haspopup: "dialog",
+                    popup: id.clone(), popup_action: "hide", onclick: move |_| owner_action.call(OwnedAction::Redraft), PencilLine {} }
             }
             if let Some(pinned) = pin_state {
-                button { r#type: "button", class: "action-popover-option", disabled: pin_busy(),
-                    onclick: move |_| owner_action.call(OwnedAction::Pin(!pinned)),
-                    Pin {} span { {if pinned { Message::NoteActionUnpin.text() } else { Message::NoteActionPin.text() }} }
-                }
+                NoteMenuItem { label: if pinned { Message::NoteActionUnpin.text() } else { Message::NoteActionPin.text() },
+                    disabled: pin_busy(), onclick: move |_| owner_action.call(OwnedAction::Pin(!pinned)), Pin {} }
             }
             if let Some(message) = pin_error() {
                 small { class: "copy-feedback", role: "alert", "{message}" }
             }
             if let Some(on_delete) = on_delete {
-                button { r#type: "button", class: "action-popover-option danger", "popovertarget": &id, "popovertargetaction": "hide",
-                    onclick: move |_| on_delete.call(()), Trash {} span { {Message::NoteActionRemove.text()} }
-                }
+                NoteMenuItem { label: Message::NoteActionRemove.text(), danger: true, popup: id.clone(), popup_action: "hide",
+                    onclick: move |_| on_delete.call(()), Trash {} }
             }
         }
     }

@@ -40,7 +40,7 @@ fn ModuleView(module: Rc<WidgetModule>) -> Element {
 
 fn shortcut_route(destination: WidgetDestination) -> Route {
     match destination {
-        WidgetDestination::Search => Route::SearchPage {},
+        WidgetDestination::Search => Route::SearchPage { query: Default::default() },
         WidgetDestination::Bookmarks => Route::Bookmarks {},
         WidgetDestination::Notifications => Route::Notifications {},
     }

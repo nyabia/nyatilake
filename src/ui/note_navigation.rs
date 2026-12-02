@@ -66,7 +66,7 @@ impl Column {
 pub(super) enum Workspace {
     #[default]
     Timeline,
-    Search,
+    Search(super::search::SearchQuery),
     Bookmarks,
     Profile(String),
 }
@@ -76,6 +76,12 @@ pub(super) struct NotePlacement {
     pub column: Column,
     pub deck_cell: Option<String>,
     pub from: Workspace,
+}
+
+impl NotePlacement {
+    pub(super) fn timeline_column(&self) -> Option<Column> {
+        (self.from == Workspace::Timeline).then_some(self.column)
+    }
 }
 
 pub(super) fn use_note_link(id: String, public_id: String) -> (Route, EventHandler<MouseEvent>) {
@@ -114,6 +120,14 @@ pub(super) fn current_placement() -> Option<NotePlacement> {
     None
 }
 
+pub(super) fn settings_has_app_origin() -> bool {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    if let Some(history) = try_use_context::<std::rc::Rc<browser::NoteHistory>>() {
+        return history.settings_from_app();
+    }
+    false
+}
+
 pub(super) fn use_note_history() {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     use_hook(|| {
@@ -125,10 +139,23 @@ pub(super) fn use_note_history() {
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 mod browser {
-    use super::{Column, NotePlacement, Workspace};
+    use super::{Column, NotePlacement, Route, Workspace};
     use dioxus::history::{history, History};
     use std::{cell::Cell, rc::Rc, sync::Arc};
     use web_sys::{js_sys, wasm_bindgen::JsValue, Window};
+
+    // Indices 0–1 belong to Dioxus scroll restoration, 2–6 to note placement.
+
+    const SETTINGS_ENTRY: u32 = 7;
+
+    fn is_settings(path: &str) -> bool {
+        path.starts_with("/settings") && matches!(path.parse::<Route>(), Ok(Route::Settings { .. }))
+    }
+
+    fn is_app(path: &str) -> bool {
+        matches!(path.parse::<Route>(), Ok(Route::Timeline {} | Route::SearchPage { .. } | Route::Bookmarks {}
+            | Route::Notifications {} | Route::AppNote { .. } | Route::AppProfile { .. }))
+    }
 
     pub(super) struct NoteHistory {
         inner: Rc<dyn History>,
@@ -156,19 +183,29 @@ mod browser {
                 .map_or_else(js_sys::Array::new, |state| js_sys::Array::from(&state))
         }
 
+        pub(super) fn settings_from_app(&self) -> bool {
+            self.state().get(SETTINGS_ENTRY).as_f64() == Some(self.session)
+        }
+
+        fn stamp_settings_entry(&self, state: &js_sys::Array) {
+            state.set(SETTINGS_ENTRY, JsValue::from(self.session));
+        }
+
         fn append_placement(&self, state: &js_sys::Array, placement: Option<NotePlacement>) {
             if let Some(NotePlacement { column, deck_cell, from }) = placement {
                 state.push(&JsValue::from(self.session));
                 state.push(&JsValue::from(column as u32));
                 let kind = match &from {
                     Workspace::Timeline => 0,
-                    Workspace::Search => 1,
+                    Workspace::Search(_) => 1,
                     Workspace::Bookmarks => 2,
                     Workspace::Profile(_) => 3,
                 };
                 state.push(&JsValue::from(kind));
-                if let Workspace::Profile(username) = from {
-                    state.push(&JsValue::from(username));
+                match from {
+                    Workspace::Profile(username) => { state.push(&JsValue::from(username)); }
+                    Workspace::Search(query) => { state.push(&JsValue::from(Route::SearchPage { query }.to_string())); }
+                    _ => {}
                 }
                 if let Some(cell) = deck_cell {
                     state.set(6, JsValue::from(cell));
@@ -184,7 +221,10 @@ mod browser {
             let column = Column::ALL.get(state.get(3).as_f64()? as usize).copied()?;
             let from = match state.get(4).as_f64()? as u32 {
                 0 => Workspace::Timeline,
-                1 => Workspace::Search,
+                1 => {
+                    let Route::SearchPage { query } = state.get(5).as_string()?.parse().ok()? else { return None };
+                    Workspace::Search(query)
+                }
                 2 => Workspace::Bookmarks,
                 3 => Workspace::Profile(state.get(5).as_string()?),
                 _ => return None,
@@ -224,19 +264,32 @@ mod browser {
 
         fn replace(&self, path: String) {
             let _ = self.pending.take();
+            let keep_origin = is_settings(&path) && self.settings_from_app();
             self.inner.replace(path);
+            if keep_origin {
+                let state = self.state();
+                self.stamp_settings_entry(&state);
+                if let Ok(history) = self.window.history() {
+                    let _ = history.replace_state_with_url(&state, "", None);
+                }
+            }
         }
 
         fn push(&self, path: String) {
             let placement = self.pending.take();
-            if path == self.current_route()
-                && placement
-                    .as_ref()
-                    .is_none_or(|next| *next == self.placement().unwrap_or_default())
-            {
+            let current = self.current_route();
+            let to_settings = is_settings(&path);
+            if to_settings && is_settings(&current) {
+                if path != current { self.replace(path); }
                 return;
             }
-            if placement.is_none() && self.placement().is_none() {
+
+            if path == current && placement.as_ref().is_none_or(|next| *next == self.placement().unwrap_or_default()) {
+                return;
+            }
+            let settings_from_app = to_settings && is_app(&current);
+            let preserving_settings_entry = is_settings(&current) && self.settings_from_app();
+            if !settings_from_app && !preserving_settings_entry && placement.is_none() && self.placement().is_none() {
                 self.inner.push(path);
                 return;
             }
@@ -250,6 +303,7 @@ mod browser {
             let _ = history.replace_state_with_url(&previous, "", None);
             let next = js_sys::Array::of2(&JsValue::from(0), &JsValue::from(0));
             self.append_placement(&next, placement);
+            if settings_from_app { self.stamp_settings_entry(&next); }
             let url = self.current_prefix().unwrap_or_default() + &path;
             if history.push_state_with_url(&next, "", Some(&url)).is_ok() {
                 self.window.scroll_to_with_x_and_y(0.0, 0.0);
@@ -265,11 +319,12 @@ pub(super) fn NoteLink(
     #[props(into)] class: String,
     #[props(into)] title: Option<String>,
     #[props(into)] aria_label: Option<String>,
+    #[props(default)] permalink: bool,
     children: Element,
 ) -> Element {
     let public_id = public_id.unwrap_or_else(|| note_path_id(&id));
     let (to, open) = use_note_link(id, public_id);
-    rsx! { Link { to, class, title, aria_label, onclick_only: true, onclick: open, {children} } }
+    rsx! { Link { to, class, title, aria_label, onclick_only: true, onclick: open, "data-note-shortcut": permalink.then_some("open"), {children} } }
 }
 
 pub(super) fn card_body_clicked(event: &MouseEvent) -> bool {

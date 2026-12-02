@@ -5,11 +5,12 @@ use super::{
     use_widgets,
 };
 use crate::{
-    models::{DeckKind, DeckLayout},
+    models::{DeckCell, DeckKind, DeckLayout, DisplayMode},
     ui::{
         Route,
+        composer::publishing::{PublicationOrigin, TransferStatus},
         i18n::Message,
-        note_navigation::{Column, NotePlacement, Workspace},
+        note_navigation::{Column, NotePlacement, current_placement},
         pages::{ColumnIcon, TimelineFeed, TimelineNote},
         shared::{Loading, MobileColumn, MobileColumns, popover_open, use_mobile_columns},
     },
@@ -25,12 +26,74 @@ pub(super) struct DeckSession {
     pub(super) viewer: Viewer,
     pub(super) retry: Callback<()>,
     pub(super) change: Callback<DeckChange>,
+    pub(super) picked: Signal<Option<String>>,
+    single: Signal<Column>,
+}
+
+impl DeckSession {
+    pub(super) fn active_cell<'a>(&self, layout: &'a DeckLayout) -> Option<&'a DeckCell> {
+        self.picked.read().as_deref().and_then(|id| cell(layout, id)).or_else(|| cells(layout).next())
+    }
+}
+
+pub(in crate::ui) fn use_single_column() -> Signal<Column> {
+    use_context::<DeckSession>().single
+}
+
+pub(in crate::ui) fn use_global_publication_origin() -> impl Fn() -> PublicationOrigin {
+    let route = use_route::<Route>();
+    let placement = current_placement();
+    let mobile = use_context::<MobileColumns>();
+    let session = use_context::<DeckSession>();
+    move || {
+        let narrow = *mobile.narrow.peek() == Some(true);
+        let deck = !narrow && *session.viewer.state.mode.peek() == DisplayMode::Deck;
+        let fallback = || PublicationOrigin::Page(route.clone());
+        match &route {
+            Route::Notifications {} => PublicationOrigin::Feed(Column::Notifications),
+            Route::Timeline {} if narrow => {
+                let saved = session.sync.saved.peek();
+                let selected = mobile.selected.peek();
+                if let Some((id, _)) = saved.as_ref().and_then(|saved| selected_widget(&saved.layout, &selected)) {
+                    PublicationOrigin::MobileWidget(id.into())
+                } else {
+                    PublicationOrigin::Feed(mobile_feed(&selected))
+                }
+            }
+            Route::Timeline {} | Route::AppNote { .. } if deck => {
+                let saved = session.sync.saved.peek();
+                let cell = saved.as_ref().and_then(|saved| {
+                    if matches!(route, Route::AppNote { .. }) {
+                        super::layout::note_cell(&saved.layout, placement.as_ref())?;
+                    }
+                    session.active_cell(&saved.layout)
+                });
+                cell.map_or_else(fallback, |cell| PublicationOrigin::DeckCell(cell.id.as_str().into()))
+            }
+            Route::Timeline {} => PublicationOrigin::Feed(*session.single.peek()),
+            Route::AppNote { .. } => placement.as_ref().and_then(NotePlacement::timeline_column)
+                .map_or_else(fallback, PublicationOrigin::Feed),
+            _ => fallback(),
+        }
+    }
 }
 
 fn widget_ids<'a>(layout: &'a DeckLayout, id: &str) -> Option<&'a [String]> {
     match &cell(layout, id)?.kind {
         DeckKind::Widgets { widgets, .. } => Some(widgets),
         _ => None,
+    }
+}
+
+fn selected_widget<'a>(layout: &'a DeckLayout, selected: &'a MobileColumn) -> Option<(&'a str, &'a [String])> {
+    let MobileColumn::Widget(id) = selected else { return None; };
+    Some((id, widget_ids(layout, id)?))
+}
+
+fn mobile_feed(selected: &MobileColumn) -> Column {
+    match selected {
+        MobileColumn::Feed(column) => *column,
+        MobileColumn::Widget(_) => Column::Home,
     }
 }
 
@@ -44,7 +107,9 @@ pub(in crate::ui) fn DeckScope(viewer: Viewer, desktop_visible: bool, children: 
     };
     let (sync, retry, change) = use_deck_sync(viewer.clone(), access);
     use_context_provider(|| mobile);
-    use_context_provider(|| DeckSession { sync, viewer, retry, change });
+    let picked = use_signal(|| None);
+    let single = use_signal(|| Column::Home);
+    use_context_provider(|| DeckSession { sync, viewer, retry, change, picked, single });
 
     use_effect(move || {
         let removed = match &*mobile.selected.read() {
@@ -155,26 +220,20 @@ pub(in crate::ui) fn MobileWorkspace(
     notifications: bool,
 ) -> Element {
     let mobile = use_context::<MobileColumns>();
+    let route = use_route::<Route>();
     let selected = mobile.selected.read();
     let DeckSession { sync, viewer, .. } = use_context::<DeckSession>();
     let saved = sync.saved.read();
     let detail = note_id.is_some();
-    let timeline_origin = placement.as_ref().filter(|place| place.from == Workspace::Timeline);
-    let widget = match &*selected {
-        MobileColumn::Widget(id) => saved.as_ref().and_then(|saved| {
-            widget_ids(&saved.layout, id).map(|ids| (id, ids))
-        }),
-        MobileColumn::Feed(_) => None,
-    };
+    let timeline_origin = placement.as_ref().and_then(NotePlacement::timeline_column);
+    let widget = saved.as_ref().and_then(|saved| selected_widget(&saved.layout, &selected));
 
     let column = if detail {
-        timeline_origin.map(|place| place.column)
+        timeline_origin
     } else if notifications {
         Some(Column::Notifications)
-    } else if let MobileColumn::Feed(column) = &*selected {
-        Some(*column)
     } else {
-        widget.is_none().then_some(Column::Home)
+        widget.is_none().then(|| mobile_feed(&selected))
     };
     let show_feed = shown && !detail;
     let widget = widget.filter(|_| show_feed && !notifications);
@@ -185,19 +244,26 @@ pub(in crate::ui) fn MobileWorkspace(
 
     rsx! {
         div { class: "workspace mobile-workspace",
-            super::TimelineTransferStatus {}
             div { class: "feed-columns", "data-timeline-shortcuts": shortcuts.then_some(""),
                 "data-shortcut-key": column.map(Column::key),
-                if let Some(column) = column {
+                for column in column.iter().copied() {
                     div { key: "{column.key()}", class: "feed-slot", "data-shortcut-key": column.key(), hidden: !show_feed,
+                        if show_feed { TransferStatus { origin: PublicationOrigin::Feed(column) } }
                         TimelineFeed { column, active: show_feed, shown: show_feed }
                     }
                 }
                 if let Some(id) = note_id {
-                    TimelineNote { id, column: placement.as_ref().map_or(Column::Home, |place| place.column), placement }
+                    {
+                        let origin = timeline_origin.map_or_else(|| PublicationOrigin::Page(route), PublicationOrigin::Feed);
+                        rsx! {
+                            TransferStatus { origin: origin.clone() }
+                            TimelineNote { id, column: placement.as_ref().map_or(Column::Home, |place| place.column), placement, origin }
+                        }
+                    }
                 }
                 if let Some((id, ids)) = widget {
                     div { key: "{id}", class: "mobile-widget-surface",
+                        TransferStatus { origin: PublicationOrigin::MobileWidget(id.into()) }
                         WidgetContents { widgets, ids: ids.to_vec() }
                         if retry && !ids.is_empty() {
                             button { class: "button button-small mobile-widget-retry", r#type: "button",

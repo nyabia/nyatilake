@@ -2,10 +2,12 @@
 import argparse
 import ipaddress
 import json
+import secrets
 import socket
 import subprocess
 import sys
 import time
+from http.client import HTTPConnection, HTTPSConnection
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, ProxyHandler, Request
@@ -53,19 +55,12 @@ if (!has(p => /\/nyatilake_bg(?:[-.]|$).*wasm$/.test(p))) missing.push('main WAS
 if (location.pathname === '/') {
     const image = document.querySelector('.landing-landscape');
     if (!image?.complete || !image.naturalWidth) missing.push('서버 소개 이미지');
+    if (!document.querySelector('.landing-main .public-preview :is(.preview-notes, .preview-empty)'))
+        missing.push('공개 홈 최신 글');
+    if (document.querySelector('#app-sidebar, .admin-content, .settings-screen'))
+        missing.push('서버 소개에 비공개 화면이 표시됨');
 }
-if ((location.pathname === '/app' || location.pathname.startsWith('/app/')) &&
-    !has(p => p.includes('_render_app') && p.endsWith('.wasm')))
-    missing.push('app WASM');
-if (location.pathname === '/admin') {
-    if (!has(p => p.includes('_render_admin') && p.endsWith('.wasm'))) missing.push('admin WASM');
-    if (!document.querySelector('.admin-content .back-link')) missing.push('관리 화면');
-}
-if (location.pathname.startsWith('/app/profile/') && !document.querySelector('.sign-in-prompt'))
-    missing.push('비로그인 앱 프로필의 로그인 안내');
-if (location.pathname === '/app' && !document.querySelector('.guest-timeline :is(.preview-notes, .preview-empty)'))
-    missing.push('비로그인 공개 타임라인');
-if (document.querySelector('.public-layout') && !location.pathname.startsWith('/admin')) {
+if (document.querySelector('.public-layout')) {
     const paths = entries.map(e => new URL(e.name).pathname).concat(
         [...document.querySelectorAll('link[rel="preload"][href],link[rel="prefetch"][href]')]
             .map(l => new URL(l.href).pathname));
@@ -90,6 +85,28 @@ def check_route(call, session, url, timeout, expected_url=None):
         if not missing or time.monotonic() >= deadline:
             return missing
         time.sleep(.2)
+
+
+def check_private_http(origin, timeout):
+    url = urlsplit(origin)
+    connect = HTTPSConnection if url.scheme == "https" else HTTPConnection
+    connection = connect(url.hostname, url.port, timeout=timeout)
+    try:
+        # A well-formed token with no matching session must not bypass the guard.
+        connection.request("GET", "/app", headers={
+            "Accept": "text/html",
+            "Cookie": f"nyatilake_session={secrets.token_hex(32)}",
+        })
+        with connection.getresponse() as response:
+            missing = []
+            if response.status != 307 or response.getheader("Location") != "/":
+                missing.append("유효하지 않은 세션의 HTTP 307 → /")
+            cache = response.getheader("Cache-Control", "")
+            if "no-store" not in {directive.strip().lower() for directive in cache.split(",")}:
+                missing.append("비공개 응답 Cache-Control: no-store")
+            return missing
+    finally:
+        connection.close()
 
 
 def check_guest_app_launch(call, session, origin, timeout):
@@ -137,7 +154,6 @@ def check_transition(call, session, route, timeout):
     target = {
         "/login": (".public-header", ".public-header", "/", ".landing-hero"),
         "/": (".public-header", ".landing-hero", "/login", ".login-card"),
-        "/app": ("#app-sidebar", "#app-sidebar", "/settings", 'main[aria-label="설정"] .sign-in-prompt'),
     }.get(route)
     if not target:
         return []
@@ -146,14 +162,14 @@ def check_transition(call, session, route, timeout):
 
 
 def check_profile_boundaries(call, session, origin, timeout):
-    missing = check_route(call, session, origin + "/app", timeout)
+    missing = check_route(call, session, origin + "/", timeout)
     if missing:
         return "실패", missing
     target = call(session + "/execute/sync", {"script": """
-        return document.querySelector('.guest-timeline .avatar-link')?.pathname;
+        return document.querySelector('.landing-main .preview-notes .avatar-link')?.pathname;
     """, "args": []})
     if not target:
-        return "미검증 · 비로그인 타임라인에 작성자 없음", []
+        return "미검증 · 공개 홈에 작성자 없음", []
     if not target.startswith("/users/"):
         return "실패", ["공개 작성자 링크"]
     missing = check_route(call, session, origin + target, timeout)
@@ -161,33 +177,34 @@ def check_profile_boundaries(call, session, origin, timeout):
             "return !!document.querySelector('.public-layout .profile-details');", "args": []}):
         missing.append("공개 프로필 본문")
     app = origin + "/app/profile/" + target.removeprefix("/users/")
-    missing.extend(check_route(call, session, app, timeout))
-    if not call(session + "/execute/sync", {"script":
-            "return !!document.querySelector('#app-sidebar') && !!document.querySelector('.sign-in-prompt');",
-            "args": []}):
-        missing.append("비로그인 앱 프로필의 로그인 안내")
+    missing.extend(check_route(call, session, app, timeout, expected_url=origin + "/"))
     return "실패" if missing else "통과", missing
 
 
 def check_thread_navigation(call, session, origin, timeout):
-    missing = check_route(call, session, origin + "/app", timeout)
-    if missing:
-        return "실패", missing
-
-    def evaluate(script):
-        return call(session + "/execute/sync", {"script": script, "args": []})
-
-    reply = evaluate("""return document.querySelector(
-        '.preview-notes .note-card:has(.reply-context) .note-time')?.pathname""")
+    reply = call(session + "/execute/async", {"script": """
+        const done = arguments[0];
+        fetch('/api/public-preview', {mode: 'same-origin'}).then(async response => {
+            if (!response.ok) throw new Error('public preview');
+            const page = await response.json();
+            const note = page.items.map(note => note.pure_renote ? note.renote_target : note)
+                .find(note => note?.reply_to && note.public_id);
+            return note ? '/notes/' + encodeURIComponent(note.public_id) : '';
+        }).then(done, () => done(null));
+    """, "args": []})
+    if reply is None:
+        return "실패", ["공개 최신 글 API"]
     if not reply:
-        return "미검증 · 비로그인 타임라인에 답글 없음", []
+        return "미검증 · 최근 공개 글에 답글 없음", []
     missing = check_route(call, session, origin + reply, timeout)
     if missing:
         return "실패", missing
-    target = evaluate("""const card = document.querySelector('.thread-parent .note-card');
+    target = call(session + "/execute/sync", {"script": """
+        const card = document.querySelector('.thread-parent .note-card');
         if (!card) return null;
         return [card.querySelector('.note-time').pathname,
-                '.thread-note .note-card[data-note-id="' + CSS.escape(card.dataset.noteId) + '"]'];""")
+                '.thread-note .note-card[data-note-id="' + CSS.escape(card.dataset.noteId) + '"]'];
+    """, "args": []})
     if not target:
         return "미검증 · 공개된 상위 글 없음", []
     missing = call(session + "/execute/async", {"script": TRANSITION, "args": [
@@ -225,15 +242,24 @@ def run(args):
             "moz:firefoxOptions": options, "pageLoadStrategy": "eager",
             "timeouts": {"pageLoad": args.timeout * 1000, "script": (args.timeout + 2) * 1000}}}})["sessionId"]
         failed = False
-        for route in ("/login", "/", "/app", "/admin"):
+        private_routes = ("/app", "/app/notifications", "/app/note/guest-check",
+                          "/app/profile/guest-check", "/search", "/bookmarks",
+                          "/settings", "/settings/account", "/admin",
+                          "/admin?section=emojis&tab=remote&q=smile", "/admin/members")
+        for route in ("/login", "/", *private_routes):
             try:
-                missing = check_route(call, session, args.origin + route, args.timeout)
-                if not missing:
+                private = route in private_routes
+                expected = args.origin + "/" if private else None
+                missing = check_route(call, session, args.origin + route, args.timeout, expected_url=expected)
+                if not missing and not private:
                     missing = check_transition(call, session, route, args.timeout)
             except (OSError, RuntimeError) as err:
                 missing = [str(err)]
             print(f"{route}  " + ("실패 — " + ", ".join(missing) if missing else "통과"), flush=True)
             failed |= bool(missing)
+        missing = check_private_http(args.origin, args.timeout)
+        print("유효하지 않은 세션의 /app 요청  " + ("실패 — " + ", ".join(missing) if missing else "통과"), flush=True)
+        failed |= bool(missing)
         missing = check_guest_app_launch(call, session, args.origin, args.timeout)
         print("비로그인 PWA 시작 → 서버 소개  " + ("실패 — " + ", ".join(missing) if missing else "통과"), flush=True)
         failed |= bool(missing)

@@ -72,6 +72,24 @@ impl Default for SiteInfo {
     }
 }
 
+pub const SERVER_RULE_LIMIT: usize = 64;
+pub const SERVER_RULE_TEXT_LIMIT: usize = 300;
+pub const SERVER_RULE_HINT_LIMIT: usize = 2000;
+pub const SERVER_RULE_TOTAL_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerRule {
+    pub id: String,
+    pub text: String,
+    pub hint: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerRules {
+    pub introduction: String,
+    pub entries: Vec<ServerRule>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteSettings {
     pub name: String,
@@ -79,6 +97,8 @@ pub struct SiteSettings {
     #[serde(default)]
     pub software_url: Option<String>,
     pub rules: String,
+    #[serde(default)]
+    pub rule_entries: Option<Vec<ServerRule>>,
     pub terms: String,
     pub privacy: String,
     #[serde(default)]

@@ -2,10 +2,11 @@ use super::{EmojiGroup, EmojiPage, Message};
 use crate::models::local_emoji_name;
 use crate::ui::shared::{emoji::UnicodeEmoji, grouped_unicode, unicode_matches, Twemoji};
 use dioxus::prelude::*;
-use lucide_dioxus::ChevronDown;
+use lucide_dioxus::{ChevronDown, ChevronLeft, ChevronRight};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     sync::LazyLock,
 };
 
@@ -109,52 +110,154 @@ pub(super) fn custom_groups(
     }
 }
 
-pub(super) fn unicode_tabs(
+#[component]
+pub(super) fn UnicodeCategoryFooter(
     scope: usize,
-    groups: &[UnicodeGroup],
-    expanded: Signal<Vec<EmojiGroup>>,
+    active: Option<EmojiGroup>,
+    on_select: EventHandler<EmojiGroup>,
 ) -> Element {
-    let open = expanded.read();
+    let groups = UNICODE_GROUPS.as_slice();
+    let index = active.and_then(|active| groups.iter().position(|(group, _)| *group == active));
+    let previous = index
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| groups.get(index))
+        .map(|(group, _)| *group);
+    let next = groups.get(index.map_or(0, |index| index + 1)).map(|(group, _)| *group);
+    let previous_label = Message::EmojiCategoryPrevious.text();
+    let next_label = Message::EmojiCategoryNext.text();
+    let mut footer = use_signal(|| None::<Rc<MountedData>>);
+    let mut swipe = use_signal(|| None::<CategorySwipe>);
+
+    let navigate = move |group| {
+        on_select.call(group);
+        focus_category(scope, group);
+    };
     rsx! {
-        div { class: "emoji-category-tabs", role: "group", aria_label: Message::EmojiUnicode.text(),
-            for (group, entries) in groups {
-                {
-                    let group = *group;
-                    let id = group_id(scope, group);
-                    let label = group.label();
-                    rsx! {
-                        button { key: "{group:?}", r#type: "button", title: &label, aria_label: &label,
-                            aria_expanded: if open.contains(&group) { "true" } else { "false" }, aria_controls: &id,
-                            onclick: move |_| {
-                                if toggle_unicode(expanded, group) { scroll_to_group(&id); }
-                            },
-                            Twemoji { emoji: entries[0].emoji.clone() }
+        footer { class: "emoji-picker-footer", role: "group", aria_label: Message::EmojiUnicode.text(),
+            onmounted: move |event| footer.set(Some(event.data())),
+            onpointerdown: move |event: PointerEvent| {
+                if event.is_primary() && event.pointer_type() == "touch" && !super::desktop_picker_autofocus() {
+                    let point = event.client_coordinates();
+                    swipe.set(Some(CategorySwipe { pointer: event.pointer_id(), x: point.x, y: point.y, captured: false }));
+                }
+            },
+            onpointermove: move |event: PointerEvent| {
+                let Some(start) = *swipe.peek() else { return; };
+                if start.pointer != event.pointer_id() || start.captured || start.horizontal_offset(&event, 14.0).is_none() {
+                    return;
+                }
+                if footer.peek().as_deref().is_some_and(|footer| capture_swipe(footer, start.pointer)) {
+                    swipe.set(Some(CategorySwipe { captured: true, ..start }));
+                }
+            },
+            onpointerup: move |event: PointerEvent| {
+                if swipe.peek().is_none_or(|start| start.pointer != event.pointer_id()) { return; }
+                let Some(start) = swipe.write().take() else { return; };
+                if !start.captured { return; }
+                let Some(dx) = start.horizontal_offset(&event, 36.0) else { return; };
+                if let Some(group) = if dx < 0.0 { next } else { previous } {
+                    on_select.call(group);
+                }
+            },
+            onpointercancel: move |event: PointerEvent| {
+                if swipe.peek().is_some_and(|start| start.pointer == event.pointer_id()) {
+                    swipe.set(None);
+                }
+            },
+            onkeydown: move |event: KeyboardEvent| {
+                if !event.modifiers().is_empty() || event.is_composing() { return; }
+                let group = match event.key() {
+                    Key::ArrowLeft => previous,
+                    Key::ArrowRight => next,
+                    _ => return,
+                };
+                event.prevent_default();
+                if let Some(group) = group { navigate(group); }
+            },
+            button { class: "emoji-category-arrow", r#type: "button", aria_label: &previous_label,
+                title: &previous_label, disabled: previous.is_none(),
+                onclick: move |_| { if let Some(group) = previous { navigate(group); } },
+                ChevronLeft {}
+            }
+            div { class: "emoji-category-tabs",
+                for (group, entries) in groups {
+                    {
+                        let group = *group;
+                        let id = group_id(scope, group);
+                        let label = group.label();
+                        rsx! {
+                            button { key: "{group:?}", id: category_button_id(scope, group), r#type: "button",
+                                title: &label, aria_label: &label, aria_pressed: active == Some(group), aria_controls: &id,
+                                onclick: move |_| on_select.call(group),
+                                Twemoji { emoji: entries[0].emoji.clone() }
+                            }
                         }
                     }
                 }
             }
+            button { class: "emoji-category-arrow", r#type: "button", aria_label: &next_label,
+                title: &next_label, disabled: next.is_none(),
+                onclick: move |_| { if let Some(group) = next { navigate(group); } },
+                ChevronRight {}
+            }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct CategorySwipe {
+    pointer: i32,
+    x: f64,
+    y: f64,
+    captured: bool,
+}
+
+impl CategorySwipe {
+    fn horizontal_offset(self, event: &PointerEvent, threshold: f64) -> Option<f64> {
+        let point = event.client_coordinates();
+        let dx = point.x - self.x;
+        let dy = point.y - self.y;
+        (dx.abs() >= threshold && dx.abs() > 1.5 * dy.abs()).then_some(dx)
+    }
+}
+
+fn capture_swipe(_footer: &MountedData, _pointer: i32) -> bool {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        // Retarget the resulting click to the footer only after it becomes a swipe.
+        _footer
+            .downcast::<web_sys::Element>()
+            .is_some_and(|footer| footer.set_pointer_capture(_pointer).is_ok())
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    false
 }
 
 pub(super) fn unicode_groups(
     scope: usize,
     groups: &[UnicodeGroup],
     searching: bool,
-    expanded: Signal<Vec<EmojiGroup>>,
+    mut category: Signal<Option<EmojiGroup>>,
+    on_category: EventHandler<EmojiGroup>,
     choices: Choices<'_>,
 ) -> Element {
-    let open_groups = expanded.read();
+    let active = category();
     rsx! {
         h2 { class: "emoji-catalog-section-name", {Message::EmojiUnicode.text()} }
         for (group, entries) in groups {
             {
                 let group = *group;
                 let label = group.label();
-                let open = searching || open_groups.contains(&group);
+                let open = searching || active == Some(group);
                 rsx! {
                     section { key: "{group:?}", id: group_id(scope, group), class: "emoji-catalog-group", aria_label: &label,
-                        {group_heading(&label, searching, open, move |_| { toggle_unicode(expanded, group); })}
+                        {group_heading(&label, searching, open, move |_| {
+                            if open {
+                                category.set(None);
+                            } else {
+                                on_category.call(group);
+                            }
+                        })}
                         if open {
                             div { class: "emoji-catalog-grid",
                                 for entry in entries {
@@ -174,30 +277,33 @@ fn group_id(scope: usize, group: EmojiGroup) -> String {
     format!("emoji-group-{scope}-{group:?}")
 }
 
-fn toggle_unicode(mut expanded: Signal<Vec<EmojiGroup>>, group: EmojiGroup) -> bool {
-    let mut expanded = expanded.write();
-    if let Some(index) = expanded.iter().position(|item| *item == group) {
-        expanded.remove(index);
-        false
-    } else {
-        expanded.push(group);
-        true
+fn category_button_id(scope: usize, group: EmojiGroup) -> String {
+    format!("emoji-category-{scope}-{group:?}")
+}
+
+fn focus_category(_scope: usize, _group: EmojiGroup) {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        use web_sys::{wasm_bindgen::JsCast, HtmlElement};
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
+        if let Some(button) = document.get_element_by_id(&category_button_id(_scope, _group))
+            .and_then(|node| node.dyn_into::<HtmlElement>().ok())
+        {
+            let _ = button.focus();
+        }
     }
 }
 
-fn scroll_to_group(id: &str) {
-    let eval = document::eval(
-        r#"const id = await dioxus.recv();
-        requestAnimationFrame(() => {
-            const group = document.getElementById(id);
-            const popup = group?.closest(":popover-open");
-            if (!popup) return;
-            const tabs = popup.querySelector(".emoji-category-tabs");
-            popup.scrollTop += group.getBoundingClientRect().top - popup.getBoundingClientRect().top
-                - popup.clientTop - (tabs?.offsetHeight ?? 0);
-        });"#,
-    );
-    let _ = eval.send(id);
+pub(super) fn scroll_to_group(_scope: usize, _group: EmojiGroup) {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
+        let Some(group) = document.get_element_by_id(&group_id(_scope, _group)) else { return; };
+        let Ok(Some(content)) = group.closest(".emoji-catalog-content") else { return; };
+        let offset = group.get_bounding_client_rect().top() - content.get_bounding_client_rect().top()
+            - f64::from(content.client_top());
+        content.set_scroll_top(content.scroll_top() + offset.round() as i32);
+    }
 }
 
 fn group_heading(label: &str, searching: bool, open: bool, on_toggle: impl FnMut(MouseEvent) + 'static) -> Element {

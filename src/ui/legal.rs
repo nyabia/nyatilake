@@ -1,4 +1,4 @@
-use super::{i18n::Message, shared::*, Route};
+use super::{i18n::{server_rule_permalink, Message}, pages::commit_api_error, shared::*, Route};
 use crate::{api, models::PolicyKind};
 use dioxus::prelude::*;
 
@@ -15,7 +15,7 @@ pub(super) fn PolicyLayout() -> Element {
             if site.has_rules || site.has_terms || site.has_privacy {
                 nav { class: "legal-tabs", aria_label: "서버 안내",
                     if site.has_rules {
-                        Link { to: Route::Rules {}, class: if kind == PolicyKind::Rules { "active" } else { "" }, aria_current: (kind == PolicyKind::Rules).then_some("page"), "서버 규칙" }
+                        Link { to: Route::Rules {}, class: if kind == PolicyKind::Rules { "active" } else { "" }, aria_current: (kind == PolicyKind::Rules).then_some("page"), {Message::ServerRules.text()} }
                     }
                     if site.has_terms {
                         Link { to: Route::Terms {}, class: if kind == PolicyKind::Terms { "active" } else { "" }, aria_current: (kind == PolicyKind::Terms).then_some("page"), "이용약관" }
@@ -42,7 +42,39 @@ pub fn Privacy() -> Element {
 
 #[component]
 pub fn Rules() -> Element {
-    rsx! { PolicyPage { kind: PolicyKind::Rules } }
+    let resource = use_server_future(api::server_rules)?;
+    let Some(result) = resource() else {
+        return rsx! { Loading {} };
+    };
+    let rules = match result {
+        Ok(rules) => rules,
+        Err(error) => return policy_error(&error),
+    };
+    let has_introduction = !rules.introduction.trim().is_empty();
+
+    rsx! {
+        PolicyDocument { kind: PolicyKind::Rules, published: has_introduction || !rules.entries.is_empty(),
+            if has_introduction {
+                div { class: "legal-content", "{rules.introduction}" }
+            }
+            if !rules.entries.is_empty() {
+                ol { class: "legal-rules",
+                    for (index, entry) in rules.entries.iter().enumerate() {
+                        li { key: "{entry.id}", id: "rule-{entry.id}", tabindex: "-1",
+                            div { class: "legal-rule-heading",
+                                p { class: "legal-rule-text", "{entry.text}" }
+                                a { class: "legal-rule-permalink", href: "#rule-{entry.id}",
+                                    aria_label: server_rule_permalink(index + 1), "#" }
+                            }
+                            if !entry.hint.is_empty() {
+                                p { class: "legal-rule-hint", "{entry.hint}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -53,50 +85,59 @@ fn PolicyPage(kind: PolicyKind) -> Element {
     let Some(result) = resource() else {
         return rsx! { Loading {} };
     };
-    let site = use_site_info()().and_then(Result::ok).unwrap_or_default();
     let content = match result {
-        Ok(value) => value,
-        Err(error) => {
-            #[cfg(feature = "server")]
-            dioxus::fullstack::FullstackContext::commit_error_status(error.clone());
-            #[cfg(not(feature = "server"))]
-            let _ = error;
-            return rsx! {
-                document::Title { "문서를 불러오지 못했어요" }
-                document::Meta { name: "robots", content: "noindex" }
-                header { class: "legal-header", h1 { "문서를 불러오지 못했어요" } }
-                p { class: "legal-unavailable", "잠시 후 다시 시도해 주세요." }
-                Link { to: Route::Landing {}, class: "public-home-link", {Message::ServerHomeLink.text()} }
-            };
-        }
+        Ok(value) => value.filter(|text| !text.trim().is_empty()),
+        Err(error) => return policy_error(&error),
     };
-    let content = content.filter(|text| !text.trim().is_empty());
-    let heading = if content.is_none() {
+
+    rsx! {
+        PolicyDocument { kind, published: content.is_some(),
+            if let Some(text) = content {
+                div { class: "legal-content", "{text}" }
+            }
+        }
+    }
+}
+
+fn policy_error(error: &ServerFnError) -> Element {
+    commit_api_error(error);
+    rsx! {
+        document::Title { "문서를 불러오지 못했어요" }
+        document::Meta { name: "robots", content: "noindex" }
+        header { class: "legal-header", h1 { "문서를 불러오지 못했어요" } }
+        p { class: "legal-unavailable", "잠시 후 다시 시도해 주세요." }
+        Link { to: Route::Landing {}, class: "public-home-link", {Message::ServerHomeLink.text()} }
+    }
+}
+
+#[component]
+fn PolicyDocument(kind: PolicyKind, published: bool, children: Element) -> Element {
+    let site = use_site_info()().and_then(Result::ok).unwrap_or_default();
+    let heading = if !published {
         #[cfg(feature = "server")]
         dioxus::fullstack::FullstackContext::commit_http_status(
             dioxus::fullstack::StatusCode::NOT_FOUND,
             None,
         );
-        "페이지를 찾을 수 없어요"
+        "페이지를 찾을 수 없어요".to_owned()
     } else {
         match kind {
-            PolicyKind::Rules => "서버 규칙",
-            PolicyKind::Terms => "이용약관",
-            PolicyKind::Privacy => "개인정보처리방침",
+            PolicyKind::Rules => Message::ServerRules.text(),
+            PolicyKind::Terms => "이용약관".to_owned(),
+            PolicyKind::Privacy => "개인정보처리방침".to_owned(),
         }
     };
     let title = if site.name.trim().is_empty() {
-        heading.to_string()
+        heading.clone()
     } else {
         format!("{heading} · {}", site.name)
     };
     rsx! {
         document::Title { "{title}" }
-        if content.is_none() { document::Meta { name: "robots", content: "noindex" } }
+        if !published { document::Meta { name: "robots", content: "noindex" } }
         header { class: "legal-header", h1 { "{heading}" } }
-        if let Some(text) = content {
-            // Policy text is an escaped text node. No HTML or MFM parsing.
-            div { class: "legal-content", "{text}" }
+        if published {
+            {children}
         } else {
             p { class: "legal-unavailable", "공개된 문서가 없습니다." }
             Link { to: Route::Landing {}, class: "public-home-link", {Message::ServerHomeLink.text()} }

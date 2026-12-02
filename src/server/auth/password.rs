@@ -1,14 +1,13 @@
 use super::{
-    accounts, cookie, db, error, issue_session, lock_active_account, password_matches,
-    password_permit, private_response, request_headers, require_same_origin, session_duration,
-    sessions, token_from_headers, token_hash, user_from_session_hash, UserRow,
+    accounts, cookie, db, error, issue_session, lock_authenticated_session, password_matches,
+    password_permit, require_same_origin, require_session, session_duration, sessions, UserRow,
 };
 use argon2::{
     password_hash::{rand_core::OsRng, SaltString},
     Argon2, PasswordHasher,
 };
-use chrono::{Duration, Utc};
-use diesel::{prelude::*, OptionalExtension};
+use chrono::Duration;
+use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
@@ -29,22 +28,12 @@ pub(super) fn hash_password(password: &str) -> Result<String, ServerFnError> {
         .map_err(db::internal)
 }
 
-fn login_required() -> ServerFnError {
-    error(401, "로그인이 필요합니다.")
-}
-
 pub async fn change_password(
     current_password: String,
     new_password: String,
 ) -> Result<(), ServerFnError> {
     require_same_origin()?;
-    let headers = request_headers()?;
-    private_response();
-    let token = token_from_headers(&headers).ok_or_else(login_required)?;
-    let session_hash = token_hash(&token);
-    let user = user_from_session_hash(&session_hash)
-        .await?
-        .ok_or_else(login_required)?;
+    let (user, session_hash) = require_session().await?;
     validate_new_password(&new_password)?;
     let invalid_password = || error(401, "현재 비밀번호를 확인해 주세요.");
     if current_password.is_empty() || current_password.len() > 1024 {
@@ -79,21 +68,7 @@ async fn replace_password(
     duration: Duration,
 ) -> Result<String, db::TransactionError> {
     conn.transaction(async |conn| {
-        if !lock_active_account(conn, user).await? {
-            return Err(login_required().into());
-        }
-        let current_session = sessions::table
-            .find(session_hash)
-            .filter(sessions::account_id.eq(&user.id))
-            .filter(sessions::expires_at.gt(Utc::now()))
-            .select(sessions::token_hash)
-            .for_update()
-            .first::<String>(conn)
-            .await
-            .optional()?;
-        if current_session.is_none() {
-            return Err(login_required().into());
-        }
+        lock_authenticated_session(conn, user, session_hash).await?;
         diesel::update(accounts::table.find(&user.id))
             .set(accounts::password_hash.eq(new_hash))
             .execute(conn)
@@ -109,7 +84,7 @@ async fn replace_password(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::auth::insert_account;
+    use crate::server::auth::{insert_account, lock_active_account, token_hash};
     use uuid::Uuid;
 
     #[tokio::test]

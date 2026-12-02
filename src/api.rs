@@ -24,6 +24,11 @@ pub async fn site_info() -> Result<SiteInfo, ServerFnError> {
     crate::server::site::info().await
 }
 
+#[get("/api/site/rules")]
+pub async fn server_rules() -> Result<ServerRules, ServerFnError> {
+    crate::server::site::server_rules().await
+}
+
 #[get("/api/site/policy?kind")]
 pub async fn policy(kind: PolicyKind) -> Result<Option<String>, ServerFnError> {
     crate::server::site::policy(kind).await
@@ -115,6 +120,8 @@ pub async fn revoke_signup_invitation(id: String) -> Result<(), ServerFnError> {
     crate::server::membership::revoke(id).await
 }
 
+pub(crate) const LOGIN_OTP_REQUIRED: u16 = 428;
+
 #[post("/api/login")]
 pub async fn login(
     username: String,
@@ -135,6 +142,26 @@ pub async fn change_password(
     new_password: String,
 ) -> Result<(), ServerFnError> {
     crate::server::auth::change_password(current_password, new_password).await
+}
+
+#[get("/api/settings/authenticator")]
+pub async fn authenticator_enabled() -> Result<bool, ServerFnError> {
+    crate::server::auth::authenticator_enabled().await
+}
+
+#[post("/api/settings/authenticator/begin")]
+pub async fn begin_authenticator(current_password: String) -> Result<String, ServerFnError> {
+    crate::server::auth::begin_authenticator(current_password).await
+}
+
+#[post("/api/settings/authenticator/enable")]
+pub async fn enable_authenticator(code: String) -> Result<(), ServerFnError> {
+    crate::server::auth::enable_authenticator(code).await
+}
+
+#[post("/api/settings/authenticator/disable")]
+pub async fn disable_authenticator(current_password: String, code: String) -> Result<(), ServerFnError> {
+    crate::server::auth::disable_authenticator(current_password, code).await
 }
 
 #[get("/api/feed?kind&before&ceiling")]
@@ -233,8 +260,9 @@ pub async fn renote(
     note_id: String,
     visibility: Visibility,
     request_id: String,
+    replace_id: Option<String>,
 ) -> Result<String, ServerFnError> {
-    crate::server::posts::renote(note_id, visibility, request_id).await
+    crate::server::posts::renote(note_id, visibility, request_id, replace_id).await
 }
 
 #[post("/api/notes/delete")]

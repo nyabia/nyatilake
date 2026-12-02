@@ -13,16 +13,16 @@ struct Row {
 }
 
 #[component]
-pub(super) fn Catalog() -> Element {
-    let mut query = use_signal(String::new);
+pub(super) fn Catalog(q: String) -> Element {
+    let nav = navigator();
+    let submitted = q.clone();
     let mut cursors = use_signal(Vec::<String>::new);
     let mut selected = use_signal(|| None::<Choice>);
     let mut saved = use_signal(|| None::<String>);
     let mut revision = use_signal(|| 0_u32);
     let mut resource = use_resource(move || {
         revision();
-        let q = query.read().trim().to_owned();
-        let q = (!q.is_empty()).then_some(q);
+        let q = (!submitted.is_empty()).then(|| submitted.clone());
         let before = cursors.read().last().cloned();
         async move {
             let page = api::known_remote_emojis(q, before).await?;
@@ -57,15 +57,16 @@ pub(super) fn Catalog() -> Element {
             h2 { {heading.text()} }
             p { class: "section-description", {Message::EmojiRemoteHint.text()} }
             if let Some(message) = saved() { p { class: "save-success", role: "status", Check {} "{message}" } }
-            input { r#type: "search", aria_label: search.text(), placeholder: search.text(), maxlength: "100", value: "{query}",
-                oninput: move |e| { query.set(e.value()); cursors.write().clear(); saved.set(None); } }
+            QuerySearchForm { id: "emoji-remote-search", label: search.text(), initial: q.clone(),
+                on_submit: move |q| { nav.push(EmojiQuery { tab: Section::Remote, q, ..Default::default() }.route()); }
+            }
             match &*resource.read() {
                 None => rsx! { p { role: "status", {Message::EmojiLoading.text()} } },
                 Some(Err(err)) => rsx! { ErrorNotice { message: error_text(err) }
                     button { class: "button button-small", onclick: move |_| resource.restart(), {Message::EmojiRetry.text()} } },
                 Some(Ok((rows, next))) => rsx! {
                     if rows.is_empty() {
-                        p { class: "section-description", {if query.read().is_empty() { Message::EmojiRemoteEmpty } else { Message::EmojiNoResults }.text()} }
+                        p { class: "section-description", {if q.is_empty() { Message::EmojiRemoteEmpty } else { Message::EmojiNoResults }.text()} }
                     } else {
                         ul { class: "emoji-results",
                             for row in rows {

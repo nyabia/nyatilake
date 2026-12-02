@@ -318,6 +318,7 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
         "rn_home",
         Visibility::Public,
         "renote-local:rn-1",
+        None,
     )
     .await
     .unwrap();
@@ -348,6 +349,7 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
         "rn_home",
         Visibility::Home,
         "renote-local:rn-1",
+        None,
     )
     .await
     .unwrap();
@@ -391,6 +393,7 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
         "rn_public",
         Visibility::Home,
         "renote-local:rn-2",
+        None,
     )
     .await
     .unwrap();
@@ -404,6 +407,7 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
         "rn_home",
         Visibility::Home,
         "renote-local:rn-2",
+        None,
     )
     .await
     .unwrap_err();
@@ -417,7 +421,7 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
     assert_eq!(after_unmute.len(), 1, "renotes made while muted do not notify");
     assert_eq!(after_unmute[0].id, notice.id);
 
-    renote_local(&mut conn, "rn_author", "rn_public", Visibility::Public, "renote-local:self")
+    renote_local(&mut conn, "rn_author", "rn_public", Visibility::Public, "renote-local:self", None)
         .await
         .unwrap();
     assert_eq!(notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap().len(), 1);
@@ -432,6 +436,55 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
         .unwrap();
     assert!(notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap().is_empty());
     assert_eq!(events().get_result::<i64>(&mut conn).await.unwrap(), 2);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn renote_local_repeat_replaces_atomically_and_keeps_prior_scope() {
+    use clap::Parser;
+    super::super::CONFIG.get_or_init(|| super::super::config::Config::parse_from(["test"]));
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+    let actor = "repeat_sharer";
+    let target = "repeat_original";
+    diesel::insert_into(accounts::table)
+        .values((accounts::id.eq(actor), accounts::username.eq(actor),
+            accounts::display_name.eq("Sharer"), accounts::password_hash.eq("!")))
+        .execute(&mut conn).await.unwrap();
+    diesel::insert_into(notes::table)
+        .values((notes::id.eq(target), notes::author_id.eq(actor), notes::audience_id.eq(actor),
+            notes::text.eq("Public original"), notes::visibility.eq("public"), notes::request_id.eq("original")))
+        .execute(&mut conn).await.unwrap();
+
+    let first = renote_local(&mut conn, actor, target, Visibility::Home, "renote-local:first", None)
+        .await.unwrap();
+    let duplicate = renote_local(&mut conn, actor, target, Visibility::Public, "renote-local:normal", None)
+        .await.unwrap();
+    assert_eq!(duplicate, first, "normal create cannot refresh an existing share");
+    let key = "renote-local:repeat";
+    let next = renote_local(&mut conn, actor, target, Visibility::Public, key, Some(&first))
+        .await.unwrap();
+    let replay = renote_local(&mut conn, actor, target, Visibility::Public, key, Some(&first))
+        .await.unwrap();
+    assert_eq!(replay, next);
+    assert_ne!(next, first);
+    assert!(renote_local(&mut conn, actor, target, Visibility::Public, key, Some(&next)).await.is_err());
+    assert!(renote_local(&mut conn, actor, target, Visibility::Public, "renote-local:stale", Some(&first)).await.is_err());
+
+    let active = notes::table.filter(notes::author_id.eq(actor)).filter(notes::renote_of.eq(target))
+        .filter(notes::pure_renote).filter(notes::deleted_at.is_null())
+        .select((notes::id, notes::visibility)).load::<(String, String)>(&mut conn).await.unwrap();
+    let events = outbox::table.filter(outbox::object_id.eq_any([&first, &next]))
+        .order(outbox::id).select((outbox::object_id, outbox::event_type))
+        .load::<(String, String)>(&mut conn).await.unwrap();
+    assert_eq!(events, [
+        (first.clone(), "note.created".to_owned()),
+        (first, "note.deleted".to_owned()),
+        (next.clone(), "note.created".to_owned())
+    ]);
+    assert_eq!(active, [(next, "home".to_owned())]);
 }
 
 #[tokio::test]

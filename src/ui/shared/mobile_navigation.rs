@@ -3,8 +3,8 @@ use crate::{
     api,
     models::{Account, DisplayMode},
     ui::{
-        AppState, Route, SettingsSection, composer::publishing::TransferStatus,
-        deck_order::MobileMore, note_navigation::Column, pages::ColumnIcon,
+        AppState, Route, SettingsSection,
+        deck_order::{MobileMore, use_global_publication_origin}, note_navigation::Column, pages::ColumnIcon,
     },
 };
 use dioxus::prelude::*;
@@ -97,6 +97,7 @@ pub(super) fn MobileNavigation(active: String) -> Element {
         header { class: "mobile-app-header", inert: (state.composer_open)().then_some(""),
             button { id: TRIGGER_ID, class: "icon-button", r#type: "button", aria_label: "메뉴", title: "메뉴",
                 aria_haspopup: "dialog", aria_expanded: open(), aria_controls: DRAWER_ID,
+                "data-shortcut-guide-return": "",
                 onclick: move |_| {
                     #[cfg(all(feature = "web", target_arch = "wasm32"))]
                     open.set(drawer_browser::show());
@@ -142,8 +143,10 @@ pub(super) fn MobileNavigation(active: String) -> Element {
                 nav { class: "sidebar-nav", aria_label: "앱 메뉴",
                     SidebarLinks { active: active.clone(), on_navigate: close }
                     ManagementLinks { active, on_navigate: close }
+                    if account.is_some() {
+                        super::shortcut_guide::ShortcutGuideButton { before_open: Some(close), return_to: Some(TRIGGER_ID) }
+                    }
                     div { class: "sidebar-bottom",
-                        TransferStatus {}
                         if account.is_some() {
                             ConnectionStatus {}
                             LogoutButton { navigation: true }
@@ -186,7 +189,7 @@ pub(super) fn SidebarLinks(active: String, #[props(default)] on_navigate: Option
                     if nav.can_go_back() { nav.go_back(); } else { nav.replace(Route::Timeline {}); }
                 }, ArrowLeft {} span { "뒤로" } }
             }
-            Link { to: Route::SearchPage {}, aria_label: "검색", title: "검색", class: nav_class(active == "search"),
+            Link { to: Route::SearchPage { query: Default::default() }, aria_label: "검색", title: "검색", class: nav_class(active == "search"),
                 aria_current: (active == "search").then_some("page"), onclick: follow, Search {} span { "검색" } }
             Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(),
                 class: nav_class(active == "bookmarks"), aria_current: (active == "bookmarks").then_some("page"),
@@ -199,14 +202,15 @@ pub(super) fn SidebarLinks(active: String, #[props(default)] on_navigate: Option
 pub(super) fn ManagementLinks(active: String, #[props(default)] on_navigate: Option<EventHandler<()>>) -> Element {
     let state = use_context::<AppState>();
     let follow = move |_| { if let Some(close) = on_navigate { close.call(()); } };
+    let settings_label = Message::SettingsHeading.text();
     rsx! {
         if state.account.read().as_ref().is_some_and(|account| account.is_admin) {
-            Link { to: Route::Admin {}, aria_label: "서버 관리", title: "서버 관리",
+            Link { to: Route::Admin { query: Default::default() }, aria_label: "서버 관리", title: "서버 관리",
                 class: "nav-item", onclick: follow, ShieldCheck {} span { "서버 관리" } }
         }
-        Link { to: Route::Settings { section: SettingsSection::Profile }, aria_label: "설정", title: "설정",
+        Link { to: Route::Settings { section: SettingsSection::Profile }, aria_label: &settings_label, title: &settings_label,
             class: nav_class(active == "settings"), aria_current: (active == "settings").then_some("page"),
-            onclick: follow, Settings2 {} span { "설정" } }
+            onclick: follow, Settings2 {} span { "{settings_label}" } }
     }
 }
 
@@ -255,12 +259,13 @@ pub(super) fn AccountProfile(account: Account, #[props(default)] mobile: bool) -
 #[component]
 pub(super) fn ComposeLauncher() -> Element {
     let state = use_context::<AppState>();
+    let origin = use_global_publication_origin();
     let mut opener = use_signal(|| None::<std::rc::Rc<MountedData>>);
     rsx! {
         button { class: "button button-primary compose-launch", title: "새 글 쓰기", aria_label: "새 글 쓰기",
             aria_haspopup: "dialog", r#type: "button", disabled: !(state.interactive)(),
             onmounted: move |event| opener.set(Some(event.data())),
-            onclick: move |_| state.open_composer(None, opener.peek().clone()),
+            onclick: move |_| state.open_composer(None, opener.peek().clone(), origin()),
             PencilLine {} span { class: "desktop-compose-label", "새 글 쓰기" } span { class: "mobile-compose-label", "글쓰기" }
         }
     }
@@ -269,7 +274,6 @@ pub(super) fn ComposeLauncher() -> Element {
 #[component]
 pub(in crate::ui) fn LogoutButton(#[props(default)] navigation: bool) -> Element {
     let state = use_context::<AppState>();
-    let nav = navigator();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     rsx! {
@@ -280,7 +284,7 @@ pub(in crate::ui) fn LogoutButton(#[props(default)] navigation: bool) -> Element
                 error.set(None);
                 dioxus::core::spawn_forever(async move {
                     match api::logout().await {
-                        Ok(()) => { state.set_account(None); nav.push(Route::Login {}); }
+                        Ok(()) => state.set_account(None),
                         Err(err) => {
                             if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
                             if let Ok(mut busy) = busy.try_write() { *busy = false; }

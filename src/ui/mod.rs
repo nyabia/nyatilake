@@ -22,6 +22,7 @@ pub(crate) use profile_header::profile_error_message;
 mod revisions;
 use revisions::RevisionPage;
 mod public_note;
+mod route_query;
 mod search;
 mod settings;
 mod shared;
@@ -32,6 +33,7 @@ mod youtube;
 use crate::api;
 use crate::models::*;
 use areas::*;
+use composer::publishing::PublicationOrigin;
 use dioxus::prelude::*;
 use legal::PolicyLayout;
 pub use settings::SettingsSection;
@@ -49,8 +51,87 @@ pub(crate) const ATTACHMENT_EDITOR_BRIDGE: Asset = asset!(
     AssetOptions::js().with_minify(false)
 );
 
-#[derive(Debug, Clone, Routable, PartialEq)]
-pub enum Route {
+// Dioxus 0.7.10 decodes the whole query before FromQuery, losing the distinction
+// between separators and escaped data. Keep its path matching and rendering.
+macro_rules! app_routes {
+    ($( $variant:ident { $($field:ident: $ty:ty),* } ),* $(,)?) => {
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum Route {
+            $( $variant { $($field: $ty),* }, )*
+        }
+
+        impl From<DioxusRoute> for Route {
+            fn from(route: DioxusRoute) -> Self {
+                match route {
+                    $( DioxusRoute::$variant { $($field),* } => Self::$variant { $($field),* }, )*
+                }
+            }
+        }
+
+        impl From<&Route> for DioxusRoute {
+            fn from(route: &Route) -> Self {
+                match route {
+                    $( Route::$variant { $($field),* } => Self::$variant { $($field: $field.clone()),* }, )*
+                }
+            }
+        }
+    };
+}
+
+app_routes! {
+    Timeline {},
+    Notifications {},
+    AppNote { id: String },
+    SearchPage { query: search::SearchQuery },
+    Bookmarks {},
+    AppProfile { username: String },
+    Settings { section: SettingsSection },
+    Admin { query: admin::AdminQuery },
+    AdminSection { section: admin::AdminSection },
+    Landing {},
+    Signup {},
+    Login {},
+    Rules {},
+    Terms {},
+    Privacy {},
+    RevisionPage { id: String },
+    NotePage { id: String },
+    ProfilePage { username: String },
+    NotFound { segments: Vec<String> },
+}
+
+impl std::str::FromStr for Route {
+    type Err = String;
+
+    fn from_str(address: &str) -> Result<Self, Self::Err> {
+        let url = address.split_once('#').map_or(address, |(url, _)| url);
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let route = path.parse::<DioxusRoute>().map_err(|error| error.to_string())?;
+        Ok(match route {
+            DioxusRoute::SearchPage { .. } => Self::SearchPage { query: query.into() },
+            DioxusRoute::Admin { .. } => Self::Admin { query: query.into() },
+            route => route.into(),
+        })
+    }
+}
+
+impl std::fmt::Display for Route {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&DioxusRoute::from(self), f)
+    }
+}
+
+impl Routable for Route {
+    const SITE_MAP: &'static [dioxus_router::SiteMapSegment] = DioxusRoute::SITE_MAP;
+
+    fn render(&self, level: usize) -> Element {
+        DioxusRoute::from(self).render(level)
+    }
+}
+
+#[derive(Clone, Routable)]
+enum DioxusRoute {
+    #[layout(PrivateLayout)]
     #[layout(AppLayout)]
     #[route("/app")]
     Timeline {},
@@ -58,19 +139,20 @@ pub enum Route {
     Notifications {},
     #[route("/app/note/:id")]
     AppNote { id: String },
-    #[route("/search")]
-    SearchPage {},
+    #[route("/search?:..query")]
+    SearchPage { query: search::SearchQuery },
     #[route("/bookmarks")]
     Bookmarks {},
     #[route("/app/profile/:username")]
     AppProfile { username: String },
+    #[end_layout]
     #[route("/settings/:..section")]
     Settings { section: SettingsSection },
-    #[end_layout]
-    #[route("/admin")]
-    Admin {},
+    #[route("/admin?:..query")]
+    Admin { query: admin::AdminQuery },
     #[route("/admin/:section")]
     AdminSection { section: admin::AdminSection },
+    #[end_layout]
     #[layout(PublicLayout)]
     #[route("/")]
     Landing {},
@@ -96,10 +178,19 @@ pub enum Route {
     NotFound { segments: Vec<String> },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionStatus {
+    Checking,
+    Ready,
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    Unavailable,
+}
+
 #[derive(Clone, Copy)]
 pub struct AppState {
     pub interactive: Signal<bool>,
     pub account: Signal<Option<Account>>,
+    session_status: Signal<SessionStatus>,
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     display: cat_display::Session,
     pub viewer_revision: Signal<u64>,
@@ -123,6 +214,7 @@ pub struct AppState {
     last_published: Signal<Option<Visibility>>,
     pub sidebar_expanded: Signal<Option<bool>>,
     pub composer_open: Signal<bool>,
+    composer_origin: Signal<Option<PublicationOrigin>>,
     composer_preview: Signal<Option<bool>>,
     pub composer_parent: Signal<Option<Note>>,
     reply_drafts: Signal<HashMap<String, composer::DraftValues>>,
@@ -145,7 +237,6 @@ pub struct AppState {
     /// Last successful early deletion receipt, used to avoid a second prompt.
     redraft_deleted: Signal<Option<(String, String)>>,
     emoji_catalog: Signal<shared::EmojiCatalogCache>,
-    search_submission: Signal<Option<(String, SearchKind)>>,
     pub max_upload_bytes: Signal<u64>,
     pub live: Signal<String>,
     pub changed_notes: Signal<HashMap<String, Note>>,
@@ -168,7 +259,6 @@ impl AppState {
             #[cfg(all(feature = "web", target_arch = "wasm32"))]
             self.display.invalidate();
             self.viewer_revision += 1;
-            self.search_submission.set(None);
             self.changed_notes.write().clear();
             self.deleted_notes.write().clear();
             if viewer_changed {
@@ -191,11 +281,29 @@ impl AppState {
                 self.redraft_saved.write().clear();
                 self.redraft_deleted.set(None);
                 self.composer_parent.set(None);
+                self.composer_origin.set(None);
                 self.composer_trigger.set(None);
                 self.composer_open.set(false);
             }
         }
         self.account.set(account);
+        if *self.session_status.peek() != SessionStatus::Ready {
+            self.session_status.set(SessionStatus::Ready);
+        }
+    }
+
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    fn expire_session(self, viewer_revision: u64, error: &ServerFnError) -> bool {
+        let unauthorized = match error {
+            ServerFnError::ServerError { code, .. } => *code == 401,
+            ServerFnError::Request(error) => error.status_code() == Some(401),
+            _ => false,
+        };
+        if unauthorized && *self.viewer_revision.peek() == viewer_revision {
+            self.set_account(None);
+            return true;
+        }
+        false
     }
 
     fn set_default_visibility(mut self, value: Option<Visibility>) {
@@ -246,7 +354,12 @@ impl AppState {
         }
     }
 
-    fn open_composer(mut self, parent: Option<Note>, trigger: Option<std::rc::Rc<MountedData>>) {
+    fn open_composer(
+        mut self,
+        parent: Option<Note>,
+        trigger: Option<std::rc::Rc<MountedData>>,
+        origin: PublicationOrigin,
+    ) {
         if (self.composer_open)() && !(self.composer_redraft)() {
             return;
         }
@@ -276,6 +389,7 @@ impl AppState {
             }
         }
         self.composer_parent.set(parent);
+        self.composer_origin.set(Some(origin));
         self.composer_trigger.set(trigger);
         self.composer_open.set(true);
     }
@@ -284,7 +398,12 @@ impl AppState {
     /// existing redraft of another note is kept: the caller must not silently
     /// overwrite unsent writing, and only the note currently being edited is
     /// allowed to reuse the composer.
-    pub fn open_redraft(mut self, note: Note, trigger: Option<std::rc::Rc<MountedData>>) {
+    fn open_redraft(
+        mut self,
+        note: Note,
+        trigger: Option<std::rc::Rc<MountedData>>,
+        origin: PublicationOrigin,
+    ) {
         if self.has_queued_redraft(&note.id) {
             return;
         }
@@ -376,6 +495,7 @@ impl AppState {
             }
         }
         self.composer_redraft.set(true);
+        self.composer_origin.set(Some(origin));
         self.composer_trigger.set(trigger);
         self.composer_open.set(true);
     }
@@ -673,6 +793,7 @@ impl AppState {
 
     pub fn close_composer(mut self) {
         self.composer_open.set(false);
+        self.composer_origin.set(None);
         self.suspend_edit();
         if let Some(trigger) = self.composer_trigger.peek().clone() {
             dioxus::core::spawn_forever(async move {
@@ -820,6 +941,7 @@ pub fn App() -> Element {
     use_context_provider(move || AppState {
         interactive,
         account: Signal::new(session.as_ref().map(|s| s.account.clone())),
+        session_status: Signal::new(if recover_session { SessionStatus::Checking } else { SessionStatus::Ready }),
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
         display: cat_display::Session::new(),
         viewer_revision: Signal::new(0),
@@ -847,6 +969,7 @@ pub fn App() -> Element {
 
         sidebar_expanded: Signal::new(None),
         composer_open: Signal::new(false),
+        composer_origin: Signal::new(None),
         composer_preview: Signal::new(None),
         composer_parent: Signal::new(None),
         reply_drafts: Signal::new(HashMap::new()),
@@ -863,7 +986,6 @@ pub fn App() -> Element {
         redraft_saved: Signal::new(HashMap::new()),
         redraft_deleted: Signal::new(None),
         emoji_catalog: Signal::new(shared::EmojiCatalogCache::default()),
-        search_submission: Signal::new(None),
 
         max_upload_bytes: Signal::new(session.map_or(DEFAULT_UPLOAD_BYTES, |s| s.max_upload_bytes)),
         live: Signal::new("연결 준비 중".into()),
@@ -904,20 +1026,28 @@ fn SessionConnection(recover_session: bool) -> Element {
     let state = use_context::<AppState>();
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     use_future(move || async move {
-        if recover_session {
-            let revision = *state.viewer_revision.peek();
-            if let Ok(Some(session)) = SessionView::from_api().await {
-                if revision == *state.viewer_revision.peek() {
-                    let mut state = state;
-                    state.set_account(Some(session.account));
-                    state.mode.set(session.display_mode);
-                    state.appearance.set(session.appearance);
-                    state.max_upload_bytes.set(session.max_upload_bytes);
-                    if session.default_visibility_ready {
-                        state.set_default_visibility(session.default_visibility);
-                    }
+        if !recover_session {
+            return;
+        }
+        let revision = *state.viewer_revision.peek();
+        let result = SessionView::from_api().await;
+        if revision != *state.viewer_revision.peek() {
+            return;
+        }
+
+        let mut state = state;
+        match result {
+            Ok(Some(session)) => {
+                state.set_account(Some(session.account));
+                state.mode.set(session.display_mode);
+                state.appearance.set(session.appearance);
+                state.max_upload_bytes.set(session.max_upload_bytes);
+                if session.default_visibility_ready {
+                    state.set_default_visibility(session.default_visibility);
                 }
             }
+            Ok(None) => state.set_account(None),
+            Err(()) => state.session_status.set(SessionStatus::Unavailable),
         }
     });
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
@@ -948,7 +1078,12 @@ fn LiveUpdates(account_id: String) -> Element {
                         .into(),
                     );
 
-                    if let Ok(mut events) = crate::live::stream_updates().await {
+                    let viewer_revision = *state.viewer_revision.peek();
+                    let stream = match crate::live::stream_updates().await {
+                        Err(error) if state.expire_session(viewer_revision, &error) => return,
+                        result => result,
+                    };
+                    if let Ok(mut events) = stream {
                         state.live.set("실시간 연결됨".into());
                         attempts = 0;
                         while let Some(event) = events.recv().await {
@@ -1029,6 +1164,7 @@ fn LiveUpdates(account_id: String) -> Element {
                                                     }
                                                     state.apply_settings(settings, visibility_epoch);
                                                 }
+                                                Err(error) if state.expire_session(viewer_revision, &error) => return,
                                                 Err(_) => break,
                                             }
                                         }

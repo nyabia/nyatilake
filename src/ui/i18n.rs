@@ -13,7 +13,7 @@ static KOREAN: LazyLock<FluentBundle<FluentResource>> = LazyLock::new(|| {
 
 macro_rules! messages {
     ($($(#[$attr:meta])* $name:ident => $key:literal),+ $(,)?) => {
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
         pub(super) enum Message {
             $($(#[$attr])* $name),+
         }
@@ -115,7 +115,21 @@ messages! {
     AdminGeneral => "admin-general",
     AdminSoftwareUrl => "admin-software-url",
     AdminSoftwareUrlHint => "admin-software-url-hint",
+    AdminDisplayTimezone => "admin-display-timezone",
+    AdminDisplayTimezoneHint => "admin-display-timezone-hint",
+    AdminDisplayTimezoneSearch => "admin-display-timezone-search",
+    SearchSelectCurrent => "search-select-current",
+    SearchSelectEmpty => "search-select-empty",
     AdminPolicies => "admin-policies",
+    ServerRules => "server-rules",
+    SignupRulesLink => "signup-rules-link",
+    AdminRulesIntroduction => "admin-rules-introduction",
+    AdminRuleText => "admin-rule-text",
+    AdminRuleHint => "admin-rule-hint",
+    AdminRuleUp => "admin-rule-up",
+    AdminRuleDown => "admin-rule-down",
+    AdminRuleRemove => "admin-rule-remove",
+    AdminRuleAdd => "admin-rule-add",
     AdminStorage => "admin-storage",
     AdminMembers => "admin-members",
     AdminInvitations => "admin-invitations",
@@ -129,7 +143,9 @@ messages! {
     ExtensionCapabilities => "extension-capabilities",
     ExtensionDisable => "extension-disable",
     ExtensionEnable => "extension-enable",
+    ProfileBasics => "profile-basics",
     PublicProfileFields => "profile-public-extension-fields",
+    PublicProfileFieldsHint => "profile-public-extension-fields-hint",
     ProfileReload => "profile-reload",
     ProfileUnsetField => "profile-unset-field",
     ProfileFieldTitle => "profile-field-title",
@@ -152,12 +168,13 @@ messages! {
     DeckWidth => "deck-width",
     DeckWidthAuto => "deck-width-auto",
     DeckWidthFill => "deck-width-fill",
+    DeckWidthFixed => "deck-width-fixed",
     DeckWidthPixels => "deck-width-pixels",
     DeckHeight => "deck-height",
     DeckHeightFill => "deck-height-fill",
     DeckHeightFit => "deck-height-fit",
+    DeckHeightFixed => "deck-height-fixed",
     DeckHeightPixels => "deck-height-pixels",
-    DeckFixed => "deck-fixed",
     DeckInsert => "deck-insert",
     DeckMove => "deck-move",
     DeckUp => "deck-up",
@@ -179,6 +196,7 @@ messages! {
     DeckDismiss => "deck-dismiss",
     DeckWidget => "deck-widget",
     DeckWidgetContainer => "deck-widget-container",
+    DeckWidgetOptions => "deck-widget-options",
     DeckWidgetName => "deck-widget-name",
     DeckWidgetRename => "deck-widget-rename",
     DeckWidgetResetName => "deck-widget-reset-name",
@@ -330,6 +348,26 @@ messages! {
     BookmarksPrevious => "bookmarks-previous",
     BookmarksNext => "bookmarks-next",
     BookmarksRetry => "bookmarks-retry",
+    ShortcutGuideTitle => "shortcut-guide-title",
+    ShortcutGuideMenu => "shortcut-guide-menu",
+    ShortcutGuideClose => "shortcut-guide-close",
+    ShortcutGuideApp => "shortcut-guide-app",
+    ShortcutGuideOpen => "shortcut-guide-open",
+    ShortcutGuideCloseAction => "shortcut-guide-close-action",
+    ShortcutGuideTimeline => "shortcut-guide-timeline",
+    ShortcutGuideFocused => "shortcut-guide-focused",
+    ShortcutGuideFocusHint => "shortcut-guide-focus-hint",
+    ShortcutGuideFocus => "shortcut-guide-focus",
+    ShortcutGuideNext => "shortcut-guide-next",
+    ShortcutGuidePrevious => "shortcut-guide-previous",
+    ShortcutGuideNewNote => "shortcut-guide-new-note",
+    ShortcutGuideDetail => "shortcut-guide-detail",
+    ShortcutGuideReply => "shortcut-guide-reply",
+    ShortcutGuideReaction => "shortcut-guide-reaction",
+    ShortcutGuideRenote => "shortcut-guide-renote",
+    ShortcutGuideMore => "shortcut-guide-more",
+    ShortcutGuideComposer => "shortcut-guide-composer",
+    ShortcutGuideSubmit => "shortcut-guide-submit",
     MobileColumns => "mobile-columns",
     MobileMore => "mobile-more",
     MobileColumnSearch => "mobile-column-search",
@@ -350,12 +388,32 @@ messages! {
     LoginPassword => "login-password",
     LoginOtpHint => "login-otp-hint",
     LoginOtpLabel => "login-otp-label",
-    LoginOtpPlaceholder => "login-otp-placeholder",
+    LoginOtpSubmit => "login-otp-submit",
+    LoginOtpBack => "login-otp-back",
     LoginSubmitting => "login-submitting",
     AccountLoginSecurity => "account-login-security",
     AccountLoginMethod => "account-login-method",
     AccountLoginOtp => "account-login-otp",
     AccountLoginOtpHint => "account-login-otp-hint",
+    AuthenticatorOff => "authenticator-off",
+    AuthenticatorOn => "authenticator-on",
+    AuthenticatorEnroll => "authenticator-enroll",
+    AuthenticatorBegin => "authenticator-begin",
+    AuthenticatorSetupKey => "authenticator-setup-key",
+    AuthenticatorSetupHint => "authenticator-setup-hint",
+    AuthenticatorKeyWarning => "authenticator-key-warning",
+    AuthenticatorEnable => "authenticator-enable",
+    AuthenticatorDisable => "authenticator-disable",
+    AuthenticatorDisableHint => "authenticator-disable-hint",
+    AuthenticatorCancel => "authenticator-cancel",
+    AuthenticatorBusy => "authenticator-busy",
+    AuthenticatorUnavailable => "authenticator-unavailable",
+    AuthenticatorRetry => "authenticator-retry",
+    AuthenticatorBeginError => "authenticator-begin-error",
+    AuthenticatorEnableError => "authenticator-enable-error",
+    AuthenticatorDisableError => "authenticator-disable-error",
+    AuthenticatorEnabled => "authenticator-enabled",
+    AuthenticatorDisabled => "authenticator-disabled",
     ChangePassword => "change-password",
     ChangePasswordCurrent => "change-password-current",
     ChangePasswordNew => "change-password-new",
@@ -374,7 +432,6 @@ messages! {
     PublicPreviewEmpty => "public-preview-empty",
     PublicPreviewError => "public-preview-error",
     PublicPreviewRetry => "public-preview-retry",
-    PublicTimelineLink => "public-timeline-link",
     EmojiCatalog => "emoji-catalog",
     EmojiPicker => "emoji-picker",
     EmojiPickerSearchLabel => "emoji-picker-search-label",
@@ -384,6 +441,8 @@ messages! {
     EmojiPinEdit => "emoji-pin-edit",
     EmojiPinHint => "emoji-pin-hint",
     EmojiUnicode => "emoji-unicode",
+    EmojiCategoryPrevious => "emoji-category-previous",
+    EmojiCategoryNext => "emoji-category-next",
     EmojiCustom => "emoji-custom",
     EmojiCustomEmpty => "emoji-custom-empty",
     EmojiGroupSmileys => "emoji-group-smileys",
@@ -397,7 +456,6 @@ messages! {
     EmojiGroupFlags => "emoji-group-flags",
     EmojiUncategorized => "emoji-uncategorized",
     EmojiInsert => "emoji-insert",
-    EmojiAdminLink => "emoji-admin-link",
     EmojiName => "emoji-name",
     EmojiNameHint => "emoji-name-hint",
     EmojiCategory => "emoji-category",
@@ -463,6 +521,15 @@ messages! {
     EmojiNoResults => "emoji-no-results",
     EmojiPrevious => "emoji-previous",
     EmojiNext => "emoji-next",
+    SettingsHeading => "settings-heading",
+    SettingsBack => "settings-back",
+    SettingsSections => "settings-sections",
+    SettingsClose => "settings-close",
+    SettingsSectionProfile => "settings-section-profile",
+    SettingsSectionDisplay => "settings-section-display",
+    SettingsSectionPrivacy => "settings-section-privacy",
+    SettingsSectionStorage => "settings-section-storage",
+    SettingsSectionAccount => "settings-section-account",
     SettingsTheme => "settings-theme",
     SettingsThemeLight => "settings-theme-light",
     SettingsThemeLightHint => "settings-theme-light-hint",
@@ -682,6 +749,33 @@ pub(super) fn profile_field_row(number: usize) -> String {
     let mut args = FluentArgs::new();
     args.set("number", number as i64);
     format_message("profile-field-row", Some(&args))
+}
+
+pub(super) fn admin_rules_guide() -> String {
+    use crate::models::{
+        SERVER_RULE_HINT_LIMIT, SERVER_RULE_LIMIT, SERVER_RULE_TEXT_LIMIT, SERVER_RULE_TOTAL_BYTES,
+    };
+
+    let mut args = FluentArgs::new();
+    args.set("count", SERVER_RULE_LIMIT as i64);
+    args.set("text", SERVER_RULE_TEXT_LIMIT as i64);
+    args.set("hint", SERVER_RULE_HINT_LIMIT as i64);
+    args.set("kib", (SERVER_RULE_TOTAL_BYTES / 1024) as i64);
+    format_message("admin-rules-guide", Some(&args))
+}
+
+pub(super) fn server_rule_number(number: usize) -> String {
+    numbered_rule_message("server-rule-number", number)
+}
+
+pub(super) fn server_rule_permalink(number: usize) -> String {
+    numbered_rule_message("server-rule-permalink", number)
+}
+
+fn numbered_rule_message(key: &str, number: usize) -> String {
+    let mut args = FluentArgs::new();
+    args.set("number", number as i64);
+    format_message(key, Some(&args))
 }
 
 fn format_message(key: &str, args: Option<&FluentArgs<'_>>) -> String {

@@ -3,8 +3,9 @@ use crate::{
     models::{EmojiImport, EmojiMetadataUpdate},
     ui::{
         i18n::{self, Message},
-        shared::ErrorNotice,
-        AppState,
+        route_query::search_term,
+        shared::{ErrorNotice, QuerySearchForm},
+        AppState, Route,
     },
 };
 use dioxus::prelude::*;
@@ -14,33 +15,97 @@ mod catalog;
 mod editor;
 mod local;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Section {
+    #[default]
     Local,
     Remote,
     Upload,
     Manual,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct EmojiQuery {
+    tab: Section,
+    q: String,
+    group: String,
+}
+
+impl EmojiQuery {
+    pub(super) fn set_field(&mut self, key: &str, value: &str) {
+        match key {
+            "tab" => self.tab = match value {
+                "remote" => Section::Remote,
+                "upload" => Section::Upload,
+                "manual" => Section::Manual,
+                _ => Section::Local,
+            },
+            "q" => self.q = search_term(value),
+            "group" if value == "u" || value.strip_prefix("c:").is_some_and(|name| !name.is_empty()) => {
+                self.group = value.to_owned();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn normalize(&mut self) {
+        if self.tab != Section::Local { self.group.clear(); }
+        if matches!(self.tab, Section::Upload | Section::Manual) { self.q.clear(); }
+    }
+
+    pub(super) fn fields(&self) -> [&str; 3] {
+        let tab = match self.tab {
+            Section::Local => "",
+            Section::Remote => "remote",
+            Section::Upload => "upload",
+            Section::Manual => "manual",
+        };
+        [tab, &self.q, &self.group]
+    }
+
+    fn route(self) -> Route {
+        Route::Admin { query: super::AdminQuery { section: super::AdminSection::Emojis, emoji: self } }
+    }
+
+    fn local_params(&self) -> (Option<String>, Option<String>, Option<bool>) {
+        (
+            (!self.q.is_empty()).then(|| self.q.clone()),
+            self.group.strip_prefix("c:").map(str::to_owned),
+            (self.group == "u").then_some(true),
+        )
+    }
+}
+
 #[component]
 pub(super) fn EmojiAdmin() -> Element {
-    let mut section = use_signal(|| Section::Local);
+    let query = match use_route::<Route>() {
+        Route::Admin { query } => query.emoji,
+        _ => EmojiQuery::default(),
+    };
+    let view_key = query.clone().route().to_string();
     let busy = use_signal(|| false);
     rsx! {
-        nav { class: "emoji-admin-nav", aria_label: Message::EmojiCatalog.text(),
+        nav { class: "query-tabs emoji-admin-nav", aria_label: Message::EmojiCatalog.text(),
             for (target, label, id) in [
                 (Section::Local, Message::EmojiLocalCatalog, "emoji-admin-local"),
                 (Section::Remote, Message::EmojiRemoteCatalog, "emoji-admin-remote"),
                 (Section::Upload, Message::EmojiRegister, "emoji-admin-upload"),
                 (Section::Manual, Message::EmojiManualImport, "emoji-admin-manual"),
             ] {
-                button { id, r#type: "button", class: "button button-small", disabled: busy(),
-                    aria_pressed: section() == target, onclick: move |_| { if !busy() { section.set(target); } }, {label.text()} }
+                if busy() {
+                    span { id, class: "query-tab", aria_disabled: "true",
+                        aria_current: (query.tab == target).then_some("page"), {label.text()} }
+                } else {
+                    Link { key: "{id}", id, class: "query-tab", aria_current: (query.tab == target).then_some("page"),
+                        to: if query.tab == target { query.clone().route() } else { EmojiQuery { tab: target, ..Default::default() }.route() },
+                        {label.text()}
+                    }
+                }
             }
         }
-        match section() {
-            Section::Local => rsx! { local::LocalCatalog { busy } },
-            Section::Remote => rsx! { catalog::Catalog {} },
+        match query.tab {
+            Section::Local => rsx! { local::LocalCatalog { key: "{view_key}", busy, query } },
+            Section::Remote => rsx! { catalog::Catalog { key: "{view_key}", q: query.q } },
             Section::Upload => rsx! { EmojiRegistration {} },
             Section::Manual => rsx! { EmojiImportForm {} },
         }

@@ -23,6 +23,11 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+mod authenticator;
+pub use authenticator::{
+    authenticator_enabled, begin_authenticator, disable_authenticator, enable_authenticator,
+};
+
 mod password;
 pub use password::change_password;
 use password::{hash_password, validate_new_password};
@@ -86,6 +91,20 @@ pub async fn current_user_from_headers(
     user_from_session_hash(&token_hash(&token)).await
 }
 
+fn login_required() -> ServerFnError {
+    error(401, "로그인이 필요합니다.")
+}
+
+async fn require_session() -> Result<(UserRow, String), ServerFnError> {
+    private_response();
+    let token = token_from_headers(&request_headers()?).ok_or_else(login_required)?;
+    let session_hash = token_hash(&token);
+    let user = user_from_session_hash(&session_hash)
+        .await?
+        .ok_or_else(login_required)?;
+    Ok((user, session_hash))
+}
+
 async fn user_from_session_hash(session_hash: &str) -> Result<Option<UserRow>, ServerFnError> {
     let mut conn = db::connection().await?;
     sessions::table
@@ -112,7 +131,7 @@ pub async fn current_user() -> Result<Option<UserRow>, ServerFnError> {
 pub async fn require_user() -> Result<UserRow, ServerFnError> {
     current_user()
         .await?
-        .ok_or_else(|| error(401, "로그인이 필요합니다."))
+        .ok_or_else(login_required)
 }
 
 pub async fn mutation_user() -> Result<UserRow, ServerFnError> {
@@ -179,6 +198,10 @@ fn password_matches(stored: &str, password: &str) -> bool {
     })
 }
 
+fn invalid_otp() -> ServerFnError {
+    error(401, "인증 앱 코드를 확인해 주세요.")
+}
+
 fn authenticator_step(secret: &str, code: &str, now: u64) -> Option<i64> {
     let secret = totp_rs::Secret::try_from_base32(secret).ok()?;
     let authenticator = totp_rs::Builder::new().with_secret(secret).build().ok()?;
@@ -186,7 +209,7 @@ fn authenticator_step(secret: &str, code: &str, now: u64) -> Option<i64> {
 }
 
 fn invalid_login() -> ServerFnError {
-    error(401, "아이디·비밀번호 또는 인증 앱 코드를 확인해 주세요.")
+    error(401, "아이디 또는 비밀번호가 올바르지 않습니다.")
 }
 
 async fn lock_active_account(
@@ -204,6 +227,28 @@ async fn lock_active_account(
         .await
         .optional()
         .map(|id| id.is_some())
+}
+
+async fn lock_authenticated_session(
+    conn: &mut diesel_async::AsyncPgConnection,
+    user: &UserRow,
+    session_hash: &str,
+) -> Result<(), db::TransactionError> {
+    if !lock_active_account(conn, user).await? {
+        return Err(login_required().into());
+    }
+
+    let session = sessions::table
+        .find(session_hash)
+        .filter(sessions::account_id.eq(&user.id))
+        .filter(sessions::expires_at.gt(Utc::now()))
+        .select(sessions::expires_at)
+        .for_update()
+        .first::<chrono::DateTime<Utc>>(conn)
+        .await
+        .optional()?;
+    session.ok_or_else(login_required)?;
+    Ok(())
 }
 
 fn password_permit() -> Result<tokio::sync::OwnedSemaphorePermit, ServerFnError> {
@@ -241,10 +286,11 @@ pub async fn login(
     code: Option<String>,
 ) -> Result<Account, ServerFnError> {
     require_same_origin()?;
+    private_response();
 
     let username = username.trim().to_ascii_lowercase();
     if !valid_username(&username) || password.len() > 1024 || password.is_empty() {
-        return Err(error(401, "아이디 또는 비밀번호가 올바르지 않습니다."));
+        return Err(invalid_login());
     }
     let permit = password_permit()?;
     let mut conn = db::connection().await?;
@@ -289,14 +335,16 @@ pub async fn login(
             .for_update()
             .first::<String>(conn).await.optional()?;
         if let Some(factor) = factor {
-            let step = code.as_deref().and_then(|value| authenticator_step(
-                &factor, value, Utc::now().timestamp() as u64,
-            )).ok_or_else(invalid_login)?;
+            let code = code.as_deref().ok_or_else(|| {
+                error(crate::api::LOGIN_OTP_REQUIRED, "인증 앱 코드가 필요합니다.")
+            })?;
+            let step = authenticator_step(&factor, code, Utc::now().timestamp() as u64)
+                .ok_or_else(invalid_otp)?;
             let accepted = diesel::update(account_authenticators::table.find(&user.id))
                 .set(account_authenticators::last_step.eq(step))
                 .filter(account_authenticators::last_step.is_null().or(account_authenticators::last_step.lt(step)))
                 .execute(conn).await?;
-            if accepted == 0 { return Err(invalid_login().into()); }
+            if accepted == 0 { return Err(invalid_otp().into()); }
         }
         Ok(issue_session(conn, &user.id, session_duration()).await?)
     }).await.map_err(|err| err.0)?;

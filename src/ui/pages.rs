@@ -1,6 +1,6 @@
 use super::{
-    composer::publishing::TransferStatus,
-    deck_order::{DeckWorkspace, MobileWorkspace},
+    composer::publishing::{PublicationOrigin, TransferStatus},
+    deck_order::{DeckWorkspace, MobileWorkspace, use_single_column},
     feed::{FeedColumn, NotificationsColumn},
     i18n::{account_form_title, Message},
     note_navigation::{Column, NotePlacement, Workspace},
@@ -13,6 +13,7 @@ use crate::{api, models::*};
 use dioxus::prelude::Link;
 use dioxus::prelude::*;
 use lucide_dioxus::*;
+use std::rc::Rc;
 
 #[component]
 pub fn Landing() -> Element {
@@ -63,18 +64,15 @@ pub fn Landing() -> Element {
             section { class: "public-preview", aria_labelledby: "landing-preview-title",
                 header { class: "preview-heading",
                     h2 { id: "landing-preview-title", {Message::PublicPreviewTitle.text()} }
-                    if !signed_in {
-                        Link { to: Route::Timeline {}, class: "public-home-link", {Message::PublicTimelineLink.text()} }
-                    }
                 }
-                SuspenseBoundary { fallback: |_| rsx! { Loading { label: Message::PublicPreviewLoading.text() } }, PublicPreview { limit: 2 } }
+                SuspenseBoundary { fallback: |_| rsx! { Loading { label: Message::PublicPreviewLoading.text() } }, PublicPreview {} }
             }
         }
     }
 }
 
 #[component]
-fn PublicPreview(limit: usize) -> Element {
+fn PublicPreview() -> Element {
     let mut content = use_server_future(api::public_preview)?;
     let Some(preview) = content() else {
         return rsx! { Loading { label: Message::PublicPreviewLoading.text() } };
@@ -86,7 +84,7 @@ fn PublicPreview(limit: usize) -> Element {
                     div { class: "preview-empty", p { {Message::PublicPreviewEmpty.text()} } }
                 } else {
                     div { class: "preview-notes",
-                        for note in page.items.into_iter().take(limit) { PublicNoteCard { key: "{note.id}", note } }
+                        for note in page.items.into_iter().take(2) { PublicNoteCard { key: "{note.id}", note } }
                     }
                 }
             },
@@ -199,9 +197,9 @@ pub fn AccountForm(joining: bool) -> Element {
     let state = use_context::<AppState>();
     let signed_in = (state.account)().is_some();
     let nav = navigator();
-    let mut username = use_signal(String::new);
-    let mut password = use_signal(String::new);
-    let mut code = use_signal(String::new);
+    let mut needs_code = use_signal(|| false);
+    let mut username_field = use_signal(|| None::<Rc<MountedData>>);
+    let mut otp_field = use_signal(|| None::<Rc<MountedData>>);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let invitation = use_signup_invitation(joining);
@@ -247,10 +245,27 @@ pub fn AccountForm(joining: bool) -> Element {
             } }
         };
     }
+    let challenge = needs_code();
+    let submitting = busy();
+    let submit_label = if challenge { Message::LoginOtpSubmit.text() } else { heading.clone() };
+
     rsx! {
         document::Title { "{title}" }
         main { class: "login-main",
-            form { class: "login-card", onsubmit: move |event| {
+            form { class: "login-card", method: "post",
+            onreset: move |event| {
+                if busy() {
+                    event.prevent_default();
+                    return;
+                }
+                needs_code.set(false);
+                otp_field.set(None);
+                error.set(None);
+                if let Some(field) = username_field() {
+                    focus_account_field(field);
+                }
+            },
+            onsubmit: move |event| {
                 event.prevent_default();
                 let token = token.clone();
                 if busy() {
@@ -258,21 +273,21 @@ pub fn AccountForm(joining: bool) -> Element {
                 }
                 busy.set(true);
                 error.set(None);
-                let name = username().trim().trim_start_matches('@').to_owned();
-                let pass = password();
-                let otp = code();
+
+                let (name, pass, otp) = account_form_values(&event);
+                if let Some(field) = otp_field() {
+                    clear_account_code(&field);
+                }
                 spawn(async move {
                     let result = if let Some(token) = token {
                         api::signup_with_invitation(name, pass, token).await
                     } else if joining {
                         api::signup(name, pass).await
                     } else {
-                        api::login(name, pass, (!otp.is_empty()).then_some(otp)).await
+                        api::login(name, pass, otp).await
                     };
                     match result {
                         Ok(account) => {
-                            password.set(String::new());
-                            code.set(String::new());
                             if let Some(Ok(site)) = info.write().as_mut() {
                                 site.initial_setup = false;
                             }
@@ -293,8 +308,17 @@ pub fn AccountForm(joining: bool) -> Element {
                                 nav.push(Route::Timeline {});
                             }
                         }
+                        Err(ServerFnError::ServerError { code: api::LOGIN_OTP_REQUIRED, .. })
+                            if !joining && !challenge =>
+                        {
+                            needs_code.set(true);
+                        }
                         Err(err) => {
                             error.set(Some(err.to_string()));
+
+                            if let Some(field) = otp_field() {
+                                focus_account_field(field);
+                            }
                             if joining && initial_setup {
                                 if let Ok(site) = api::site_info().await {
                                     info.set(Some(Ok(site)));
@@ -311,31 +335,97 @@ pub fn AccountForm(joining: bool) -> Element {
                 }
                 div { class: "login-field",
                     label { r#for: "username", {Message::LoginUsername.text()} }
-                    div { class: "input-prefix", span { aria_hidden: "true", "@" } input { id: "username", autocomplete: "username", autofocus: true, required: true, value: "{username}", disabled: busy(), oninput: move |event| username.set(event.value()) } }
+                    div { class: "input-prefix", span { aria_hidden: "true", "@" } input {
+                        id: "username", name: "username", autocomplete: "username", autofocus: true,
+                        readonly: submitting || challenge, required: !challenge,
+                        tabindex: challenge.then_some("-1"),
+                        onmounted: move |event| username_field.set(Some(event.data())),
+                    } }
                 }
-                div { class: "login-field",
+                div { class: (!challenge).then_some("login-field"), hidden: challenge,
                     label { r#for: "password", {Message::LoginPassword.text()} }
-                    input { id: "password", r#type: "password", autocomplete: if joining { "new-password" } else { "current-password" }, required: true, aria_describedby: joining.then_some("signup-password-hint"), value: "{password}", disabled: busy(), oninput: move |event| password.set(event.value()) }
+                    input {
+                        id: "password", name: "password", r#type: "password",
+                        autocomplete: if joining { "new-password" } else { "current-password" },
+                        readonly: submitting || challenge, required: !challenge,
+                        aria_describedby: joining.then_some("signup-password-hint"),
+                    }
                 }
                 if joining {
                     p { id: "signup-password-hint", class: "section-description", {Message::SignupPasswordHint.text()} }
-                } else {
+                } else if challenge {
                     div { class: "login-field login-otp",
                         label { r#for: "otp", {Message::LoginOtpLabel.text()} }
-                        input { id: "otp", placeholder: Message::LoginOtpPlaceholder.text(), inputmode: "numeric", autocomplete: "one-time-code", maxlength: 6, aria_describedby: "login-otp-hint", value: "{code}", disabled: busy(), oninput: move |event| code.set(event.value()) }
+                        input {
+                            id: "otp", name: "code", inputmode: "numeric", autocomplete: "one-time-code",
+                            maxlength: 6, pattern: OTP_INPUT_PATTERN, required: true, readonly: submitting,
+                            aria_describedby: "login-otp-hint",
+                            onmounted: move |event| {
+                                let field = event.data();
+                                focus_account_field(field.clone());
+                                otp_field.set(Some(field));
+                            },
+                        }
                         p { id: "login-otp-hint", class: "section-description", {Message::LoginOtpHint.text()} }
                     }
                 }
                 if let Some(message) = error() { ErrorNotice { message } }
-                button { r#type: "submit", class: "button button-primary login-submit", disabled: busy(), if busy() { LoaderCircle { class: "loading-icon" } {if joining { Message::SignupBusy } else { Message::LoginSubmitting }.text()} } else { "{heading}" ArrowRight {} } }
-                if !joining && !signed_in && (initial_setup || site.registration_open) {
+                button { r#type: "submit", class: "button button-primary login-submit", disabled: submitting,
+                    if submitting {
+                        LoaderCircle { class: "loading-icon" }
+                        {if joining { Message::SignupBusy } else { Message::LoginSubmitting }.text()}
+                    } else {
+                        "{submit_label}" ArrowRight {}
+                    }
+                }
+                if challenge {
+                    button { r#type: "reset", class: "button button-secondary", disabled: submitting,
+                        {Message::LoginOtpBack.text()}
+                    }
+                } else if !joining && !signed_in && (initial_setup || site.registration_open) {
                     Link { to: Route::Signup {}, class: "public-home-link",
                         {if initial_setup { Message::InitialSetup } else { Message::Signup }.text()}
                     }
                 }
+                if joining && !initial_setup && site.has_rules {
+                    a { class: "public-home-link", href: Route::Rules {}.to_string(),
+                        target: "_blank", rel: "noopener noreferrer", {Message::SignupRulesLink.text()} }
+                }
             }
         }
     }
+}
+
+fn account_form_values(event: &FormEvent) -> (String, String, Option<String>) {
+    let mut username = String::new();
+    let mut password = String::new();
+    let mut code = None;
+    for (name, value) in event.values() {
+        let dioxus::html::FormValue::Text(value) = value else { continue; };
+        match name.as_str() {
+            "username" => username = value.trim().trim_start_matches('@').to_owned(),
+            "password" => password = value,
+            "code" => code = Some(value),
+            _ => {}
+        }
+    }
+    (username, password, code)
+}
+
+fn clear_account_code(_field: &MountedData) {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        use web_sys::{wasm_bindgen::JsCast, Element, HtmlInputElement};
+        if let Some(input) = _field.downcast::<Element>().and_then(Element::dyn_ref::<HtmlInputElement>) {
+            input.set_value("");
+        }
+    }
+}
+
+fn focus_account_field(field: Rc<MountedData>) {
+    spawn(async move {
+        let _ = field.set_focus(true).await;
+    });
 }
 
 fn use_timeline_shortcuts() {
@@ -343,23 +433,60 @@ fn use_timeline_shortcuts() {
     use_effect(move || {
         listener.set(Some(document::eval(
             r#"
-            const cardSelector = '.feed-page > .note-card[tabindex="-1"]';
+            const scopeSelector = '[data-timeline-shortcuts]';
+            const slotSelector = '.feed-slot:not([hidden])';
+            const cardSelector = '.feed-page > article[data-timeline-entry]';
+            const permalink = 'a[data-note-shortcut="open"][href]';
             const editor = 'input, textarea, select, [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"]';
+            const actions = new Map([['Enter', 'open'], ['r', 'reply'], ['e', 'reaction'], ['b', 'renote'], ['m', 'more']]);
             const visible = element => element?.getClientRects().length
+                && !element.closest('[hidden], [inert], [aria-hidden="true"]')
                 && getComputedStyle(element).visibility === 'visible';
+            const enabled = element => visible(element) && !element.matches(':disabled, [aria-disabled="true"]');
+            const slotFor = (columns, key) => Array.from(columns.querySelectorAll(slotSelector))
+                .find(slot => slot.dataset.shortcutKey === key);
+            const feedScroll = slot => slot?.querySelector('.feed-slot-list:not([hidden]) .feed-scroll');
+
+            let returnTo, restoration;
+            const remember = (columns, slot, card, viaLink) => {
+                returnTo = { columns, key: slot.dataset.shortcutKey, entry: card.dataset.timelineEntry, viaLink, url: location.href };
+            };
+            const popstate = () => {
+                restoration?.disconnect();
+                if (returnTo?.url !== location.href) return;
+                const { columns, key, entry, viaLink, url } = returnTo;
+                returnTo = undefined;
+                if (!columns.isConnected) return;
+
+                const restore = () => {
+                    if (location.href !== url || !columns.isConnected) return restoration.disconnect();
+                    if (!columns.matches(scopeSelector) || !visible(columns)) return;
+                    restoration.disconnect();
+                    if (document.activeElement !== document.body && visible(document.activeElement)) return;
+                    const scroll = feedScroll(slotFor(columns, key));
+                    const original = scroll?.querySelector(`${cardSelector}[data-timeline-entry="${CSS.escape(entry)}"]`);
+                    const target = viaLink ? original?.querySelector(permalink) ?? original : original;
+                    if (visible(target)) target.focus({ preventScroll: true });
+                };
+                restoration = new MutationObserver(restore);
+                restoration.observe(columns, { subtree: true, childList: true, attributeFilter: ['data-timeline-shortcuts', 'hidden'] });
+                restore();
+            };
 
             const keydown = event => {
                 const { key } = event;
-                if (key !== 'j' && key !== 'k' && key !== 'n') return;
+                const action = actions.get(key);
+                const arrow = key === 'ArrowDown' || key === 'ArrowUp';
+                if (!action && !arrow && key !== 'j' && key !== 'k' && key !== 'n') return;
                 if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey
                     || event.shiftKey || event.isComposing || event.keyCode === 229) return;
                 const target = event.target instanceof Element ? event.target : document.activeElement;
                 if (target?.isContentEditable || target?.closest(editor)) return;
 
-                const columns = document.querySelector('[data-timeline-shortcuts]');
-                if (!visible(columns) || columns.closest('[inert]')
-                    || document.querySelector('dialog[open], :popover-open')
-                    || Array.from(document.querySelectorAll('[aria-modal="true"]')).some(visible)) return;
+                const columns = target?.closest(scopeSelector)
+                    ?? Array.from(document.querySelectorAll(scopeSelector)).find(visible);
+                if (!visible(columns) || document.querySelector('dialog[open], :popover-open')
+                    || Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')).some(visible)) return;
 
                 if (key === 'n') {
                     if (event.repeat) return;
@@ -372,31 +499,45 @@ fn use_timeline_shortcuts() {
                     return;
                 }
 
-                const cell = target?.closest('.feed-slot:not([hidden])');
-                const activeSlot = columns.contains(cell)
-                    ? cell
-                    : Array.from(columns.querySelectorAll('.feed-slot:not([hidden])'))
-                        .find(slot => slot.dataset.shortcutKey === columns.dataset.shortcutKey);
-                const scroll = activeSlot?.querySelector('.feed-slot-list:not([hidden]) .feed-scroll');
+                const cell = target?.closest(slotSelector);
+                const slot = columns.contains(cell) ? cell : slotFor(columns, columns.dataset.shortcutKey);
+                const scroll = feedScroll(slot);
                 if (!visible(scroll)) return;
                 const bounds = scroll.getBoundingClientRect();
                 const viewport = columns.getBoundingClientRect();
                 if (bounds.right <= viewport.left || bounds.left >= viewport.right
                     || bounds.bottom <= viewport.top || bounds.top >= viewport.bottom) return;
+                const candidate = target?.closest(cardSelector);
+                const card = scroll.contains(candidate) && visible(candidate) ? candidate : null;
+                const articleFocused = target === card && document.activeElement === card;
+                if (action) {
+                    if (!card || event.repeat) return;
+                    if (!articleFocused) {
+                        // Remember native keyboard activation without replacing its link behavior.
+                        if (action === 'open' && target.matches(permalink)) remember(columns, slot, card, true);
+                        return;
+                    }
+                    const control = card.querySelector(action === 'open' ? permalink : `button[data-note-shortcut="${action}"]`);
+                    if (!enabled(control) || control.closest('article.note-card') !== card) return;
+                    if (action === 'open') remember(columns, slot, card, false);
+                    else control.focus({ preventScroll: true }); // Native popovers restore to the invoker.
+                    event.preventDefault();
+                    control.click();
+                    return;
+                }
+                if (arrow && !articleFocused) return;
+
                 const top = bounds.top + scroll.clientTop;
                 const bottom = top + scroll.clientHeight;
-                const inView = rect => rect.bottom > top && rect.top < bottom;
                 const cards = scroll.querySelectorAll(cardSelector);
-                const active = target?.closest(cardSelector);
-                const current = visible(active) && inView(active.getBoundingClientRect())
-                    ? Array.prototype.indexOf.call(cards, active) : -1;
-                const direction = key === 'j' ? 1 : -1;
+                const current = Array.prototype.indexOf.call(cards, card);
+                const direction = key === 'j' || key === 'ArrowDown' ? 1 : -1;
                 const start = current < 0 ? (direction > 0 ? -1 : cards.length) : current;
                 for (let index = start + direction; index >= 0 && index < cards.length; index += direction) {
                     const next = cards[index];
                     if (!visible(next)) continue;
                     const rect = next.getBoundingClientRect();
-                    if (current < 0 && !inView(rect)) continue;
+                    if (current < 0 && (rect.bottom <= top || rect.top >= bottom)) continue;
                     event.preventDefault();
                     next.focus({ preventScroll: true });
                     if (rect.top < top || rect.bottom > bottom) {
@@ -404,12 +545,24 @@ fn use_timeline_shortcuts() {
                             ? rect.top - top : rect.bottom - bottom;
                         scroll.scrollBy({ top: offset, behavior: 'instant' });
                     }
-                    break;
+                    return;
+                }
+                if (current >= 0 && direction > 0 && !event.repeat) {
+                    const more = scroll.querySelector(':scope > button[data-timeline-load-more]');
+                    if (enabled(more)) {
+                        event.preventDefault();
+                        more.click();
+                    }
                 }
             };
             document.addEventListener('keydown', keydown);
+            window.addEventListener('popstate', popstate);
             try { await dioxus.recv(); }
-            finally { document.removeEventListener('keydown', keydown); }
+            finally {
+                restoration?.disconnect();
+                document.removeEventListener('keydown', keydown);
+                window.removeEventListener('popstate', popstate);
+            }
         "#,
         )));
     });
@@ -430,9 +583,7 @@ pub fn Timeline(
     let state = use_context::<AppState>();
     let notifications = matches!(use_route::<Route>(), Route::Notifications {});
     let detail = note_id.is_some();
-    let signed_in = state.account.read().is_some();
-    let mobile = try_use_context::<MobileColumns>();
-    let narrow = mobile.filter(|_| signed_in).map_or(Some(false), |mobile| (mobile.narrow)());
+    let narrow = (use_context::<MobileColumns>().narrow)();
     let desktop = narrow == Some(false);
     let viewer = (state.viewer_revision)();
     use_timeline_shortcuts();
@@ -443,35 +594,25 @@ pub fn Timeline(
         } else if shown && !detail {
             document::Title { "타임라인 · NyatiLake" }
         }
-        if deck && signed_in {
+        if deck {
             DeckWorkspace { key: "{viewer}",
                 note_id: if notifications { None } else { note_id.clone() },
                 placement: placement.clone(), shown: shown && !notifications,
             }
         }
-        if signed_in && narrow == Some(true) {
+        if narrow == Some(true) {
             MobileWorkspace { key: "{viewer}", note_id: note_id.clone(), placement: placement.clone(), shown, notifications }
-        } else if signed_in && narrow.is_none() && shown {
+        } else if narrow.is_none() && shown {
             Loading {}
         }
-        if notifications && !signed_in {
-            SignInPrompt {}
-        } else if !signed_in && !detail {
-            section { class: "public-preview guest-timeline", aria_labelledby: "guest-timeline-title", hidden: !shown,
-                header { class: "preview-heading",
-                    h1 { id: "guest-timeline-title", {Message::PublicPreviewTitle.text()} }
-                    Link { to: Route::Login {}, class: "button button-primary", {Message::Login.text()} }
-                }
-                SuspenseBoundary { fallback: |_| rsx! { Loading { label: Message::PublicPreviewLoading.text() } }, PublicPreview { limit: 6 } }
-            }
-        } else if !deck || !signed_in {
-            SingleTimeline { key: "{viewer}", signed_in, note_id, placement, desktop, shown: shown && !notifications }
+        if !deck {
+            SingleTimeline { key: "{viewer}", note_id, placement, desktop, shown: shown && !notifications }
         }
-        if notifications && signed_in && desktop {
+        if notifications && desktop {
             div { class: "workspace notifications-mode",
                 div { class: "feed-columns",
                     div { class: "feed-slot",
-                        div { class: "timeline-transfer-status", TransferStatus {} }
+                        if shown { TransferStatus { origin: PublicationOrigin::Feed(Column::Notifications) } }
                         TimelineFeed { key: "{viewer}", column: Column::Notifications, active: true, shown }
                     }
                 }
@@ -482,23 +623,28 @@ pub fn Timeline(
 
 #[component]
 fn SingleTimeline(
-    signed_in: bool,
     note_id: Option<String>,
     placement: Option<NotePlacement>,
     desktop: bool,
     shown: bool,
 ) -> Element {
     let interactive = (use_context::<AppState>().interactive)();
-    let mut selected = use_signal(|| Column::Home);
+    let mut selected = use_single_column();
+    let route = use_route::<Route>();
     let detail = note_id.is_some();
     let target = placement.as_ref().map_or(Column::Home, |place| place.column);
     let active = if detail { target } else { selected() };
-    let shortcuts = shown && !detail && signed_in && interactive;
+    let origin = if detail && placement.as_ref().and_then(NotePlacement::timeline_column).is_none() {
+        PublicationOrigin::Page(route)
+    } else {
+        PublicationOrigin::Feed(active)
+    };
+    let shortcuts = shown && !detail && interactive;
     if !desktop { return VNode::empty(); }
 
     rsx! {
         div { class: "workspace single-mode", hidden: !shown,
-            if signed_in && !detail {
+            if !detail {
                 nav { class: "feed-tabs", aria_label: "타임라인 선택",
                     for column in Column::ALL {
                         button { key: "{column.key()}", r#type: "button", aria_label: column.label(), title: column.label(),
@@ -513,15 +659,13 @@ fn SingleTimeline(
                 "data-shortcut-key": active.key(),
                 for column in Column::ALL {
                     div { key: "{column.key()}", class: "feed-slot", "data-shortcut-key": column.key(), hidden: active != column,
-                        if shown && signed_in && active == column {
-                            div { class: "timeline-transfer-status", TransferStatus {} }
+                        if shown && active == column {
+                            TransferStatus { origin: origin.clone() }
                         }
-                        if signed_in {
-                            TimelineFeed { column, active: shown && active == column, shown: shown && !detail && active == column }
-                        }
+                        TimelineFeed { column, active: shown && active == column, shown: shown && !detail && active == column }
                         if active == column {
                             if let Some(id) = &note_id {
-                                TimelineNote { id: id.clone(), column, placement: placement.clone() }
+                                TimelineNote { id: id.clone(), column, placement: placement.clone(), origin: origin.clone() }
                             }
                         }
                     }
@@ -548,6 +692,8 @@ pub(super) fn TimelineFeed(
     shown: bool,
     deck_cell: Option<String>,
 ) -> Element {
+    use_context_provider(|| deck_cell.as_deref()
+        .map_or(PublicationOrigin::Feed(column), |id| PublicationOrigin::DeckCell(id.into())));
     use_context_provider(|| NotePlacement { column, deck_cell, from: Workspace::Timeline });
     rsx! {
         div { class: "feed-slot-list", hidden: !shown,
@@ -562,7 +708,7 @@ pub(super) fn TimelineFeed(
 }
 
 #[component]
-pub(super) fn TimelineNote(id: String, column: Column, placement: Option<NotePlacement>) -> Element {
+pub(super) fn TimelineNote(id: String, column: Column, placement: Option<NotePlacement>, origin: PublicationOrigin) -> Element {
     let nav = navigator();
     let can_pop = placement.is_some();
     rsx! {
@@ -576,9 +722,11 @@ pub(super) fn TimelineNote(id: String, column: Column, placement: Option<NotePla
                         ArrowLeft {} span { "노트" } span { class: "app-note-origin", ColumnIcon { column } "{column.label()}" }
                     }
                 }
-                div { key: "{id}", class: "feed-scroll app-note-scroll",
-                    SuspenseBoundary { fallback: |_| rsx! { Loading {} },
-                        AppNoteDetail { id: note_db_id(&id), placement: placement.unwrap_or_default() }
+                for placement in [placement] {
+                    div { key: "{id}-{placement:?}", class: "feed-scroll app-note-scroll",
+                        SuspenseBoundary { fallback: |_| rsx! { Loading {} },
+                            AppNoteDetail { id: note_db_id(&id), placement: placement.unwrap_or_default(), origin: origin.clone() }
+                        }
                     }
                 }
             }
@@ -587,8 +735,9 @@ pub(super) fn TimelineNote(id: String, column: Column, placement: Option<NotePla
 }
 
 #[component]
-fn AppNoteDetail(id: String, placement: NotePlacement) -> Element {
+fn AppNoteDetail(id: String, placement: NotePlacement, origin: PublicationOrigin) -> Element {
     use_context_provider(|| placement);
+    use_context_provider(|| origin);
     rsx! { NoteDetail { id } }
 }
 
@@ -683,7 +832,7 @@ fn NoteDetail(id: String) -> Element {
                 }
                 if !indexed { document::Meta { name: "robots", content: "noindex" } }
                 if standalone {
-                    Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} {Message::NoteDetailTimeline.text()} }
+                    PublicBackLink {}
                 }
                 div { class: "thread-content",
                     if let (Some(parent), Some(_)) = (thread.parent, &conversation) {
@@ -770,11 +919,22 @@ fn ThreadReplies(
 }
 
 #[component]
+fn PublicBackLink() -> Element {
+    let state = use_context::<AppState>();
+    let (to, label) = if state.account.read().is_some() {
+        (Route::Timeline {}, Message::NoteDetailTimeline)
+    } else {
+        (Route::Landing {}, Message::ServerHomeLink)
+    };
+    rsx! { Link { to, class: "back-link", ArrowLeft {} {label.text()} } }
+}
+
+#[component]
 pub fn ProfilePage(username: String) -> Element {
     let viewer = (use_context::<AppState>().viewer_revision)();
     rsx! {
         main { class: "public-content detail-page",
-            Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} "타임라인으로" }
+            PublicBackLink {}
             for username in [username] {
                 SuspenseBoundary { key: "{viewer}-{username}", fallback: |_| rsx! { Loading {} },
                     ProfileDetail { username }

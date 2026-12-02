@@ -74,6 +74,7 @@ web = [
     "dioxus/web", "dioxus-primitives/web", "dep:gloo-timers", "dep:wasm-splitter", "dep:web-sys",
     "web-sys/Headers", "web-sys/ReadableStream", "web-sys/ReadableStreamDefaultReader",
     "web-sys/ImageData",
+    "web-sys/MediaQueryList",
     "web-sys/RequestCache", "web-sys/RequestInit", "web-sys/RequestMode",
     "web-sys/RequestRedirect", "web-sys/Response",
 ]

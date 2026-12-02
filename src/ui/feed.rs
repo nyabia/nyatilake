@@ -1,5 +1,6 @@
 use super::{
     areas::InlineComposer,
+    composer::publishing::use_publication_origin,
     i18n::Message,
     note_navigation::{card_body_clicked, use_note_link, NoteLink, NotePlacement},
     shared::*,
@@ -14,25 +15,42 @@ use dioxus::prelude::Link;
 use dioxus::prelude::*;
 use lucide_dioxus::*;
 pub(super) use note_menu::NoteMenu;
+use note_menu::NoteMenuItem;
 use std::{cell::Cell, rc::Rc};
 
 #[component]
-pub fn NoteCard(note: Note, #[props(default = false)] expanded: bool) -> Element {
+pub fn NoteCard(
+    note: Note,
+    #[props(default)] expanded: bool,
+    #[props(default)] timeline: bool,
+) -> Element {
     let state = use_context::<AppState>();
     if state.deleted_notes.read().contains(&note.id) {
         return rsx! { div { class: "deleted-note", "삭제된 글입니다." } };
     }
+    let timeline_entry = timeline.then(|| note.id.clone());
     if !note.pure_renote {
-        return rsx! { InteractiveNoteCard { key: "{note.id}", note, expanded } };
+        return rsx! { InteractiveNoteCard { key: "{note.id}", note, expanded, timeline_entry } };
     }
     let Some(original) = available_renote_target(&note, state).cloned() else {
         return rsx! { UnavailableRenote { actor: note.author } };
     };
-    rsx! { InteractiveNoteCard { key: "{original.id}", note: original, expanded, renote_actor: note.author } }
+    rsx! { InteractiveNoteCard { key: "{original.id}", note: original, expanded, renote_actor: note.author, timeline_entry } }
+}
+
+enum RenoteAction {
+    Create(Visibility),
+    Undo(String),
+    Repeat(String),
 }
 
 #[component]
-fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> Element {
+fn InteractiveNoteCard(
+    note: Note,
+    expanded: bool,
+    renote_actor: Option<Account>,
+    timeline_entry: Option<String>,
+) -> Element {
     let mut state = use_context::<AppState>();
     let note = state
         .changed_notes
@@ -57,6 +75,7 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
     let can_react = interactive && signed_in && note.visibility != Visibility::Specified;
     let id = note.id.clone();
     let app_card = try_use_context::<NotePlacement>().is_some();
+    let origin = use_publication_origin();
     let (_, open_note) = use_note_link(id.clone(), note.public_id.clone());
     let renote_popup_id = format!("renote-scope-{}", current_scope_id().0);
     let remote_quote = note.author.host.is_some();
@@ -67,7 +86,9 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
         .then_some(note.visibility);
     let shared = note.my_renote_id.is_some();
     let quote_available = note.visibility == Visibility::Public && !note.pure_renote;
-    let home_option = actionable == Some(Visibility::Public) && !shared;
+    let home_option = actionable.is_some() && !shared;
+    let repeat_id = note.my_renote_id.clone().filter(|_| actionable.is_some());
+    let has_share_option = home_option || repeat_id.is_some();
     // Both composer actions require the viewer's own local, non-pure-renote note.
     let can_revise = note.is_mine
         && !note.pure_renote
@@ -76,25 +97,26 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
         && interactive;
 
     let share_note = note.clone();
-    let share = use_callback(move |visibility: Option<Visibility>| {
+    let share = use_callback(move |action: RenoteAction| {
         if busy() {
             return;
         }
-        let mut note = share_note.clone();
+        let note = share_note.clone();
         busy.set(true);
         error.set(None);
         spawn(async move {
-            let result = match (visibility, note.my_renote_id.as_ref()) {
-                (Some(scope), _) => {
-                    api::renote(note.id.clone(), scope, uuid::Uuid::new_v4().to_string())
-                        .await
-                        .map(Some)
-                }
-                (None, Some(id)) => api::delete_note(id.clone()).await.map(|_| None),
-                (None, None) => Ok(None),
+            let result = match action {
+                RenoteAction::Create(scope) => api::renote(
+                    note.id.clone(), scope, uuid::Uuid::new_v4().to_string(), None,
+                ).await.map(Some),
+                RenoteAction::Undo(id) => api::delete_note(id).await.map(|_| None),
+                RenoteAction::Repeat(id) => api::renote(
+                    note.id.clone(), note.visibility, uuid::Uuid::new_v4().to_string(), Some(id),
+                ).await.map(Some),
             };
             match result {
                 Ok(id) => {
+                    let mut note = state.changed_notes.peek().get(&note.id).cloned().unwrap_or(note);
                     note.my_renote_id = id;
                     state.note_changed(note);
                     state.refresh();
@@ -142,10 +164,11 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
     if deleted() || state.deleted_notes.read().contains(&id) {
         return rsx! { div { class: "deleted-note", "삭제된 글입니다." } };
     }
+    let tab_index = if timeline_entry.is_some() { Some("0") } else { (app_card && !expanded).then_some("-1") };
 
     rsx! {
         article { class: if app_card && !expanded { "note-card app-note-card" } else { "note-card" }, "data-note-id": "{note.id}",
-            tabindex: (app_card && !expanded).then_some("-1"),
+            "data-timeline-entry": timeline_entry, tabindex: tab_index,
             onclick: move |event| { if app_card && !expanded && card_body_clicked(&event) { open_note.call(event); } },
             if let Some(actor) = renote_actor { RenoteAttribution { actor } }
             if let Some(parent) = &note.reply_to { ReplyAttribution { parent: parent.clone(), handle: note.reply_to_handle.clone() } }
@@ -190,9 +213,10 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                         if signed_in {
                             {let parent = note.clone(); rsx! {
                                 button { class: "note-action", r#type: "button", title: "답글 쓰기", aria_label: "답글 쓰기",
+                                    "data-note-shortcut": "reply",
                                     disabled: !interactive, aria_haspopup: "dialog",
                                     onmounted: move |event| reply_trigger.set(Some(event.data())),
-                                    onclick: move |_| state.open_composer(Some(parent.clone()), reply_trigger.peek().clone()), Reply {} }
+                                    onclick: move |_| state.open_composer(Some(parent.clone()), reply_trigger.peek().clone(), origin.clone()), Reply {} }
                             }}
                         } else {
                             Link { to: Route::Login {}, class: "note-action", title: "로그인하고 답글 쓰기", aria_label: "로그인하고 답글 쓰기", Reply {} }
@@ -213,24 +237,41 @@ fn InteractiveNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>
                                     (false, false) => "공개로 리노트",
                                 },
                                 disabled: !interactive || busy(),
-                                onclick: move |_| share.call(if shared { None } else { actionable }), Repeat2 {} }
+                                onclick: {
+                                    let existing = note.my_renote_id.clone();
+                                    move |_| {
+                                        if let Some(id) = &existing {
+                                            share.call(RenoteAction::Undo(id.clone()));
+                                        } else if let Some(scope) = actionable {
+                                            share.call(RenoteAction::Create(scope));
+                                        }
+                                    }
+                                }, Repeat2 {} }
                         }
-                        if home_option || quote_available {
-                            NoteAction { class_name: "note-action renote-scope-trigger", label: "리노트 및 인용 옵션",
-                                disabled: !interactive, popup: renote_popup_id.clone(),
+                        if has_share_option || quote_available {
+                            NoteAction { class_name: "note-action renote-scope-trigger",
+                                label: if quote_available { "리노트 및 인용 옵션" } else { "리노트 옵션" },
+                                disabled: !interactive || (busy() && !quote_available), popup: renote_popup_id.clone(), shortcut: "renote",
                                 aria_controls: &renote_popup_id, ChevronDown {} }
-                            ActionPopover { id: renote_popup_id.clone(), label: "리노트 및 인용",
+                            ActionPopover { id: renote_popup_id.clone(), class_name: "renote-scope-popover",
+                                label: if quote_available { "리노트 및 인용" } else { "리노트" },
                                 if home_option {
-                                    button { class: "action-popover-option", r#type: "button", autofocus: !busy(),
-                                        disabled: busy(), "popovertarget": &renote_popup_id, "popovertargetaction": "hide",
-                                        onclick: move |_| share.call(Some(Visibility::Home)), "홈에 리노트" }
+                                    NoteMenuItem { label: "홈에 리노트", action: "renote-home", autofocus: !busy(),
+                                        disabled: busy(), popup: renote_popup_id.clone(), popup_action: "hide",
+                                        onclick: move |_| share.call(RenoteAction::Create(Visibility::Home)), House {} }
+                                }
+                                if let Some(id) = repeat_id {
+                                    NoteMenuItem { label: "다시 리노트", action: "renote-repeat", autofocus: !busy(),
+                                        disabled: busy(), popup: renote_popup_id.clone(), popup_action: "hide",
+                                        onclick: move |_| share.call(RenoteAction::Repeat(id.clone())), Repeat2 {} }
                                 }
                                 if quote_available {
-                                    button { class: "action-popover-option", r#type: "button", autofocus: !home_option || busy(),
-                                        aria_expanded: quoting(), "popovertarget": &renote_popup_id, "popovertargetaction": "hide",
-                                        onclick: move |_| quoting.toggle(),
-                                        if remote_quote { "인용 또는 원문 링크로 공유" }
-                                        else if card_quote { "인용하기" } else { "원문 링크로 공유" }
+                                    NoteMenuItem {
+                                        label: if remote_quote { "인용 또는 원문 링크로 공유" }
+                                            else if card_quote { "인용하기" } else { "원문 링크로 공유" },
+                                        action: "renote-quote", autofocus: !has_share_option || busy(), aria_expanded: quoting(),
+                                        popup: renote_popup_id.clone(), popup_action: "hide", onclick: move |_| quoting.toggle(),
+                                        if remote_quote || card_quote { MessageCircle {} } else { ExternalLink {} }
                                     }
                                 }
                             }
@@ -288,6 +329,7 @@ struct NoteActionProps {
     #[props(into, default = "note-action".to_string())]
     class_name: String,
     popup: Option<String>,
+    shortcut: Option<&'static str>,
     onclick: Option<EventHandler<MouseEvent>>,
     #[props(extends = GlobalAttributes)]
     #[props(extends = button)]
@@ -300,6 +342,7 @@ fn NoteAction(props: NoteActionProps) -> Element {
     rsx! {
         button { class: props.class_name, r#type: "button", title: &props.label, aria_label: &props.label,
             "popovertarget": props.popup,
+            "data-note-shortcut": props.shortcut,
             onclick: move |event| { if let Some(handler) = props.onclick { handler.call(event); } },
             ..props.attributes,
             {props.children}
@@ -330,7 +373,7 @@ fn ReactionPicker(interactive: bool, busy: bool, on_pick: EventHandler<String>) 
     let mut open = use_signal(|| false);
     let id = format!("reaction-picker-{}", current_scope_id().0);
     rsx! {
-        NoteAction { label: Message::ReactionAdd.text(), disabled: !interactive, popup: id.clone(), FaceSlightlySmilingPlus {} }
+        NoteAction { label: Message::ReactionAdd.text(), disabled: !interactive, popup: id.clone(), shortcut: "reaction", FaceSlightlySmilingPlus {} }
         ActionPopover { id: id.clone(), class_name: "emoji-picker-popover", label: Message::ReactionChoose.text(), on_toggle: move |event| {
                 open.set(popover_open(event));
             },
@@ -628,7 +671,15 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                 div { style: "height: {bottom_height}px; overflow-anchor: none", aria_hidden: "true" }
                 if let Some(last) = snapshot.last() {
                     if last.notes.is_some() {
-                        if let Some(cursor) = last.next.clone() { button { class: "load-more", onclick: move |_| { let len = slots.peek().len(); slots.write().push(PageSlot::new(Some(cursor.clone()))); center.set(len.saturating_sub(1)); }, "이전 글 더 보기", ArrowDown {} } }
+                        if let Some(cursor) = last.next.clone() { button { class: "load-more", r#type: "button", "data-timeline-load-more": "",
+                            onclick: move |_| {
+                                let pages = slots.peek();
+                                if !pages.last().is_some_and(|slot| slot.notes.is_some() && slot.next.as_ref() == Some(&cursor)) { return; }
+                                let len = pages.len();
+                                drop(pages);
+                                slots.write().push(PageSlot::new(Some(cursor.clone())));
+                                center.set(len.saturating_sub(1));
+                            }, "이전 글 더 보기", ArrowDown {} } }
                         else if !last.notes.as_ref().is_some_and(Vec::is_empty) { p { class: "feed-end", "여기까지 모두 읽었어요." } }
                     }
                 }
@@ -647,7 +698,7 @@ fn MeasuredPage(notes: Vec<Note>, on_height: EventHandler<f64>) -> Element {
                 }
             }
         },
-            for note in notes { NoteCard { key: "{note.id}", note } }
+            for note in notes { NoteCard { key: "{note.id}", note, timeline: true } }
         }
     }
 }

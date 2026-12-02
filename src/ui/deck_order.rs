@@ -4,11 +4,11 @@ mod mobile;
 mod scroll;
 mod sync;
 
-pub(super) use mobile::{DeckScope, MobileMore, MobileWorkspace};
-use self::{controls::Gear, layout::*, mobile::DeckSession, sync::SyncNotice};
+pub(super) use mobile::{DeckScope, MobileMore, MobileWorkspace, use_global_publication_origin, use_single_column};
+use self::{controls::{Gear, WidgetEditor}, layout::*, mobile::DeckSession, sync::SyncNotice};
 use super::{
-    AppState,
-    composer::publishing::TransferStatus,
+    AppState, Route,
+    composer::publishing::{PublicationOrigin, TransferStatus},
     deck_widgets::WidgetView,
     i18n::{Message, deck_cell_label, deck_gear_label},
     note_navigation::{Column, NotePlacement},
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{api, extensions::DeckWidget, models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck}};
 use dioxus::prelude::*;
-use lucide_dioxus::{LayoutGrid, Plus};
+use lucide_dioxus::{LayoutGrid, Menu, Plus};
 use std::{borrow::Cow, cell::RefCell, cmp::Reverse, rc::Rc};
 
 #[derive(Clone)]
@@ -144,10 +144,12 @@ impl StackKeys {
 
 #[component]
 pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlacement>, shown: bool) -> Element {
-    let DeckSession { sync, viewer, retry, change: on_change } = use_context::<DeckSession>();
+    let session = use_context::<DeckSession>();
+    let DeckSession { sync, viewer, retry, change: on_change, picked, .. } = &session;
+    let (sync, retry, on_change, mut picked) = (*sync, *retry, *on_change, *picked);
     let desktop = (use_context::<MobileColumns>().narrow)() == Some(false);
     let shown = shown && desktop;
-    let mut picked = use_signal(|| None::<String>);
+    let route = use_route::<Route>();
     let mut jump = use_signal(|| None::<String>);
     let select = use_callback(move |id: String| {
         if picked.peek().as_ref() != Some(&id) { picked.set(Some(id)); }
@@ -181,9 +183,7 @@ pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlace
             *number += stack.len();
             Some((stack, key, first))
         });
-    let active = layout.and_then(|layout| {
-        picked.read().as_deref().and_then(|id| cell(layout, id)).or_else(|| cells(layout).next())
-    });
+    let active = layout.and_then(|layout| session.active_cell(layout));
     let active_id = active.map(|cell| cell.id.as_str());
     let editable = sync.editable();
 
@@ -216,7 +216,7 @@ pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlace
     rsx! {
         div { class: "workspace deck-mode", hidden: !shown,
             SyncNotice { sync, retry }
-            if track_shown && !has_cards { TimelineTransferStatus {} }
+            if track_shown && !has_cards { TransferStatus { origin: PublicationOrigin::Page(Route::Timeline {}) } }
             if shown && !fallback_note {
                 if layout.is_some() {
                     if track_shown && !has_cards {
@@ -259,7 +259,6 @@ pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlace
                                                     deck: sync.saved, widget_name: names.get(&cell.id).cloned(),
                                                     editable, can_add,
                                                     directions: Direction::ALL.map(|direction| can_move(layout, stack_index, row, direction)),
-                                                    show_transfer: track_shown && active_id == Some(cell.id.as_str()),
                                                     shown: track_shown, note_id: if expanded { note_id.clone() } else { None },
                                                     placement: if expanded { placement.clone() } else { None },
                                                     select, on_change, retry_widgets,
@@ -276,18 +275,14 @@ pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlace
             if shown && fallback_note {
                 if let Some(id) = note_id {
                     div { class: "deck-fallback",
-                        TimelineTransferStatus {}
-                        TimelineNote { id, column: placement.as_ref().map_or(Column::Home, |place| place.column), placement }
+                        TransferStatus { origin: PublicationOrigin::Page(route.clone()) }
+                        TimelineNote { id, column: placement.as_ref().map_or(Column::Home, |place| place.column), placement,
+                            origin: PublicationOrigin::Page(route) }
                     }
                 }
             }
         }
     }
-}
-
-#[component]
-fn TimelineTransferStatus() -> Element {
-    rsx! { div { class: "timeline-transfer-status", TransferStatus {} } }
 }
 
 #[component]
@@ -309,7 +304,6 @@ fn DeckCard(
     can_add: bool,
     directions: [bool; 4],
     shown: bool,
-    show_transfer: bool,
     note_id: Option<String>,
     placement: Option<NotePlacement>,
     select: Callback<String>,
@@ -319,6 +313,7 @@ fn DeckCard(
     let rendering_key = kind_key(&cell.kind);
     let label = widget_name.as_deref().map_or_else(|| kind_label(&cell.kind), Cow::Borrowed);
     let column = column_for(&cell.kind);
+    let origin = use_hook(|| PublicationOrigin::DeckCell(cell.id.as_str().into()));
     let mut style = String::new();
     let mut width_class = "";
     match cell.width {
@@ -338,28 +333,63 @@ fn DeckCard(
     let opened = note_id.is_some();
     let pointer_id = cell.id.clone();
     let focus_id = cell.id.clone();
+
+    let is_widget = matches!(cell.kind, DeckKind::Widgets { .. });
+    let mut widget_editing = use_signal(|| false);
+    let mut widget_toggle = use_signal(|| None::<Rc<MountedData>>);
+    let body_id = format!("deck-cell-body-{}", cell.id);
+    use_effect(use_reactive((&shown, &is_widget), move |(shown, is_widget)| {
+        if !shown || !is_widget { widget_editing.set(false); }
+    }));
+    let finish_widget_edit = move |_| {
+        widget_editing.set(false);
+        if let Some(button) = widget_toggle.peek().clone() {
+            spawn(async move { let _ = button.set_focus(true).await; });
+        }
+    };
+
     rsx! {
         section { id: "deck-cell-{cell.id}", class: "feed-slot deck-cell {height} {width_class}", style, "data-shortcut-key": "{cell.id}",
             onpointerdown: move |_| select.call(pointer_id.clone()), onfocusin: move |_| select.call(focus_id.clone()),
             header { class: "deck-cell-heading",
                 super::shared::ColumnTitle { label: label.to_string(), KindIcon { column } }
-                Gear {
-                    cell: cell.clone(), deck, widget_name: widget_name.clone(),
-                    label: deck_gear_label(deck_cell_label(&label, number)),
-                    widgets: widgets.clone(), editable, can_add, directions, on_change, retry_widgets,
+                div { class: "deck-cell-heading-actions",
+                    if is_widget {
+                        button { class: "icon-button deck-widget-toggle", r#type: "button",
+                            aria_label: Message::DeckWidgetOptions.text(), title: Message::DeckWidgetOptions.text(),
+                            aria_controls: &body_id, aria_expanded: widget_editing(),
+                            onmounted: move |event| widget_toggle.set(Some(event.data())),
+                            onclick: move |_| widget_editing.toggle(), Menu {}
+                        }
+                    }
+                    Gear {
+                        cell: cell.clone(), label: deck_gear_label(deck_cell_label(&label, number)),
+                        editable, can_add, directions, on_change,
+                    }
                 }
             }
-            if show_transfer { TimelineTransferStatus {} }
-            div { class: "deck-cell-body",
+            if shown { TransferStatus { origin: origin.clone() } }
+            div { class: "deck-cell-body", id: body_id,
                 if let Some(column) = column {
-                    TimelineFeed { key: "{rendering_key}", column, active: shown, shown: shown && !opened, deck_cell: Some(cell.id.clone()) }
+                    for column in [column] {
+                        TimelineFeed { key: "{rendering_key}", column, active: shown, shown: shown && !opened, deck_cell: Some(cell.id.clone()) }
+                    }
                 } else if let DeckKind::Widgets { widgets: ids, .. } = &cell.kind {
-                    if shown { WidgetContents { widgets, ids: ids.clone() } }
+                    if shown {
+                        if widget_editing() {
+                            WidgetEditor {
+                                id: cell.id.clone(), saved_name: label.to_string(), ids: ids.clone(), deck,
+                                widgets, editable, on_change, on_finish: finish_widget_edit, retry_widgets,
+                            }
+                        } else {
+                            WidgetContents { widgets, ids: ids.clone() }
+                        }
+                    }
                 } else {
                     p { class: "deck-cell-placeholder", {Message::DeckEmptyCell.text()} }
                 }
                 if let Some(id) = note_id {
-                    TimelineNote { id, column: column.unwrap_or_default(), placement }
+                    TimelineNote { id, column: column.unwrap_or_default(), placement, origin }
                 }
             }
         }
@@ -383,14 +413,21 @@ pub(super) fn WidgetContents(widgets: Widgets, ids: Vec<String>) -> Element {
     rsx! {
         div { class: "deck-widget-contents",
             for id in &ids {
-                if let Some(widget) = widgets.find(id) {
-                    WidgetView { key: "{id}", widget: widget.clone() }
-                } else {
-                    p { key: "{id}", class: "deck-cell-placeholder", title: "{id}",
-                        {Message::DeckWidgetUnavailable.text()}
-                    }
-                }
+                WidgetPresentation { key: "{id}", id: id.clone(), widgets: widgets.clone(), missing: Message::DeckWidgetUnavailable }
             }
         }
     }
+}
+
+#[component]
+fn WidgetPresentation(id: String, widgets: Widgets, missing: Message) -> Element {
+    if let Some(widget) = widgets.find(&id) {
+        return rsx! { WidgetView { widget: widget.clone() } };
+    }
+    let status = match widgets {
+        Widgets::Loading => Message::DeckWidgetLoading,
+        Widgets::Failed => Message::DeckWidgetLoadError,
+        Widgets::Ready { .. } => missing,
+    };
+    rsx! { p { class: "deck-cell-placeholder", title: id, role: "status", {status.text()} } }
 }

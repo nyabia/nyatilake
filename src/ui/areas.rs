@@ -1,19 +1,58 @@
 use super::{
     admin,
     composer::{Composer, ComposerProps},
+    composer::publishing::{PublicationOrigin, TransferStatus},
     legal,
     note_navigation::{current_placement, Workspace},
-    pages, settings, AppState, Route, SettingsSection,
+    pages, settings, AppState, Route, SessionStatus, SettingsSection,
 };
 use dioxus::prelude::*;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 use wasm_splitter as wasm_split;
 
 #[component]
+pub(super) fn PrivateLayout() -> Element {
+    let state = use_context::<AppState>();
+    let nav = navigator();
+    use_effect(move || {
+        if (state.session_status)() == SessionStatus::Ready && state.account.read().is_none() {
+            nav.replace(Route::Landing {});
+        }
+    });
+    if state.account.read().is_some() {
+        return rsx! { Outlet::<Route> {} super::shared::ShortcutGuide {} };
+    }
+
+    match (state.session_status)() {
+        SessionStatus::Checking => rsx! { super::shared::Loading {} },
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        SessionStatus::Unavailable => rsx! {
+            super::shared::ErrorNotice { message: "로그인 상태를 확인하지 못했어요. 페이지를 새로고침해 주세요." }
+        },
+        SessionStatus::Ready => {
+            #[cfg(feature = "server")]
+            redirect_guest();
+            VNode::empty()
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+fn redirect_guest() {
+    use dioxus::fullstack::{FullstackContext, http::{header, HeaderValue, StatusCode}};
+
+    if let Some(context) = FullstackContext::current() {
+        context.add_response_header(header::LOCATION, HeaderValue::from_static("/"));
+        context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+        context.add_response_header(header::VARY, HeaderValue::from_static("Cookie"));
+        FullstackContext::commit_http_status(StatusCode::TEMPORARY_REDIRECT, None);
+    }
+}
+
+#[component]
 pub(super) fn AppLayout() -> Element {
     let active = match use_route::<super::Route>() {
-        super::Route::Settings { .. } => "settings",
-        super::Route::SearchPage {} => "search",
+        super::Route::SearchPage { .. } => "search",
         super::Route::Notifications {} => "notifications",
         super::Route::Bookmarks {} => "bookmarks",
         super::Route::AppProfile { .. } => "profile",
@@ -21,7 +60,7 @@ pub(super) fn AppLayout() -> Element {
     };
     rsx! {
         super::shared::AppShell { active,
-            AppContent {}
+            AppContent { page: AppPage::Workspace }
         }
     }
 }
@@ -29,7 +68,10 @@ pub(super) fn AppLayout() -> Element {
 #[component]
 pub(super) fn PublicLayout() -> Element {
     let mut state = use_context::<AppState>();
-    use_drop(move || state.composer_open.set(false));
+    use_drop(move || {
+        state.composer_open.set(false);
+        state.composer_origin.set(None);
+    });
     let site_info =
         use_context::<Signal<Option<Result<crate::models::SiteInfo, ServerFnError>>>>();
     let site = site_info().and_then(Result::ok).unwrap_or_default();
@@ -47,7 +89,6 @@ pub(super) fn PublicLayout() -> Element {
     rsx! {
         div { class, inert: (state.composer_open)().then_some(""),
             super::shared::PublicHeader { site: site.clone() }
-            super::composer::publishing::TransferStatus {}
             SuspenseBoundary { fallback: |_| rsx! { super::shared::Loading {} }, Outlet::<super::Route> {} }
             if matches!(route, super::Route::Landing {} | super::Route::Login {} | super::Route::Signup {} | super::Route::Rules {} | super::Route::Privacy {} | super::Route::Terms {}) {
                 super::shared::PublicFooter { site }
@@ -77,7 +118,13 @@ enum PublicPage {
 // load after mounting, so lazy loading cannot change the initial hydration tree.
 #[component]
 fn PublicArea(page: PublicPage) -> Element {
-    render_public(page)
+    let route = use_route::<Route>();
+    rsx! {
+        if matches!(&page, PublicPage::Landing | PublicPage::Note(_) | PublicPage::Profile(_)) {
+            TransferStatus { origin: PublicationOrigin::Page(route) }
+        }
+        {render_public(page)}
+    }
 }
 
 fn render_public(page: PublicPage) -> Element {
@@ -97,7 +144,7 @@ fn render_public(page: PublicPage) -> Element {
 #[derive(Clone, PartialEq)]
 enum AppPage {
     Workspace,
-    Settings(SettingsSection),
+    Settings { section: SettingsSection, mobile: bool },
 }
 
 enum AppView {
@@ -110,12 +157,12 @@ static APP_MODULE: wasm_split::LazyLoader<AppView, Element> =
     wasm_split::lazy_loader!(extern "app" fn render_app(view: AppView) -> Element);
 
 #[component]
-fn AppContent() -> Element {
+fn AppContent(page: AppPage) -> Element {
     let mut mounted = use_signal(|| false);
     use_effect(move || mounted.set(true));
     rsx! {
         if mounted() {
-            SuspenseBoundary { fallback: |_| rsx! { super::shared::Loading {} }, AppOutlet {} }
+            SuspenseBoundary { fallback: |_| rsx! { super::shared::Loading {} }, AppOutlet { page } }
         } else {
             super::shared::Loading {}
         }
@@ -138,17 +185,12 @@ fn use_app_module() -> Result<(), RenderError> {
 }
 
 #[component]
-fn AppOutlet() -> Element {
+fn AppOutlet(page: AppPage) -> Element {
     use_app_module()?;
     let state = use_context::<AppState>();
     let viewer = (state.account)()
         .map(|account| account.id)
         .unwrap_or_default();
-    let route = use_route::<Route>();
-    let page = match route {
-        Route::Settings { section } => AppPage::Settings(section),
-        _ => AppPage::Workspace,
-    };
     // Keep one mounted workspace while the URL changes between a feed and its note.
     rsx! { AppArea { key: "{viewer}", page } }
 }
@@ -190,7 +232,10 @@ fn render_app(view: AppView) -> Element {
 #[component]
 fn AppScreen(page: AppPage) -> Element {
     let mut state = use_context::<AppState>();
-    use_drop(move || state.composer_open.set(false));
+    use_drop(move || {
+        state.composer_open.set(false);
+        state.composer_origin.set(None);
+    });
     let parent = (state.composer_parent)();
     let scope = parent
         .as_ref()
@@ -200,7 +245,7 @@ fn AppScreen(page: AppPage) -> Element {
         div { inert: (state.composer_open)().then_some(""),
             match page {
                 AppPage::Workspace => rsx! { AppWorkspace {} },
-                AppPage::Settings(section) => rsx! { settings::SettingsScreen { section } },
+                AppPage::Settings { section, mobile } => rsx! { settings::SettingsScreen { section, mobile } },
             }
         }
         if let Some(account) = (state.account)() {
@@ -219,11 +264,11 @@ fn AppWorkspace() -> Element {
         Route::AppNote { id } => Some(id.clone()),
         _ => None,
     };
-    let source = match route {
+    let source = match &route {
         Route::Notifications {} => Workspace::Timeline,
-        Route::SearchPage {} => Workspace::Search,
+        Route::SearchPage { query } => Workspace::Search(query.clone()),
         Route::Bookmarks {} => Workspace::Bookmarks,
-        Route::AppProfile { username } => Workspace::Profile(username),
+        Route::AppProfile { username } => Workspace::Profile(username.clone()),
         _ => placement
             .as_ref()
             .map_or(Workspace::Timeline, |place| place.from.clone()),
@@ -235,8 +280,11 @@ fn AppWorkspace() -> Element {
         timeline_initialized.set(true);
     }
     rsx! {
-        if source == Workspace::Search {
-            div { hidden: detail, AppSearch {} }
+        if !show_timeline {
+            TransferStatus { origin: PublicationOrigin::Page(route) }
+        }
+        if let Workspace::Search(query) = &source {
+            div { hidden: detail, AppSearch { key: "{query}", query: query.clone() } }
         }
         if source == Workspace::Bookmarks {
             div { hidden: detail, AppBookmarks {} }
@@ -253,12 +301,12 @@ fn AppWorkspace() -> Element {
 }
 
 #[component]
-fn AppSearch() -> Element {
+fn AppSearch(query: super::search::SearchQuery) -> Element {
     use_context_provider(|| super::note_navigation::NotePlacement {
-        from: Workspace::Search,
+        from: Workspace::Search(query.clone()),
         ..Default::default()
     });
-    rsx! { super::search::Search {} }
+    rsx! { super::search::Search { query } }
 }
 
 #[component]
@@ -272,15 +320,6 @@ fn AppBookmarks() -> Element {
 
 #[component]
 fn AppProfileArea(username: String) -> Element {
-    let signed_in = (use_context::<AppState>().account)().is_some();
-    if !signed_in {
-        return rsx! { super::shared::SignInPrompt {} };
-    }
-    rsx! { AppProfileContent { username } }
-}
-
-#[component]
-fn AppProfileContent(username: String) -> Element {
     use_context_provider(|| super::note_navigation::NotePlacement {
         from: Workspace::Profile(username.clone()),
         ..Default::default()
@@ -362,12 +401,48 @@ pub fn Timeline() -> Element {
 }
 #[component]
 pub fn Settings(section: SettingsSection) -> Element {
-    let _ = section;
-    rsx! {}
+    let narrow = use_settings_viewport();
+    let Some(mobile) = narrow() else { return rsx! { super::shared::Loading {} }; };
+    let page = AppPage::Settings { section, mobile };
+    if mobile {
+        rsx! { main { class: "settings-mobile-page", AppContent { page } } }
+    } else {
+        rsx! { super::shared::AppShell { active: "settings", AppContent { page } } }
+    }
+}
+
+fn use_settings_viewport() -> Signal<Option<bool>> {
+    let mut narrow = use_signal(|| None);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        let mut listener = use_signal(|| None::<document::Eval>);
+        use_effect(move || {
+            let mut eval = document::eval(r#"
+                const media = matchMedia('(width <= 47.5em)');
+                const send = () => dioxus.send(media.matches);
+                media.addEventListener('change', send);
+                send();
+                try { await dioxus.recv(); }
+                finally { media.removeEventListener('change', send); }
+            "#);
+            listener.set(Some(eval));
+            spawn(async move {
+                while let Ok(matches) = eval.recv::<bool>().await {
+                    narrow.set(Some(matches));
+                }
+            });
+        });
+        use_drop(move || {
+            if let Some(eval) = *listener.peek() { let _ = eval.send(()); }
+        });
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    use_effect(move || narrow.set(Some(false)));
+    narrow
 }
 #[component]
-pub fn Admin() -> Element {
-    rsx! { AdminSection { section: admin::AdminSection::General } }
+pub fn Admin(query: admin::AdminQuery) -> Element {
+    rsx! { AdminSection { section: query.section } }
 }
 
 #[component]
@@ -387,7 +462,8 @@ pub fn AdminSection(section: admin::AdminSection) -> Element {
 }
 
 #[component]
-pub fn SearchPage() -> Element {
+pub fn SearchPage(query: super::search::SearchQuery) -> Element {
+    let _ = query;
     rsx! {}
 }
 

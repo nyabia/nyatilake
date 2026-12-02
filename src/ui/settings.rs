@@ -1,17 +1,19 @@
+mod authenticator;
 mod profile;
 
 use super::{
-    admin::AdminSection,
+    composer::publishing::{PublicationOrigin, TransferStatus},
     i18n::Message,
     image_crop::{CropEditor, CropTarget},
     image_crop_source::{load_owned_image, same_file, stored_image_id},
+    note_navigation::settings_has_app_origin,
     search::RemoteProfileLookup, shared::*, AppState, Route,
 };
 use crate::{api, models::*};
 use dioxus::{
     core::spawn_forever,
     html::FileData,
-    prelude::{Link, *},
+    prelude::*,
     router::routable::{FromRouteSegments, ToRouteSegments},
 };
 use lucide_dioxus::*;
@@ -36,14 +38,25 @@ impl SettingsSection {
         Self::Account,
     ];
 
-    fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self {
-            Self::Profile => "프로필",
-            Self::Theme => "테마",
-            Self::Display => "화면",
-            Self::Privacy => "공개 범위",
-            Self::Storage => "첨부 용량",
-            Self::Account => "계정",
+            Self::Profile => Message::SettingsSectionProfile,
+            Self::Theme => Message::SettingsTheme,
+            Self::Display => Message::SettingsSectionDisplay,
+            Self::Privacy => Message::SettingsSectionPrivacy,
+            Self::Storage => Message::SettingsSectionStorage,
+            Self::Account => Message::SettingsSectionAccount,
+        }.text()
+    }
+
+    fn icon(self) -> Element {
+        match self {
+            Self::Profile => rsx! { UserRound {} },
+            Self::Theme => rsx! { Palette {} },
+            Self::Display => rsx! { PanelsTopLeft {} },
+            Self::Privacy => rsx! { Eye {} },
+            Self::Storage => rsx! { Archive {} },
+            Self::Account => rsx! { KeyRound {} },
         }
     }
 
@@ -84,26 +97,19 @@ impl FromRouteSegments for SettingsSection {
 }
 
 #[component]
-pub(super) fn SettingsScreen(section: SettingsSection) -> Element {
-    let state = use_context::<AppState>();
+pub(super) fn SettingsScreen(section: SettingsSection, mobile: bool) -> Element {
+    let account = (use_context::<AppState>().account)();
     let title = section.title();
+    let heading = Message::SettingsHeading.text();
     rsx! {
-        document::Title { "{title} · 설정 · NyatiLake" }
-        if let Some(account) = (state.account)() {
-            div { class: "settings-screen",
+        document::Title { "{title} · {heading} · NyatiLake" }
+        div { class: "settings-screen",
+            if mobile { MobileSettingsHeader { section, show_sections: account.is_some() } }
+            TransferStatus { origin: PublicationOrigin::Page(Route::Settings { section }) }
+            if let Some(account) = account {
                 div { class: "settings-grid",
-                    nav { class: "settings-nav", aria_label: "설정 메뉴",
-                        h1 { "설정" }
-                        for item in SettingsSection::ALL {
-                            Link { key: "{item.slug()}", to: Route::Settings { section: item }, aria_current: (item == section).then_some("page"),
-                                "{item.title()}"
-                            }
-                        }
-                        if account.is_admin {
-                            Link { to: Route::AdminSection { section: AdminSection::Emojis },
-                                {Message::EmojiAdminLink.text()}
-                            }
-                        }
+                    if !mobile {
+                        SettingsNavigation { title: heading, SettingsLinks { section } }
                     }
                     section { class: "settings-panel", aria_labelledby: "settings-section-title",
                         h2 { id: "settings-section-title", "{title}" }
@@ -116,8 +122,7 @@ pub(super) fn SettingsScreen(section: SettingsSection) -> Element {
                                 section { id: "login-security", class: "settings-card", aria_labelledby: "login-security-title",
                                     h3 { id: "login-security-title", {Message::AccountLoginSecurity.text()} }
                                     p { {Message::AccountLoginMethod.text()} }
-                                    h4 { {Message::AccountLoginOtp.text()} }
-                                    p { class: "section-description", {Message::AccountLoginOtpHint.text()} }
+                                    {rsx! { authenticator::AuthenticatorSettings { key: "{account.id}" } }}
                                 }
                                 {rsx! { ChangePasswordForm { key: "{account.id}", username: account.username.clone() } }}
                                 SessionSettings { account }
@@ -125,11 +130,108 @@ pub(super) fn SettingsScreen(section: SettingsSection) -> Element {
                         }
                     }
                 }
+            } else {
+                SignInPrompt {}
             }
-        } else {
-            SignInPrompt {}
         }
     }
+}
+
+#[component]
+fn SettingsLinks(section: SettingsSection, #[props(default)] in_menu: bool) -> Element {
+    rsx! {
+        for item in SettingsSection::ALL {
+            {
+                let selected = item == section;
+                rsx! {
+                    SettingsNavigationLink {
+                        key: "{item.slug()}", to: Route::Settings { section: item }, label: item.title(), selected,
+                        on_navigate: in_menu.then(|| EventHandler::new(move |_| sync_settings_navigation(true, selected))),
+                        {item.icon()}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn MobileSettingsHeader(section: SettingsSection, show_sections: bool) -> Element {
+    let nav = navigator();
+    let from_app = settings_has_app_origin();
+    rsx! {
+        div { class: "settings-mobile-chrome",
+            header { class: "settings-mobile-header",
+                button { class: "button button-quiet", r#type: "button", onclick: move |_| {
+                    if from_app && nav.can_go_back() { nav.go_back(); }
+                    else { nav.replace(Route::Timeline {}); }
+                },
+                    span { aria_hidden: "true", ArrowLeft {} }
+                    {Message::SettingsBack.text()}
+                }
+                h1 { {Message::SettingsHeading.text()} }
+            }
+            if show_sections { MobileSettingsSections { section } }
+        }
+    }
+}
+
+const MOBILE_SETTINGS_MENU: &str = "settings-mobile-menu";
+
+#[component]
+fn MobileSettingsSections(section: SettingsSection) -> Element {
+    let mut open = use_signal(|| false);
+    use_effect(use_reactive((&section,), move |_| sync_settings_navigation(false, true)));
+    let label = Message::SettingsSections.text();
+    rsx! {
+        div { class: "settings-mobile-navigation",
+            nav { class: "settings-mobile-strip", aria_label: &label, SettingsLinks { section } }
+            button { class: "icon-button settings-mobile-menu-trigger", r#type: "button",
+                aria_label: &label, title: &label, aria_expanded: open(), aria_controls: MOBILE_SETTINGS_MENU,
+                "popovertarget": MOBILE_SETTINGS_MENU, Menu {}
+            }
+            nav { class: "settings-mobile-menu", id: MOBILE_SETTINGS_MENU, popover: "auto", aria_label: label,
+                onmounted: move |_| mount_settings_menu(),
+                ontoggle: move |event| open.set(popover_open(event)),
+                button { class: "button button-small", r#type: "button", autofocus: true,
+                    "popovertarget": MOBILE_SETTINGS_MENU, "popovertargetaction": "hide",
+                    X {} span { {Message::SettingsClose.text()} }
+                }
+                div { class: "settings-nav-links", SettingsLinks { section, in_menu: true } }
+            }
+        }
+    }
+}
+
+fn mount_settings_menu() {
+    let eval = document::eval(r#"
+        const menu = document.getElementById(await dioxus.recv());
+        menu?.addEventListener('beforetoggle', event => {
+            if (event.newState !== 'open') return;
+            const edge = menu.closest('.settings-mobile-chrome').getBoundingClientRect().bottom;
+            menu.style.setProperty('--settings-menu-edge', `${edge + 4}px`);
+        });
+    "#);
+    let _ = eval.send(MOBILE_SETTINGS_MENU);
+}
+
+fn sync_settings_navigation(close_menu: bool, reveal: bool) {
+    let eval = document::eval(r#"
+        const [id, close, reveal] = await dioxus.recv();
+        if (close) {
+            const menu = document.getElementById(id);
+            if (menu?.matches(':popover-open')) menu.hidePopover();
+        }
+        if (!reveal) return;
+        await new Promise(requestAnimationFrame);
+        const strip = document.querySelector('.settings-mobile-strip');
+        const selected = strip?.querySelector('[aria-current=page]');
+        if (!selected) return;
+        const item = selected.getBoundingClientRect(), frame = strip.getBoundingClientRect();
+        const delta = item.left < frame.left ? item.left - frame.left : Math.max(0, item.right - frame.right);
+        if (delta) strip.scrollBy({left: delta, behavior: 'instant'});
+    "#);
+    let _ = eval.send((MOBILE_SETTINGS_MENU, close_menu, reveal));
 }
 
 #[component]

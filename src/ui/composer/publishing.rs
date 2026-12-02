@@ -1,10 +1,24 @@
 use super::{api, server_status, AppState, CreateNote, PendingFile, PendingSource};
 use crate::{
     models::{note_db_id, note_path_id, Note},
-    ui::{i18n::{publish_upload, Message}, Route},
+    ui::{i18n::{publish_upload, Message}, note_navigation::Column, Route},
 };
 use dioxus::{core::Task, html::FileData, prelude::*, router::RouterContext};
+use std::rc::Rc;
 use uuid::Uuid;
+
+#[derive(Clone, PartialEq)]
+pub(in crate::ui) enum PublicationOrigin {
+    DeckCell(Rc<str>),
+    Feed(Column),
+    MobileWidget(Rc<str>),
+    Page(Route),
+}
+
+pub(in crate::ui) fn use_publication_origin() -> PublicationOrigin {
+    try_use_context::<PublicationOrigin>()
+        .unwrap_or_else(|| PublicationOrigin::Page(dioxus::router::router().current::<Route>()))
+}
 
 #[derive(Clone)]
 pub(super) enum Target {
@@ -106,6 +120,7 @@ fn create_input(draft: &CreateNote, files: &[PendingFile]) -> CreateNote {
 
 pub(in crate::ui) struct Publication {
     key: Uuid,
+    origin: PublicationOrigin,
     phase: Phase,
     snapshot: Option<Snapshot>,
     task: Option<Task>,
@@ -137,6 +152,7 @@ impl AppState {
         input: CreateNote,
         mut files: Vec<PendingFile>,
         target: Target,
+        origin: PublicationOrigin,
         router: RouterContext,
         expected_account_id: String,
     ) {
@@ -144,6 +160,7 @@ impl AppState {
         let key = Uuid::new_v4();
         self.publications.write().push(Publication {
             key,
+            origin,
             phase: Phase::Queued,
             snapshot: Some(Snapshot { input, files, target, router, expected_account_id }),
             task: None,
@@ -308,7 +325,8 @@ impl AppState {
         let Some(index) = jobs.iter().position(|job| job.key == key && job.phase.failed() && job.original().is_some()) else {
             return;
         };
-        let snapshot = jobs.remove(index).snapshot.expect("failed publish retains its draft");
+        let job = jobs.remove(index);
+        let snapshot = job.snapshot.expect("failed publish retains its draft");
         drop(jobs);
 
         let Target::Redraft { id, .. } = snapshot.target else { unreachable!() };
@@ -323,7 +341,7 @@ impl AppState {
             remember_uploads(&mut draft.files, &snapshot.files);
             session.original.clone()
         };
-        self.open_redraft(original, opener);
+        self.open_redraft(original, opener, job.origin);
     }
 }
 
@@ -338,18 +356,21 @@ fn remember_uploads(draft: &mut [PendingFile], staged: &[PendingFile]) {
 }
 
 #[component]
-pub(in crate::ui) fn TransferStatus() -> Element {
+pub(in crate::ui) fn TransferStatus(origin: PublicationOrigin) -> Element {
     let state = use_context::<AppState>();
-    let publications = state.publications.read();
-    if publications.is_empty() || state.account.read().is_none() {
+    let jobs = state.publications.read();
+    let mut publications = jobs.iter().filter(|job| job.origin == origin).peekable();
+    if publications.peek().is_none() || state.account.read().is_none() {
         return rsx! {};
     }
     let can_open_composer = !(state.composer_open)();
     rsx! {
-        ul { class: "publish-transfers", aria_label: Message::PublishStatus.text(), aria_live: "polite",
-            for publication in publications.iter() {
-                PublishStatusRow { key: "{publication.key}", id: publication.key, phase: publication.phase,
-                    recover: publication.phase.failed() && publication.original().is_some(), can_open_composer }
+        div { class: "timeline-transfer-status",
+            ul { class: "publish-transfers", aria_label: Message::PublishStatus.text(), aria_live: "polite",
+                for publication in publications {
+                    PublishStatusRow { key: "{publication.key}", id: publication.key, phase: publication.phase,
+                        recover: publication.phase.failed() && publication.original().is_some(), can_open_composer }
+                }
             }
         }
     }

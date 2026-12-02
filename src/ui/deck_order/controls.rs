@@ -1,19 +1,17 @@
-use super::{CellEdit, DeckChange, Direction, Widgets, kind_key, kind_label};
+use super::{CellEdit, DeckChange, Direction, WidgetPresentation, Widgets, kind_key, kind_label};
 use crate::{
     models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
     ui::{i18n::Message, shared::popover_open},
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{
-    ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Columns2, Minimize, Pencil, Plus, RefreshCw,
-    Ruler, Settings, StretchHorizontal, StretchVertical, Trash, X,
+    ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronsDownUp, Columns2, MoveHorizontal,
+    MoveVertical, Pencil, Plus, RefreshCw, Ruler, Settings, Trash, X,
 };
 
 #[derive(Clone, PartialEq)]
 struct Draft {
     kind: DeckKind,
-    widget_name: String,
-    widget_ids: Vec<String>,
     width_mode: WidthMode,
     width: String,
     height_mode: HeightMode,
@@ -27,7 +25,7 @@ enum WidthMode { Auto, Fill, Fixed }
 enum HeightMode { Fill, Fit, Fixed }
 
 impl Draft {
-    fn new(cell: &DeckCell, widget_name: Option<&str>) -> Self {
+    fn new(cell: &DeckCell) -> Self {
         let (width_mode, width) = match cell.width {
             DeckWidth::Auto => (WidthMode::Auto, 360),
             DeckWidth::Fill => (WidthMode::Fill, 360),
@@ -38,14 +36,12 @@ impl Draft {
             DeckHeight::Fit => (HeightMode::Fit, 320),
             DeckHeight::Pixels(px) => (HeightMode::Fixed, px),
         };
-        let (kind, widget_ids) = match &cell.kind {
-            DeckKind::Widgets { widgets, .. } => (widget_kind(), widgets.clone()),
-            kind => (kind.clone(), Vec::new()),
+        let kind = match &cell.kind {
+            DeckKind::Widgets { .. } => widget_kind(),
+            kind => kind.clone(),
         };
         Self {
             kind,
-            widget_name: widget_name.unwrap_or_default().to_owned(),
-            widget_ids,
             width_mode,
             width: width.to_string(),
             height_mode,
@@ -69,9 +65,31 @@ impl Draft {
         })
     }
 
+    fn kind_changed(&self, cell: &DeckCell) -> bool {
+        kind_key(&self.kind) != kind_key(&cell.kind)
+    }
+
+    fn edit(&self, cell: &DeckCell) -> Option<CellEdit> {
+        let width = self.width()?;
+        let height = self.height()?;
+        let kind = self.kind_changed(cell).then(|| self.kind.clone());
+        Some(CellEdit {
+            kind,
+            width: (width != cell.width).then_some(width),
+            height: (height != cell.height).then_some(height),
+        })
+    }
+}
+
+struct WidgetDraft {
+    name: String,
+    ids: Vec<String>,
+}
+
+impl WidgetDraft {
     fn name_error(&self, layout: Option<&DeckLayout>, id: &str) -> Option<Message> {
-        let name = self.widget_name.trim();
-        if !self.is_widget() || name.is_empty() { return None; }
+        let name = self.name.trim();
+        if name.is_empty() { return None; }
         if name.chars().count() > DeckLayout::MAX_WIDGET_NAME || name.contains('\0') {
             return Some(Message::DeckWidgetInvalidName);
         }
@@ -81,14 +99,8 @@ impl Draft {
         None
     }
 
-    fn is_widget(&self) -> bool {
-        matches!(self.kind, DeckKind::Widgets { .. })
-    }
-
     fn automatic_name(&self, layout: Option<&DeckLayout>, id: &str) -> String {
-        if !self.is_widget() || !self.widget_name.trim().is_empty() {
-            return String::new();
-        }
+        if !self.name.trim().is_empty() { return String::new(); }
         let base = Message::DeckWidget.text();
         if let Some(layout) = layout {
             layout.next_widget_name(&base, id)
@@ -97,36 +109,14 @@ impl Draft {
         }
     }
 
-    fn kind_changed(&self, cell: &DeckCell, saved_name: Option<&str>, automatic_name: &str) -> bool {
-        match &cell.kind {
-            DeckKind::Widgets { widgets, .. } if self.is_widget() => {
-                let name = self.widget_name.trim();
-                let name = if name.is_empty() { automatic_name } else { name };
-                saved_name != Some(name) || *widgets != self.widget_ids
-            }
-            _ => self.kind != cell.kind,
-        }
+    fn display_name<'a>(&'a self, automatic: &'a str) -> &'a str {
+        let name = self.name.trim();
+        if name.is_empty() { automatic } else { name }
     }
 
-    fn edit(&self, cell: &DeckCell, kind_changed: bool) -> Option<CellEdit> {
-        let width = self.width()?;
-        let height = self.height()?;
-        let kind = kind_changed.then(|| {
-            if self.is_widget() {
-                let name = self.widget_name.trim();
-                DeckKind::Widgets {
-                    name: (!name.is_empty()).then(|| name.to_owned()),
-                    widgets: self.widget_ids.clone(),
-                }
-            } else {
-                self.kind.clone()
-            }
-        });
-        Some(CellEdit {
-            kind,
-            width: (width != cell.width).then_some(width),
-            height: (height != cell.height).then_some(height),
-        })
+    fn kind(&self) -> DeckKind {
+        let name = self.name.trim();
+        DeckKind::Widgets { name: (!name.is_empty()).then(|| name.to_owned()), widgets: self.ids.clone() }
     }
 }
 
@@ -224,26 +214,27 @@ fn height_mode_value(mode: HeightMode) -> &'static str {
 #[component]
 pub(super) fn Gear(
     cell: DeckCell,
-    deck: Signal<Option<SavedDeck>>,
-    widget_name: Option<String>,
     label: String,
-    widgets: Widgets,
     editable: bool,
     can_add: bool,
     directions: [bool; 4],
     on_change: EventHandler<DeckChange>,
-    retry_widgets: EventHandler<()>,
 ) -> Element {
-    let mut draft = use_signal(|| Draft::new(&cell, widget_name.as_deref()));
+    let mut draft = use_signal(|| Draft::new(&cell));
     let mut open = use_signal(|| false);
     let mut invalid_size = use_signal(|| false);
+    let mut positioner = use_signal(|| None::<document::Eval>);
+    use_drop(move || {
+        if let Some(eval) = *positioner.peek() {
+            let _ = eval.send(());
+        }
+    });
+
     let id = format!("deck-gear-{}", cell.id);
     let popup = format!("{id}-popup");
     let heading = format!("{popup}-title");
     let for_open = cell.clone();
-    let name_for_open = widget_name.clone();
     let for_submit = cell.clone();
-    let name_for_submit = widget_name.clone();
     let popup_for_submit = popup.clone();
     let add_anchor = cell.id.clone();
     let move_anchor = cell.id.clone();
@@ -251,24 +242,23 @@ pub(super) fn Gear(
 
     let is_open = open();
     let form = draft.read();
-    let saved = deck.read();
-    let layout = saved.as_ref().map(|saved| &saved.layout);
-    let automatic_name = if is_open { form.automatic_name(layout, &cell.id) } else { String::new() };
-    let kind_changed = form.kind_changed(&cell, widget_name.as_deref(), &automatic_name);
-    let dirty = is_open && (kind_changed || form.width() != Some(cell.width) || form.height() != Some(cell.height));
-    let name_error = if is_open { form.name_error(layout, &cell.id) } else { None };
+    let dirty = is_open && (form.kind_changed(&cell) || form.width() != Some(cell.width) || form.height() != Some(cell.height));
     let can_arrange = editable && !dirty;
 
     rsx! {
-        button { class: "button button-small deck-gear", id, r#type: "button",
-            aria_label: label, aria_controls: popup.clone(), "popovertarget": popup.clone(),
-            Settings {} span { {Message::DeckOptions.text()} }
+        button { class: "icon-button deck-gear", id, r#type: "button",
+            aria_label: &label, title: &label, aria_controls: &popup, aria_expanded: is_open,
+            "popovertarget": &popup, Settings {}
         }
         div { class: "deck-gear-popup", id: popup.clone(), popover: "auto", role: "group", aria_labelledby: heading.clone(),
+            onmounted: {
+                let popup = popup.clone();
+                move |_| positioner.set(Some(mount_gear_positioner(&popup)))
+            },
             ontoggle: move |event| {
                 let showing = popover_open(event);
                 if showing {
-                    draft.set(Draft::new(&for_open, name_for_open.as_deref()));
+                    draft.set(Draft::new(&for_open));
                     invalid_size.set(false);
                 }
                 open.set(showing);
@@ -285,13 +275,8 @@ pub(super) fn Gear(
                     form { class: "deck-gear-form", id: "{popup}-form", onsubmit: move |event| {
                         event.prevent_default();
                         let current = draft.peek();
-                        let saved = deck.peek();
-                        let layout = saved.as_ref().map(|saved| &saved.layout);
-                        if !editable || current.name_error(layout, &for_submit.id).is_some() { return; }
-
-                        let automatic = current.automatic_name(layout, &for_submit.id);
-                        let changed = current.kind_changed(&for_submit, name_for_submit.as_deref(), &automatic);
-                        let Some(edit) = current.edit(&for_submit, changed) else { invalid_size.set(true); return; };
+                        if !editable { return; }
+                        let Some(edit) = current.edit(&for_submit) else { invalid_size.set(true); return; };
                         if edit.has_changes() {
                             close_gear(popup_for_submit.clone());
                             on_change.call(DeckChange::Edit { id: for_submit.id.clone(), edit });
@@ -299,12 +284,6 @@ pub(super) fn Gear(
                     },
                         fieldset { class: "deck-gear-fields", disabled: !editable,
                             KindPicker { group: format!("{popup}-kind"), draft }
-                            if form.is_widget() {
-                                WidgetSettings {
-                                    draft, widgets: widgets.clone(), automatic_name,
-                                    name_error: name_error.map(Message::text), retry_widgets,
-                                }
-                            }
                             SizeFields { group: popup.clone(), draft, invalid_size }
                         }
                     }
@@ -324,7 +303,63 @@ pub(super) fn Gear(
                     Trash {} span { {Message::DeckRemove.text()} }
                 }
                 button { r#type: "submit", form: "{popup}-form", class: "button button-primary",
-                    disabled: !editable || !dirty || name_error.is_some(),
+                    disabled: !editable || !dirty,
+                    Check {} span { {Message::DeckApply.text()} }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn WidgetEditor(
+    id: String,
+    saved_name: String,
+    ids: Vec<String>,
+    deck: Signal<Option<SavedDeck>>,
+    widgets: Widgets,
+    editable: bool,
+    on_change: EventHandler<DeckChange>,
+    on_finish: EventHandler<()>,
+    retry_widgets: EventHandler<()>,
+) -> Element {
+    let draft = use_signal(|| WidgetDraft { name: saved_name.clone(), ids: ids.clone() });
+    let mut submitted = use_signal(|| false);
+    let form = draft.read();
+    let saved = deck.read();
+    let layout = saved.as_ref().map(|saved| &saved.layout);
+    let name_error = form.name_error(layout, &id);
+    let automatic_name = form.automatic_name(layout, &id);
+    let dirty = form.display_name(&automatic_name) != saved_name || form.ids != ids;
+
+    use_effect(use_reactive((&editable, &dirty), move |(editable, dirty)| {
+        if editable && *submitted.peek() {
+            submitted.set(false);
+            if !dirty { on_finish.call(()); }
+        }
+    }));
+
+    rsx! {
+        form { class: "deck-widget-editor", aria_label: Message::DeckWidgetOptions.text(),
+            onsubmit: move |event| {
+                event.prevent_default();
+                let form = draft.peek();
+                let saved = deck.peek();
+                let layout = saved.as_ref().map(|saved| &saved.layout);
+                if !editable || !dirty || form.name_error(layout, &id).is_some() { return; }
+
+                submitted.set(true);
+                let edit = CellEdit { kind: Some(form.kind()), width: None, height: None };
+                on_change.call(DeckChange::Edit { id: id.clone(), edit });
+            },
+            fieldset { class: "deck-widget-edit-fields", disabled: !editable,
+                WidgetSettings { draft, widgets, automatic_name, name_error: name_error.map(Message::text), retry_widgets }
+            }
+            div { class: "deck-widget-edit-actions",
+                button { class: "button button-small", r#type: "button", onclick: move |_| on_finish.call(()),
+                    X {} span { {Message::DeckClose.text()} }
+                }
+                button { class: "button button-primary", r#type: "submit", disabled: !editable || !dirty || name_error.is_some(),
                     Check {} span { {Message::DeckApply.text()} }
                 }
             }
@@ -334,7 +369,7 @@ pub(super) fn Gear(
 
 #[component]
 fn WidgetSettings(
-    draft: Signal<Draft>,
+    draft: Signal<WidgetDraft>,
     widgets: Widgets,
     automatic_name: String,
     name_error: Option<String>,
@@ -344,9 +379,8 @@ fn WidgetSettings(
     let mut renaming = use_signal(|| false);
     let mut adding = use_signal(|| false);
     let form = draft.read();
-    let name = form.widget_name.trim();
-    let preview = if name.is_empty() { &automatic_name } else { name };
-    let count = form.widget_ids.len();
+    let preview = form.display_name(&automatic_name);
+    let count = form.ids.len();
     let full = count >= DeckLayout::MAX_WIDGETS;
 
     rsx! {
@@ -366,13 +400,13 @@ fn WidgetSettings(
                     label { class: "deck-settings-field",
                         span { {Message::DeckWidgetName.text()} }
                         input {
-                            r#type: "text", value: form.widget_name.as_str(), placeholder: automatic_name.as_str(),
+                            r#type: "text", value: form.name.as_str(), placeholder: automatic_name.as_str(),
                             aria_invalid: name_error.is_some().to_string(),
-                            onmounted: focus_field, oninput: move |event| draft.write().widget_name = event.value(),
+                            onmounted: focus_field, oninput: move |event| draft.write().name = event.value(),
                         }
                     }
                     button { r#type: "button", class: "button button-small",
-                        onclick: move |_| draft.write().widget_name.clear(),
+                        onclick: move |_| draft.write().name.clear(),
                         {Message::DeckWidgetResetName.text()}
                     }
                 }
@@ -383,30 +417,33 @@ fn WidgetSettings(
                 p { class: "deck-settings-hint", {Message::DeckWidgetEmpty.text()} }
             } else {
                 ol { class: "deck-widget-edit-list", aria_label: Message::DeckWidgetOrder.text(),
-                    for (index, id) in form.widget_ids.iter().enumerate() {
-                        li { key: "{id}",
-                            if let Some(item) = widgets.find(id) {
-                                strong { "{item.label}" }
-                            } else {
-                                strong { "{id}" }
-                                small { match widgets {
-                                    Widgets::Loading => Message::DeckWidgetLoading.text(),
-                                    Widgets::Failed => Message::DeckWidgetLoadError.text(),
-                                    Widgets::Ready { .. } => Message::DeckWidgetDisabled.text(),
-                                } }
-                            }
-                            div { class: "deck-widget-row-actions",
-                                button { r#type: "button", class: "button button-small", disabled: index == 0,
-                                    onclick: move |_| draft.write().widget_ids.swap(index - 1, index),
-                                    ArrowUp {} span { {Message::DeckUp.text()} }
-                                }
-                                button { r#type: "button", class: "button button-small", disabled: index + 1 == count,
-                                    onclick: move |_| draft.write().widget_ids.swap(index, index + 1),
-                                    ArrowDown {} span { {Message::DeckDown.text()} }
-                                }
-                                button { r#type: "button", class: "button button-small deck-settings-remove",
-                                    onclick: move |_| { draft.write().widget_ids.remove(index); },
-                                    Trash {} span { {Message::DeckWidgetRemove.text()} }
+                    for (index, id) in form.ids.iter().enumerate() {
+                        {
+                            let label = widgets.find(id).map_or(id.as_str(), |widget| widget.label.as_str());
+                            rsx! {
+                                li { class: "deck-widget-edit-item", key: "{id}",
+                                    header { class: "deck-widget-edit-header",
+                                        strong { "{label}" }
+                                        div { class: "deck-widget-row-actions",
+                                            button { r#type: "button", class: "button button-small", disabled: index == 0,
+                                                onclick: move |_| draft.write().ids.swap(index - 1, index),
+                                                ArrowUp {} span { {Message::DeckUp.text()} }
+                                            }
+                                            button { r#type: "button", class: "button button-small", disabled: index + 1 == count,
+                                                onclick: move |_| draft.write().ids.swap(index, index + 1),
+                                                ArrowDown {} span { {Message::DeckDown.text()} }
+                                            }
+                                            button { r#type: "button", class: "button button-small deck-settings-remove",
+                                                onclick: move |_| { draft.write().ids.remove(index); },
+                                                Trash {} span { {Message::DeckWidgetRemove.text()} }
+                                            }
+                                        }
+                                    }
+                                    div { class: "deck-widget-edit-preview",
+                                        WidgetPresentation {
+                                            id: id.clone(), widgets: widgets.clone(), missing: Message::DeckWidgetDisabled,
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -424,7 +461,7 @@ fn WidgetSettings(
 }
 
 #[component]
-fn WidgetPicker(draft: Signal<Draft>, widgets: Widgets, full: bool, retry_widgets: EventHandler<()>) -> Element {
+fn WidgetPicker(draft: Signal<WidgetDraft>, widgets: Widgets, full: bool, retry_widgets: EventHandler<()>) -> Element {
     let mut draft = draft;
     let query = use_signal(String::new);
     let normalized = query.read().trim().to_lowercase();
@@ -452,7 +489,7 @@ fn WidgetPicker(draft: Signal<Draft>, widgets: Widgets, full: bool, retry_widget
                                 for item in results {
                                     {
                                         let id = item.id.clone();
-                                        let selected = form.widget_ids.contains(&id);
+                                        let selected = form.ids.contains(&id);
                                         let unavailable = selected || full;
                                         rsx! {
                                             li { key: "{item.id}",
@@ -460,8 +497,8 @@ fn WidgetPicker(draft: Signal<Draft>, widgets: Widgets, full: bool, retry_widget
                                                     r#type: "button", class: "button", aria_disabled: unavailable.to_string(),
                                                     onclick: move |_| {
                                                         let mut current = draft.write();
-                                                        if current.widget_ids.len() < DeckLayout::MAX_WIDGETS && !current.widget_ids.contains(&id) {
-                                                            current.widget_ids.push(id.clone());
+                                                        if current.ids.len() < DeckLayout::MAX_WIDGETS && !current.ids.contains(&id) {
+                                                            current.ids.push(id.clone());
                                                         }
                                                     },
                                                     if selected { Check {} } else { Plus {} }
@@ -495,7 +532,7 @@ fn SizeFields(group: String, draft: Signal<Draft>, invalid_size: Signal<bool>) -
                 for (mode, label) in [
                     (WidthMode::Auto, Message::DeckWidthAuto),
                     (WidthMode::Fill, Message::DeckWidthFill),
-                    (WidthMode::Fixed, Message::DeckFixed),
+                    (WidthMode::Fixed, Message::DeckWidthFixed),
                 ] {
                     {
                         let value = width_mode_value(mode);
@@ -507,8 +544,8 @@ fn SizeFields(group: String, draft: Signal<Draft>, invalid_size: Signal<bool>) -
                                 }
                                 match mode {
                                     WidthMode::Auto => rsx! { Columns2 {} },
-                                    WidthMode::Fill => rsx! { StretchHorizontal {} },
-                                    WidthMode::Fixed => rsx! { Ruler {} },
+                                    WidthMode::Fill => rsx! { MoveHorizontal {} },
+                                    WidthMode::Fixed => rsx! { Ruler { class: "deck-ruler-width" } },
                                 }
                                 span { {label.text()} }
                             }
@@ -533,7 +570,7 @@ fn SizeFields(group: String, draft: Signal<Draft>, invalid_size: Signal<bool>) -
                 for (mode, label) in [
                     (HeightMode::Fill, Message::DeckHeightFill),
                     (HeightMode::Fit, Message::DeckHeightFit),
-                    (HeightMode::Fixed, Message::DeckFixed),
+                    (HeightMode::Fixed, Message::DeckHeightFixed),
                 ] {
                     {
                         let value = height_mode_value(mode);
@@ -544,9 +581,9 @@ fn SizeFields(group: String, draft: Signal<Draft>, invalid_size: Signal<bool>) -
                                     onchange: move |_| { draft.write().height_mode = mode; invalid_size.set(false); },
                                 }
                                 match mode {
-                                    HeightMode::Fill => rsx! { StretchVertical {} },
-                                    HeightMode::Fit => rsx! { Minimize {} },
-                                    HeightMode::Fixed => rsx! { Ruler {} },
+                                    HeightMode::Fill => rsx! { MoveVertical {} },
+                                    HeightMode::Fit => rsx! { ChevronsDownUp {} },
+                                    HeightMode::Fixed => rsx! { Ruler { class: "deck-ruler-height" } },
                                 }
                                 span { {label.text()} }
                             }
@@ -591,6 +628,88 @@ fn DirectionButtons(label: String, popup: String, enabled: [bool; 4], on_directi
             }
         }
     }
+}
+
+fn mount_gear_positioner(id: &str) -> document::Eval {
+    // Anchor positioning translates on scroll; recompute the viewport limits as the deck moves.
+    let eval = document::eval(r#"
+        const panel = document.getElementById(await dioxus.recv());
+        const trigger = panel?.previousElementSibling;
+        if (!trigger) return;
+        const viewport = window.visualViewport;
+        const root = document.documentElement;
+        let stopWatching;
+
+        function place() {
+            const rect = trigger.getBoundingClientRect();
+            const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
+            const width = viewport?.width ?? root.clientWidth, height = viewport?.height ?? root.clientHeight;
+            const right = x + width, bottom = y + height;
+            if (rect.right <= x || rect.left >= right || rect.bottom <= y || rect.top >= bottom) {
+                if (panel.matches(':popover-open')) panel.hidePopover();
+                return;
+            }
+
+            const margin = 8, gap = 6;
+            const above = rect.top - y - margin - gap, below = bottom - rect.bottom - margin - gap;
+            const rem = parseFloat(getComputedStyle(root).fontSize);
+            const useAbove = below < 15 * rem && above > below;
+            const room = useAbove ? above : below;
+            const fullHeight = room < 3 * rem;
+            const edge = fullHeight ? y + margin : useAbove ? rect.top - gap : rect.bottom + gap;
+
+            panel.toggleAttribute('data-deck-gear-above', useAbove && !fullHeight);
+            panel.style.setProperty('--deck-gear-view-left', `${x + margin}px`);
+            panel.style.setProperty('--deck-gear-anchor-right', `${rect.right}px`);
+            panel.style.setProperty('--deck-gear-room-x', `${Math.max(0, width - 2 * margin)}px`);
+            panel.style.setProperty('--deck-gear-edge-y', `${edge}px`);
+            panel.style.setProperty('--deck-gear-room-y', `${Math.max(0, fullHeight ? height - 2 * margin : room)}px`);
+        }
+
+        function watch() {
+            let frame = 0;
+            const schedule = () => {
+                if (!frame) frame = requestAnimationFrame(() => { frame = 0; place(); });
+            };
+            const listeners = new AbortController();
+            const options = { signal: listeners.signal, passive: true };
+            window.addEventListener('scroll', schedule, { ...options, capture: true });
+            window.addEventListener('resize', schedule, options);
+            viewport?.addEventListener('scroll', schedule, options);
+            viewport?.addEventListener('resize', schedule, options);
+
+            const resize = new ResizeObserver(schedule);
+            const cell = trigger.closest('.deck-cell');
+            for (const box of [trigger, cell, cell.parentElement, cell.parentElement.parentElement]) resize.observe(box);
+            const visibility = new IntersectionObserver(([entry]) => {
+                if (!entry.isIntersecting && panel.matches(':popover-open')) panel.hidePopover();
+            });
+            visibility.observe(trigger);
+
+            stopWatching = () => {
+                listeners.abort();
+                resize.disconnect();
+                visibility.disconnect();
+                cancelAnimationFrame(frame);
+            };
+            place();
+        }
+
+        function beforeToggle(event) {
+            stopWatching?.();
+            stopWatching = undefined;
+            if (event.newState === 'open') watch();
+        }
+        panel.addEventListener('beforetoggle', beforeToggle);
+        if (panel.matches(':popover-open')) watch();
+        try { await dioxus.recv(); }
+        finally {
+            panel.removeEventListener('beforetoggle', beforeToggle);
+            stopWatching?.();
+        }
+    "#);
+    let _ = eval.send(id);
+    eval
 }
 
 fn close_gear(id: String) {

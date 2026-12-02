@@ -10,10 +10,10 @@ use crate::{
 use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
 use groups::{
-    custom_groups, matching_unicode, personal_group, unicode_groups, unicode_tabs, Choices,
-    CustomExpansion,
+    custom_groups, matching_unicode, personal_group, scroll_to_group, unicode_groups, Choices,
+    CustomExpansion, UnicodeCategoryFooter,
 };
-use lucide_dioxus::{Cog, FaceSlightlySmiling};
+use lucide_dioxus::{FaceSlightlySmiling, Pin};
 use preferences::PickerPreferences;
 use std::{collections::HashMap, rc::Rc};
 
@@ -190,9 +190,21 @@ pub(in crate::ui) fn EmojiCatalog(
     let mut preferences = use_signal(|| PickerPreferences::load(owner.peek().clone()));
     let mut editing = use_signal(|| false);
     let mut picked = use_signal(|| false);
-    let open_unicode = use_signal(Vec::<EmojiGroup>::new);
+    let mut category = use_signal(|| None::<EmojiGroup>);
+    let mut scroll_target = use_signal(|| None::<EmojiGroup>);
     let open_custom = use_signal(CustomExpansion::new);
     let scope = current_scope_id().0;
+
+    let select_category = use_callback(move |group| {
+        category.set(Some(group));
+        scroll_target.set(Some(group));
+    });
+    use_effect(move || {
+        if let Some(group) = scroll_target() {
+            scroll_to_group(scope, group);
+            scroll_target.set(None);
+        }
+    });
 
     use_effect(move || {
         let owner = owner();
@@ -287,7 +299,7 @@ pub(in crate::ui) fn EmojiCatalog(
                     disabled: search_disabled,
                     onmounted: move |event| {
                         search_field.set(Some(event.data()));
-                        if focus_search {
+                        if focus_search && desktop_picker_autofocus() {
                             focus_search_field(search_field);
                         }
                     },
@@ -302,9 +314,10 @@ pub(in crate::ui) fn EmojiCatalog(
                     aria_label: &pin_edit_label, title: &pin_edit_label,
                     aria_pressed: if editing_now { "true" } else { "false" },
                     onclick: move |_| { editing.toggle(); },
-                    Cog {}
+                    Pin {}
                 }
             }
+          div { class: "emoji-catalog-content",
             if editing_now {
                 p { class: "emoji-pin-hint", role: "status", {Message::EmojiPinHint.text()} }
             }
@@ -312,9 +325,6 @@ pub(in crate::ui) fn EmojiCatalog(
                 if ready {
                     {personal_group("emoji-pins", Message::EmojiPins, preferences.pins.iter(), choices)}
                     {personal_group("emoji-recent", Message::EmojiRecent, preferences.recent(), choices)}
-                }
-                if has_unicode {
-                    {unicode_tabs(scope, &groups, open_unicode)}
                 }
             }
             if !no_results {
@@ -359,8 +369,12 @@ pub(in crate::ui) fn EmojiCatalog(
                 p { class: "emoji-catalog-status", role: "status", {Message::EmojiNoResults.text()} }
             }
             if has_unicode {
-                {unicode_groups(scope, &groups, searching, open_unicode, choices)}
+                {unicode_groups(scope, &groups, searching, category, select_category, choices)}
             }
+          }
+          if !searching && has_unicode {
+              UnicodeCategoryFooter { scope, active: category(), on_select: select_category }
+          }
         }
     }
 }
@@ -371,6 +385,23 @@ fn hide_popover(id: &str) {
         if (popup?.matches(":popover-open")) popup.hidePopover();"#,
     );
     let _ = eval.send(id);
+}
+
+fn desktop_picker_autofocus() -> bool {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        // Use the app's mobile layout cutoff, and exclude wide touch devices too.
+        web_sys::window()
+            .and_then(|window| {
+                window
+                    .match_media("(width > 47.5em) and (hover: hover) and (pointer: fine)")
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|query| query.matches())
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    false
 }
 
 fn focus_search_field(field: Signal<Option<Rc<MountedData>>>) {

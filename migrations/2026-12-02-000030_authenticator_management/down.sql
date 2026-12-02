@@ -1,0 +1,2 @@
+DROP TABLE account_authenticator_attempts;
+DROP TABLE account_authenticator_setups;

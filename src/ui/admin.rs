@@ -2,8 +2,9 @@ mod emojis;
 mod extensions;
 mod membership;
 mod monitoring;
+mod rules;
 
-use super::{i18n::Message, pages::commit_api_error, shared::*, AppState, Route};
+use super::{i18n::Message, pages::commit_api_error, route_query, shared::*, AppState, Route};
 use crate::{
     api,
     models::{
@@ -12,10 +13,11 @@ use crate::{
     },
 };
 use dioxus::prelude::*;
-use lucide_dioxus::{ArrowLeft, Check};
+use lucide_dioxus::{Activity, Archive, ArrowLeft, Check, Package, ScrollText, Settings2, Sticker, Ticket, Users};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AdminSection {
+    #[default]
     General,
     Policies,
     Storage,
@@ -37,6 +39,10 @@ impl AdminSection {
         Self::Extensions,
         Self::Monitoring,
     ];
+
+    fn route(self) -> Route {
+        Route::Admin { query: AdminQuery { section: self, ..Default::default() } }
+    }
 
     fn slug(self) -> &'static str {
         match self {
@@ -64,6 +70,19 @@ impl AdminSection {
         }
         .text()
     }
+
+    fn icon(self) -> Element {
+        match self {
+            Self::General => rsx! { Settings2 {} },
+            Self::Policies => rsx! { ScrollText {} },
+            Self::Storage => rsx! { Archive {} },
+            Self::Members => rsx! { Users {} },
+            Self::Invitations => rsx! { Ticket {} },
+            Self::Emojis => rsx! { Sticker {} },
+            Self::Extensions => rsx! { Package {} },
+            Self::Monitoring => rsx! { Activity {} },
+        }
+    }
 }
 
 impl std::fmt::Display for AdminSection {
@@ -83,6 +102,39 @@ impl std::str::FromStr for AdminSection {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdminQuery {
+    pub(super) section: AdminSection,
+    emoji: emojis::EmojiQuery,
+}
+
+impl From<&str> for AdminQuery {
+    fn from(query: &str) -> Self {
+        let mut result = Self::default();
+        for (key, value) in route_query::pairs(query) {
+            if key == "section" {
+                result.section = value.parse().unwrap_or_default();
+            } else {
+                result.emoji.set_field(&key, &value);
+            }
+        }
+
+        if result.section == AdminSection::Emojis {
+            result.emoji.normalize();
+        } else {
+            result.emoji = emojis::EmojiQuery::default();
+        }
+        result
+    }
+}
+
+impl std::fmt::Display for AdminQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [tab, q, group] = self.emoji.fields();
+        route_query::write_pairs(f, [("section", self.section.slug()), ("tab", tab), ("q", q), ("group", group)])
+    }
+}
+
 #[component]
 pub fn Admin(section: AdminSection) -> Element {
     let title = section.title();
@@ -98,12 +150,15 @@ pub fn Admin(section: AdminSection) -> Element {
         main { class: "admin-content settings-screen",
             if can_administer {
                 div { class: "settings-grid",
-                    nav { class: "settings-nav", aria_label: "{admin}",
-                        Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} "앱으로 돌아가기" }
-                        h1 { class: "admin-heading", "{admin}" }
+                    SettingsNavigation { title: admin.clone(),
+                        div { class: "settings-nav-return",
+                            SettingsNavigationLink { to: Route::Timeline {}, label: "앱으로 돌아가기", ArrowLeft {} }
+                        }
                         for item in AdminSection::ALL {
-                            Link { key: "{item}", to: if item == AdminSection::General { Route::Admin {} } else { Route::AdminSection { section: item } },
-                                aria_current: (item == section).then_some("page"), "{item.title()}" }
+                            SettingsNavigationLink { key: "{item}",
+                                to: item.route(),
+                                label: item.title(), selected: item == section, {item.icon()}
+                            }
                         }
                     }
                     section { class: "settings-panel", aria_label: "{title}",
@@ -120,8 +175,10 @@ pub fn Admin(section: AdminSection) -> Element {
                     }
                 }
             } else {
-                Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} "앱으로 돌아가기" }
-                ErrorNotice { message: Message::AdminRestricted.text() }
+                div { class: "admin-restricted",
+                    Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} "앱으로 돌아가기" }
+                    ErrorNotice { message: Message::AdminRestricted.text() }
+                }
             }
         }
     }
@@ -289,7 +346,8 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
                                     .software_url
                                     .clone()
                                     .unwrap_or_else(|| DEFAULT_SOFTWARE_URL.to_owned()),
-                                has_rules: !settings.rules.is_empty(),
+                                has_rules: !settings.rules.trim().is_empty()
+                                    || settings.rule_entries.as_ref().is_some_and(|entries| !entries.is_empty()),
                                 has_terms: !settings.terms.is_empty(),
                                 has_privacy: !settings.privacy.is_empty(),
                                 registration_open: settings.registration_open.unwrap_or(false),
@@ -318,15 +376,15 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
                     aria_describedby: "site-software-url-hint", value: draft.read().software_url.as_deref().unwrap_or(""),
                     disabled: busy(), oninput: move |e| draft.write().software_url = Some(e.value()) }
                 p { class: "section-description", id: "site-software-url-hint", {Message::AdminSoftwareUrlHint.text()} }
-                label { r#for: "site-display-timezone", "표시 시간대" }
-                input { id: "site-display-timezone", maxlength: "64",
-                    placeholder: DEFAULT_DISPLAY_TIMEZONE,
-                    aria_describedby: "site-display-timezone-hint",
-                    value: draft.read().display_timezone.clone().unwrap_or_else(|| DEFAULT_DISPLAY_TIMEZONE.to_owned()),
-                    disabled: busy(), oninput: move |e| draft.write().display_timezone = Some(e.value()) }
-                p { class: "section-description", id: "site-display-timezone-hint",
-                    "IANA 시간대 이름으로 공개 상세 페이지의 서버 렌더링 시각을 표시합니다. 예: Asia/Seoul. 비우면 UTC입니다."
+                label { r#for: "site-display-timezone", {Message::AdminDisplayTimezone.text()} }
+                SearchSelect {
+                    id: "site-display-timezone", label: Message::AdminDisplayTimezone.text(),
+                    placeholder: Message::AdminDisplayTimezoneSearch.text(), described_by: "site-display-timezone-hint",
+                    value: draft.read().display_timezone.as_deref().unwrap_or(DEFAULT_DISPLAY_TIMEZONE).to_owned(),
+                    disabled: busy(), search: display_timezone_choices,
+                    on_select: move |timezone| { draft.write().display_timezone = Some(timezone); saved.set(false); },
                 }
+                p { class: "section-description", id: "site-display-timezone-hint", {Message::AdminDisplayTimezoneHint.text()} }
                 label { class: "registration-setting", r#for: "registration-open",
                     input { id: "registration-open", r#type: "checkbox", checked: draft.read().registration_open.unwrap_or(false),
                         disabled: busy(), onchange: move |e| { draft.write().registration_open = Some(e.checked()); saved.set(false); } }
@@ -336,8 +394,9 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
             if group == SiteSettingsGroup::Policies {
                 h2 { "{Message::AdminPolicies.text()}" }
                 p { class: "section-description", "내용을 입력한 항목만 별도 페이지로 공개하고 메인에서 링크합니다." }
-                label { r#for: "site-rules", "서버 규칙" }
+                label { r#for: "site-rules", {Message::AdminRulesIntroduction.text()} }
                 textarea { id: "site-rules", rows: "7", value: "{draft.read().rules}", disabled: busy(), oninput: move |e| draft.write().rules = e.value() }
+                rules::RulesEditor { draft, busy: busy(), on_change: move |_| saved.set(false) }
                 label { r#for: "site-terms", "이용약관" }
                 textarea { id: "site-terms", rows: "10", value: "{draft.read().terms}", disabled: busy(), oninput: move |e| draft.write().terms = e.value() }
                 label { r#for: "site-privacy", "개인정보처리방침" }
@@ -354,6 +413,22 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
             }
         }
     }
+}
+
+fn display_timezone_choices((query, limit): (String, usize)) -> Vec<String> {
+    let seoul = chrono_tz::Asia::Seoul.name();
+    let query = query.trim().replace(' ', "_");
+    if query.is_empty() {
+        return [DEFAULT_DISPLAY_TIMEZONE, seoul].into_iter().take(limit).map(str::to_owned).collect();
+    }
+
+    let zones = chrono_tz::TZ_VARIANTS.iter().copied().map(chrono_tz::Tz::name);
+    let exact = if "서울".starts_with(query.as_str()) { Some(seoul) }
+        else { zones.clone().find(|zone| zone.eq_ignore_ascii_case(&query)) };
+    let query = query.as_bytes();
+    exact.into_iter().chain(zones.filter(|zone| {
+        Some(*zone) != exact && zone.as_bytes().windows(query.len()).any(|window| window.eq_ignore_ascii_case(query))
+    })).take(limit).map(str::to_owned).collect()
 }
 
 #[component]

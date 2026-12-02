@@ -81,6 +81,7 @@ pub fn Composer(
 ) -> Element {
     let state = use_context::<AppState>();
     let router = dioxus::router::router();
+    let inline_origin = publishing::use_publication_origin();
 
     let edit_target = modal_open.and_then(|_| (state.composer_edit)());
     let edit_active = edit_target.is_some();
@@ -429,6 +430,11 @@ pub fn Composer(
         }).cloned() else {
             return;
         };
+        let origin = if modal_open.is_some() {
+            state.composer_origin.peek().clone().expect("publishing modal has an origin")
+        } else {
+            inline_origin.clone()
+        };
 
         let (recipient_handles, reply_recipient_handles) = if let Some(session) = &redraft {
             let seed = session.seed.as_ref().map(|seed| &seed.input);
@@ -504,7 +510,7 @@ pub fn Composer(
         } else {
             std::mem::take(&mut *files.write())
         };
-        state.enqueue_publish(input, selected_files, target, router, expected_account_id);
+        state.enqueue_publish(input, selected_files, target, origin, router, expected_account_id);
         error.set(None);
 
         if redrafting {

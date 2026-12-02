@@ -1,11 +1,13 @@
 use super::{auth, db, schema::site_settings as site};
 use crate::models::{
-    PolicyKind, SiteInfo, SiteSettings, SiteSettingsGroup, DEFAULT_DISPLAY_TIMEZONE,
-    DEFAULT_SOFTWARE_URL,
+    PolicyKind, ServerRule, ServerRules, SiteInfo, SiteSettings, SiteSettingsGroup,
+    DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SOFTWARE_URL, SERVER_RULE_HINT_LIMIT, SERVER_RULE_LIMIT,
+    SERVER_RULE_TEXT_LIMIT, SERVER_RULE_TOTAL_BYTES,
 };
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use dioxus::prelude::ServerFnError;
+use std::collections::HashSet;
 use url::Url;
 
 pub async fn info() -> Result<SiteInfo, ServerFnError> {
@@ -15,7 +17,8 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
         name,
         description,
         software_url,
-        has_rules,
+        rules,
+        has_rule_entries,
         has_terms,
         has_privacy,
         registration_open,
@@ -27,7 +30,8 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
             site::name,
             site::description,
             site::software_url,
-            site::rules.ne(""),
+            site::rules,
+            site::rule_entries.ne(serde_json::json!([])),
             site::terms.ne(""),
             site::privacy.ne(""),
             site::registration_open,
@@ -38,6 +42,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
             String,
             String,
             Option<String>,
+            String,
             bool,
             bool,
             bool,
@@ -52,7 +57,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
         name,
         description,
         software_url: software_url.unwrap_or_else(|| DEFAULT_SOFTWARE_URL.to_owned()),
-        has_rules,
+        has_rules: !rules.trim().is_empty() || has_rule_entries,
         has_terms,
         has_privacy,
         registration_open,
@@ -61,16 +66,50 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
     })
 }
 
+pub async fn server_rules() -> Result<ServerRules, ServerFnError> {
+    let mut conn = db::connection().await?;
+    let (introduction, entries): (String, serde_json::Value) = site::table
+        .find(true)
+        .select((site::rules, site::rule_entries))
+        .first(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    Ok(ServerRules {
+        introduction,
+        entries: serde_json::from_value(entries).map_err(db::internal)?,
+    })
+}
+
 pub async fn policy(kind: PolicyKind) -> Result<Option<String>, ServerFnError> {
+    if kind == PolicyKind::Rules {
+        let rules = server_rules().await?;
+        let body = project_rules(rules);
+        return Ok((!body.is_empty()).then_some(body));
+    }
     let mut conn = db::connection().await?;
     let query = site::table.find(true);
     let body: String = match kind {
-        PolicyKind::Rules => query.select(site::rules).first(&mut conn).await,
+        PolicyKind::Rules => unreachable!(),
         PolicyKind::Terms => query.select(site::terms).first(&mut conn).await,
         PolicyKind::Privacy => query.select(site::privacy).first(&mut conn).await,
     }
     .map_err(db::internal)?;
     Ok((!body.is_empty()).then_some(body))
+}
+
+fn project_rules(rules: ServerRules) -> String {
+    let mut body = rules.introduction;
+    for (index, rule) in rules.entries.iter().enumerate() {
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str(&format!("{}. {}", index + 1, rule.text));
+        if !rule.hint.is_empty() {
+            body.push('\n');
+            body.push_str(&rule.hint);
+        }
+    }
+    body
 }
 
 async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings, ServerFnError> {
@@ -80,6 +119,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
         software_url,
         rules,
         terms,
+        rule_entries,
         privacy,
         default_media_quota_bytes,
         registration_open,
@@ -92,6 +132,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
             site::software_url,
             site::rules,
             site::terms,
+            site::rule_entries,
             site::privacy,
             site::default_media_quota_bytes,
             site::registration_open,
@@ -104,6 +145,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
             Option<String>,
             String,
             String,
+            serde_json::Value,
             String,
             Option<i64>,
             bool,
@@ -118,6 +160,7 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
         software_url,
         rules,
         terms,
+        rule_entries: Some(serde_json::from_value(rule_entries).map_err(db::internal)?),
         privacy,
         default_media_quota_bytes,
         registration_open: Some(registration_open),
@@ -155,7 +198,6 @@ pub async fn update(
 
     input.name = input.name.trim().to_owned();
     input.description = input.description.trim().to_owned();
-    input.rules = input.rules.trim().to_owned();
     input.terms = input.terms.trim().to_owned();
     input.privacy = input.privacy.trim().to_owned();
 
@@ -183,12 +225,17 @@ pub async fn update(
         .filter(|_| general)
         .map(validate_display_timezone)
         .transpose()?;
+    let rule_entries = input.rule_entries.as_ref().filter(|_| policies).map(|entries| {
+        validate_rules(entries)?;
+        serde_json::to_value(entries).map_err(db::internal)
+    }).transpose()?;
 
     let mut conn = db::connection().await?;
     diesel::update(site::table.find(true))
         .set((
             general.then(|| site::name.eq(&input.name)),
             general.then(|| site::description.eq(&input.description)),
+            rule_entries.as_ref().map(|entries| site::rule_entries.eq(entries)),
             software_url.map(|value| site::software_url.eq(value)),
             policies.then(|| site::rules.eq(&input.rules)),
             policies.then(|| site::terms.eq(&input.terms)),
@@ -205,6 +252,34 @@ pub async fn update(
         .map_err(db::internal)?;
 
     read(&mut conn).await
+}
+
+fn validate_rules(entries: &[ServerRule]) -> Result<(), ServerFnError> {
+    if entries.len() > SERVER_RULE_LIMIT {
+        return Err(auth::error(400, "서버 규칙은 64개까지 입력할 수 있습니다."));
+    }
+    let mut ids = HashSet::with_capacity(entries.len());
+    let mut bytes = 0;
+    for entry in entries {
+        let id = uuid::Uuid::parse_str(&entry.id)
+            .ok()
+            .filter(|id| id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
+                && id.hyphenated().to_string() == entry.id);
+        if id.is_none_or(|id| !ids.insert(id)) {
+            return Err(auth::error(400, "서버 규칙 ID는 중복되지 않는 UUID v4여야 합니다."));
+        }
+        if entry.text.trim().is_empty() || entry.text.chars().count() > SERVER_RULE_TEXT_LIMIT
+            || entry.hint.chars().count() > SERVER_RULE_HINT_LIMIT
+            || entry.text.contains('\0') || entry.hint.contains('\0')
+        {
+            return Err(auth::error(400, "서버 규칙은 공백이 아닌 300자 이하, 설명은 2,000자 이하여야 하며 NUL 문자를 포함할 수 없습니다."));
+        }
+        bytes += entry.text.len() + entry.hint.len();
+    }
+    if bytes > SERVER_RULE_TOTAL_BYTES {
+        return Err(auth::error(400, "서버 규칙과 설명의 합계는 32 KiB까지 입력할 수 있습니다."));
+    }
+    Ok(())
 }
 
 fn validate_display_timezone(input: &str) -> Result<String, ServerFnError> {
@@ -259,7 +334,42 @@ fn validate_software_url(input: &str) -> Result<Option<&str>, ServerFnError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_display_timezone, validate_software_url};
+    use super::{project_rules, validate_display_timezone, validate_rules, validate_software_url};
+    use crate::models::{ServerRule, ServerRules};
+
+    #[test]
+    fn server_rules_validate_identity_and_limits() {
+        let rule = ServerRule {
+            id: "9a27a027-045d-4f96-9334-bf570651b204".into(),
+            text: "규칙".into(),
+            hint: String::new(),
+        };
+        assert!(validate_rules(std::slice::from_ref(&rule)).is_ok());
+        assert!(validate_rules(&[rule.clone(), rule.clone()]).is_err());
+        let mut invalid = rule.clone();
+        invalid.id = "not-a-uuid".into();
+        assert!(validate_rules(&[invalid]).is_err());
+        let mut invalid = rule.clone();
+        invalid.text = " ".into();
+        assert!(validate_rules(&[invalid]).is_err());
+        let mut invalid = rule.clone();
+        invalid.text = "한".repeat(301);
+        assert!(validate_rules(&[invalid]).is_err());
+        let mut invalid = rule;
+        invalid.hint = "x".repeat(2001);
+        assert!(validate_rules(&[invalid]).is_err());
+    }
+
+    #[test]
+    fn server_rules_projection_preserves_intro_and_order() {
+        let intro = "  기존 규정\n".to_owned();
+        assert_eq!(project_rules(ServerRules { introduction: intro.clone(), entries: vec![] }), intro);
+        let entries = vec![
+            ServerRule { id: String::new(), text: "첫째".into(), hint: "설명".into() },
+            ServerRule { id: String::new(), text: "둘째".into(), hint: String::new() },
+        ];
+        assert_eq!(project_rules(ServerRules { introduction: intro, entries }), "  기존 규정\n\n\n1. 첫째\n설명\n\n2. 둘째");
+    }
 
     #[test]
     fn display_timezone_accepts_iana_names_and_resets_blank_input() {

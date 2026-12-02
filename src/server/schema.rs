@@ -183,6 +183,7 @@ diesel::table! {
         description -> Text,
         software_url -> Nullable<Text>,
         rules -> Text,
+        rule_entries -> Jsonb,
         registration_open -> Bool,
         initial_setup -> Bool,
         terms -> Text,
@@ -371,6 +372,23 @@ diesel::table! {
         account_id -> Text,
         secret -> Text,
         last_step -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    account_authenticator_setups (account_id) {
+        account_id -> Text,
+        session_hash -> Text,
+        secret -> Text,
+        expires_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    account_authenticator_attempts (account_id) {
+        account_id -> Text,
+        attempt_count -> Int4,
+        resets_at -> Timestamptz,
     }
 }
 

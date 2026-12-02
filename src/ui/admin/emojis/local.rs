@@ -5,34 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 struct View {
-    query: String,
-    // Empty means all; `u` means uncategorized; a named category starts with `c:`.
-    group: String,
     cursors: Vec<String>,
     version: u64,
 }
 
-impl View {
-    fn params(&self) -> (Option<String>, Option<String>, Option<bool>) {
-        let term = self.query.trim();
-        (
-            (!term.is_empty()).then(|| term.to_owned()),
-            self.group.strip_prefix("c:").map(str::to_owned),
-            (self.group == "u").then_some(true),
-        )
-    }
-}
-
 enum Navigate {
-    Search(String),
-    Filter(String),
     Previous,
     Next(String),
     Reload,
 }
 
 #[component]
-pub(super) fn LocalCatalog(mut busy: Signal<bool>) -> Element {
+pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element {
+    let nav = navigator();
     let mut view = use_signal(View::default);
     let mut selection = use_signal(BTreeSet::<String>::new);
     let mut group_members = use_signal(|| None::<Vec<String>>);
@@ -44,9 +29,10 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>) -> Element {
     let mut counts_version = use_signal(|| 0_u64);
     let mut picker = use_context::<AppState>().emoji_catalog;
 
+    let requested = query.clone();
     let page = use_resource(move || {
         let state = view.read();
-        let (q, category, uncategorized) = state.params();
+        let (q, category, uncategorized) = requested.local_params();
         let after = state.cursors.last().cloned();
         let version = state.version;
         async move { (version, api::admin_emojis(after, q, category, uncategorized).await) }
@@ -62,8 +48,6 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>) -> Element {
         }
         let mut state = view.write();
         match action {
-            Navigate::Search(query) => { state.query = query; state.cursors.clear(); }
-            Navigate::Filter(group) => { state.group = group; state.cursors.clear(); }
             Navigate::Previous => { state.cursors.pop(); }
             Navigate::Next(next) => state.cursors.push(next),
             Navigate::Reload => {}
@@ -94,6 +78,7 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>) -> Element {
                 }
             }
             if mutating.try_peek().is_err() {
+                if let Ok(mut value) = busy.try_write() { *value = false; }
                 return;
             }
             match result {
@@ -137,7 +122,10 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>) -> Element {
 
     let state = view.read();
     let version = state.version;
-    let group = state.group.as_str();
+    let group = query.group.as_str();
+    let search_query = query.clone();
+    let filter_query = query.clone();
+    let group_query = query.clone();
     let search = Message::EmojiLocalSearch.text();
     let uncategorized = Message::EmojiUncategorized.text();
     let counts_state = counts.read();
@@ -152,20 +140,26 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>) -> Element {
     rsx! {
         section { id: "emoji-local-catalog", class: "settings-card emoji-browser emoji-local-browser", aria_label: Message::EmojiLocalCatalog.text(),
             h2 { {Message::EmojiLocalCatalog.text()} }
-            input { id: "emoji-local-search", r#type: "search", aria_label: &search, placeholder: &search,
-                maxlength: "100", value: &state.query, disabled,
-                oninput: move |event| navigate.call(Navigate::Search(event.value())) }
-            label { r#for: "emoji-category-filter", {Message::EmojiCategoryFilter.text()} }
-            select { id: "emoji-category-filter", value: group, disabled,
-                onchange: move |event| navigate.call(Navigate::Filter(event.value())),
-                option { value: "", selected: group.is_empty(), {Message::EmojiAllCategories.text()} }
-                option { value: "u", selected: group == "u", {i18n::emoji_group_count(&uncategorized, uncategorized_count)} }
-                if let Some(name) = selected_group.filter(|_| !current_group_known) {
-                    option { value: "c:{name}", selected: true, "{name}" }
+            QuerySearchForm { id: "emoji-local-search", label: search, initial: query.q.clone(), disabled,
+                on_submit: move |q| {
+                    if !busy() { nav.push(EmojiQuery { q, ..search_query.clone() }.route()); }
                 }
-                for item in groups {
-                    if let Some(name) = item.category.as_deref() {
-                        option { key: "{name}", value: "c:{name}", selected: selected_group == Some(name), {i18n::emoji_group_count(name, item.count)} }
+            }
+            div { class: "settings-field emoji-category-field",
+                label { r#for: "emoji-category-filter", {Message::EmojiCategoryFilter.text()} }
+                select { id: "emoji-category-filter", value: group, disabled,
+                    onchange: move |event| {
+                        if !busy() { nav.push(EmojiQuery { group: event.value(), ..filter_query.clone() }.route()); }
+                    },
+                    option { value: "", selected: group.is_empty(), {Message::EmojiAllCategories.text()} }
+                    option { value: "u", selected: group == "u", {i18n::emoji_group_count(&uncategorized, uncategorized_count)} }
+                    if let Some(name) = selected_group.filter(|_| !current_group_known) {
+                        option { value: "c:{name}", selected: true, "{name}" }
+                    }
+                    for item in groups {
+                        if let Some(name) = item.category.as_deref() {
+                            option { key: "{name}", value: "c:{name}", selected: selected_group == Some(name), {i18n::emoji_group_count(name, item.count)} }
+                        }
                     }
                 }
             }
@@ -224,12 +218,12 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>) -> Element {
                                                 selection.write().clear();
                                                 return;
                                             }
-                                            let (q, category, uncategorized) = view.peek().params();
+                                            let (q, category, uncategorized) = group_query.local_params();
                                             busy.set(true);
                                             error.set(None);
-                                            spawn(async move {
+                                            dioxus::core::spawn_forever(async move {
                                                 let result = api::admin_emoji_category_members(q, category, uncategorized).await;
-                                                if view.peek().version == version {
+                                                if view.try_peek().is_ok_and(|state| state.version == version) {
                                                     match result {
                                                         Ok(names) => {
                                                             selection.set(names.iter().cloned().collect());
@@ -238,7 +232,7 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>) -> Element {
                                                         Err(err) => error.set(Some(error_text(&err))),
                                                     }
                                                 }
-                                                busy.set(false);
+                                                if let Ok(mut value) = busy.try_write() { *value = false; }
                                             });
                                         },
                                         {if group_all { Message::EmojiClearWholeGroup } else { Message::EmojiSelectWholeGroup }.text()}
@@ -270,7 +264,7 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>) -> Element {
                             }
                         }
                         if data.emojis.is_empty() {
-                            p { class: "section-description", {if state.query.trim().is_empty() && group.is_empty() { Message::EmojiCustomEmpty } else { Message::EmojiNoResults }.text()} }
+                            p { class: "section-description", {if query.q.is_empty() && group.is_empty() { Message::EmojiCustomEmpty } else { Message::EmojiNoResults }.text()} }
                         } else {
                             {grouped_rows(&data.emojis, &checked, disabled, check, edit)}
                         }

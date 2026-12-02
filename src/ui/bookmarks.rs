@@ -1,7 +1,7 @@
 use super::{
     feed::NoteCard,
     i18n::Message,
-    shared::{EmptyState, ErrorNotice, Loading, SignInPrompt},
+    shared::{EmptyState, ErrorNotice, Loading},
     AppState,
 };
 use crate::api;
@@ -9,11 +9,10 @@ use dioxus::prelude::*;
 
 #[component]
 pub(super) fn SavedNotes() -> Element {
-    let state = use_context::<AppState>();
     let title = Message::Bookmarks.text();
     rsx! {
         document::Title { "{title} · NyatiLake" }
-        if (state.account)().is_some() { SavedPage {} } else { SignInPrompt {} }
+        SavedPage {}
     }
 }
 

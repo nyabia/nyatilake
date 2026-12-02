@@ -117,7 +117,7 @@ pub(in crate::ui) fn NoteHeading(
             }
             div { class: "note-meta",
                 div { class: "note-meta-line",
-                    crate::ui::note_navigation::NoteLink { id, public_id, class: "note-time", title: full_time.clone(), aria_label: "{full_time}에 게시한 글 열기",
+                    crate::ui::note_navigation::NoteLink { id, public_id, class: "note-time", permalink: true, title: full_time.clone(), aria_label: "{full_time}에 게시한 글 열기",
                         time { datetime: created_at, "{time_label}" }
                     }
                     if let Some(to) = history {
