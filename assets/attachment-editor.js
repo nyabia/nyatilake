@@ -8,6 +8,7 @@
   const editor = new URL(editorUrl);
   const frame = document.getElementById("nyatilake-editor-frame");
   const editorWindow = frame.contentWindow;
+  frame.setAttribute("allow", "clipboard-write");
   const cap = Number(maxBytes);
   const hostChannel = "nyatilake-attachment-editor";
   const editorChannel = "nyatidraw";
@@ -15,6 +16,7 @@
   let state = "waiting";
   let request = null;
   let capabilities = [];
+  let hostToolbar = false;
   let hostConfirmsUpload = false;
   let recoverySlot;
   let recoveryKey;
@@ -133,13 +135,16 @@
         hostConfirmsUpload = type === "start-with-upload-confirmation";
         state = "starting";
         editor.searchParams.set("nyatiMode", "embed");
+        hostToolbar = data.hostToolbar === true;
         editor.searchParams.set("hostOrigin", parentOrigin);
         editor.searchParams.set("session", session);
         timer = setTimeout(() => close("unavailable"), 60000);
         frame.src = editor.href;
       } else if (state === "active" &&
           ((type === "request-complete" && capabilities.includes("host-complete")) ||
-           (type === "request-project-download" && capabilities.includes("project-download")))) {
+           (type === "request-project-download" && capabilities.includes("project-download")) ||
+           (type === "request-png-download" && capabilities.includes("png-download")) ||
+           (type === "request-png-copy" && capabilities.includes("png-copy")))) {
         sendEditor(type);
       } else if (state === "submitted" && requestId === request) {
         if (type === "accepted") acknowledge("closed");
@@ -153,6 +158,7 @@
     if (source !== editorWindow || origin !== editor.origin || channel !== editorChannel) return;
     if (state === "starting" && type === "ready") {
       const config = { canvas: { width: 1920, height: 1080 } };
+      if (data.supportsHostToolbar === true && hostToolbar) config.hostToolbar = true;
       if (data.supportsCanvasBackground === true) config.canvas.background = "white";
       if (parseCapabilities(data.capabilities).includes("layer-preset")) {
         config.preset = { background: "white", drawingLayer: "transparent" };
@@ -169,10 +175,14 @@
       sendHost("opened", {
         hostComplete: capabilities.includes("host-complete"),
         projectDownload: capabilities.includes("project-download"),
+        pngDownload: capabilities.includes("png-download"),
+        pngCopy: capabilities.includes("png-copy"),
         recovery: !!recoveryKey,
       });
     } else if ((state === "starting" || state === "initializing") && type === "error") {
       close("unavailable");
+    } else if (state === "active" && type === "error" && typeof data.message === "string") {
+      sendHost("result-error", { message: data.message.slice(0, 500) });
     } else if (state === "closing" && type === "closed" && requestId === request) {
       close(closeEvent);
     } else if (state === "active" && (type === "complete" || type === "cancel") &&

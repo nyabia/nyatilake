@@ -22,6 +22,12 @@
 
 발신 [리액션](../src/server/federation/outgoing/reactions.rs)은 원격 원저자와 반응한 사람의 원격 팔로워 중 원문을 열람할 수 있는 계정의 개별 inbox로 보낸다. `record_reaction_attempt`가 발송 시도한 inbox를 기록한다. 이후 팔로우 관계가 바뀌더라도 `Undo`는 새 팔로워에게 보내지 않는다.
 
+### 내가 누른 반응과 수정이 상대에게 보이는가?
+
+리액션은 `Like`에 이모지를 담아 보낸다. [Mastodon](https://docs.joinmastodon.org/spec/activitypub/#supported-activities-for-statuses)은 이를 즐겨찾기로 처리하고, [Misskey](https://misskey-hub.net/en/docs/for-users/features/reaction/#reaction-acceptance)도 글의 허용 정책에 따라 하트로 표시할 수 있다. 본문·내용 경고 수정은 같은 글 주소의 `Update`다. Mastodon은 `updated`가 있는 본문 수정을 지원하지만, [Misskey 2026.11.1의 수신 처리](https://github.com/misskey-dev/misskey/blob/2026.11.1/packages/backend/src/core/activitypub/ApInboxService.ts#L784-L806)는 일반 `Note` 수정을 적용하지 않는다.
+
+내 서버의 저장 성공, 상대 수신함의 HTTP 응답, 상대가 실제 읽는 화면은 서로 다른 결과다. 운영자는 발송을 시도한 수신함과 오류까지 확인할 수 있지만 2xx나 제품명만으로 특정 사용자의 화면에 이모지·새 문장이 반영됐다고 단정할 수 없다. [공유 수신함에서의 분배](https://www.w3.org/TR/activitypub/#shared-inbox-delivery)도 상대 서버의 몫이다.
+
 actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `Person`·`Service`·`Application`·`Group`·`Organization`을 같은 일반 계정으로 보관한다. `Group`·`Organization`에 포럼·중재 같은 별도 제품 의미를 붙이지는 않는다. 글 첨부는 수신 시 별도 기능으로 [attachments.rs](../src/server/federation/attachments.rs)가 같은 조회 경계에서 읽고 캐시한다.
 - Misskey의 `_misskey_followedMessage`는 프로필에서 읽을 수 있는 공개 문자열이다. NyatiLake는 팔로우가 성립하면 로컬 팔로워에게 그 문구를 알린다. [Misskey 팔로우 안내](https://misskey-hub.net/en/docs/for-users/features/follow/) · [Person 속성](../src/server/federation/properties.rs)
 - 프로필의 `attachment`에서 `schema:PropertyValue` 이름과 값을 읽는다. 로컬 추가 정보는 순서를 지켜 발행하고, 외부의 검증 배지를 복사하지 않는다. `featured`와 그 컬렉션의 `Add`·`Remove`는 고정글에만 사용한다. 고정 태그나 임의의 컬렉션 변경은 지원하지 않는다. [Mastodon의 ActivityPub 확장](https://docs.joinmastodon.org/spec/activitypub/) · [고정글 수신·발행](../src/server/federation/featured.rs)

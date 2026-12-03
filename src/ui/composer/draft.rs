@@ -51,6 +51,8 @@ pub struct DraftState {
     pub(super) owner: Signal<Option<String>>,
     pub(super) generation: Signal<u64>,
     pub(super) reply: Signal<ReplyDraft>,
+    /// Quote context retained when a failed inline quote is reopened in the modal.
+    pub(super) restored_quote: Signal<Option<String>>,
     /// Attachments added while redrafting must not invalidate the seed request
     /// id: the server ties replay and early deletion to that exact value.
     pub(crate) redraft: Signal<bool>,
@@ -74,6 +76,8 @@ impl DraftValues {
     pub fn has_content(&self) -> bool {
         !self.text.is_empty()
             || !self.cw.is_empty()
+            || self.cw_open
+            || self.allow_quotes
             || !self.files.is_empty()
             || self.poll.is_some()
             || self.reply.manual
@@ -237,6 +241,25 @@ impl ReplyDraft {
 }
 
 impl DraftState {
+    pub(super) fn occupied(self) -> bool {
+        !self.text.read().is_empty() || *self.cw_open.read() || !self.cw.read().is_empty()
+            || !self.files.read().is_empty() || self.poll.read().is_some() || self.reply.read().manual
+            || *self.visibility_chosen.read() || *self.allow_quotes.read() || self.restored_quote.read().is_some()
+    }
+
+    pub(super) fn restore_publication(
+        mut self, input: crate::models::CreateNote, files: Vec<PendingFile>, reply: ReplyDraft, owner: String,
+    ) {
+        let visibility = input.visibility;
+        let values = DraftValues {
+            text: input.text, cw_open: input.cw.is_some(), cw: input.cw.unwrap_or_default(),
+            visibility, visibility_chosen: true, allow_quotes: input.allow_quotes, files,
+            poll: input.poll, request_id: Some(input.request_id), reply,
+        };
+        self.load(Some(values), visibility, Some(owner));
+        self.restored_quote.set(input.quote_id);
+    }
+
     pub fn clear(mut self) {
         self.redraft.set(false);
         self.load(None, Visibility::Public, None);
@@ -277,6 +300,7 @@ impl DraftState {
             visibility,
             ..Default::default()
         });
+        self.restored_quote.set(None);
         self.text.set(values.text);
         self.cw.set(values.cw);
         self.cw_open.set(values.cw_open);
@@ -321,6 +345,7 @@ impl DraftState {
             owner: Signal::new(None),
             generation: Signal::new(0),
             reply: Signal::new(ReplyDraft::default()),
+            restored_quote: Signal::new(None),
             redraft: Signal::new(false),
         }
     }

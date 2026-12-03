@@ -169,6 +169,12 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
     }
     let replacement = published.unwrap();
     assert_ne!(replacement, "redraft_atomic");
+    let row = locked_source(&mut conn, &replacement, OWNER).await.unwrap();
+    let own = hydration::hydrate(&mut conn, vec![row.clone()], Some(OWNER)).await.unwrap();
+    assert_eq!(own[0].own_publish_receipt.as_deref(), Some(atomic.request_id.as_str()));
+    let recipient = hydration::hydrate(&mut conn, vec![row], Some("redraft_recipient")).await.unwrap();
+    assert!(recipient[0].own_publish_receipt.is_none());
+
     let ordered = media::table.filter(media::note_id.eq(&replacement)).order(media::note_position)
         .select(media::id).load::<String>(&mut conn).await.unwrap();
     assert_eq!(ordered, ["order_z", "order_a"]);

@@ -97,10 +97,19 @@ The host reads preset support only from `ready` and command support only
 from `initialized`. Commands use the regular v1 envelope (`channel:
 "nyatidraw"`, `version: 1`, `session`, `type`).
 
+If `ready.supportsHostToolbar` is `true`, NyatiLake sends
+`init.config.hostToolbar: true` and provides the upper integration bar. The
+editor may then omit its duplicate integration controls. Without that explicit
+flag, it must keep its own controls, including with older NyatiLake versions.
+The host never crops an older editor's controls. The bar's **더 보기** menu
+contains the editor destination, full status and available export commands.
+
 | Capability | Host behavior |
 | --- | --- |
 | `host-complete` | If in `initialized`, show **완료** immediately left of **닫기** and send `request-complete`. The editor returns its normal `complete` with an editor-generated `requestId` and PNG; only the usual validated attachment and `ack` flow closes the workbench. |
-| `project-download` | If in `initialized`, show **작업 파일** and send `request-project-download`; the editor performs its normal project download in place. |
+| `project-download` | If in `initialized`, show **작업 파일** in **더 보기** and send `request-project-download`; the editor performs its normal project download in place. |
+| `png-download` | If in `initialized`, show **PNG 다운로드** in **더 보기** and send `request-png-download`. |
+| `png-copy` | If in `initialized`, show **PNG 복사** in **더 보기** and send `request-png-copy`. Clipboard access is subject to browser permission and user-activation rules; the editor must report failures instead of claiming success. |
 | `layer-preset` | If in `ready`, include `config.preset: { background: "white", drawingLayer: "transparent" }` in `init`. The editor must create an actual white bottom layer with the transparent drawing layer active. |
 
 [NyatiDraw alpha.24](https://github.com/nyabia/nyatidraw/blob/65b8324/apps/web/src/browser.js#L35-L129)

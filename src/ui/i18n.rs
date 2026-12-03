@@ -51,6 +51,11 @@ messages! {
     AttachmentHide => "attachment-hide",
     AttachmentReveal => "attachment-reveal",
     AttachmentRevealSensitive => "attachment-reveal-sensitive",
+    AttachmentImageHide => "attachment-image-hide",
+    AttachmentImageReveal => "attachment-image-reveal",
+    AttachmentImageRevealSensitive => "attachment-image-reveal-sensitive",
+    NoteBodyExpand => "note-body-expand",
+    NoteBodyCollapse => "note-body-collapse",
     AttachmentCrop => "attachment-crop",
     ProfileCropCurrent => "profile-crop-current",
     CropOriginalLoading => "crop-original-loading",
@@ -330,8 +335,23 @@ messages! {
     RevisionBack => "revision-back",
     RevisionLatest => "revision-latest",
     RevisionOlder => "revision-older",
+    RevisionClose => "revision-close",
+    RevisionOriginal => "revision-original",
+    RevisionWarning => "revision-warning",
+    RevisionBody => "revision-body",
+    RevisionEmptyValue => "revision-empty-value",
+    RevisionEmptyPage => "revision-empty-page",
+    RevisionMissingComparison => "revision-missing-comparison",
+    RevisionShowVersion => "revision-show-version",
+    RevisionRevealDiff => "revision-reveal-diff",
+    RevisionLegend => "revision-legend",
+    RevisionUnchanged => "revision-unchanged",
+    RevisionAdded => "revision-added",
+    RevisionRemoved => "revision-removed",
+    RevisionChangeEnd => "revision-change-end",
     EditBody => "edit-body",
     EditDescription => "edit-description",
+    EditFederationNotice => "edit-federation-notice",
     EditUnavailable => "edit-unavailable",
     EditLoadFailed => "edit-load-failed",
     EditRetry => "edit-retry",
@@ -348,8 +368,16 @@ messages! {
     PublishPostFailed => "publish-post-failed",
     PublishAccountChanged => "publish-account-changed",
     PublishRedraftConflict => "publish-redraft-conflict",
-    PublishRedraftRecover => "publish-redraft-recover",
-    PublishSucceeded => "publish-succeeded",
+    PublishQueue => "publish-queue",
+    PublishEmpty => "publish-empty",
+    PublishFailedNotice => "publish-failed-notice",
+    PublishProcessing => "publish-processing",
+    PublishRestore => "publish-restore",
+    PublishRestoreBusy => "publish-restore-busy",
+    PublishSensitive => "publish-sensitive",
+    PublishQuote => "publish-quote",
+    PublishRemoveQuote => "publish-remove-quote",
+    PublishReply => "publish-reply",
     PublishRetry => "publish-retry",
     NoteRenoted => "note-renoted",
     NoteRenoteUnavailable => "note-renote-unavailable",
@@ -538,6 +566,7 @@ messages! {
     EmojiMetadataUpdate => "emoji-metadata-update",
     ReactionAdd => "reaction-add",
     ReactionChoose => "reaction-choose",
+    ReactionFederationNotice => "reaction-federation-notice",
     ReactionList => "reaction-list",
     ReactionRemove => "reaction-remove",
     ReactionPeople => "reaction-people",
@@ -612,6 +641,18 @@ pub(super) fn site_icon_size_message(limit: u64, too_large: bool) -> String {
     let mut args = FluentArgs::new();
     args.set("size", super::shared::bytes_label(limit as i64));
     format_message(if too_large { "admin-icon-too-large" } else { "admin-icon-hint" }, Some(&args))
+}
+
+pub(super) fn revision_number(revision: i32) -> String {
+    let mut args = FluentArgs::new();
+    args.set("revision", i64::from(revision));
+    format_message("revision-number", Some(&args))
+}
+
+pub(super) fn revision_comparison(older: &str) -> String {
+    let mut args = FluentArgs::new();
+    args.set("older", older);
+    format_message("revision-comparison", Some(&args))
 }
 
 pub(super) fn publish_upload(failed: bool, ordinal: usize, total: usize) -> String {

@@ -19,6 +19,7 @@ mod mobile_navigation;
 pub(super) use mobile_navigation::{LogoutButton, MobileColumn, MobileColumns, use_mobile_columns};
 mod note_heading;
 mod note_attachments;
+mod note_fold;
 mod image_viewer;
 pub(super) use image_viewer::ImageViewer;
 mod concealed_attachment;
@@ -32,7 +33,7 @@ mod settings_navigation;
 pub(super) use settings_navigation::{SettingsNavigation, SettingsNavigationLink};
 mod shortcut_guide;
 pub(super) use shortcut_guide::ShortcutGuide;
-pub use disclosure::Disclosure;
+pub use disclosure::{Disclosure, NativeDisclosure};
 pub(super) use display_name::DisplayName;
 pub(super) use emoji::{grouped_unicode, unicode_matches};
 pub(super) use emoji::{unicode_catalog, UnicodeEmoji};
@@ -171,6 +172,7 @@ pub fn NoteBody(
     remote_emoji_note_id: Option<String>,
     #[props(default)] html: Option<HtmlBody>,
     #[props(default)] embeds: bool,
+    #[props(default)] fold_tall: bool,
     /// Author host for mention resolution in MFM bodies of remote notes.
     #[props(default)]
     author_host: Option<String>,
@@ -237,36 +239,36 @@ pub fn NoteBody(
     } else {
         Vec::new()
     };
-    let body = match (html, is_mfm) {
+    let plain = html.is_none() && !is_mfm;
+    let content = match (html, is_mfm) {
         (Some(body), _) => rsx! {
-            div { class: "note-body",
-                crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, mention_icons, author_host, inspect_emojis: true }
+            crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, mention_icons, author_host, inspect_emojis: true }
+        },
+        (None, true) => rsx! {
+            crate::mfm_view::MfmParsed {
+                document: document.unwrap_or_default(), body_emojis, remote_emoji_note_id,
+                author_host, mfm_mention_urls, mention_icons, inspect_emojis: true,
             }
         },
-        (None, true) => {
-            let document = document.unwrap_or_default();
-            rsx! {
-                div { class: "note-body",
-                    crate::mfm_view::MfmParsed { document, body_emojis, remote_emoji_note_id, author_host, mfm_mention_urls, mention_icons, inspect_emojis: true }
-                }
-            }
-        }
-        (None, false) if source_link.is_some() => {
-            let (_, link) = source_link.expect("checked source link");
-            rsx! { div { class: "note-body", style: "white-space: pre-wrap",
-                crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id, author_host, inspect_emojis: true }
-                "\n\n" a { href: link.clone(), rel: "nofollow noopener noreferrer", "{link}" }
-            } }
-        }
-        (None, false) => rsx! { div { class: "note-body", style: "white-space: pre-wrap",
+        (None, false) => rsx! {
             crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id, author_host, inspect_emojis: true }
-        } },
+            if let Some((_, link)) = source_link {
+                "\n\n" a { href: &link, rel: "nofollow noopener noreferrer", "{link}" }
+            }
+        },
     };
-    rsx! {
-        {body}
-        if embeds && !urls.is_empty() {
+    let body = rsx! { div {
+        class: "note-body", style: plain.then_some("white-space: pre-wrap"), {content}
+    } };
+    let embeds = rsx! {
+        if !urls.is_empty() {
             super::youtube::YoutubeEmbeds { urls }
         }
+    };
+    if fold_tall {
+        rsx! { note_fold::FoldedNoteBody { body, embeds } }
+    } else {
+        rsx! { {body} {embeds} }
     }
 }
 

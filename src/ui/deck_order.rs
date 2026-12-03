@@ -275,7 +275,6 @@ pub(super) fn DeckWorkspace(note_id: Option<String>, placement: Option<NotePlace
             if shown && fallback_note {
                 if let Some(id) = note_id {
                     div { class: "deck-fallback",
-                        TransferStatus { origin: PublicationOrigin::Page(route.clone()) }
                         TimelineNote { id, column: placement.as_ref().map_or(Column::Home, |place| place.column), placement,
                             origin: PublicationOrigin::Page(route) }
                     }
@@ -378,7 +377,7 @@ fn DeckCard(
                     }
                 }
             }
-            if shown { TransferStatus { origin: origin.clone() } }
+            if shown && column.is_none() && !opened { TransferStatus { origin: origin.clone() } }
             div { class: "deck-cell-body", id: body_id,
                 if let Some(column) = column {
                     for column in [column] {

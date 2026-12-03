@@ -96,7 +96,7 @@ app_routes! {
     Rules {},
     Terms {},
     Privacy {},
-    RevisionPage { id: String },
+    RevisionPage { id: String, before: Option<i32> },
     NotePage { id: String },
     ProfilePage { username: String },
     NotFound { segments: Vec<String> },
@@ -112,6 +112,12 @@ impl std::str::FromStr for Route {
         Ok(match route {
             DioxusRoute::SearchPage { .. } => Self::SearchPage { query: query.into() },
             DioxusRoute::Admin { .. } => Self::Admin { query: query.into() },
+            DioxusRoute::RevisionPage { id, .. } => Self::RevisionPage {
+                id,
+                before: route_query::pairs(query)
+                    .find(|(key, _)| key == "before")
+                    .and_then(|(_, value)| value.parse().ok()),
+            },
             route => route.into(),
         })
     }
@@ -119,6 +125,9 @@ impl std::str::FromStr for Route {
 
 impl std::fmt::Display for Route {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::RevisionPage { id, before: None } = self {
+            return write!(f, "{}/history", DioxusRoute::NotePage { id: id.clone() });
+        }
         std::fmt::Display::fmt(&DioxusRoute::from(self), f)
     }
 }
@@ -170,8 +179,8 @@ enum DioxusRoute {
     #[route("/privacy")]
     Privacy {},
     #[end_layout]
-    #[route("/notes/:id/history")]
-    RevisionPage { id: String },
+    #[route("/notes/:id/history?:before")]
+    RevisionPage { id: String, before: Option<i32> },
     #[route("/notes/:id")]
     NotePage { id: String },
     #[route("/users/:username")]
@@ -230,6 +239,7 @@ pub struct AppState {
     composer_edit: Signal<Option<String>>,
     edit_sessions: Signal<HashMap<String, composer::EditSession>>,
     publications: Signal<Vec<composer::publishing::Publication>>,
+    publish_feeds: Signal<Vec<composer::publishing::FeedHead>>,
     /// Open redraft of the viewer's own note, kept across dialog close.
     pub redraft: Signal<Option<composer::RedraftSession>>,
     /// Whether the composer currently shows the redraft draft instead of the
@@ -1002,6 +1012,7 @@ pub fn App() -> Element {
         composer_edit: Signal::new(None),
         edit_sessions: Signal::new(HashMap::new()),
         publications: Signal::new(Vec::new()),
+        publish_feeds: Signal::new(Vec::new()),
         redraft: Signal::new(None),
         composer_redraft: Signal::new(false),
         redraft_draft: composer::DraftState::new(Visibility::Public),

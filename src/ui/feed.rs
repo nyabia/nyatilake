@@ -1,6 +1,6 @@
 use super::{
     areas::InlineComposer,
-    composer::publishing::use_publication_origin,
+    composer::publishing::{use_publication_origin, use_publish_feed, TransferStatus},
     i18n::Message,
     note_navigation::{card_body_clicked, use_note_link, Column, NoteLink, NotePlacement},
     shared::*,
@@ -25,6 +25,11 @@ pub fn NoteCard(
     #[props(default)] timeline: bool,
 ) -> Element {
     let state = use_context::<AppState>();
+    // Thread/profile results can beat the create response too. Never correlate by body.
+    if let Some(key) = state.matching_publication(&note) {
+        let saved = note.clone();
+        spawn(async move { state.publish_succeeded(key, saved, true) });
+    }
     if state.deleted_notes.read().contains(&note.id) {
         return rsx! { div { class: "deleted-note", "삭제된 글입니다." } };
     }
@@ -187,6 +192,7 @@ fn InteractiveNoteCard(
                         text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(),
                         html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
                         html: note.html.clone(), embeds: true, author_host: note.author.host.clone(),
+                        fold_tall: !expanded,
                         mfm_mention_urls: note.mfm_mention_urls.clone(),
                         mention_icons: note.mention_icons.clone(),
                         extension_properties: note.author.extension_properties.clone(),
@@ -377,6 +383,7 @@ fn ReactionPicker(interactive: bool, busy: bool, on_pick: EventHandler<String>) 
         ActionPopover { id: id.clone(), class_name: "emoji-picker-popover", label: Message::ReactionChoose.text(), on_toggle: move |event| {
                 open.set(popover_open(event));
             },
+            p { class: "reaction-federation-notice", {Message::ReactionFederationNotice.text()} }
             if open() {
                 EmojiCatalog { popup: id, disabled: busy, on_pick, focus_search: true }
             }
@@ -484,6 +491,18 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
     let mut near_top = use_signal(|| true);
     let mut ceiling = use_signal(|| None::<String>);
     let mut head_dirty = use_signal(|| false);
+    let pending_height = use_hook(|| Rc::new(Cell::new(0.0)));
+    let scroll_pending_height = pending_height.clone();
+    let origin = use_publication_origin();
+    let insert = use_callback(move |note: Note| {
+        if kind == FeedKind::Local && note.visibility != Visibility::Public { return; }
+        let mut pages = slots.write();
+        let first = &mut pages[0];
+        if first.next.as_ref().is_some_and(|floor| note.id < *floor) { return; }
+        first.error = None;
+        insert_saved_note(first.notes.get_or_insert_with(Vec::new), note);
+    });
+    use_publish_feed(state, origin.clone(), insert);
 
     use_effect(use_reactive((&active,), move |(active,)| {
         if !active {
@@ -541,6 +560,13 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                 if *generation.peek() != current_generation {
                     return;
                 }
+                if let Ok(page) = &result {
+                    for note in &page.items {
+                        if let Some(key) = state.matching_publication(note) {
+                            state.publish_succeeded(key, note.clone(), true);
+                        }
+                    }
+                }
                 let mut pages = slots.write();
                 let Some(slot) = pages.get_mut(index) else {
                     return;
@@ -549,6 +575,10 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                     return;
                 }
                 slot.loading = false;
+                // A stale page must not erase a newly acknowledged note.
+                if index == 0 && slot.notes.is_some() && version.0 != state.feed_version(kind).0 {
+                    return;
+                }
 
                 // A reader may have left the live edge while this request was in flight.
                 if latest && !*near_top.peek() && slot.notes.is_some() {
@@ -579,6 +609,13 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                         } else if slot.visited {
                             if let Some(floor) = &slot.next {
                                 page.items.retain(|note| note.id >= *floor);
+                            }
+                            if index == 0 {
+                                if let (Some(top), Some(previous)) = (ceiling.peek().as_ref(), slot.notes.as_mut()) {
+                                    // A frozen query cannot return this reader's later confirmed posts.
+                                    let newer = previous.partition_point(|note| note.id > *top);
+                                    page.items.splice(0..0, previous.drain(..newer));
+                                }
                             }
                         } else {
                             slot.next = page.next_cursor;
@@ -635,7 +672,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                     if !scroll.observe(top) { return; }
                     let at_top = top < 8.0;
                     if *near_top.peek() != at_top { near_top.set(at_top); }
-                    let mut total = 0.0;
+                    let mut total = scroll_pending_height.get();
                     let pages = slots.peek();
                     let mut current = 0;
                     for (i, page) in pages.iter().enumerate() { if total <= top { current = i; } total += page.height_px; }
@@ -645,6 +682,11 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                     if let Some(cursor) = next { slots.write().push(PageSlot::new(Some(cursor))); if current + 2 >= len { center.set(len.saturating_sub(1)); } }
                 },
 
+                div { class: "publish-feed-head", onresize: move |event| {
+                    if let Ok(size) = event.get_border_box_size() { pending_height.set(size.height); }
+                },
+                    if shown { TransferStatus { origin: origin.clone(), public_only: kind == FeedKind::Local } }
+                }
                 div { style: "height: {top_height}px; overflow-anchor: none", aria_hidden: "true" }
                 for (index, slot) in snapshot.iter().enumerate().skip(lower).take(upper - lower + 1) {
                     Fragment { key: "{index}",
@@ -681,6 +723,13 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
     }
 }
 
+fn insert_saved_note(notes: &mut Vec<Note>, note: Note) {
+    if let Err(position) = notes.binary_search_by(|entry| note.id.cmp(&entry.id)) {
+        notes.insert(position, note);
+    }
+}
+
+
 #[component]
 fn MeasuredPage(notes: Vec<Note>, on_height: EventHandler<f64>) -> Element {
     rsx! {
@@ -700,6 +749,7 @@ fn MeasuredPage(notes: Vec<Note>, on_height: EventHandler<f64>) -> Element {
 pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Element {
     let (mount_scroll, scroll) = use_feed_scroll(shown);
     let state = use_context::<AppState>();
+    let origin = use_publication_origin();
     let mut requests_before = use_signal(|| None::<String>);
 
     let mut requests = use_resource(use_reactive((&active,), move |(active,)| {
@@ -783,6 +833,7 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
             div { class: "feed-scroll", onmounted: mount_scroll,
                 onscroll: move |event| { scroll.observe(event.scroll_top()); },
 
+                if shown { TransferStatus { origin: origin } }
                 if let Some(message) = review_error() { ErrorNotice { message } }
                 if requests_before().is_some() { button { class: "load-more", onclick: move |_| requests_before.set(None), ArrowUp {} "최근 팔로우 신청으로" } }
 
@@ -909,5 +960,27 @@ fn notification_action(kind: &str) -> Message {
         "renote" => Message::NotificationRenote,
         "quote" => Message::NotificationQuote,
         _ => Message::NotificationReaction,
+    }
+}
+#[cfg(test)]
+mod publish_tests {
+    use super::*;
+
+    fn saved(id: &str, text: &str) -> Note {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "public_id": id, "text": text, "visibility": "home", "created_at": "",
+            "attachments": [], "reactions": [], "reply_count": 0, "is_mine": true,
+            "author": {"id":"author", "username":"author", "display_name":"Author", "bio":"", "following":false,"is_admin":false}
+        })).unwrap()
+    }
+
+    #[test]
+    fn out_of_order_acks_and_a_page_winning_the_race_render_each_id_once() {
+        let mut head = vec![saved("02", "newer server text")];
+        insert_saved_note(&mut head, saved("03", "same body"));
+        insert_saved_note(&mut head, saved("01", "same body"));
+        insert_saved_note(&mut head, saved("02", "stale acknowledgement"));
+        assert_eq!(head.iter().map(|n| (n.id.as_str(), n.text.as_str())).collect::<Vec<_>>(),
+            [("03", "same body"), ("02", "newer server text"), ("01", "same body")]);
     }
 }

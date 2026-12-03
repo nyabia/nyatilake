@@ -7,6 +7,11 @@ use dioxus::{core::Task, html::FileData, prelude::*, router::RouterContext};
 use std::rc::Rc;
 use uuid::Uuid;
 
+mod view;
+pub(in crate::ui) use view::{PublicationQueue, TransferStatus};
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+mod upload;
+
 #[derive(Clone, PartialEq)]
 pub(in crate::ui) enum PublicationOrigin {
     DeckCell(Rc<str>),
@@ -22,7 +27,7 @@ pub(in crate::ui) fn use_publication_origin() -> PublicationOrigin {
 
 #[derive(Clone)]
 pub(super) enum Target {
-    Create { standalone: bool },
+    Create { standalone: bool, reply: Option<(Rc<Note>, super::draft::ReplyDraft)> },
     Redraft { id: String, public_id: String, original_deleted: bool },
 }
 
@@ -38,17 +43,22 @@ impl Target {
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Queued,
-    Uploading { ordinal: usize, total: usize },
+    Uploading { ordinal: usize, total: usize, percent: u8 },
     Posting,
     UploadFailed { ordinal: usize, total: usize },
     PostFailed { stale: bool },
     AccountChanged,
-    Published,
 }
 
 impl Phase {
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    fn accepts_progress(self, next: Self) -> bool {
+        matches!((self, next), (Self::Uploading { ordinal, percent, .. },
+            Self::Uploading { ordinal: active, percent: sent, .. }) if ordinal == active && sent > percent)
+    }
+
     fn failed(self) -> bool {
-        matches!(self, Self::UploadFailed { .. } | Self::PostFailed { .. })
+        matches!(self, Self::UploadFailed { .. } | Self::PostFailed { .. } | Self::AccountChanged)
     }
 
     fn retryable(self) -> bool {
@@ -58,13 +68,13 @@ impl Phase {
     fn text(self) -> String {
         match self {
             Self::Queued => Message::PublishQueued.text(),
-            Self::Uploading { ordinal, total } => publish_upload(false, ordinal, total),
+            Self::Uploading { percent: 100, .. } => Message::PublishProcessing.text(),
+            Self::Uploading { ordinal, total, .. } => publish_upload(false, ordinal, total),
             Self::Posting => Message::PublishPosting.text(),
             Self::UploadFailed { ordinal, total } => publish_upload(true, ordinal, total),
             Self::PostFailed { stale: true } => Message::PublishRedraftConflict.text(),
             Self::PostFailed { stale: false } => Message::PublishPostFailed.text(),
             Self::AccountChanged => Message::PublishAccountChanged.text(),
-            Self::Published => Message::PublishSucceeded.text(),
         }
     }
 }
@@ -122,28 +132,40 @@ pub(in crate::ui) struct Publication {
     key: Uuid,
     origin: PublicationOrigin,
     phase: Phase,
-    snapshot: Option<Snapshot>,
+    snapshot: Snapshot,
     task: Option<Task>,
 }
 
 impl Publication {
     fn next_upload(&mut self) -> Option<Upload> {
-        let snapshot = self.snapshot.as_ref().expect("active publication owns its draft");
-        let upload = snapshot.next_upload();
+        let upload = self.snapshot.next_upload();
         self.phase = upload.as_ref().map_or(Phase::Posting, |upload| Phase::Uploading {
-            ordinal: upload.index + 1, total: upload.total,
+            ordinal: upload.index + 1, total: upload.total, percent: 0,
         });
         upload
     }
 
-    fn request(&self) -> (CreateNote, Target, RouterContext) {
-        let snapshot = self.snapshot.as_ref().expect("active publication owns its draft");
-        (create_input(&snapshot.input, &snapshot.files), snapshot.target.clone(), snapshot.router)
+    fn request(&self) -> (CreateNote, Target) {
+        (create_input(&self.snapshot.input, &self.snapshot.files), self.snapshot.target.clone())
     }
 
     fn original(&self) -> Option<&str> {
-        self.snapshot.as_ref().and_then(|snapshot| snapshot.target.original())
+        self.snapshot.target.original()
     }
+}
+
+pub(in crate::ui) struct FeedHead {
+    origin: PublicationOrigin,
+    insert: Callback<Note>,
+}
+
+pub(in crate::ui) fn use_publish_feed(mut state: AppState, origin: PublicationOrigin, insert: Callback<Note>) {
+    use_hook(move || state.publish_feeds.write().push(FeedHead { origin, insert }));
+    use_drop(move || state.publish_feeds.write().retain(|head| head.insert != insert));
+}
+
+fn owner_uncertain(jobs: &[Publication]) -> bool {
+    jobs.iter().any(|job| job.phase == Phase::AccountChanged)
 }
 
 impl AppState {
@@ -158,14 +180,15 @@ impl AppState {
     ) {
         files.retain(|file| !file.unavailable());
         let key = Uuid::new_v4();
+        let paused = owner_uncertain(&self.publications.peek());
         self.publications.write().push(Publication {
             key,
             origin,
-            phase: Phase::Queued,
-            snapshot: Some(Snapshot { input, files, target, router, expected_account_id }),
+            phase: if paused { Phase::AccountChanged } else { Phase::Queued },
+            snapshot: Snapshot { input, files, target, router, expected_account_id },
             task: None,
         });
-        self.spawn_publish(key);
+        if !paused { self.spawn_publish(key); }
     }
 
     pub(in crate::ui) fn clear_publications(mut self) {
@@ -189,28 +212,64 @@ impl AppState {
     }
 
     fn retry_publish(self, key: Uuid) {
-        if self.with_publication(key, |publication| {
-            if publication.phase.retryable() {
-                publication.phase = Phase::Queued;
-                true
-            } else {
-                false
-            }
-        }) == Some(true) {
-            self.spawn_publish(key);
+        if owner_uncertain(&self.publications.peek()) {
+            // A cookie changed in another tab. Do not redisplay private bytes merely
+            // because the stale client-side viewer still matches this draft.
+            dioxus::core::spawn_forever(async move {
+                if let Ok(Some(account)) = api::current_account().await {
+                    self.start_retry(key, Some(&account.id));
+                }
+            });
+        } else {
+            self.start_retry(key, None);
         }
     }
 
-    fn set_publish_failed(self, key: Uuid, phase: Phase) -> bool {
-        self.with_publication(key, |publication| {
-            publication.phase = phase;
-            publication.task = None;
-        }).is_some()
+    fn start_retry(mut self, key: Uuid, verified_owner: Option<&str>) {
+        let mut jobs = self.publications.write();
+        let Some(index) = jobs.iter().position(|job| job.key == key && job.phase.retryable()) else { return };
+        let account = self.account.peek();
+        let owner = jobs[index].snapshot.expected_account_id.as_str();
+        if !account.as_ref().is_some_and(|viewer| viewer.id == owner) { return; }
+        if owner_uncertain(&jobs) {
+            if verified_owner != Some(owner) { return; }
+            for job in jobs.iter_mut().filter(|job| job.phase == Phase::AccountChanged) {
+                job.phase = Phase::PostFailed { stale: false };
+            }
+        }
+        jobs[index].phase = Phase::Queued;
+        drop(jobs);
+        self.spawn_publish(key);
+    }
+
+    fn set_publish_failed(mut self, key: Uuid, phase: Phase) -> bool {
+        let mut jobs = self.publications.write();
+        let Some(job) = jobs.iter_mut().find(|job| job.key == key) else { return false };
+        job.phase = phase;
+        job.task = None;
+        if phase == Phase::AccountChanged {
+            // The server rejected this session's owner. Quarantine sibling sends
+            // too, preserving their already acknowledged files and request ids.
+            for other in jobs.iter_mut().filter(|other| !other.phase.failed()) {
+                other.phase = Phase::AccountChanged;
+                if let Some(task) = other.task.take() { task.cancel(); }
+            }
+        }
+        true
+    }
+
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    fn upload_event(self, key: Uuid, phase: Phase) {
+        if self.publications.peek().iter().find(|job| job.key == key)
+            .is_some_and(|job| job.phase.accepts_progress(phase))
+        {
+            self.with_publication(key, |job| job.phase = phase);
+        }
     }
 
     async fn drive_publish(self, key: Uuid) {
         let expected_account_id = self.publications.peek().iter().find(|job| job.key == key)
-            .and_then(|job| job.snapshot.as_ref()).map(|snapshot| snapshot.expected_account_id.clone());
+            .map(|job| job.snapshot.expected_account_id.clone());
         let Some(expected_account_id) = expected_account_id else {
             return;
         };
@@ -221,13 +280,16 @@ impl AppState {
                 Some(None) => break,
                 None => return,
             };
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            let result = upload::send(&upload, &expected_account_id, self, key).await;
+            #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
             let result = crate::media_api::upload_media(
                 upload.high_quality, Some(expected_account_id.clone()), upload.file.into(),
-            ).await;
+            ).await.map_err(|err| server_status(&err));
             let attachment = match result {
                 Ok(attachment) => attachment,
-                Err(err) => {
-                    let phase = if server_status(&err) == Some(412) {
+                Err(status) => {
+                    let phase = if matches!(status, Some(401 | 412)) {
                         Phase::AccountChanged
                     } else {
                         Phase::UploadFailed { ordinal: upload.index + 1, total: upload.total }
@@ -237,20 +299,19 @@ impl AppState {
                 }
             };
             if self.with_publication(key, |publication| {
-                let snapshot = publication.snapshot.as_mut().expect("active upload owns its draft");
-                snapshot.files[upload.index].set_uploaded(attachment);
+                publication.snapshot.files[upload.index].set_uploaded(attachment);
             }).is_none() {
                 return;
             }
         }
         let request = self.publications.peek().iter().find(|job| job.key == key).map(Publication::request);
-        if let Some((input, target, router)) = request {
-            self.submit_publication(key, input, target, router, expected_account_id).await;
+        if let Some((input, target)) = request {
+            self.submit_publication(key, input, target, expected_account_id).await;
         }
     }
 
     async fn submit_publication(
-        self, key: Uuid, input: CreateNote, target: Target, router: RouterContext, expected_account_id: String,
+        self, key: Uuid, input: CreateNote, target: Target, expected_account_id: String,
     ) {
         let result = match &target {
             Target::Redraft { id, original_deleted, .. } => {
@@ -259,8 +320,8 @@ impl AppState {
             Target::Create { .. } => api::create_note(input, Some(expected_account_id)).await,
         };
         match result {
-            Ok(note) => self.publish_succeeded(key, target, note, router).await,
-            Err(err) if server_status(&err) == Some(412) => {
+            Ok(note) => self.publish_succeeded(key, note, false),
+            Err(err) if matches!(server_status(&err), Some(401 | 412)) => {
                 self.set_publish_failed(key, Phase::AccountChanged);
             }
             Err(err) => {
@@ -273,21 +334,40 @@ impl AppState {
         }
     }
 
-    async fn publish_succeeded(mut self, key: Uuid, target: Target, note: Note, router: RouterContext) {
-        let own_note = self.account.peek().as_ref().is_some_and(|viewer| viewer.id == note.author.id);
-        if !own_note {
-            self.set_publish_failed(key, Phase::PostFailed { stale: false });
+    pub(in crate::ui) fn matching_publication(self, note: &Note) -> Option<Uuid> {
+        let receipt = note.own_publish_receipt.as_deref()?;
+        let account = self.account.peek();
+        let viewer = &account.as_ref()?.id;
+        if !note.is_mine || &note.author.id != viewer { return None }
+        let jobs = self.publications.peek();
+        if owner_uncertain(&jobs) { return None }
+        jobs.iter().find(|job| {
+            receipt_matches(viewer, receipt, &job.snapshot.expected_account_id, &job.snapshot.input.request_id)
+        }).map(|job| job.key)
+    }
+
+    pub(in crate::ui) fn publish_succeeded(mut self, key: Uuid, note: Note, reconciled: bool) {
+        let jobs = self.publications.peek();
+        if owner_uncertain(&jobs) { return; }
+        let Some(index) = jobs.iter().position(|job| job.key == key) else { return };
+        let same_owner = jobs[index].snapshot.expected_account_id == note.author.id
+            && self.account.peek().as_ref().is_some_and(|viewer| viewer.id == note.author.id);
+        drop(jobs);
+        if !same_owner {
+            self.set_publish_failed(key, Phase::AccountChanged);
             return;
         }
-        if self.with_publication(key, |publication| {
-            publication.phase = Phase::Published;
-            publication.snapshot = None;
-        }).is_none() {
-            return;
+        let job = self.publications.write().remove(index);
+        if reconciled {
+            if let Some(task) = job.task { task.cancel(); }
+        }
+        let Snapshot { target, router, .. } = job.snapshot;
+        for head in self.publish_feeds.peek().iter().filter(|head| head.origin == job.origin) {
+            head.insert.call(note.clone());
         }
 
         match target {
-            Target::Create { standalone: true } => {
+            Target::Create { standalone: true, .. } => {
                 self.record_standalone_scope(&note.author.id, note.visibility);
                 self.sync_standalone_default(false);
             }
@@ -307,29 +387,53 @@ impl AppState {
                     if let Some(route) = replacement { let _ = router.replace(route); }
                 }
             }
-            Target::Create { standalone: false } => {}
+            Target::Create { standalone: false, .. } => {}
         }
         self.note_changed(note);
         self.refresh();
-
-        #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        gloo_timers::future::TimeoutFuture::new(4_000).await;
-        self.publications.write().retain(|publication| publication.key != key);
     }
 
-    fn recover_redraft(mut self, key: Uuid, opener: Option<std::rc::Rc<MountedData>>) {
+    fn can_restore(self, job: &Publication) -> bool {
+        if !job.phase.failed() || job.phase == Phase::AccountChanged || (self.composer_open)()
+            || !self.account.read().as_ref().is_some_and(|account| account.id == job.snapshot.expected_account_id)
+        { return false; }
+        match &job.snapshot.target {
+            Target::Redraft { .. } => true,
+            Target::Create { reply: Some((parent, _)), .. } => {
+                if self.reply_draft_target.read().as_deref() == Some(&parent.id) {
+                    !self.reply_draft.occupied()
+                } else {
+                    !self.reply_drafts.read().contains_key(&parent.id)
+                }
+            }
+            Target::Create { reply: None, .. } => !self.composer_draft.occupied(),
+        }
+    }
+
+    fn restore_publish(mut self, key: Uuid, opener: Option<Rc<MountedData>>) {
+        if owner_uncertain(&self.publications.peek()) { return; }
         if *self.composer_open.peek() {
             return;
         }
-        let mut jobs = self.publications.write();
-        let Some(index) = jobs.iter().position(|job| job.key == key && job.phase.failed() && job.original().is_some()) else {
+        let index = self.publications.peek().iter().position(|job| job.key == key && self.can_restore(job));
+        let Some(index) = index else {
             return;
         };
-        let job = jobs.remove(index);
-        let snapshot = job.snapshot.expect("failed publish retains its draft");
-        drop(jobs);
+        let job = self.publications.write().remove(index);
+        let snapshot = job.snapshot;
 
-        let Target::Redraft { id, .. } = snapshot.target else { unreachable!() };
+        let id = match snapshot.target {
+            Target::Create { reply, .. } => {
+                let (draft, parent, recipients) = match reply {
+                    Some((parent, recipients)) => (self.reply_draft, Some((*parent).clone()), recipients),
+                    None => (self.composer_draft, None, Default::default()),
+                };
+                self.open_composer(parent, opener, job.origin);
+                draft.restore_publication(snapshot.input, snapshot.files, recipients, snapshot.expected_account_id);
+                return;
+            }
+            Target::Redraft { id, .. } => id,
+        };
         let live = self.redraft.peek().as_ref().filter(|session| session.original.id == id)
             .map(|session| session.original.clone());
         let original = if let Some(original) = live {
@@ -347,52 +451,19 @@ impl AppState {
 
 fn remember_uploads(draft: &mut [PendingFile], staged: &[PendingFile]) {
     for file in staged {
-        if let PendingSource::Local { uploaded: Some(attachment), .. } = &file.source {
-            if let Some(pending) = draft.iter_mut().find(|pending| pending.key == file.key) {
+        if let PendingSource::Local { file: bytes, uploaded: Some(attachment) } = &file.source {
+            if let Some(pending) = draft.iter_mut().find(|pending| {
+                pending.key == file.key && pending.high_quality == file.high_quality
+                    && pending.local_file().is_some_and(|current| std::ptr::eq(current.inner(), bytes.inner()))
+            }) {
                 pending.set_uploaded(attachment.clone());
             }
         }
     }
 }
 
-#[component]
-pub(in crate::ui) fn TransferStatus(origin: PublicationOrigin) -> Element {
-    let state = use_context::<AppState>();
-    let jobs = state.publications.read();
-    let mut publications = jobs.iter().filter(|job| job.origin == origin).peekable();
-    if publications.peek().is_none() || state.account.read().is_none() {
-        return rsx! {};
-    }
-    let can_open_composer = !(state.composer_open)();
-    rsx! {
-        div { class: "timeline-transfer-status",
-            ul { class: "publish-transfers", aria_label: Message::PublishStatus.text(), aria_live: "polite",
-                for publication in publications {
-                    PublishStatusRow { key: "{publication.key}", id: publication.key, phase: publication.phase,
-                        recover: publication.phase.failed() && publication.original().is_some(), can_open_composer }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn PublishStatusRow(id: Uuid, phase: Phase, recover: bool, can_open_composer: bool) -> Element {
-    let state = use_context::<AppState>();
-    let mut opener = use_signal(|| None::<std::rc::Rc<MountedData>>);
-    rsx! {
-        li { class: "publish-transfer", span { {phase.text()} }
-            if phase.retryable() {
-                button { class: "text-button", r#type: "button", onclick: move |_| state.retry_publish(id), {Message::PublishRetry.text()} }
-            }
-            if recover {
-                button { class: "text-button", r#type: "button", disabled: !can_open_composer,
-                    onmounted: move |event| opener.set(Some(event.data())),
-                    onclick: move |_| state.recover_redraft(id, opener.peek().clone()), {Message::PublishRedraftRecover.text()}
-                }
-            }
-        }
-    }
+fn receipt_matches(viewer: &str, receipt: &str, owner: &str, request: &str) -> bool {
+    viewer == owner && receipt == request
 }
 
 pub(in crate::ui) fn use_unload_warning(state: AppState) {
@@ -400,7 +471,7 @@ pub(in crate::ui) fn use_unload_warning(state: AppState) {
     {
         let mut guard = use_signal(|| None::<unload::Guard>);
         use_effect(move || {
-            let unsent = state.publications.read().iter().any(|publication| publication.snapshot.is_some());
+            let unsent = !state.publications.read().is_empty();
             if unsent != guard.peek().is_some() {
                 guard.set(if unsent { unload::Guard::new() } else { None });
             }
@@ -439,6 +510,22 @@ mod unload {
 mod tests {
     use super::*;
     use crate::models::{Attachment, PollDraft, Visibility};
+
+    #[test]
+    fn late_upload_events_cannot_overwrite_processing_failure_or_next_file() {
+        let upload = |ordinal, percent| Phase::Uploading { ordinal, total: 2, percent };
+        assert!(upload(1, 30).accepts_progress(upload(1, 100)));
+        assert!(!upload(1, 100).accepts_progress(upload(1, 90)));
+        assert!(!upload(2, 0).accepts_progress(upload(1, 100)));
+        assert!(!Phase::UploadFailed { ordinal: 1, total: 2 }.accepts_progress(upload(1, 100)));
+    }
+
+    #[test]
+    fn concurrent_receipts_are_scoped_to_both_request_and_account() {
+        assert!(!receipt_matches("new-account", "request-1", "old-account", "request-1"));
+        assert!(!receipt_matches("owner", "request-2", "owner", "request-1"));
+        assert!(receipt_matches("owner", "request-2", "owner", "request-2"));
+    }
 
     fn stored(id: &str, alt: &str, sensitive: bool) -> PendingFile {
         PendingFile::stored(Attachment {

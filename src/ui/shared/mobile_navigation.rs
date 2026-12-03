@@ -52,6 +52,7 @@ pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
     let route = use_route::<Route>();
     let account = (state.account)();
     let mut open = use_signal(|| false);
+    let mut menu_trigger = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let close = use_callback(move |()| {
         if *open.peek() {
             #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -74,6 +75,7 @@ pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
             button { id: TRIGGER_ID, class: "icon-button", r#type: "button", aria_label: "메뉴", title: "메뉴",
                 aria_haspopup: "dialog", aria_expanded: open(), aria_controls: DRAWER_ID,
                 "data-shortcut-guide-return": "",
+                onmounted: move |event| menu_trigger.set(Some(event.data())),
                 onclick: move |_| {
                     #[cfg(all(feature = "web", target_arch = "wasm32"))]
                     open.set(drawer_browser::show());
@@ -119,7 +121,7 @@ pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
                 if open() {
                     nav { class: "sidebar-nav", aria_label: "앱 메뉴",
                         TimelineLink { active: active == "home", on_navigate: close }
-                        SidebarLinks { active: active.clone(), on_navigate: close }
+                        SidebarLinks { active: active.clone(), on_navigate: close, menu_trigger }
                         SettingsLink { active: active == "settings", on_navigate: close }
                         if let Some(account) = account {
                             super::SidebarMore { notifications_active: active == "notifications", close_drawer: close }
@@ -155,7 +157,10 @@ pub(super) fn NotificationsLink(active: bool, #[props(default)] on_navigate: Opt
 }
 
 #[component]
-pub(super) fn SidebarLinks(active: String, #[props(default)] on_navigate: Option<EventHandler<()>>) -> Element {
+pub(super) fn SidebarLinks(
+    active: String, #[props(default)] on_navigate: Option<EventHandler<()>>,
+    menu_trigger: Option<Signal<Option<std::rc::Rc<MountedData>>>>,
+) -> Element {
     let state = use_context::<AppState>();
     let route = use_route::<Route>();
     let nav = navigator();
@@ -174,6 +179,7 @@ pub(super) fn SidebarLinks(active: String, #[props(default)] on_navigate: Option
             Link { to: Route::Bookmarks {}, aria_label: Message::Bookmarks.text(), title: Message::Bookmarks.text(),
                 class: nav_class(active == "bookmarks"), aria_current: (active == "bookmarks").then_some("page"),
                 onclick: follow, Bookmark {} span { {Message::Bookmarks.text()} } }
+            crate::ui::composer::publishing::PublicationQueue { menu_trigger }
         }
     }
 }

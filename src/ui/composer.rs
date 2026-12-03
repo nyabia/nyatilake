@@ -102,8 +102,6 @@ pub fn Composer(
     let redraft_active = redraft_session.is_some();
     let reply_to = parent.as_ref().map(|note| note.id.clone());
     let replying = reply_to.is_some();
-    let quoting = quote_id.is_some();
-    let standalone = !replying && !quoting && !redraft_active && !edit_active;
     let mut reply_target = state.reply_draft_target;
 
     let parent_visibility = redraft_session
@@ -120,6 +118,10 @@ pub fn Composer(
         (Some(_), None) => state.composer_draft,
         (None, _) => local,
     };
+    let quote_id = quote_id.or_else(|| (draft.restored_quote)());
+    let quote_label = quote_label.or_else(|| draft.restored_quote.read().as_ref().map(|_| Message::PublishQuote.text()));
+    let quoting = quote_id.is_some();
+    let standalone = !replying && !quoting && !redraft_active && !edit_active;
     let DraftState {
         mut text,
         mut cw,
@@ -132,6 +134,7 @@ pub fn Composer(
         mut request_id,
         mut owner,
         mut reply,
+        mut restored_quote,
         ..
     } = draft;
 
@@ -401,6 +404,9 @@ pub fn Composer(
 
     let count = editor_text.chars().count();
     let submit_reply = reply_to.clone();
+    // Modal composers are keyed by account and parent; keep the restoration
+    // context without cloning the parent note on every keystroke.
+    let submit_parent = use_hook(|| parent.as_ref().map(|note| Rc::new(note.clone())));
     let submit_quote = quote_id.clone();
 
     // Publishing a redraft atomically replaces the original. The seed request
@@ -493,7 +499,9 @@ pub fn Composer(
             request_id: id,
             ..Default::default()
         };
-        let target = redraft.map_or(publishing::Target::Create { standalone }, |session| {
+        let target = redraft.map_or_else(|| publishing::Target::Create {
+            standalone, reply: submit_parent.as_ref().map(|note| (note.clone(), reply.peek().clone())),
+        }, |session| {
             let original_deleted = session.deleted
                 || state.redraft_already_deleted(&session.original.id, &input.request_id);
             publishing::Target::Redraft {
@@ -523,6 +531,7 @@ pub fn Composer(
             allow_quotes.set(false);
             poll.set(None);
             request_id.set(None);
+            restored_quote.set(None);
             visibility_chosen.set(false);
 
             if standalone {
@@ -804,6 +813,7 @@ pub fn Composer(
 
     let edit_notice = edit_session.zip(edit_target).map(|(session, id)| rsx! {
         p { class: "composer-direct-hint", {Message::RevisionHint.text()} }
+        edit::EditFederationNotice {}
         if let Some(message) = &session.error {
             ErrorNotice { message: message.clone() }
         }
@@ -833,7 +843,16 @@ pub fn Composer(
     let content = rsx! {
         form { class: "composer",
             onsubmit: move |event| { event.prevent_default(); submit.call(()); },
-            if let Some(label) = quote_label { div { class: "composer-heading", strong { "{label}" } } }
+            if let Some(label) = quote_label {
+                div { class: "composer-heading", strong { "{label}" }
+                    if restored_quote.read().is_some() {
+                        button { class: "text-button", r#type: "button", onclick: move |_| {
+                            restored_quote.set(None);
+                            invalidate_request.call(());
+                        }, {Message::PublishRemoveQuote.text()} }
+                    }
+                }
+            }
             if modal_open.is_some() {
                 header { class: "composer-header",
                     DialogTitle { class: "composer-title",

@@ -168,6 +168,10 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     assert_eq!(thread.note.id, "boost_activity");
     assert_eq!(thread.parent.unwrap().id, "boost_parent");
     assert_eq!(thread.replies.items[0].id, "boost_reply");
+    assert_eq!(thread.replies.items[0].own_publish_receipt.as_deref(), Some("r"));
+    assert!(original.own_publish_receipt.is_none());
+    let guest = read_thread(&mut conn, "boost_reply", None).await.unwrap();
+    assert!(serde_json::to_value(&guest.note).unwrap().get("own_publish_receipt").is_none());
 
     let quote = read_thread(&mut conn, "boost_original", viewer).await.unwrap();
     assert_eq!(quote.note.renote.as_ref().unwrap().id, "boost_parent");

@@ -24,3 +24,19 @@ pub fn Disclosure(
         }
     }
 }
+
+// Direct history URLs must also reveal their content without hydration.
+#[component]
+pub fn NativeDisclosure(
+    class: String,
+    trigger_class: Option<String>,
+    label: Element,
+    children: Element,
+) -> Element {
+    rsx! {
+        details { class,
+            summary { class: trigger_class, {label} }
+            {children}
+        }
+    }
+}

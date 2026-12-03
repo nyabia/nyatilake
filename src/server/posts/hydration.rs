@@ -77,6 +77,24 @@ pub(super) async fn recipient_handles(
     Ok(result)
 }
 
+/// Never load another actor's receipt (including for embedded renotes).
+async fn own_publish_receipts(
+    conn: &mut AsyncPgConnection, rows: &[NoteRow], viewer: Option<&str>,
+) -> diesel::QueryResult<HashMap<String, String>> {
+    use crate::server::schema::note_redrafts;
+    let Some(viewer) = viewer else { return Ok(HashMap::new()) };
+    let ids: Vec<_> = rows.iter().filter(|row| row.author_id == viewer && !row.pure_renote)
+        .map(|row| &row.id).collect();
+    if ids.is_empty() { return Ok(HashMap::new()) }
+
+    let receipts = notes::table
+        .left_join(note_redrafts::table.on(note_redrafts::replacement_id.eq(notes::id.nullable())))
+        .filter(notes::id.eq_any(ids)).filter(notes::author_id.eq(viewer)).filter(notes::local_author)
+        .select((notes::id, notes::request_id, note_redrafts::request_id.nullable()))
+        .load::<(String, String, Option<String>)>(conn).await?;
+    Ok(receipts.into_iter().map(|(id, create, redraft)| (id, redraft.unwrap_or(create))).collect())
+}
+
 pub(in crate::server) async fn hydrate(
     conn: &mut AsyncPgConnection,
     mut rows: Vec<NoteRow>,
@@ -89,6 +107,7 @@ pub(in crate::server) async fn hydrate(
     let target_positions = batches::append_renote_targets(conn, &mut rows, viewer)
         .await
         .map_err(db::internal)?;
+    let mut receipts = own_publish_receipts(conn, &rows, viewer).await.map_err(db::internal)?;
     let ids: Vec<_> = rows.iter().map(|n| n.id.as_str()).collect();
     let parents: Vec<_> = rows
         .iter()
@@ -508,6 +527,7 @@ pub(in crate::server) async fn hydrate(
                 bookmarked: marks.bookmarks.contains(&row.id),
                 profile_pinned: profile_pins.contains(&row.id),
                 is_mine: viewer == Some(row.author_id.as_str()),
+                own_publish_receipt: receipts.remove(&row.id),
                 mentions: mention_map.remove(&row.id).unwrap_or_default(),
                 body_mention_handles,
             })

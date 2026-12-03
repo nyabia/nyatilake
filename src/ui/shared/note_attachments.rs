@@ -1,7 +1,7 @@
-use super::{ConcealedAttachment, ImageViewer, Message};
+use super::{concealed_attachment::AttachmentBlurhash, ConcealedAttachment, ImageViewer, Message};
 use crate::models::Attachment;
 use dioxus::prelude::*;
-use lucide_dioxus::Eye;
+use lucide_dioxus::{Eye, EyeOff};
 use std::rc::Rc;
 
 struct Selection {
@@ -9,11 +9,12 @@ struct Selection {
     opener: Option<Rc<MountedData>>,
 }
 
+fn available_image(attachment: &Attachment) -> bool {
+    !attachment.unavailable && !attachment.url.is_empty() && attachment.mime_type.starts_with("image/")
+}
+
 fn viewable_image(attachment: &Attachment, toggled: bool) -> bool {
-    (attachment.sensitive == toggled)
-        && !attachment.unavailable
-        && !attachment.url.is_empty()
-        && attachment.mime_type.starts_with("image/")
+    attachment.sensitive == toggled && available_image(attachment)
 }
 
 #[component]
@@ -80,6 +81,40 @@ fn NoteAttachment(
     on_toggle: EventHandler<()>,
     on_open: EventHandler<Option<Rc<MountedData>>>,
 ) -> Element {
+    if available_image(&attachment) {
+        return rsx! { NoteImageAttachment { attachment, visible, on_toggle, on_open } };
+    }
+
+    rsx! {
+        div { class: "note-attachment",
+            if !visible {
+                ConcealedAttachment { sensitive: attachment.sensitive,
+                    blurhash: attachment.blurhash.clone(), on_reveal: on_toggle }
+            } else if attachment.unavailable || attachment.url.is_empty() {
+                span { if attachment.alt.is_empty() { "첨부를 볼 수 없습니다." } else { "{attachment.alt} · 첨부를 볼 수 없습니다." } }
+            } else {
+                if attachment.sensitive {
+                    button { r#type: "button", class: "text-button", aria_expanded: true,
+                        onclick: move |_| on_toggle.call(()), {Message::AttachmentHide.text()} }
+                }
+                if attachment.mime_type.starts_with("video/") {
+                    video { src: "{attachment.url}", controls: true, preload: "none", playsinline: true, aria_label: "첨부 동영상" }
+                } else if attachment.mime_type.starts_with("audio/") {
+                    audio { src: "{attachment.url}", controls: true, preload: "none", aria_label: "첨부 오디오" }
+                }
+                a { href: "{attachment.url}", download: "", rel: "noopener noreferrer", class: "text-button", if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn NoteImageAttachment(
+    attachment: Attachment,
+    visible: bool,
+    on_toggle: EventHandler<()>,
+    on_open: EventHandler<Option<Rc<MountedData>>>,
+) -> Element {
     let mut trigger = use_signal(|| None::<Rc<MountedData>>);
     // Try a replacement thumbnail at its new address; don't automatically
     // fetch the viewer rendition when a thumbnail fails.
@@ -91,16 +126,30 @@ fn NoteAttachment(
         let source = source.clone();
         use_callback(move |()| broken.set(Some(source.clone())))
     };
+    let id = format!("note-attachment-image-{}", dioxus::core::current_scope_id().0);
+    let label = match (visible, attachment.sensitive) {
+        (true, _) => Message::AttachmentImageHide,
+        (false, true) => Message::AttachmentImageRevealSensitive,
+        (false, false) => Message::AttachmentImageReveal,
+    }.text();
+    let control_label = if attachment.alt.is_empty() {
+        label.clone()
+    } else {
+        format!("{label} · {}", attachment.alt)
+    };
+
+    let ratio = if visible {
+        None
+    } else {
+        attachment.width.zip(attachment.height)
+            .filter(|&(width, height)| width > 0 && height > 0)
+            .map(|(width, height)| format!("--attachment-image-ratio:{width} / {height}"))
+    };
+
     rsx! {
         div { class: "note-attachment",
-            if !visible {
-                ConcealedAttachment { sensitive: attachment.sensitive,
-                    blurhash: attachment.blurhash.clone(), on_reveal: on_toggle }
-            }
-            if visible {
-                if attachment.unavailable || attachment.url.is_empty() {
-                    span { if attachment.alt.is_empty() { "첨부를 볼 수 없습니다." } else { "{attachment.alt} · 첨부를 볼 수 없습니다." } }
-                } else if attachment.mime_type.starts_with("image/") {
+            div { id: &id,
+                if visible {
                     button { r#type: "button", class: "attachment-link", aria_label: if attachment.alt.is_empty() { "첨부 그림 크게 보기" } else { "첨부 그림 크게 보기 · {attachment.alt}" },
                         aria_haspopup: "dialog",
                         onmounted: move |event| trigger.set(Some(event.data())),
@@ -125,21 +174,19 @@ fn NoteAttachment(
                             }
                         }
                     }
-                    button { r#type: "button", class: "attachment-conceal", title: Message::AttachmentHide.text(),
-                        aria_label: Message::AttachmentHide.text(), aria_expanded: true,
-                        onclick: move |event| { event.stop_propagation(); on_toggle.call(()); }, Eye {}
-                    }
                 } else {
-                    if attachment.sensitive {
-                        button { r#type: "button", class: "text-button", aria_expanded: true,
-                            onclick: move |_| on_toggle.call(()), {Message::AttachmentHide.text()} }
+                    div { class: "attachment-image-placeholder", "data-sensitive": "{attachment.sensitive}",
+                        aria_hidden: "true", style: ratio,
+                        if attachment.sensitive { AttachmentBlurhash { blurhash: attachment.blurhash } }
                     }
-                    if attachment.mime_type.starts_with("video/") {
-                        video { src: "{attachment.url}", controls: true, preload: "none", playsinline: true, aria_label: "첨부 동영상" }
-                    } else if attachment.mime_type.starts_with("audio/") {
-                        audio { src: "{attachment.url}", controls: true, preload: "none", aria_label: "첨부 오디오" }
-                    }
-                    a { href: "{attachment.url}", download: "", rel: "noopener noreferrer", class: "text-button", if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" } }
+                }
+            }
+            div { class: "attachment-image-controls",
+                button { r#type: "button", class: "attachment-visibility-toggle text-button",
+                    aria_label: control_label, aria_controls: &id, aria_expanded: visible,
+                    onclick: move |event| { event.stop_propagation(); on_toggle.call(()); },
+                    span { aria_hidden: "true", if visible { EyeOff {} } else { Eye {} } }
+                    "{label}"
                 }
             }
         }

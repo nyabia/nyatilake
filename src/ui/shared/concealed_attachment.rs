@@ -9,21 +9,28 @@ pub(in crate::ui) fn ConcealedAttachment(
     #[props(!optional)] blurhash: Option<String>,
     on_reveal: EventHandler<()>,
 ) -> Element {
-    let hash = blurhash.filter(|hash| sensitive && valid_media_blurhash(hash));
     rsx! {
         button { class: "attachment-reveal", r#type: "button", aria_expanded: false, "data-sensitive": "{sensitive}",
             onclick: move |event| { event.stop_propagation(); on_reveal.call(()); },
-            if let Some(hash) = hash {
-                canvas { key: "{hash}", width: 24, height: 18, aria_hidden: "true",
-                    onmounted: move |_event: MountedEvent| {
-                        #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                        paint(&_event.data(), &hash);
-                    }
-                }
-            }
+            if sensitive { AttachmentBlurhash { blurhash } }
             span { class: "attachment-reveal-label",
                 span { aria_hidden: "true", EyeOff {} }
                 {if sensitive { Message::AttachmentRevealSensitive } else { Message::AttachmentReveal }.text()}
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn AttachmentBlurhash(#[props(!optional)] blurhash: Option<String>) -> Element {
+    let Some(hash) = blurhash.filter(|hash| valid_media_blurhash(hash)) else {
+        return rsx! {};
+    };
+    rsx! {
+        canvas { key: "{hash}", width: 24, height: 18, aria_hidden: "true",
+            onmounted: move |_event: MountedEvent| {
+                #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                paint(&_event.data(), &hash);
             }
         }
     }

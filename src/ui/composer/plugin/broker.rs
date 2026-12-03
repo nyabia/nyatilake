@@ -52,6 +52,8 @@ struct Commands {
     broker: Rc<Broker>,
     complete: bool,
     download: bool,
+    png_download: bool,
+    png_copy: bool,
     recovery: bool,
 }
 
@@ -103,6 +105,9 @@ impl Broker {
             ("type", kind.into()),
         ] {
             let _ = Reflect::set(&packet, &key.into(), &value);
+        }
+        if kind == "start" || kind == "start-with-upload-confirmation" {
+            let _ = Reflect::set(&packet, &"hostToolbar".into(), &true.into());
         }
         if let Some(request) = request {
             let _ = Reflect::set(&packet, &"requestId".into(), &request.into());
@@ -157,6 +162,8 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
             let kind = match command {
                 EditorCommand::Complete if commands.complete => "request-complete",
                 EditorCommand::Download if commands.download => "request-project-download",
+                EditorCommand::PngDownload if commands.png_download => "request-png-download",
+                EditorCommand::PngCopy if commands.png_copy => "request-png-copy",
                 _ => return,
             };
             if commands.broker.send(kind, None, None) {
@@ -193,6 +200,8 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                     broker,
                     complete: field(&data, "hostComplete").as_bool() == Some(true),
                     download: field(&data, "projectDownload").as_bool() == Some(true),
+                    png_download: field(&data, "pngDownload").as_bool() == Some(true),
+                    png_copy: field(&data, "pngCopy").as_bool() == Some(true),
                     recovery: field(&data, "recovery").as_bool() == Some(true),
                 }));
                 phase.set(Phase::Drawing);
@@ -277,6 +286,8 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
     let commands = commands.read();
     let complete = commands.as_ref().is_some_and(|commands| commands.complete);
     let download = commands.as_ref().is_some_and(|commands| commands.download);
+    let png_download = commands.as_ref().is_some_and(|commands| commands.png_download);
+    let png_copy = commands.as_ref().is_some_and(|commands| commands.png_copy);
     let recovery = commands.as_ref().is_some_and(|commands| commands.recovery);
     let notice = notice.read();
     let status = match current {
@@ -296,6 +307,8 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
     let controls = EditorControls {
         complete,
         download,
+        png_download,
+        png_copy,
         recovery,
         send: Some(send),
         blocked: current != Phase::Drawing || !approved,
@@ -311,6 +324,7 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
             controls,
             iframe {
                 class: "attachment-editor-broker",
+                allow: "clipboard-write",
                 id: "{frame_id}",
                 title: "외부 그림 편집기",
                 referrerpolicy: "no-referrer",

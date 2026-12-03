@@ -1,5 +1,5 @@
 use super::{auth, config, db, note_routes, posts, private_responses, CONFIG};
-use super::schema::{accounts, blocks, note_redrafts, notes, outbox, sessions};
+use super::schema::{accounts, blocks, note_redrafts, note_revisions, notes, outbox, sessions};
 use crate::models::note_path_id;
 use chrono::{Duration, Utc};
 use clap::Parser;
@@ -126,6 +126,34 @@ async fn note_urls_keep_object_identity_and_do_not_disclose_inaccessible_redraft
     assert_eq!(page.status(), StatusCode::OK);
     assert!(page.text().await.unwrap().contains(EDIT));
 
+    let history_url = format!("{web}/history");
+    let older_url = format!("{history_url}?before=2");
+    let revisions: Vec<_> = (2..=21).map(|revision| (
+        note_revisions::note_id.eq(edited),
+        note_revisions::revision.eq(revision),
+        note_revisions::revised_at.eq(Utc::now()),
+        note_revisions::body.eq(format!("Lifecycle version {revision}")),
+    )).collect();
+    diesel::insert_into(note_revisions::table).values(revisions).execute(&mut conn).await.unwrap();
+    let latest_history = http.get(&history_url, HTML, false).await;
+    assert_eq!(latest_history.status(), StatusCode::OK);
+    let has = |page: &scraper::Html, selector: &str| {
+        page.select(&scraper::Selector::parse(selector).unwrap()).next().is_some()
+    };
+    let latest_history = scraper::Html::parse_document(&latest_history.text().await.unwrap());
+    assert!(has(&latest_history, "[data-revision='2'] [data-older-revision='1']"));
+    assert!(!has(&latest_history, "[data-revision='1']"));
+    assert!(has(&latest_history, &format!("a[href='{older_url}']")));
+
+    let older_history = http.get(&older_url, HTML, false).await;
+    assert_eq!(older_history.status(), StatusCode::OK);
+    let older_history = older_history.text().await.unwrap();
+    assert!(older_history.contains(BODY));
+    let older_history = scraper::Html::parse_document(&older_history);
+    assert!(has(&older_history, "[data-revision='1'] [data-older-revision='0']"));
+    assert!(has(&older_history, "[data-revision='0']"));
+    assert!(!has(&older_history, "[data-revision='2']"));
+
     let live = json(http.get(&legacy, AP, false).await, StatusCode::OK, AP).await;
     let create = json(http.get(&legacy_activity, AP, false).await, StatusCode::OK, AP).await;
     assert_eq!(live["id"], format!("{origin}{legacy}"));
@@ -175,6 +203,11 @@ async fn note_urls_keep_object_identity_and_do_not_disclose_inaccessible_redraft
     }
     unavailable(http.get(&legacy, HTML, true).await, true).await;
     unavailable(http.get(&web, HTML, true).await, true).await;
+    let blocked_history = http.get(&older_url, HTML, true).await;
+    assert_eq!(blocked_history.status(), StatusCode::NOT_FOUND);
+    assert_eq!(blocked_history.headers()[header::CACHE_CONTROL], "private, no-store");
+    let blocked_history = blocked_history.text().await.unwrap();
+    assert!(!blocked_history.contains(BODY) && !blocked_history.contains(EDIT));
     let missing_page = format!("/notes/{}", note_path_id(&missing));
     unavailable(http.get(&missing_page, HTML, true).await, true).await;
     let invalid = http.get(&legacy, "image/png", false).await;

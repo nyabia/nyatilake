@@ -421,6 +421,9 @@ pub struct Note {
     #[serde(default)]
     pub profile_pinned: bool,
     pub is_mine: bool,
+    /// Idempotency receipt, projected only for the authenticated author.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_publish_receipt: Option<String>,
     #[serde(default)]
     pub mentions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -474,6 +477,8 @@ pub struct NoteRevisions {
     pub note_id: String,
     pub editable: bool,
     pub items: Vec<NoteRevision>,
+    /// The first row on the next page, for comparing this page's last version.
+    pub older_neighbor: Option<NoteRevision>,
     pub next_before: Option<i32>,
 }
 

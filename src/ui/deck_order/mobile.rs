@@ -331,7 +331,6 @@ pub(in crate::ui) fn MobileWorkspace(
                 "data-shortcut-key": column.map(Column::key),
                 for column in column.iter().copied() {
                     div { key: "{column.key()}", class: "feed-slot", "data-shortcut-key": column.key(), hidden: !show_feed,
-                        if show_feed { TransferStatus { origin: PublicationOrigin::Feed(column) } }
                         TimelineFeed { column, active: show_feed, shown: show_feed }
                     }
                 }
@@ -339,7 +338,6 @@ pub(in crate::ui) fn MobileWorkspace(
                     {
                         let origin = timeline_origin.map_or_else(|| PublicationOrigin::Page(route), PublicationOrigin::Feed);
                         rsx! {
-                            TransferStatus { origin: origin.clone() }
                             TimelineNote { id, column: placement.as_ref().map_or(Column::Home, |place| place.column), placement, origin }
                         }
                     }

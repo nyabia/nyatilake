@@ -612,7 +612,6 @@ pub fn Timeline(
             div { class: "workspace notifications-mode",
                 div { class: "feed-columns",
                     div { class: "feed-slot",
-                        if shown { TransferStatus { origin: PublicationOrigin::Feed(Column::Notifications) } }
                         TimelineFeed { key: "{viewer}", column: Column::Notifications, active: true, shown, standalone: true }
                     }
                 }
@@ -662,9 +661,6 @@ fn SingleTimeline(
                 "data-shortcut-key": active.key(),
                 for column in Column::ALL {
                     div { key: "{column.key()}", class: "feed-slot", "data-shortcut-key": column.key(), hidden: active != column,
-                        if shown && active == column {
-                            TransferStatus { origin: origin.clone() }
-                        }
                         TimelineFeed { column, active: shown && active == column, shown: shown && !detail && active == column }
                         if active == column {
                             if let Some(id) = &note_id {
@@ -728,6 +724,7 @@ pub(super) fn TimelineNote(id: String, column: Column, placement: Option<NotePla
                 }
                 for placement in [placement] {
                     div { key: "{id}-{placement:?}", class: "feed-scroll app-note-scroll",
+                        TransferStatus { origin: origin.clone() }
                         SuspenseBoundary { fallback: |_| rsx! { Loading {} },
                             AppNoteDetail { id: note_db_id(&id), placement: placement.unwrap_or_default(), origin: origin.clone() }
                         }

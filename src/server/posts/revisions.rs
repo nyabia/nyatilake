@@ -11,6 +11,12 @@ use diesel::{dsl::exists, prelude::*};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
+const HISTORY_PAGE_SIZE: usize = 20;
+
+fn revision_row((revision, at, body, cw): (i32, DateTime<Utc>, String, Option<String>)) -> NoteRevision {
+    NoteRevision { revision, revised_at: at.to_rfc3339(), body, cw }
+}
+
 pub(crate) async fn history(
     id: String,
     before: Option<i32>,
@@ -27,23 +33,19 @@ pub(crate) async fn history(
             if let Some(before) = before {
                 query = query.filter(rev::revision.lt(before));
             }
-            let rows = query
+            let mut rows = query
                 .order(rev::revision.desc())
-                .limit(21)
+                .limit((HISTORY_PAGE_SIZE + 1) as i64)
                 .select((rev::revision, rev::revised_at, rev::body, rev::cw))
                 .load::<(i32, DateTime<Utc>, String, Option<String>)>(conn)
                 .await?;
-            let next_before = (rows.len() > 20).then(|| rows[19].0);
-            let mut items: Vec<_> = rows
-                .into_iter()
-                .take(20)
-                .map(|(revision, at, body, cw)| NoteRevision {
-                    revision,
-                    revised_at: at.to_rfc3339(),
-                    body,
-                    cw,
-                })
-                .collect();
+            let older_neighbor = if rows.len() > HISTORY_PAGE_SIZE {
+                rows.pop().map(revision_row)
+            } else {
+                None
+            };
+            let next_before = older_neighbor.as_ref().map(|_| rows[HISTORY_PAGE_SIZE - 1].0);
+            let mut items: Vec<_> = rows.into_iter().map(revision_row).collect();
             if items.is_empty() && before.is_none() {
                 items.push(NoteRevision {
                     revision: 0,
@@ -56,6 +58,7 @@ pub(crate) async fn history(
                 editable: !note.pure_renote && viewer == Some(note.author_id.as_str()),
                 note_id: note.id,
                 items,
+                older_neighbor,
                 next_before,
             })
         })

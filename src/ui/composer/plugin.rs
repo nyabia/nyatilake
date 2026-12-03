@@ -202,6 +202,8 @@ pub(super) fn AttachmentEditor(actions: AttachmentActions, invocation: Invocatio
 struct EditorControls {
     complete: bool,
     download: bool,
+    png_download: bool,
+    png_copy: bool,
     recovery: bool,
     send: Option<Callback<EditorCommand>>,
     blocked: bool,
@@ -212,6 +214,8 @@ struct EditorControls {
 enum EditorCommand {
     Complete,
     Download,
+    PngDownload,
+    PngCopy,
 }
 
 #[component]
@@ -238,16 +242,33 @@ fn Workbench(
             header { inert: confirming.then_some(""),
                 div { class: "attachment-editor-name",
                     DialogTitle { class: "composer-title", "{title}" }
-                    small { class: "attachment-editor-destination", title: "{destination}", "{destination}" }
+                    p { class: "attachment-editor-status", role: "status", title: "{status}", "{status}" }
                 }
-                p { class: "attachment-editor-status", role: "status", "{status}" }
-                if let Some(send) = controls.send {
-                    if controls.download {
-                        button { class: "button", r#type: "button", "data-attachment-editor-download": "",
-                            tabindex: confirming.then_some("-1"),
-                            disabled: controls.blocked, onclick: move |_| send.call(EditorCommand::Download), "작업 파일"
+                crate::ui::shared::NativeDisclosure { class: "attachment-editor-more",
+                    trigger_class: "button", label: rsx! { "더 보기" },
+                    div { class: "attachment-editor-menu",
+                        p { class: "attachment-editor-destination", "편집기: {destination}" }
+                        p { class: "attachment-editor-menu-status", "{status}" }
+                        if let Some(send) = controls.send {
+                            if controls.download {
+                                button { class: "button", r#type: "button", "data-attachment-editor-download": "",
+                                    disabled: controls.blocked, onclick: move |_| send.call(EditorCommand::Download), "작업 파일"
+                                }
+                            }
+                            if controls.png_download {
+                                button { class: "button", r#type: "button", "data-attachment-editor-png-download": "",
+                                    disabled: controls.blocked, onclick: move |_| send.call(EditorCommand::PngDownload), "PNG 다운로드"
+                                }
+                            }
+                            if controls.png_copy {
+                                button { class: "button", r#type: "button", "data-attachment-editor-png-copy": "",
+                                    disabled: controls.blocked, onclick: move |_| send.call(EditorCommand::PngCopy), "PNG 복사"
+                                }
+                            }
                         }
                     }
+                }
+                if let Some(send) = controls.send {
                     if controls.complete {
                         button { class: "button button-primary", r#type: "button", "data-attachment-editor-complete": "",
                             tabindex: confirming.then_some("-1"),

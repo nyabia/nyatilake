@@ -1,12 +1,12 @@
 use super::{visibility_label, Avatar, DisplayName, Message};
-use crate::ui::{local_domain, profile_link, Route};
+use crate::ui::{local_domain, profile_link};
 use crate::{
     models::{Account, NoteSite, Visibility},
     ui::i18n::note_age,
 };
 use chrono::Utc;
 use dioxus::prelude::*;
-use lucide_dioxus::{Globe, House, LockKeyhole, Mail, Repeat2, RotateCcwClock};
+use lucide_dioxus::{Globe, House, LockKeyhole, Mail, Repeat2};
 
 #[derive(Clone)]
 struct NoteHeaderContext {
@@ -104,7 +104,7 @@ pub(in crate::ui) fn NoteHeading(
     } else {
         (created_at.clone(), created_at.clone())
     };
-    let history = edited.then(|| Route::RevisionPage { id: public_id.clone() });
+    let history_id = edited.then(|| public_id.clone());
     rsx! {
         div { class: "note-heading",
             Link { to: profile.clone(), class: "avatar-link", aria_label: "{author.display_name} 프로필",
@@ -120,10 +120,8 @@ pub(in crate::ui) fn NoteHeading(
                     crate::ui::note_navigation::NoteLink { id, public_id, class: "note-time", permalink: true, title: full_time.clone(), aria_label: "{full_time}에 게시한 글 열기",
                         time { datetime: created_at, "{time_label}" }
                     }
-                    if let Some(to) = history {
-                        Link { to, class: "note-history-link", title: Message::NoteRevisions.text(), aria_label: Message::NoteRevisions.text(),
-                            span { aria_hidden: "true", RotateCcwClock {} }
-                        }
+                    if let Some(id) = history_id {
+                        crate::ui::revisions::RevisionLink { key: "{id}", id }
                     }
                     span { class: "visibility-indicator", title: "공개 범위",
                         VisibilityIcon { value: visibility }

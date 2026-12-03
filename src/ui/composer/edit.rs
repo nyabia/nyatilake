@@ -3,6 +3,11 @@ use crate::ui::i18n::Message;
 use dioxus::prelude::*;
 use std::rc::Rc;
 
+#[component]
+pub(super) fn EditFederationNotice() -> Element {
+    rsx! { p { class: "composer-direct-hint edit-federation-notice", {Message::EditFederationNotice.text()} } }
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct EditSession {
     pub(super) public_id: String,
