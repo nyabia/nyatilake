@@ -284,7 +284,10 @@ fn AppWorkspace() -> Element {
             TransferStatus { origin: PublicationOrigin::Page(route) }
         }
         if let Workspace::Search(query) = &source {
-            div { hidden: detail, AppSearch { key: "{query}", query: query.clone() } }
+            // Reconcile query changes as keyed fragments, not as props on a mounted search.
+            for query in [query] {
+                div { key: "{query}", hidden: detail, AppSearch { query: query.clone() } }
+            }
         }
         if source == Workspace::Bookmarks {
             div { hidden: detail, AppBookmarks {} }

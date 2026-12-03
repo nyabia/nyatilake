@@ -64,6 +64,40 @@ fn sharkey_actor_and_public_note_keep_extension_values() {
 }
 
 #[test]
+fn iceshrimp_actor_accepts_only_registered_move_definitions() {
+    let moved_to = "https://www.w3.org/ns/activitystreams#movedTo";
+    let actor = json!({
+        "@context": [AS, SECURITY, {
+            "movedTo": {"@id": moved_to, "@type": "@id"},
+            "movedToUri": "as:movedTo"
+        }],
+        "id": "https://peer.example/users/1",
+        "type": "Person",
+        "preferredUsername": "someone",
+        "inbox": "https://peer.example/users/1/inbox",
+        "movedToUri": "https://elsewhere.example/users/2"
+    });
+    assert_eq!(parse(&serde_json::to_vec(&actor).unwrap()).unwrap(), actor);
+    assert!(!super::extensions::independent_property_term("movedToUri"));
+    assert!(!super::extensions::independent_property_iri(moved_to));
+
+    for (key, definition) in [
+        ("renamedMove", json!(moved_to)),
+        ("movedToUri", json!("as:actor")),
+        ("movedToUri", json!("@id")),
+        ("movedToUri", json!({"@id": "as:movedTo", "@type": "@id"})),
+        ("as", json!(EXT)),
+        ("movedTo", json!({"@id": "https://w3id.org/security#owner", "@type": "@id"})),
+        ("movedTo", json!({"@id": moved_to, "@type": "@vocab"})),
+        ("movedTo", json!({"@id": moved_to, "@type": "@id", "@container": "@set"})),
+    ] {
+        let mut changed = actor.clone();
+        changed["@context"][2][key] = definition;
+        assert!(validate(&changed).is_err(), "accepted {}", changed["@context"][2]);
+    }
+}
+
+#[test]
 fn never_allowlisted_independent_definitions_are_opaque_data() {
     let document = json!({
         "@context": [AS, {
@@ -337,7 +371,7 @@ fn known_extension_aliases_and_unsafe_shapes_stay_refused() {
             "tootNew": "toot:neverSeenTootTerm",
             "tootNewFull": "http://joinmastodon.org/ns#neverSeenFullTootTerm",
             "fepNewFull": "https://w3id.org/fep/7aa9#neverSeenFeature",
-            "attributionDomains": {"@id": "toot:attributionDomains", "@container": "@set"},
+            "attributionDomains": {"@id": "http://joinmastodon.org/ns#attributionDomains", "@container": "@set"},
             "listDef": {"@id": "indep:listDef", "@container": "@list"},
             "setDef": {"@id": "indep:setDef", "@container": "@set"},
             "graphDef": {"@id": "indep:graphDef", "@container": "@graph"},

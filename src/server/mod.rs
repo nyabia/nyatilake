@@ -117,7 +117,8 @@ pub fn launch() {
             router
                 .route("/emojis/{name}", get(emojis::object))
                 .route("/ap/media/{id}", get(federation::private_media::serve))
-                .route("/ap/instance", get(federation::instance::actor))
+                .route(federation::instance::ACTOR_PATH, get(federation::instance::actor))
+                .route(federation::instance::OUTBOX_PATH, get(federation::instance::outbox))
                 .route("/ap/actors/{id}", get(federation::actor))
                 .route("/.well-known/webfinger", get(federation::webfinger))
                 .route("/.well-known/nodeinfo", get(federation::nodeinfo::discovery))

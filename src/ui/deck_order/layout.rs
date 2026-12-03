@@ -58,6 +58,7 @@ pub(super) fn column_for(kind: &DeckKind) -> Option<Column> {
         DeckKind::Home => Column::Home,
         DeckKind::Local => Column::Local,
         DeckKind::Social => Column::Social,
+        DeckKind::Global => Column::Global,
         DeckKind::Notifications => Column::Notifications,
         DeckKind::Empty | DeckKind::Widgets { .. } => return None,
     })
@@ -72,7 +73,7 @@ pub(super) fn note_cell<'a>(layout: &'a DeckLayout, place: Option<&NotePlacement
             return cells(layout).find(|cell| column_for(&cell.kind) == Some(place.column));
         }
     }
-    cells(layout).find(|cell| matches!(column_for(&cell.kind), Some(Column::Home | Column::Local | Column::Social)))
+    cells(layout).find(|cell| column_for(&cell.kind).is_some_and(|column| column != Column::Notifications))
 }
 
 pub(super) fn can_move(layout: &DeckLayout, stack: usize, row: usize, direction: Direction) -> bool {

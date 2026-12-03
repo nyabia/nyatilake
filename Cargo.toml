@@ -75,7 +75,7 @@ web = [
     "web-sys/Headers", "web-sys/ReadableStream", "web-sys/ReadableStreamDefaultReader",
     "web-sys/ImageData",
     "web-sys/ProgressEvent", "web-sys/XmlHttpRequest", "web-sys/XmlHttpRequestUpload",
-    "web-sys/MediaQueryList",
+    "web-sys/FocusOptions", "web-sys/MediaQueryList",
     "web-sys/RequestCache", "web-sys/RequestInit", "web-sys/RequestMode",
     "web-sys/RequestRedirect", "web-sys/Response",
 ]

@@ -18,8 +18,12 @@ pub(super) fn write_pairs<const N: usize>(f: &mut fmt::Formatter<'_>, fields: [(
 }
 
 pub(super) fn search_term(value: &str) -> String {
+    bounded_search_term(value, 100)
+}
+
+pub(super) fn bounded_search_term(value: &str, max_chars: usize) -> String {
     let term = value.trim();
-    let end = term.char_indices().nth(100).map_or(term.len(), |(end, _)| end);
+    let end = term.char_indices().nth(max_chars).map_or(term.len(), |(end, _)| end);
     term[..end].trim_end().to_owned()
 }
 
@@ -37,5 +41,16 @@ mod tests {
         let admin = "/admin?section=emojis&tab=remote&q=fish%26tab%3Dmanual%26group%3Dc%3Afoo";
         let route = admin.parse::<Route>().unwrap();
         assert_eq!(route.to_string(), admin);
+    }
+
+    #[test]
+    fn note_search_url_survives_query_parsing_past_the_keyword_limit() {
+        let url = format!("https://social.example/notes/{}?p=a%26b&index=2", "n".repeat(110));
+        let encoded = url::form_urlencoded::byte_serialize(url.as_bytes()).collect::<String>();
+        let route = format!("/search?q={encoded}&tab=notes").parse::<Route>().unwrap();
+
+        let output = route.to_string();
+        let query = output.split_once('?').unwrap().1;
+        assert_eq!(super::pairs(query).find(|(key, _)| key == "q").unwrap().1, url);
     }
 }

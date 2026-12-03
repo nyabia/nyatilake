@@ -31,8 +31,9 @@ const CORE_NAMESPACES: [&str; 3] = [
 const REJECTED: &str = "unsupported or redefined context term";
 
 pub(super) fn structured_term(key: &str) -> bool {
-    // A malformed scalar preview is ignored, never walked as an embedded object.
-    key != "blurhash" && (TABLE.reserved.contains(key) || TABLE.terms.contains_key(key))
+    // Scalar blurhash and the legacy move alias are not embedded objects.
+    !matches!(key, "blurhash" | "movedToUri")
+        && (TABLE.reserved.contains(key) || TABLE.terms.contains_key(key))
 }
 
 pub(super) fn check_entry(
@@ -56,7 +57,10 @@ pub(super) fn check_entry(
                 match TABLE.terms.get(key) {
                     Some(definitions) if definitions.contains(value) => {}
                     Some(definitions) => {
-                        ensure!(matches_compact(definitions, value, map), "{REJECTED}")
+                        ensure!(
+                            definitions.iter().any(|fixed| equivalent_definition(fixed, value, map)),
+                            "{REJECTED}"
+                        )
                     }
                     None => {
                         ensure!(!TABLE.reserved.contains(key.as_str()), "{REJECTED}");
@@ -82,21 +86,50 @@ fn canonical_type_definition(key: &str, value: &Value, map: &Map<String, Value>)
                 && declared_namespace(map, "as") == Some(CORE_NAMESPACES[0]))
 }
 
-fn matches_compact(definitions: &[Value], value: &Value, map: &Map<String, Value>) -> bool {
-    let Some((prefix, suffix)) = value.as_str().and_then(simple_compact) else {
-        return false;
+fn equivalent_definition(fixed: &Value, value: &Value, map: &Map<String, Value>) -> bool {
+    let (full, compact) = match (fixed, value) {
+        (Value::String(full), Value::String(compact)) => (full.as_str(), compact.as_str()),
+        (Value::Object(fixed), Value::Object(value)) => {
+            let (Some(fixed_id), Some(value_id)) = (
+                fixed.get("@id").and_then(Value::as_str),
+                value.get("@id").and_then(Value::as_str),
+            ) else {
+                return false;
+            };
+            if fixed.len() != value.len()
+                || fixed.iter().any(|(key, field)| key != "@id" && value.get(key) != Some(field))
+            {
+                return false;
+            }
+            // A bundled compact IRI uses its fixed namespace, never an
+            // incoming prefix declaration, when compared to a full IRI.
+            if matches_iri(value_id, fixed_id, |prefix| {
+                TABLE.terms.get(prefix)?.first()?.as_str().and_then(absolute_namespace)
+            }) {
+                return true;
+            }
+            (fixed_id, value_id)
+        }
+        _ => return false,
     };
-    let Some(namespace) = declared_namespace(map, prefix) else {
-        return false;
-    };
-    TABLE
-        .terms
-        .get(prefix)
-        .is_some_and(|forms| forms.iter().any(|form| form.as_str() == Some(namespace)))
-        && definitions
+    matches_iri(full, compact, |prefix| {
+        let namespace = declared_namespace(map, prefix)?;
+        TABLE.terms.get(prefix)?
             .iter()
-            .filter_map(Value::as_str)
-            .any(|iri| iri.strip_prefix(namespace) == Some(suffix))
+            .any(|form| form.as_str() == Some(namespace))
+            .then_some(namespace)
+    })
+}
+
+fn matches_iri<'a>(
+    full: &str,
+    compact: &str,
+    namespace: impl FnOnce(&str) -> Option<&'a str>,
+) -> bool {
+    let Some((prefix, suffix)) = simple_compact(compact) else {
+        return false;
+    };
+    namespace(prefix).is_some_and(|namespace| full.strip_prefix(namespace) == Some(suffix))
 }
 
 fn check_extension(value: &Value, map: &Map<String, Value>) -> anyhow::Result<()> {
@@ -167,6 +200,10 @@ pub(in crate::server::federation) fn declared_namespace<'a>(
         Value::Object(entry) if entry.get("@prefix") == Some(&Value::Bool(true)) => entry.get("@id")?.as_str()?,
         _ => return None,
     };
+    absolute_namespace(value)
+}
+
+fn absolute_namespace(value: &str) -> Option<&str> {
     (value.ends_with(['#', '/']) && absolute_http(value)).then_some(value)
 }
 
@@ -235,9 +272,7 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
         .filter(|(_, definitions)| {
             !definitions.is_empty()
                 && definitions.iter().all(|definition| {
-                    definition
-                        .as_str()
-                        .is_some_and(|target| absolute_http(target) && target.ends_with(['#', '/']))
+                    definition.as_str().and_then(absolute_namespace).is_some()
                 })
         })
         .map(|(name, definitions)| (name.as_str(), definitions[0].as_str().unwrap()))

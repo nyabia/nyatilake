@@ -1,3 +1,4 @@
+pub(super) mod global;
 mod home;
 pub(super) mod hydration;
 mod notification_previews;
@@ -253,30 +254,39 @@ fn emoji_excerpt(
 
 pub(super) async fn page(
     conn: &mut AsyncPgConnection,
-    mut query: notes::BoxedQuery<'static, Pg>,
+    query: notes::BoxedQuery<'static, Pg>,
     before: Option<String>,
     viewer: Option<&str>,
 ) -> Result<FeedPage, ServerFnError> {
+    let rows = page_rows(conn, query, before).await?;
+    page_from_rows(conn, rows, viewer, false).await
+}
+
+async fn page_rows(
+    conn: &mut AsyncPgConnection,
+    mut query: notes::BoxedQuery<'static, Pg>,
+    before: Option<String>,
+) -> Result<Vec<NoteRow>, ServerFnError> {
     if let Some(before) = before {
         if before.len() > 64 {
             return Err(auth::error(400, "페이지 위치가 올바르지 않습니다."));
         }
         query = query.filter(notes::id.lt(before));
     }
-    let rows = query
+    query
         .order(notes::id.desc())
         .limit(PAGE_SIZE + 1)
         .select(NoteRow::as_select())
         .load::<NoteRow>(conn)
         .await
-        .map_err(db::internal)?;
-    page_from_rows(conn, rows, viewer).await
+        .map_err(db::internal)
 }
 
 async fn page_from_rows(
     conn: &mut AsyncPgConnection,
     mut rows: Vec<NoteRow>,
     viewer: Option<&str>,
+    global: bool,
 ) -> Result<FeedPage, ServerFnError> {
     let has_more = rows.len() > PAGE_SIZE as usize;
     rows.truncate(PAGE_SIZE as usize);
@@ -285,10 +295,12 @@ async fn page_from_rows(
     } else {
         None
     };
-    Ok(FeedPage {
-        items: hydrate(conn, rows, viewer).await?,
-        next_cursor,
-    })
+    let items = if global {
+        hydration::hydrate_global(conn, rows, viewer).await?
+    } else {
+        hydrate(conn, rows, viewer).await?
+    };
+    Ok(FeedPage { items, next_cursor })
 }
 
 pub async fn feed(
@@ -403,7 +415,7 @@ pub async fn feed_as(
                 } else {
                     home::rows(conn, &user.id, before.as_deref(), ceiling.as_deref()).await?
                 };
-                Ok(page_from_rows(conn, rows, Some(&user.id)).await?)
+                Ok(page_from_rows(conn, rows, Some(&user.id), false).await?)
             })
             .await
             .map_err(|err| err.0),
@@ -411,7 +423,26 @@ pub async fn feed_as(
             let query = local_notes(&user.id, ceiling.as_deref());
             page(&mut conn, query, before, Some(&user.id)).await
         }
+        FeedKind::Global => conn
+            .build_transaction()
+            .read_only()
+            .repeatable_read()
+            .run::<_, TransactionError, _>(async |conn| {
+                Ok(page_global(conn, &user.id, before, ceiling.as_deref()).await?)
+            })
+            .await
+            .map_err(|err| err.0),
     }
+}
+
+async fn page_global(
+    conn: &mut AsyncPgConnection,
+    viewer: &str,
+    before: Option<String>,
+    ceiling: Option<&str>,
+) -> Result<FeedPage, ServerFnError> {
+    let rows = page_rows(conn, global::timeline(viewer, ceiling), before).await?;
+    page_from_rows(conn, rows, Some(viewer), true).await
 }
 
 pub async fn public_preview() -> Result<FeedPage, ServerFnError> {

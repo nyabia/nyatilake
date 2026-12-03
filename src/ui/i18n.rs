@@ -178,6 +178,7 @@ messages! {
     ColumnInfoHome => "column-info-home",
     ColumnInfoLocal => "column-info-local",
     ColumnInfoSocial => "column-info-social",
+    ColumnInfoGlobal => "column-info-global",
     ColumnInfoNotifications => "column-info-notifications",
     ColumnInfoWidgets => "column-info-widgets",
     ColumnInfoEmpty => "column-info-empty",

@@ -66,6 +66,7 @@
     "memorial": ["toot:memorial"],
     "misskey": ["https://misskey-hub.net/ns#"],
     "movedTo": [{"@id": "as:movedTo", "@type": "@id"}],
+    "movedToUri": ["as:movedTo"],
     "ostatus": ["http://ostatus.org#"],
     "publicKey": [{"@id": "sec:publicKey", "@type": "@id"}],
     "publicKeyPem": ["sec:publicKeyPem"],

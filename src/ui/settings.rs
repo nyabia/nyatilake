@@ -482,6 +482,7 @@ fn MobilePrimaryFeedSettings(account_id: String) -> Element {
         (FeedKind::Home, Column::Home),
         (FeedKind::Local, Column::Local),
         (FeedKind::Social, Column::Social),
+        (FeedKind::Global, Column::Global),
     ];
 
     rsx! {

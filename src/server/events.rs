@@ -180,6 +180,7 @@ struct Change {
     audience_id: String,
     visibility: String,
     author_local: bool,
+    global_candidate: bool,
     reply_to: Option<String>,
     reply_author: Option<String>,
     pure_renote: bool,
@@ -371,6 +372,7 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
                     || change.visibility == "specified" && addressed
                     || following.contains(&change.author_id) && reply_allowed);
             event.local = timeline_allowed && change.visibility == "public" && change.author_local;
+            event.global = timeline_allowed && change.visibility == "public" && change.global_candidate;
         }
 
         if change.kind == "note.deleted" {
@@ -673,6 +675,10 @@ async fn consume() -> anyhow::Result<()> {
                 change.audience_id = audience;
                 change.visibility = visibility;
 
+                change.global_candidate = change.kind == "note.created"
+                    && change.visibility == "public"
+                    && super::posts::global::event_candidate(&mut conn, &change.note_id).await?;
+
                 if let Some(parent) = &reply_to {
                     let metadata = notes::table
                         .inner_join(accounts::table)
@@ -793,6 +799,7 @@ pub async fn subscribe(
                 event.revision = event.revision.max(change.revision);
                 event.home |= selected.home;
                 event.local |= selected.local;
+                event.global |= selected.global;
                 event.notifications |= selected.notifications;
                 event.bookmarks |= selected.bookmarks;
                 event.profile_pins |= selected.profile_pins;
@@ -807,7 +814,7 @@ pub async fn subscribe(
             event.note_ids.sort_unstable(); event.note_ids.dedup();
             event.deleted_ids.sort_unstable(); event.deleted_ids.dedup();
 
-            if event.reset || event.home || event.local || event.notifications || event.bookmarks || event.profile_pins || event.follow_requests || event.account || event.extensions
+            if event.reset || event.home || event.local || event.global || event.notifications || event.bookmarks || event.profile_pins || event.follow_requests || event.account || event.extensions
                 || !event.note_ids.is_empty() || !event.deleted_ids.is_empty() {
                 yield event;
             }
@@ -899,6 +906,40 @@ mod tests {
             scoped(&change, "author", &interests).deleted_ids,
             ["direct"]
         );
+    }
+
+    #[test]
+    fn global_creation_routes_only_an_eligible_viewers_head_without_note_ids() {
+        let mut change = Change {
+            kind: "note.created".into(),
+            note_id: "remote-public".into(),
+            author_id: "stranger".into(),
+            visibility: "public".into(),
+            global_candidate: true,
+            ..Default::default()
+        };
+        let viewer = Interests::default();
+        let event = scoped(&change, "viewer", &viewer);
+        assert!(event.global && !event.home && !event.local);
+        assert!(event.note_ids.is_empty() && event.deleted_ids.is_empty());
+        assert!(!scoped(&change, "viewer", &Interests {
+            muted: HashSet::from(["stranger".into()]), ..Default::default()
+        }).global);
+        assert!(!scoped(&change, "viewer", &Interests {
+            blocked: HashSet::from(["stranger".into()]), ..Default::default()
+        }).global);
+        change.pure_renote = true;
+        change.renote_author = Some("original".into());
+        assert!(!scoped(&change, "viewer", &Interests {
+            muted: HashSet::from(["original".into()]), ..Default::default()
+        }).global);
+        for visibility in ["home", "followers", "specified"] {
+            change.visibility = visibility.into();
+            assert!(!scoped(&change, "stranger", &viewer).global);
+        }
+        change.visibility = "public".into();
+        change.global_candidate = false;
+        assert!(!scoped(&change, "viewer", &viewer).global);
     }
 
     #[test]

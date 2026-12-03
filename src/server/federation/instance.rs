@@ -3,9 +3,8 @@ use anyhow::Result;
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use dioxus::server::axum::{
-    http::{header, HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
-    Json,
 };
 use rsa::{Generate, PrivateKey};
 use serde_json::json;
@@ -13,6 +12,8 @@ use tokio::sync::OnceCell;
 use url::Url;
 
 pub(super) const USERNAME: &str = "nyatilake.instance";
+pub(in crate::server) const ACTOR_PATH: &str = "/ap/instance";
+pub(in crate::server) const OUTBOX_PATH: &str = "/ap/instance/outbox";
 
 pub(super) struct KeyPair {
     pub(super) public_key: String,
@@ -34,7 +35,7 @@ impl KeyPair {
 }
 
 pub(super) fn uri() -> String {
-    format!("{}/ap/instance", super::origin())
+    format!("{}{ACTOR_PATH}", super::origin())
 }
 
 pub(super) struct InstanceActor {
@@ -101,15 +102,62 @@ pub async fn actor() -> Response {
     let Ok(identity) = InstanceActor::get().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let id = uri();
-    let host = super::origin();
-    (
-        [(header::CONTENT_TYPE, "application/activity+json")],
-        Json(json!({
-            "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
-            "id": id, "type": "Application", "preferredUsername": USERNAME,
-            "inbox": format!("{host}/ap/inbox"),
-            "publicKey": {"id": identity.key_id, "owner": id, "publicKeyPem": identity.keys.public_key}
-        })),
-    ).into_response()
+    actor_response(&super::origin(), &identity.key_id, &identity.keys.public_key)
+}
+
+fn actor_response(origin: &str, key_id: &str, public_key: &str) -> Response {
+    let id = format!("{origin}{ACTOR_PATH}");
+    super::public::response(json!({
+        "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+        "id": id, "type": "Application", "preferredUsername": USERNAME,
+        "inbox": format!("{origin}/ap/inbox"),
+        "outbox": format!("{origin}{OUTBOX_PATH}"),
+        "publicKey": {"id": key_id, "owner": id, "publicKeyPem": public_key}
+    }))
+}
+
+pub async fn outbox() -> Response {
+    outbox_response(&super::origin())
+}
+
+fn outbox_response(origin: &str) -> Response {
+    // The instance actor signs server-to-server reads; it publishes no activities.
+    super::public::response(json!({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        "id": format!("{origin}{OUTBOX_PATH}"),
+        "type": "OrderedCollection",
+        "totalItems": 0,
+        "orderedItems": []
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::server::axum::{body::to_bytes, http::header};
+    use serde_json::Value;
+
+    async fn document(response: Response) -> Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/activity+json");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn instance_actor_advertises_a_same_origin_empty_outbox() {
+        let origin = "https://local.example";
+        let key_id = "https://local.example/ap/instance#main-key";
+        let actor = document(actor_response(origin, key_id, "test public key")).await;
+        let id = Url::parse(actor["id"].as_str().unwrap()).unwrap();
+        let outbox_id = Url::parse(actor["outbox"].as_str().unwrap()).unwrap();
+        assert_eq!(outbox_id.origin(), id.origin());
+        assert_eq!(outbox_id.path(), "/ap/instance/outbox");
+
+        let outbox = document(outbox_response(origin)).await;
+        assert_eq!(outbox["id"], actor["outbox"]);
+        assert_eq!(outbox["type"], "OrderedCollection");
+        assert_eq!(outbox["totalItems"], 0);
+        assert_eq!(outbox["orderedItems"], json!([]));
+    }
 }

@@ -18,6 +18,7 @@ impl ColumnInfoKind {
             Self::Feed(Column::Home) => Message::ColumnInfoHome,
             Self::Feed(Column::Local) => Message::ColumnInfoLocal,
             Self::Feed(Column::Social) => Message::ColumnInfoSocial,
+            Self::Feed(Column::Global) => Message::ColumnInfoGlobal,
             Self::Feed(Column::Notifications) => Message::ColumnInfoNotifications,
             Self::Widgets => Message::ColumnInfoWidgets,
             Self::Empty => Message::ColumnInfoEmpty,

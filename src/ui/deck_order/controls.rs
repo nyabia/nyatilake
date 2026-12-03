@@ -174,7 +174,7 @@ fn KindPicker(group: String, draft: Signal<Draft>) -> Element {
     let selected = kind_key(&draft.read().kind);
     let choices = [
         DeckKind::Empty, DeckKind::Home, DeckKind::Local, DeckKind::Social,
-        DeckKind::Notifications, widget_kind(),
+        DeckKind::Global, DeckKind::Notifications, widget_kind(),
     ];
     let mut matches = choices.into_iter().filter_map(|kind| {
         let value = kind_key(&kind);

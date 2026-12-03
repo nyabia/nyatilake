@@ -143,6 +143,7 @@ async fn store_mobile_primary_feed(
         FeedKind::Home => "home",
         FeedKind::Local => "local",
         FeedKind::Social => "social",
+        FeedKind::Global => "global",
     };
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {
@@ -276,6 +277,7 @@ async fn read_preferences(
         mobile_primary_feed: match feed.as_str() {
             "local" => FeedKind::Local,
             "social" => FeedKind::Social,
+            "global" => FeedKind::Global,
             _ => FeedKind::Home,
         },
     })
@@ -818,9 +820,9 @@ mod tests {
         assert_eq!(read_preferences(&mut conn, owner).await.unwrap().mobile_primary_feed, FeedKind::Local);
         assert_eq!(read_preferences(&mut conn, other).await.unwrap().mobile_primary_feed, FeedKind::Home);
 
-        store_mobile_primary_feed(&mut conn, owner, FeedKind::Social).await.unwrap();
+        store_mobile_primary_feed(&mut conn, owner, FeedKind::Global).await.unwrap();
         let preferences = read_preferences(&mut conn, owner).await.unwrap();
-        assert_eq!(preferences.mobile_primary_feed, FeedKind::Social);
+        assert_eq!(preferences.mobile_primary_feed, FeedKind::Global);
         assert_eq!(preferences.appearance.theme, ColorTheme::Dark);
         assert_eq!(preferences.appearance.font_size, FontSize::Large);
         assert_eq!(preferences.default_visibility, Some(Visibility::Followers));

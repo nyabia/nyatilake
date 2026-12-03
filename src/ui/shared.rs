@@ -21,7 +21,7 @@ mod note_heading;
 mod note_attachments;
 mod note_fold;
 mod image_viewer;
-pub(super) use image_viewer::ImageViewer;
+pub(super) use image_viewer::{focus_image_opener, ImageViewer};
 mod concealed_attachment;
 pub(super) use concealed_attachment::ConcealedAttachment;
 pub(super) use note_attachments::NoteAttachments;

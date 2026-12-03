@@ -8,6 +8,8 @@ pub struct LiveEvent {
     pub revision: u64,
     pub home: bool,
     pub local: bool,
+    #[serde(default)]
+    pub global: bool,
     pub notifications: bool,
     #[serde(default)]
     pub bookmarks: bool,

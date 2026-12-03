@@ -1,7 +1,7 @@
 use super::{feed::NoteCard, route_query, shared::*, Route};
 use crate::{
     api,
-    models::{SearchKind, SearchResults},
+    models::{SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT},
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronRight, Globe};
@@ -12,16 +12,22 @@ pub struct SearchQuery {
     q: String,
 }
 
+fn search_input_limit(kind: SearchKind) -> usize {
+    if kind == SearchKind::Notes { NOTE_SEARCH_URL_LIMIT } else { 100 }
+}
+
 impl From<&str> for SearchQuery {
     fn from(query: &str) -> Self {
         let mut result = Self::default();
+        let mut text = std::borrow::Cow::Borrowed("");
         for (name, value) in route_query::pairs(query) {
             match name.as_ref() {
                 "tab" => result.kind = if value == "notes" { SearchKind::Notes } else { SearchKind::Accounts },
-                "q" => result.q = route_query::search_term(&value),
+                "q" => text = value,
                 _ => {}
             }
         }
+        result.q = route_query::bounded_search_term(&text, search_input_limit(result.kind));
         result
     }
 }
@@ -68,7 +74,7 @@ pub fn Search(query: SearchQuery) -> Element {
     });
     use_future(move || async move { run.call(false); });
     let loading = busy() || (!search.is_empty() && !submitted());
-    let placeholder = if kind == SearchKind::Accounts { "이름 또는 @사용자@서버" } else { "글의 단어" };
+    let placeholder = if kind == SearchKind::Accounts { "이름 또는 @사용자@서버" } else { "글의 단어 또는 ActivityPub 주소" };
     rsx! {
         section { class: "settings-content search-content",
             document::Title { "검색 · NyatiLake" }
@@ -76,16 +82,19 @@ pub fn Search(query: SearchQuery) -> Element {
             nav { class: "query-tabs search-scopes", aria_label: "검색 대상",
                 for (scope, label) in [(SearchKind::Accounts, "계정"), (SearchKind::Notes, "글")] {
                     Link { class: "query-tab", aria_current: (scope == kind).then_some("page"),
-                        to: Route::SearchPage { query: SearchQuery { kind: scope, q: search.clone() } }, "{label}" }
+                        to: Route::SearchPage { query: SearchQuery { kind: scope, q: route_query::bounded_search_term(&search, search_input_limit(scope)) } }, "{label}" }
                 }
             }
-            QuerySearchForm { id: "search-term", label: "검색어", initial: query.q, placeholder,
+            QuerySearchForm { id: "search-term", label: "검색어", initial: query.q, placeholder, max_chars: search_input_limit(kind),
                 on_submit: move |q| { nav.push(Route::SearchPage { query: SearchQuery { kind, q } }); }
             }
             if let Some(message) = error() { ErrorNotice { message } }
             if loading { Loading { label: "검색 중"} }
             else if !search.is_empty() && error().is_none() && page.read().accounts.is_empty() && page.read().notes.is_empty() {
                 p { class: "search-empty", role: "status", "검색 결과가 없습니다." }
+                if kind == SearchKind::Notes {
+                    p { "NyatiLake에 저장되어 있고 볼 수 있는 글만 검색할 수 있습니다." }
+                }
             }
             if !page.read().accounts.is_empty() {
                 div { class:"search-results",

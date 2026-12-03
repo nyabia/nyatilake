@@ -1,4 +1,4 @@
-use super::{concealed_attachment::AttachmentBlurhash, ConcealedAttachment, ImageViewer, Message};
+use super::{concealed_attachment::AttachmentBlurhash, focus_image_opener, ConcealedAttachment, ImageViewer, Message};
 use crate::models::Attachment;
 use dioxus::prelude::*;
 use lucide_dioxus::{Eye, EyeOff};
@@ -61,11 +61,7 @@ pub(in crate::ui) fn NoteAttachments(attachments: Vec<Attachment>) -> Element {
                     on_close: move |_| {
                         let opener = selection.write().take().and_then(|viewer| viewer.opener);
                         if let Some(button) = opener {
-                            spawn(async move {
-                                #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                                gloo_timers::future::TimeoutFuture::new(0).await;
-                                let _ = button.set_focus(true).await;
-                            });
+                            focus_image_opener(button);
                         }
                     }
                 } }}

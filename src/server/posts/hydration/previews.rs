@@ -1,4 +1,4 @@
-use super::{emoji_excerpt, text_prefix, visible_notes};
+use super::{emoji_excerpt, text_prefix, ContextNotes};
 use crate::models::{HtmlBody, RenotePreview, note_path_id};
 use crate::server::{db::NoteRow, emojis::body::Resolved, note_history::Content, schema::notes};
 use diesel::{dsl::case_when, prelude::*};
@@ -25,6 +25,7 @@ pub(super) async fn load(
     viewer: Option<&str>,
     blocked: &HashSet<String>,
     boost_targets: &HashMap<String, usize>,
+    context_notes: ContextNotes,
 ) -> QueryResult<Vec<Source>> {
     let mut quotes = Vec::new();
     let mut boosts = Vec::new();
@@ -43,7 +44,7 @@ pub(super) async fn load(
     // Only inspect the immediate target row. A nested quote is a boolean, not a
     // second target ID to hydrate. Pure boosts already carry the original note.
     let quoted = || notes::visibility.eq("public").and(notes::id.eq_any(&quotes));
-    visible_notes(viewer)
+    context_notes(viewer)
         .filter(quoted().or(notes::id.eq_any(boosts)))
         .select((
             notes::id, notes::misskey_id, notes::author_id,

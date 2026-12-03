@@ -38,6 +38,7 @@ pub(super) enum Column {
     Local,
     Social,
     Notifications,
+    Global,
 }
 
 impl From<crate::models::FeedKind> for Column {
@@ -47,18 +48,23 @@ impl From<crate::models::FeedKind> for Column {
             FeedKind::Home => Self::Home,
             FeedKind::Local => Self::Local,
             FeedKind::Social => Self::Social,
+            FeedKind::Global => Self::Global,
         }
     }
 }
 
 impl Column {
-    pub const ALL: [Self; 4] = [Self::Home, Self::Local, Self::Social, Self::Notifications];
+    // Browser history stores the enum ordinal; append new columns here.
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    const HISTORY: [Self; 5] = [Self::Home, Self::Local, Self::Social, Self::Notifications, Self::Global];
+    pub const ALL: [Self; 5] = [Self::Home, Self::Local, Self::Social, Self::Global, Self::Notifications];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Home => "home",
             Self::Local => "local",
             Self::Social => "social",
+            Self::Global => "global",
             Self::Notifications => "notifications",
         }
     }
@@ -68,6 +74,7 @@ impl Column {
             Self::Home => "홈",
             Self::Local => "로컬",
             Self::Social => "소셜",
+            Self::Global => "글로벌",
             Self::Notifications => "알림",
         }
     }
@@ -229,7 +236,7 @@ mod browser {
             if state.get(2).as_f64()? != self.session {
                 return None;
             }
-            let column = Column::ALL.get(state.get(3).as_f64()? as usize).copied()?;
+            let column = Column::HISTORY.get(state.get(3).as_f64()? as usize).copied()?;
             let from = match state.get(4).as_f64()? as u32 {
                 0 => Workspace::Timeline,
                 1 => {

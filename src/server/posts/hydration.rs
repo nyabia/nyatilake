@@ -95,16 +95,35 @@ async fn own_publish_receipts(
     Ok(receipts.into_iter().map(|(id, create, redraft)| (id, redraft.unwrap_or(create))).collect())
 }
 
+type ContextNotes = fn(Option<&str>) -> notes::BoxedQuery<'static, diesel::pg::Pg>;
+
 pub(in crate::server) async fn hydrate(
+    conn: &mut AsyncPgConnection,
+    rows: Vec<NoteRow>,
+    viewer: Option<&str>,
+) -> Result<Vec<Note>, ServerFnError> {
+    hydrate_with_context(conn, rows, viewer, visible_notes).await
+}
+
+pub(super) async fn hydrate_global(
+    conn: &mut AsyncPgConnection,
+    rows: Vec<NoteRow>,
+    viewer: Option<&str>,
+) -> Result<Vec<Note>, ServerFnError> {
+    hydrate_with_context(conn, rows, viewer, super::global::context_notes).await
+}
+
+async fn hydrate_with_context(
     conn: &mut AsyncPgConnection,
     mut rows: Vec<NoteRow>,
     viewer: Option<&str>,
+    context_notes: ContextNotes,
 ) -> Result<Vec<Note>, ServerFnError> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
     let page_len = rows.len();
-    let target_positions = batches::append_renote_targets(conn, &mut rows, viewer)
+    let target_positions = batches::append_renote_targets(conn, &mut rows, viewer, context_notes)
         .await
         .map_err(db::internal)?;
     let mut receipts = own_publish_receipts(conn, &rows, viewer).await.map_err(db::internal)?;
@@ -119,7 +138,7 @@ pub(in crate::server) async fn hydrate(
     } else {
         notes::table
             .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
-            .filter(notes::id.eq_any(visible_notes(viewer).filter(notes::id.eq_any(parents)).select(notes::id)))
+            .filter(notes::id.eq_any(context_notes(viewer).filter(notes::id.eq_any(parents)).select(notes::id)))
             .select((notes::id, concat_ws("@", accounts::username, accounts::host)))
             .load::<(String, String)>(conn)
             .await
@@ -134,7 +153,7 @@ pub(in crate::server) async fn hydrate(
         .collect();
 
     let blocked_shares = blocked_renotes(conn, &shares).await.map_err(db::internal)?;
-    let previews = previews::load(conn, &rows, viewer, &blocked_shares, &target_positions)
+    let previews = previews::load(conn, &rows, viewer, &blocked_shares, &target_positions, context_notes)
         .await.map_err(db::internal)?;
 
     let history_ids: Vec<_> = rows

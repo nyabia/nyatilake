@@ -211,6 +211,7 @@ pub struct AppState {
     extension_revision: Signal<u64>,
     pub home_incoming: Signal<u64>,
     pub local_incoming: Signal<u64>,
+    global_incoming: Signal<u64>,
     pub notifications_incoming: Signal<u64>,
     pub follow_requests_incoming: Signal<u64>,
     pub follow_locked: Signal<bool>,
@@ -836,6 +837,7 @@ impl AppState {
             FeedKind::Home => (self.home_incoming)(),
             FeedKind::Local => (self.local_incoming)(),
             FeedKind::Social => (self.home_incoming)().wrapping_add((self.local_incoming)()),
+            FeedKind::Global => (self.global_incoming)(),
         };
         ((self.revision)().wrapping_add((self.incoming)()), head)
     }
@@ -971,6 +973,7 @@ pub fn App() -> Element {
         incoming: Signal::new(0),
         home_incoming: Signal::new(0),
         local_incoming: Signal::new(0),
+        global_incoming: Signal::new(0),
         notifications_incoming: Signal::new(0),
         follow_requests_incoming: Signal::new(0),
         follow_locked: Signal::new(false),
@@ -1136,6 +1139,10 @@ fn LiveUpdates(account_id: String) -> Element {
 
                                         if event.local {
                                             state.local_incoming += 1;
+                                        }
+
+                                        if event.global {
+                                            state.global_incoming += 1;
                                         }
 
                                         if event.notifications || event.reset {

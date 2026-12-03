@@ -155,14 +155,14 @@ fn use_select_column(mut mobile: MobileColumns, timeline: bool) -> Callback<Mobi
 pub(in crate::ui) fn MobilePrimary() -> Element {
     let mobile = use_context::<MobileColumns>();
     let state = use_context::<DeckSession>().viewer.state;
-    let primary = Column::from((state.mobile_primary_feed)());
+    let shortcut = Column::from((state.mobile_primary_feed)());
     let timeline = matches!(use_route::<Route>(), Route::Timeline {});
     let select = use_select_column(mobile, timeline);
-    let active = timeline && (mobile.narrow)() == Some(true) && *mobile.selected.read() == MobileColumn::Feed(primary);
+    let active = timeline && (mobile.narrow)() == Some(true) && *mobile.selected.read() == MobileColumn::Feed(shortcut);
     rsx! {
         button { id: "mobile-primary-feed", r#type: "button", class: if active { "nav-item active" } else { "nav-item" },
-            aria_current: active.then_some("page"), onclick: move |_| select.call(MobileColumn::Feed(primary)),
-            ColumnIcon { column: primary } span { {primary.label()} }
+            aria_current: active.then_some("page"), onclick: move |_| select.call(MobileColumn::Feed(shortcut)),
+            ColumnIcon { column: shortcut } span { {shortcut.label()} }
         }
     }
 }
@@ -181,18 +181,18 @@ fn MobileColumnPicker() -> Element {
     let DeckSession { viewer, widget_names, .. } = use_context::<DeckSession>();
     let state = viewer.state;
     let route = use_route::<Route>();
-    let primary = Column::from((state.mobile_primary_feed)());
+    let shortcut = Column::from((state.mobile_primary_feed)());
     let timeline = matches!(route, Route::Timeline {});
     let selected = mobile.selected.read();
     let names = widget_names.read();
     let other = match (timeline, &*selected) {
-        (true, MobileColumn::Feed(column)) if *column != primary => Some((Some(*column), column.label())),
+        (true, MobileColumn::Feed(column)) if *column != shortcut => Some((Some(*column), column.label())),
         (true, MobileColumn::Widget(id)) => names.get(id).map(|name| (None, name.as_str())),
         _ => None,
     };
     let current = match route {
         Route::Notifications {} => Some(Column::Notifications),
-        Route::Timeline {} if *selected == MobileColumn::Feed(primary) => Some(primary),
+        Route::Timeline {} if *selected == MobileColumn::Feed(shortcut) => Some(shortcut),
         _ => None,
     };
 
@@ -220,13 +220,13 @@ fn MobileColumnPicker() -> Element {
         }
         div { id: PICKER_ID, class: "mobile-more-picker", popover: "auto", role: "group", aria_label: action,
             ontoggle: move |event| open.set(popover_open(event)),
-            if open() { MobilePickerContents { primary, current, timeline } }
+            if open() { MobilePickerContents { shortcut, current, timeline } }
         }
     }
 }
 
 #[component]
-fn MobilePickerContents(primary: Column, current: Option<Column>, timeline: bool) -> Element {
+fn MobilePickerContents(shortcut: Column, current: Option<Column>, timeline: bool) -> Element {
     let mobile = use_context::<MobileColumns>();
     let select = use_select_column(mobile, timeline);
     let DeckSession { sync, retry, widget_names, .. } = use_context::<DeckSession>();
@@ -235,7 +235,7 @@ fn MobilePickerContents(primary: Column, current: Option<Column>, timeline: bool
     let matches = |name: &str| query.is_empty() || name.to_lowercase().contains(query.as_str());
 
     let mut feeds = Column::ALL.into_iter().filter(|&column| {
-        column != Column::Notifications && column != primary && matches(column.label())
+        column != Column::Notifications && column != shortcut && matches(column.label())
     }).peekable();
     let saved = sync.saved.read();
     let names = widget_names.read();

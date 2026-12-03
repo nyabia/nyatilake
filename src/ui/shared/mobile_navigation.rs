@@ -82,8 +82,8 @@ pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
                 }, Menu {}
             }
             if account.is_some() {
-                MobileOtherColumns {}
                 MobilePrimary {}
+                MobileOtherColumns {}
                 NotificationsLink { active: active == "notifications" }
                 ComposeLauncher {}
                 if state.live.read().as_str() == crate::ui::LIVE_RECONNECTING {

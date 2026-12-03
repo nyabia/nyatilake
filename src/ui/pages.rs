@@ -680,6 +680,7 @@ pub(super) fn ColumnIcon(column: Column) -> Element {
         Column::Home => rsx! { House {} },
         Column::Local => rsx! { super::site_icon::LocalSiteIcon { class: "local-column-icon", fallback: rsx! { Server {} } } },
         Column::Social => rsx! { Users {} },
+        Column::Global => rsx! { Globe {} },
         Column::Notifications => rsx! { Bell {} },
     }
 }
@@ -701,6 +702,7 @@ pub(super) fn TimelineFeed(
                 Column::Home => rsx! { FeedColumn { active, shown, kind: FeedKind::Home } },
                 Column::Local => rsx! { FeedColumn { active, shown, kind: FeedKind::Local } },
                 Column::Social => rsx! { FeedColumn { active, shown, kind: FeedKind::Social } },
+                Column::Global => rsx! { FeedColumn { active, shown, kind: FeedKind::Global } },
                 Column::Notifications => rsx! { NotificationsColumn { active, shown, standalone } },
             }
         }

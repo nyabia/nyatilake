@@ -266,6 +266,7 @@ pub enum FeedKind {
     Home,
     Local,
     Social,
+    Global,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +450,8 @@ pub enum SearchKind {
     Accounts,
     Notes,
 }
+
+pub(crate) const NOTE_SEARCH_URL_LIMIT: usize = 2048;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchResults {

@@ -23,6 +23,7 @@ pub fn NoteCard(
     note: Note,
     #[props(default)] expanded: bool,
     #[props(default)] timeline: bool,
+    #[props(default)] global: bool,
 ) -> Element {
     let state = use_context::<AppState>();
     // Thread/profile results can beat the create response too. Never correlate by body.
@@ -35,12 +36,12 @@ pub fn NoteCard(
     }
     let timeline_entry = timeline.then(|| note.id.clone());
     if !note.pure_renote {
-        return rsx! { InteractiveNoteCard { key: "{note.id}", note, expanded, timeline_entry } };
+        return rsx! { InteractiveNoteCard { key: "{note.id}", note, expanded, timeline_entry, global } };
     }
     let Some(original) = available_renote_target(&note, state).cloned() else {
         return rsx! { UnavailableRenote { actor: note.author } };
     };
-    rsx! { InteractiveNoteCard { key: "{original.id}", note: original, expanded, renote_actor: note.author, timeline_entry } }
+    rsx! { InteractiveNoteCard { key: "{original.id}", note: original, expanded, renote_actor: note.author, timeline_entry, global } }
 }
 
 enum RenoteAction {
@@ -55,14 +56,23 @@ fn InteractiveNoteCard(
     expanded: bool,
     renote_actor: Option<Account>,
     timeline_entry: Option<String>,
+    global: bool,
 ) -> Element {
     let mut state = use_context::<AppState>();
-    let note = state
-        .changed_notes
-        .read()
-        .get(&note.id)
-        .cloned()
-        .unwrap_or(note);
+    let overlay = state.changed_notes.read().get(&note.id)
+        .filter(|updated| !global || updated.visibility == Visibility::Public)
+        .cloned();
+    let note = if let Some(mut updated) = overlay {
+        // Generic lookups can contain context outside the global feed's scope.
+        if global {
+            updated.renote = note.renote;
+            updated.reply_to = note.reply_to;
+            updated.reply_to_handle = note.reply_to_handle;
+        }
+        updated
+    } else {
+        note
+    };
 
     use_visible_note(state, note.id.clone());
 
@@ -494,8 +504,15 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
     let pending_height = use_hook(|| Rc::new(Cell::new(0.0)));
     let scroll_pending_height = pending_height.clone();
     let origin = use_publication_origin();
+    let global = kind == FeedKind::Global;
+    let public_only = matches!(kind, FeedKind::Local | FeedKind::Global);
     let insert = use_callback(move |note: Note| {
-        if kind == FeedKind::Local && note.visibility != Visibility::Public { return; }
+        if public_only && note.visibility != Visibility::Public { return; }
+        if global {
+            // Publication responses are not projected for this feed.
+            state.global_incoming += 1;
+            return;
+        }
         let mut pages = slots.write();
         let first = &mut pages[0];
         if first.next.as_ref().is_some_and(|floor| note.id < *floor) { return; }
@@ -586,7 +603,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                 }
                 match result {
                     Ok(mut page) => {
-                        if *state.note_version.peek() == mutation_version
+                        if !global && *state.note_version.peek() == mutation_version
                             && !state.changed_notes.peek().is_empty()
                         {
                             let mut overlays = state.changed_notes.write();
@@ -645,24 +662,25 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
         .map(|slot| slot.height_px)
         .sum();
 
-    let (column, empty, description) = match kind {
+    let (empty, description) = match kind {
         FeedKind::Home => (
-            Column::Home,
             "홈에 표시할 글이 없어요",
             "팔로우한 계정의 글과 내가 쓴 글이 여기에 표시돼요.",
         ),
         FeedKind::Local => (
-            Column::Local,
             "아직 공개 글이 없어요",
             "이 서버에 올라온 공개 글을 시간순으로 볼 수 있어요.",
         ),
         FeedKind::Social => (
-            Column::Social,
             "소셜에 표시할 글이 없어요",
             "홈과 로컬 타임라인의 글을 함께 볼 수 있어요.",
         ),
+        FeedKind::Global => (
+            "글로벌에 표시할 공개 글이 아직 없어요",
+            "이 서버에 들어온 공개 글을 볼 수 있어요. 팔로우하지 않은 다른 서버 계정의 공개 글도 포함돼요.",
+        ),
     };
-    let label = column.label();
+    let label = Column::from(kind).label();
 
     rsx! {
         section { class: if active { "feed-column" } else { "feed-column hidden-column" }, aria_label: "{label} 타임라인",
@@ -685,13 +703,13 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                 div { class: "publish-feed-head", onresize: move |event| {
                     if let Ok(size) = event.get_border_box_size() { pending_height.set(size.height); }
                 },
-                    if shown { TransferStatus { origin: origin.clone(), public_only: kind == FeedKind::Local } }
+                    if shown { TransferStatus { origin: origin.clone(), public_only } }
                 }
                 div { style: "height: {top_height}px; overflow-anchor: none", aria_hidden: "true" }
                 for (index, slot) in snapshot.iter().enumerate().skip(lower).take(upper - lower + 1) {
                     Fragment { key: "{index}",
                         if let Some(notes) = &slot.notes {
-                            MeasuredPage { notes: notes.clone(), on_height: move |height: f64| { if slots.peek().get(index).is_some_and(|slot| slot.height_px != height) { slots.write()[index].height_px = height; } } }
+                            MeasuredPage { notes: notes.clone(), global, on_height: move |height: f64| { if slots.peek().get(index).is_some_and(|slot| slot.height_px != height) { slots.write()[index].height_px = height; } } }
                             if notes.is_empty() && index == 0 { EmptyState { title: empty, description } }
                         } else if slot.error.is_none() {
                             div { style: if slot.visited { format!("height: {}px", slot.height_px) } else { "min-height: 11.25rem".into() }, Loading {} }
@@ -731,7 +749,7 @@ fn insert_saved_note(notes: &mut Vec<Note>, note: Note) {
 
 
 #[component]
-fn MeasuredPage(notes: Vec<Note>, on_height: EventHandler<f64>) -> Element {
+fn MeasuredPage(notes: Vec<Note>, global: bool, on_height: EventHandler<f64>) -> Element {
     rsx! {
         div { class: "feed-page", onresize: move |event| {
             if let Ok(size) = event.get_border_box_size() {
@@ -740,7 +758,7 @@ fn MeasuredPage(notes: Vec<Note>, on_height: EventHandler<f64>) -> Element {
                 }
             }
         },
-            for note in notes { NoteCard { key: "{note.id}", note, timeline: true } }
+            for note in notes { NoteCard { key: "{note.id}", note, timeline: true, global } }
         }
     }
 }

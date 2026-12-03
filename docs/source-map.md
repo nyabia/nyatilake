@@ -12,6 +12,10 @@
 
 SQL 변경은 [스키마](../src/server/schema.rs), [PostgreSQL 함수의 Diesel 선언](../src/server/sql.rs), 호출 모듈 순으로 읽는다. [Clippy 금지 목록](../clippy.toml)은 `sql_query`·`dsl::sql`·`batch_execute`를 막는다. 예외는 호출 위치의 `#[expect]`에서 이유와 바인딩을 확인한다. 예를 들어 [홈 과거 페이지](../src/server/posts/home.rs)의 `OlderHomeIds`는 인덱스별 `LATERAL` 조회를 직접 조립하되 값은 `push_bind_param`으로 보낸다.
 
+네 타임라인은 [`feed_as`](../src/server/posts.rs)에서 갈린다. 글로벌의 공개 범위·서버 정책은 [global.rs](../src/server/posts/global.rs)의 `timeline`이 적용하며, `event_candidate`가 새 글에 같은 정책을 적용한 결과를 [SSE의 `scoped`](../src/server/events.rs)가 계정별 갱신 신호로 보낸다. [글 검색](../src/server/search.rs)의 `matching_notes`는 이미 저장된 객체 주소를 찾을 때도 현재 계정의 열람·검색 필터를 그대로 쓴다.
+
+[첨부 뷰어](../src/ui/shared/image_viewer.rs)의 `ViewerHistory`가 같은 주소의 뷰어 항목을 관리한다. 글 상세와 피드 위치 복원은 이 항목이 아닌 [글 탐색의 `NotePlacement`](../src/ui/note_navigation.rs)에서 따라간다.
+
 ## 글을 한 번 게시하면 어떤 일이 생기나
 
 [작성창](../src/ui/composer.rs)이 입력을 승인하면 [게시 상태](../src/ui/composer/publishing.rs)가 첨부를 업로드하고 발송 계정과 같은 요청 ID로 `api::create_note`를 호출한다. [글 진입점](../src/server/posts.rs)의 `create`는 인증한 작성자와 요청 계정을 대조한다. [게시 트랜잭션](../src/server/posts/publication.rs)의 `create_as`가 입력을 준비하고 계정 행을 잠근 뒤 같은 작성자의 `request_id` 재시도를 처리한다. 새 요청이면 `create_locked`가 원글 열람 권한과 첨부 소유자를 확인하고 지정 수신자를 저장한다.
@@ -33,6 +37,7 @@ SQL 변경은 [스키마](../src/server/schema.rs), [PostgreSQL 함수의 Diesel
 
 [inbox.rs](../src/server/federation/inbox.rs)의 `receive_inner`에서 HTTP 입력과 서명을 검사하고 서명자의 actor를 확인한다. 이어 [receive.rs](../src/server/federation/receive.rs)의 `receive`가 수신 기록과 활동 처리를 한 트랜잭션으로 묶는다. [글 수신 `create_note`](../src/server/federation/receive/note.rs)는 소유자·형식과 중복을 검사하고, [수신 범위 검사](../src/server/federation/receive/note/authority.rs)의 `collect`와 `reply_target`이 주소와 원래 글의 권한을 확인한다. 팔로우와 리액션은 각각 [follow.rs](../src/server/federation/receive/follow.rs)와 [reaction.rs](../src/server/federation/receive/reaction.rs)에서 처리한다. 참조를 추가로 가져와야 할 경우 제어가 inbox로 돌아간다. 검증 순서나 권한을 바꾸기 전에는 [연합 안전 계약](architecture.md#federation-safety)을 확인한다.
 원격 actor·글을 조회할 때와 수신 활동을 읽을 때 모두 [context.rs](../src/server/federation/context.rs)의 `parse`를 거친다. 모르는 확장 때문에 누락이 의심되면 `validate`에서 해당 정의가 고정 프로파일의 해석에 영향을 주는지 확인한다.
+원격 계정을 처음 찾는 흐름은 [WebFinger의 `actor_url`](../src/server/federation/discovery.rs) → [서명해서 가져오는 `FetchBudget::canonical`](../src/server/federation/fetch.rs) → [actor 검증·저장의 `store_person_in`](../src/server/federation/actor.rs)이다. 상대가 서명 키를 처음 확인할 때는 [서버 신원의 `actor`와 `outbox`](../src/server/federation/instance.rs)가 공개 키와 빈 발신 컬렉션을 제공한다.
 
 인용이 링크로만 보이면 [인용 수신](../src/server/federation/quotes.rs)의 `incoming`에서 원문 주소, `automatically_approves`에서 원문의 정책, `Proof::matches`에서 개별 허가의 대상 쌍을 확인한다. 원문이나 증표가 필요하면 트랜잭션 밖의 [inbox](../src/server/federation/inbox.rs)로 돌아간다. 저장 후 [글 조회](../src/server/posts/hydration.rs)의 `hydrate`는 열람 가능한 첫 단계 원문만 발췌한다. [공통 인용 카드](../src/ui/shared.rs)의 `SharedNote`는 이 `RenotePreview`를 그리며 다음 인용의 유무만 표시한다.
 

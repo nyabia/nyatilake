@@ -1,7 +1,7 @@
+use super::ContextNotes;
 use crate::models::Attachment;
 use crate::server::{
     db::{self, MediaRow, NoteRow, UserRow},
-    posts::visible_notes,
     schema::{bookmarks, media, mutes, notes},
 };
 use diesel::prelude::*;
@@ -13,6 +13,7 @@ pub(super) async fn append_renote_targets(
     conn: &mut AsyncPgConnection,
     rows: &mut Vec<NoteRow>,
     viewer: Option<&str>,
+    context_notes: ContextNotes,
 ) -> diesel::QueryResult<HashMap<String, usize>> {
     let ids: Vec<_> = rows
         .iter()
@@ -23,7 +24,7 @@ pub(super) async fn append_renote_targets(
         return Ok(HashMap::new());
     }
 
-    let mut query = visible_notes(viewer)
+    let mut query = context_notes(viewer)
         .filter(notes::id.eq_any(ids))
         .filter(notes::pure_renote.eq(false));
     if let Some(viewer) = viewer {

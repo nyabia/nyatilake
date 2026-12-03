@@ -41,6 +41,7 @@ actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `
 ## 모르는 것과 응답 코드
 
 - 모르는 확장 속성은 내용이 아니라 데이터로 남는다. 고정 프로파일은 원격 `@context`를 가져오지 않고 해석하고, 정의되지 않은 일반 필드는 무시한다. 의미를 재정의하는 용어와 미등록 컨텍스트만 거부한다. [context/extensions.rs](../src/server/federation/context/extensions.rs) · [확장 처리 결정](decisions/20261125-activitystreams-extensions.md)
+- 원격 조회의 서명자를 처음 보는 피어는 `/ap/instance`에서 공개 키와 같은 출처의 빈 `outbox`를 확인할 수 있다. 등록된 객체형 용어는 `@id`의 고정 접두사 표기와 같은 전체 IRI 표기를 구별하지 않지만, `@type` 등 다른 속성은 일치해야 한다. `movedToUri`는 등록된 `as:movedTo` 표기만 받아들인다. 이 표기를 읽는 것과 `Move` 활동을 지원하는 것은 별개다.
 - 프로파일에 없는 활동 type과 object type은 지원 목록에 없는 것으로 처리한다. 제3자 어휘 전체를 열거하지는 않는다. 예: `Move`, `Flag`, `QuoteRequest`를 비롯한 나머지는 `unsupported activity`로 거부한다. [receive.rs](../src/server/federation/receive.rs)
 - HTTP 응답은 코드에 있는 그대로다. 처리·검증 실패(media type, Host, 서명, 컨텍스트, 소유권, 미지원 종류)는 400, 일시 장애는 503, 25초 초과에는 408, 연합 비활성 시 수신함은 404, 접수 성공은 202다. 202는 핸들러가 요청을 받아들여 처리했음을 뜻하고, 중복·무효 작업은 저장 변경 없이도 202다. 상대 화면 반영은 따로 관찰한다. [inbox.rs](../src/server/federation/inbox.rs)
 - 수정한 글은 원래 객체 URI에서 갱신된 `Note` 또는 `Question`으로 읽는다. 삭제한 공개 객체를 조회하면 원래 ID의 `410 Tombstone`만 반환하며 새 글 주소는 넣지 않는다. 다시 쓴 글로 가는 `307`은 HTML 조회에만 적용하고 이전 글·새 글의 공개 범위와 현재 요청자의 열람 권한을 검사한다. 열람할 수 없는 객체와 모르는 객체는 구별하지 않는다. [로컬 글 응답](../src/server/federation/public.rs) · [이관 주소](../src/server/federation/legacy.rs)

@@ -1,6 +1,155 @@
 use super::Message;
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronLeft, ChevronRight, ExternalLink, X, ZoomIn, ZoomOut};
+use std::rc::Rc;
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+mod browser {
+    use dioxus::prelude::EventHandler;
+    use std::{cell::Cell, rc::Rc};
+    use web_sys::{
+        js_sys::{Array, Math},
+        wasm_bindgen::{closure::Closure, JsCast, JsValue},
+        Element, Event, FocusOptions, History, HtmlDialogElement, HtmlElement, Window,
+    };
+
+    // Keep Dioxus scroll (0–1) and NoteHistory placement/settings (2–7) intact.
+    const VIEWER_STATE: u32 = 8;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Phase {
+        Open,
+        Returning,
+        Done,
+    }
+
+    pub(super) struct ViewerHistory {
+        window: Window,
+        history: History,
+        token: f64,
+        phase: Rc<Cell<Phase>>,
+        popstate: Closure<dyn FnMut(Event)>,
+    }
+
+    fn state(history: &History) -> Array {
+        history.state().ok().and_then(|state| state.dyn_into().ok()).unwrap_or_default()
+    }
+
+    impl ViewerHistory {
+        pub(super) fn open(on_close: EventHandler<()>) -> Option<Self> {
+            let window = web_sys::window()?;
+            let history = window.history().ok()?;
+            let url = window.location().href().ok()?;
+            let current = state(&history);
+            let phase = Rc::new(Cell::new(Phase::Open));
+
+            // A closed viewer can only remain in the browser's forward list.
+            // If Forward already visited it, reuse that entry instead of stacking another.
+            let existing = current.get(VIEWER_STATE).as_f64().filter(|token| *token > 0.0);
+            let token = existing.unwrap_or_else(|| 1.0 + Math::random());
+            let popstate = {
+                let (window, history, phase) = (window.clone(), history.clone(), phase.clone());
+                Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+                    let destination = state(&history).get(VIEWER_STATE).as_f64();
+                    if destination == Some(token) || phase.replace(Phase::Done) == Phase::Done {
+                        return;
+                    }
+
+                    if destination == Some(-token) && window.location().href().ok().as_deref() == Some(url.as_str()) {
+                        // This exact pair is a modal dismissal, not a route/scroll/focus restoration.
+                        event.stop_immediate_propagation();
+                    }
+                    on_close.call(());
+                })
+            };
+            window.add_event_listener_with_callback_and_bool("popstate", popstate.as_ref().unchecked_ref(), true).ok()?;
+            let entry = Self { window, history, token, phase, popstate };
+
+            if existing.is_none() {
+                entry.push(current).ok()?;
+            }
+            Some(entry)
+        }
+
+        fn push(&self, current: Array) -> Result<(), JsValue> {
+            current.set(0, self.window.scroll_x()?.into());
+            current.set(1, self.window.scroll_y()?.into());
+            // Tie the unchanged page to the one entry above it, even for same-URL routes.
+            current.set(VIEWER_STATE, (-self.token).into());
+            self.history.replace_state_with_url(&current, "", None)?;
+            current.set(VIEWER_STATE, self.token.into());
+            self.history.push_state_with_url(&current, "", None)
+        }
+
+        pub(super) fn request_back(&self) -> bool {
+            if self.phase.get() != Phase::Open {
+                return true;
+            }
+            if state(&self.history).get(VIEWER_STATE).as_f64() != Some(self.token) || self.history.back().is_err() {
+                return false;
+            }
+            self.phase.set(Phase::Returning);
+            true
+        }
+    }
+
+    impl Drop for ViewerHistory {
+        fn drop(&mut self) {
+            let _ = self.window.remove_event_listener_with_callback_and_bool(
+                "popstate", self.popstate.as_ref().unchecked_ref(), true,
+            );
+            // An owner can disappear (for example when an attachment is removed).
+            // Never go back if the router has moved on, or while Back is pending.
+            self.request_back();
+        }
+    }
+
+    pub(super) fn focus_without_scroll(element: &Element) {
+        if let Some(element) = element.dyn_ref::<HtmlElement>() {
+            let options = FocusOptions::new();
+            options.set_prevent_scroll(true);
+            let _ = element.focus_with_options(&options);
+        }
+    }
+
+    pub(super) fn keep_step_focus(dialog: &HtmlDialogElement, next: usize, total: usize) {
+        let disabling = if next == 0 {
+            Some(".viewer-previous")
+        } else if next + 1 == total {
+            Some(".viewer-next")
+        } else {
+            None
+        };
+        let active = dialog.owner_document().and_then(|document| document.active_element());
+        let loses_focus = active.as_ref().is_none_or(|active| {
+            !dialog.contains(Some(active))
+                || active.matches(".viewer-stage, .viewer-stage *").unwrap_or(false)
+                || disabling.is_some_and(|selector| active.matches(selector).unwrap_or(false))
+        });
+        if !loses_focus {
+            return;
+        }
+
+        // Move focus before the current step button is disabled or the keyed stage is replaced.
+        if let Ok(Some(close)) = dialog.query_selector("button[autofocus]") {
+            focus_without_scroll(&close);
+        }
+    }
+}
+
+pub(in crate::ui) fn focus_image_opener(opener: Rc<MountedData>) {
+    spawn(async move {
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        {
+            gloo_timers::future::TimeoutFuture::new(0).await;
+            if let Some(button) = opener.downcast::<web_sys::Element>() {
+                browser::focus_without_scroll(button);
+            }
+        }
+        #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+        let _ = opener.set_focus(true).await;
+    });
+}
 
 const ZOOM: [u16; 7] = [50, 75, 100, 150, 200, 300, 400];
 const FIT: usize = 2;
@@ -14,19 +163,42 @@ pub(in crate::ui) fn ImageViewer(
     let mut source = use_signal(|| None::<(u32, u32)>);
     let mut auto_read = use_signal(|| true);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    let contain_escape = use_hook(|| {
+    let contain_dialog_keys = use_hook(|| {
         use web_sys::wasm_bindgen::closure::Closure;
         std::rc::Rc::new(Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(|event: web_sys::KeyboardEvent| {
-            // Keep native dialog cancellation; the composer's document listener must not consume the same Escape.
-            if event.key() == "Escape" { event.stop_propagation(); }
+            // Ancestor focus traps and document Escape handlers must not override this native modal.
+            if matches!(event.key().as_str(), "Tab" | "Escape") { event.stop_propagation(); }
         }))
     });
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let history = use_hook(|| Rc::new(std::cell::RefCell::new(None::<browser::ViewerHistory>)));
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let mounted_history = {
+        let cleanup = history.clone();
+        use_drop(move || drop(cleanup.borrow_mut().take()));
+        history.clone()
+    };
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let mut dialog_node = use_signal(|| None::<web_sys::HtmlDialogElement>);
+    let close = use_callback(move |()| {
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        if history.borrow().as_ref().is_some_and(browser::ViewerHistory::request_back) {
+            return;
+        }
+        on_close.call(());
+    });
+
     let resize = use_callback(move |delta: isize| {
         let next = zoom.peek().saturating_add_signed(delta).min(ZOOM.len() - 1);
         zoom.set(next);
     });
     let step = use_callback(move |delta: isize| {
-        if index.checked_add_signed(delta).is_some_and(|i| i < total) {
+        if let Some(_next) = index.checked_add_signed(delta).filter(|&next| next < total) {
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            if let Some(dialog) = dialog_node.peek().as_ref() {
+                browser::keep_step_focus(dialog, _next, total);
+            }
+
             zoom.set(FIT);
             auto_read.set(true);
             source.set(None);
@@ -43,13 +215,16 @@ pub(in crate::ui) fn ImageViewer(
                     use web_sys::wasm_bindgen::JsCast;
                     if let Some(dialog) = _event.data().downcast::<web_sys::Element>()
                         .and_then(|el| el.dyn_ref::<web_sys::HtmlDialogElement>()) {
-                        let _ = dialog.add_event_listener_with_callback("keydown", contain_escape.as_ref().as_ref().unchecked_ref());
-                        let _ = dialog.show_modal();
+                        dialog_node.set(Some(dialog.clone()));
+                        let _ = dialog.add_event_listener_with_callback("keydown", contain_dialog_keys.as_ref().as_ref().unchecked_ref());
+                        if dialog.show_modal().is_ok() && mounted_history.borrow().is_none() {
+                            *mounted_history.borrow_mut() = browser::ViewerHistory::open(on_close);
+                        }
                     }
                 }
             },
             oncancel: move |event: Event<CancelData>| {
-                event.prevent_default(); event.stop_propagation(); on_close.call(());
+                event.prevent_default(); event.stop_propagation(); close.call(());
             },
             onclick: move |event| event.stop_propagation(),
             onkeydown: move |event: KeyboardEvent| {
@@ -62,7 +237,7 @@ pub(in crate::ui) fn ImageViewer(
                 }
                 event.prevent_default();
             },
-            ViewerImage { key: "{index}:{url}", url: url.clone(), alt: alt.clone(), percent, reading, source, on_close }
+            ViewerImage { key: "{index}:{url}", url: url.clone(), alt: alt.clone(), percent, reading, source, on_close: close }
             if total > 1 {
                 button { class: "viewer-previous viewer-step", r#type: "button", disabled: index == 0,
                     aria_label: Message::ImagePrevious.text(), title: Message::ImagePrevious.text(),
@@ -82,7 +257,7 @@ pub(in crate::ui) fn ImageViewer(
                 }
                 button { r#type: "button", disabled: zoom() + 1 == ZOOM.len(), aria_label: Message::ImageZoomIn.text(), title: Message::ImageZoomIn.text(), onclick: move |_| resize.call(1), ZoomIn {} }
                 a { href: url, target: "_blank", rel: "noopener noreferrer", aria_label: Message::ImageNewTab.text(), title: Message::ImageNewTab.text(), ExternalLink {} span { {Message::ImageNewTab.text()} } }
-                button { r#type: "button", autofocus: true, aria_label: Message::ImageClose.text(), title: Message::ImageClose.text(), onclick: move |_| on_close.call(()), X {} span { {Message::ImageClose.text()} } }
+                button { r#type: "button", autofocus: true, aria_label: Message::ImageClose.text(), title: Message::ImageClose.text(), onclick: move |_| close.call(()), X {} span { {Message::ImageClose.text()} } }
             }
         }
     }

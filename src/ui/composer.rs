@@ -1278,11 +1278,7 @@ pub fn Composer(
                 },
                 on_close: move |_| {
                     if let Some(gallery) = image_viewer.write().take() {
-                        spawn(async move {
-                            #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                            gloo_timers::future::TimeoutFuture::new(0).await;
-                            let _ = gallery.opener.set_focus(true).await;
-                        });
+                        focus_image_opener(gallery.opener);
                     }
                 }
             }

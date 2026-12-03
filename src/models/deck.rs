@@ -68,6 +68,7 @@ pub enum DeckKind {
     Home,
     Local,
     Social,
+    Global,
     Notifications,
     Widgets { name: Option<String>, widgets: Vec<String> },
 }
@@ -79,6 +80,7 @@ enum WireKind {
     Home,
     Local,
     Social,
+    Global,
     Notifications,
     Widget(String),
     Widgets { name: Option<String>, widgets: Vec<String> },
@@ -91,6 +93,7 @@ impl<'de> Deserialize<'de> for DeckKind {
             WireKind::Home => Self::Home,
             WireKind::Local => Self::Local,
             WireKind::Social => Self::Social,
+            WireKind::Global => Self::Global,
             WireKind::Notifications => Self::Notifications,
             WireKind::Widget(key) => Self::Widgets { name: None, widgets: vec![key] },
             WireKind::Widgets { name, widgets } => Self::Widgets { name, widgets },
@@ -243,13 +246,15 @@ mod tests {
     }
     #[test]
     fn mixed_legacy_and_new_layout_encodes_canonically() {
-        let json = r#"{"stacks":[[{"id":"a","kind":{"widget":"ext:missing"},"width":420,"height":"fit"},{"id":"b","kind":{"widgets":{"name":"개인용","widgets":["one","two"]}},"width":"fill","height":"fill"}],[{"id":"c","kind":"home","height":{"pixels":200}}]]}"#;
+        let json = r#"{"stacks":[[{"id":"a","kind":{"widget":"ext:missing"},"width":420,"height":"fit"},{"id":"b","kind":{"widgets":{"name":"개인용","widgets":["one","two"]}},"width":"fill","height":"fill"}],[{"id":"c","kind":"home","height":{"pixels":200}},{"id":"d","kind":"global","height":"fill"}]]}"#;
         let layout: DeckLayout = serde_json::from_str(json).unwrap();
         assert_eq!(layout.stacks[0][0].kind, DeckKind::Widgets { name: None, widgets: vec!["ext:missing".into()] });
         let encoded = serde_json::to_value(&layout).unwrap();
         assert_eq!(encoded["stacks"][0][0]["kind"], serde_json::json!({"widgets":{"name":null,"widgets":["ext:missing"]}}));
         assert_eq!(encoded["stacks"][0][0]["width"], 420);
         assert_eq!(encoded["stacks"][0][1]["kind"]["widgets"]["widgets"], serde_json::json!(["one", "two"]));
+        assert_eq!(layout.stacks[1][1].kind, DeckKind::Global);
+        assert_eq!(encoded["stacks"][1][1]["kind"], "global");
         assert_eq!(serde_json::from_value::<DeckLayout>(encoded).unwrap(), layout);
     }
 

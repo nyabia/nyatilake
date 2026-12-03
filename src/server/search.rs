@@ -1,9 +1,9 @@
 use super::{
     auth, db, posts,
-    schema::{accounts, blocks, follows, mutes, notes},
+    schema::{accounts, blocks, federation_objects, follows, mutes, notes},
     sql::{coalesce_text, federation_has_rule, lower},
 };
-use crate::models::{Account, SearchKind, SearchResults};
+use crate::models::{Account, SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT};
 use diesel::{
     prelude::*,
     sql_types::{Bool, Text},
@@ -11,6 +11,7 @@ use diesel::{
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 use std::collections::HashSet;
+use url::Url;
 
 pub async fn find(
     q: String,
@@ -19,8 +20,11 @@ pub async fn find(
 ) -> Result<SearchResults, ServerFnError> {
     let user = auth::require_user().await?;
     let term = q.trim();
-    let length = term.trim_start_matches('@').chars().count();
-    if !(2..=100).contains(&length) || term.split_whitespace().count() > 8 {
+    let url = if kind == SearchKind::Notes { note_search_url(term) } else { None };
+    if url.is_none()
+        && (!(2..=100).contains(&term.trim_start_matches('@').chars().count())
+            || term.split_whitespace().count() > 8)
+    {
         return Err(auth::error(
             400,
             "검색어는 2~100자, 여덟 단어 이내로 입력해 주세요.",
@@ -31,49 +35,8 @@ pub async fn find(
     }
 
     let mut conn = db::connection().await?;
-    let muted = || {
-        mutes::table
-            .filter(mutes::muter_id.eq(user.id.clone()))
-            .select(mutes::muted_id)
-    };
-
     if kind == SearchKind::Notes {
-        let followed_authors = || {
-            follows::table
-                .filter(follows::follower_id.eq(user.id.clone()))
-                .select(follows::followee_id)
-        };
-        let eligible_author = notes::author_id
-            .eq(user.id.clone())
-            .or(notes::author_id.eq_any(followed_authors()));
-
-        #[expect(clippy::disallowed_methods, reason = "match both indexed PostgreSQL tsvector expressions with bound search terms")]
-        let matches_text = diesel::dsl::sql::<Bool>(
-            "notes.id IN (
-                SELECT id FROM notes
-                WHERE deleted_at IS NULL AND NOT pure_renote
-                  AND to_tsvector('pg_catalog.simple', text || ' ' || coalesce(cw,'')) @@ search_terms(",
-        )
-        .bind::<Text, _>(term.to_owned())
-        .sql(") UNION ALL SELECT note_id FROM note_history
-               WHERE to_tsvector('pg_catalog.simple', coalesce(title,'')) @@ search_terms(")
-        .bind::<Text, _>(term.to_owned())
-        .sql("))");
-
-        let query = posts::visible_notes(Some(&user.id))
-            .filter(notes::author_id.ne_all(muted()))
-            .filter(notes::visibility.ne("home").or(eligible_author))
-            .filter(
-                diesel::dsl::not(diesel::dsl::exists(
-                    accounts::table
-                        .filter(accounts::id.eq(notes::author_id))
-                        .filter(federation_has_rule(accounts::host, "silenced")),
-                ))
-                .or(notes::author_id.eq(user.id.clone()))
-                .or(notes::author_id.eq_any(followed_authors())),
-            )
-            .filter(matches_text);
-
+        let query = matching_notes(&user.id, term, url);
         let page = posts::page(&mut conn, query, before, Some(&user.id)).await?;
 
         return Ok(SearchResults {
@@ -122,6 +85,70 @@ pub async fn find(
         next_cursor,
         ..Default::default()
     })
+}
+
+fn note_search_url(term: &str) -> Option<Url> {
+    if term.len() > NOTE_SEARCH_URL_LIMIT
+        || term.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    Url::parse(term).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+fn matching_notes(
+    viewer: &str,
+    term: &str,
+    url: Option<Url>,
+) -> notes::BoxedQuery<'static, diesel::pg::Pg> {
+    let muted = mutes::table
+        .filter(mutes::muter_id.eq(viewer.to_owned()))
+        .select(mutes::muted_id);
+    let followed_authors = || {
+        follows::table
+            .filter(follows::follower_id.eq(viewer.to_owned()))
+            .select(follows::followee_id)
+    };
+    let eligible_author = || notes::author_id.eq(viewer.to_owned())
+        .or(notes::author_id.eq_any(followed_authors()));
+
+    let query = posts::visible_notes(Some(viewer))
+        .filter(notes::author_id.ne_all(muted))
+        .filter(notes::visibility.ne("home").or(eligible_author()))
+        .filter(
+            diesel::dsl::not(diesel::dsl::exists(
+                accounts::table
+                    .filter(accounts::id.eq(notes::author_id))
+                    .filter(federation_has_rule(accounts::host, "silenced")),
+            ))
+            .or(eligible_author()),
+        );
+
+    if let Some(url) = url {
+        let stored = federation_objects::table
+            .find(String::from(url))
+            .select(federation_objects::note_id);
+        return query.filter(notes::id.eq_any(stored)).filter(notes::pure_renote.eq(false));
+    }
+
+    #[expect(clippy::disallowed_methods, reason = "match both indexed PostgreSQL tsvector expressions with bound search terms")]
+    let matches_text = diesel::dsl::sql::<Bool>(
+        "notes.id IN (
+            SELECT id FROM notes
+            WHERE deleted_at IS NULL AND NOT pure_renote
+              AND to_tsvector('pg_catalog.simple', text || ' ' || coalesce(cw,'')) @@ search_terms(",
+    )
+    .bind::<Text, _>(term.to_owned())
+    .sql(") UNION ALL SELECT note_id FROM note_history
+           WHERE to_tsvector('pg_catalog.simple', coalesce(title,'')) @@ search_terms(")
+    .bind::<Text, _>(term.to_owned())
+    .sql("))");
+    query.filter(matches_text)
 }
 
 fn visible_accounts(viewer: &str) -> accounts::BoxedQuery<'static, diesel::pg::Pg> {
@@ -226,4 +253,82 @@ pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnErr
         .map_err(db::internal)?;
 
     with_relationships(&mut conn, &viewer.id, &rows).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diesel_async::AsyncConnection;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn exact_note_url_search_respects_followers_and_mutes() {
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+
+        let author = "url_search_author";
+        let follower = "url_search_follower";
+        let stranger = "url_search_stranger";
+        let note = "url_search_note";
+        let url = "https://peer.example/objects/note";
+        diesel::insert_into(accounts::table)
+            .values([(author, Some("peer.example")), (follower, None), (stranger, None)].map(
+                |(id, host)| (
+                    accounts::id.eq(id),
+                    accounts::username.eq(id),
+                    accounts::display_name.eq(id),
+                    accounts::host.eq(host),
+                    accounts::password_hash.eq("!"),
+                ),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        diesel::insert_into(follows::table)
+            .values((follows::follower_id.eq(follower), follows::followee_id.eq(author)))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(notes::table)
+            .values((
+                notes::id.eq(note),
+                notes::author_id.eq(author),
+                notes::audience_id.eq(author),
+                notes::text.eq("unrelated body text"),
+                notes::visibility.eq("followers"),
+                notes::request_id.eq(url),
+                notes::local_author.eq(false),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(federation_objects::table)
+            .values((
+                federation_objects::object_uri.eq(url),
+                federation_objects::note_id.eq(note),
+                federation_objects::actor_id.eq(author),
+                federation_objects::raw_json.eq(serde_json::json!({ "id": url })),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        let find = |viewer: &str, url: &str| {
+            matching_notes(viewer, url, note_search_url(url)).select(notes::id)
+        };
+        assert_eq!(find(follower, url).load::<String>(&mut conn).await.unwrap(), [note]);
+        assert!(find(stranger, url).load::<String>(&mut conn).await.unwrap().is_empty());
+        let other_url = "https://peer.example/objects/note?different";
+        assert!(find(follower, other_url).load::<String>(&mut conn).await.unwrap().is_empty());
+
+        diesel::insert_into(mutes::table)
+            .values((mutes::muter_id.eq(follower), mutes::muted_id.eq(author)))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(find(follower, url).load::<String>(&mut conn).await.unwrap().is_empty());
+    }
 }
