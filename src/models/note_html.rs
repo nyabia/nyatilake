@@ -398,20 +398,6 @@ impl Projector<'_> {
                     self.spend(1)?;
                     vec![HtmlBlock::Code { text }]
                 }
-                "a" => match self.link(child) {
-                    Some(url) => {
-                        let children = self.inlines(child.children(), depth + 1)?;
-                        self.spend(1)?;
-                        let node = self.anchor(child, url, children);
-                        vec![HtmlBlock::Paragraph {
-                            children: vec![node],
-                        }]
-                    }
-                    None => {
-                        inline.extend(self.inlines(child.children(), depth + 1)?);
-                        Vec::new()
-                    }
-                },
                 "img" => {
                     if let Some(node) = self.emoji(child) {
                         self.spend(1)?;
@@ -490,6 +476,7 @@ impl Projector<'_> {
             "a" => match self.link(child) {
                 Some(url) => {
                     let children = self.inlines(child.children(), depth + 1)?;
+                    self.spend(1)?;
                     Some(self.anchor(child, url, children))
                 }
                 None => None,
@@ -711,6 +698,38 @@ mod tests {
                 },
             ],
         );
+    }
+
+    #[test]
+    fn keeps_fragment_links_inline_with_the_source_line_breaks() {
+        const URL: &str = "https://example.invalid/a";
+        let link = HtmlInline::Link {
+            url: URL.into(),
+            children: vec![HtmlInline::Text(URL.into())],
+        };
+        for (prefix, breaks, suffix) in [
+            ("", 0, " 다음 문단"),
+            ("", 1, "다음 문단"),
+            ("", 2, "다음 문단"),
+            ("", 3, "다음 문단"),
+            ("앞 문장 ", 0, " 뒷 문장"),
+            ("앞 문장 ", 2, "다음 문단"),
+            ("앞 문장 ", 0, ""),
+        ] {
+            let source = format!("{prefix}{URL}{}{suffix}", "\n".repeat(breaks));
+            let html = nyatilake_mfm::to_html(&nyatilake_mfm::parse(&source));
+            let body = parse(&html).expect("projected MFM HTML fragment");
+            let mut children = Vec::new();
+            if !prefix.is_empty() {
+                children.push(HtmlInline::Text(prefix.into()));
+            }
+            children.push(link.clone());
+            children.extend(std::iter::repeat_n(HtmlInline::Break, breaks));
+            if !suffix.is_empty() {
+                children.push(HtmlInline::Text(suffix.into()));
+            }
+            assert_eq!(body.blocks, [HtmlBlock::Paragraph { children }], "{source:?}");
+        }
     }
 
     #[test]

@@ -696,6 +696,11 @@
     flex-wrap:wrap;
     min-width:0;
   }
+  .composer-tools > :is(.file-picker,.icon-button) {
+    flex:none;
+    width:max(44px,2.75rem);
+    height:max(44px,2.75rem);
+  }
   .composer-submit {
     margin-inline-start:auto;
     justify-content:flex-end;
@@ -735,8 +740,6 @@
     display:flex;
     align-items:center;
     justify-content:center;
-    width:2.125rem;
-    height:2.125rem;
     color:var(--muted);
     cursor:pointer;
     border-radius:var(--radius-control);
@@ -755,12 +758,6 @@
     clip-path:inset(50%);
     pointer-events:none;
   }
-  .composer-tools :is(.file-picker,.attachment-plugin-button) {
-    flex:none;
-    width:max(44px,2.75rem);
-    height:max(44px,2.75rem);
-  }
-  .composer-tools .file-picker:has(+ .attachment-plugin-button) { margin-inline-end:0.375rem; }
   .file-picker:focus-within {
     outline:2px solid currentColor;
     outline-offset:2px;
@@ -3045,9 +3042,6 @@
     .composer-submit .button {
       padding:0.4375rem 0.625rem;
     }
-    .composer-tools .icon-button,.file-picker {
-      width:1.8125rem;
-    }
   }
   @media(prefers-reduced-motion:reduce) {
     :root {--motion-duration:0ms;}
@@ -3224,10 +3218,6 @@
     }
     .composer-dialog .composer-footer {
       padding:0.5rem 0.625rem;
-    }
-    .composer-dialog .composer-tools :is(.icon-button,.file-picker) {
-      width:max(44px,2rem);
-      height:max(44px,2rem);
     }
   }
   @media(max-height:20em) {
