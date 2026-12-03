@@ -81,7 +81,7 @@ pub(in crate::ui) fn NoteHeading(
         .unwrap_or(if remote { domain } else { "NyatiLake" });
     let site_label = rsx! {
         if !remote {
-            img { class: "note-site-icon", src: asset!("/assets/icon.svg"), alt: "" }
+            crate::ui::site_icon::LocalSiteIcon { class: "note-site-icon" }
         } else if site.as_ref().is_some_and(|site|site.has_icon) {
             img { class: "note-site-icon", src: "/site-icons/{domain}", alt: "" }
         } else {

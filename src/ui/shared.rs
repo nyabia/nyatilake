@@ -499,7 +499,9 @@ pub fn Brand(
     rsx! {
         Link { to: Route::Timeline {}, class: "brand", aria_label: label.clone(), title: label,
             onclick: move |_| { if let Some(on_navigate) = on_navigate { on_navigate.call(()); } },
-            span { class: "brand-mark", WavesHorizontal {} }
+            span { class: "brand-mark",
+                super::site_icon::LocalSiteIcon { class: "brand-site-icon", fallback: rsx! { WavesHorizontal {} } }
+            }
             if !name.trim().is_empty() { span { "{name}" } }
         }
     }

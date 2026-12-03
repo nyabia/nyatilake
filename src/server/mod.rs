@@ -26,6 +26,7 @@ pub mod schema;
 pub mod search;
 pub mod settings;
 pub mod site;
+pub(crate) mod site_icon;
 pub(crate) mod sql;
 pub(crate) mod text_plugin;
 
@@ -89,6 +90,7 @@ pub fn launch() {
             .route("/media/{id}/preview", get(media::serve_preview))
             .route("/avatar/{account}", get(profile_images::avatar))
             .route("/identicon/{account}", get(profile_images::identicon))
+            .route("/site-icon/{version}", get(site_icon::serve))
             .route("/site-icons/{host}", get(federation::site_profile::icon))
             .route("/remote-media/{id}", get(federation::attachments::serve))
             .route(
@@ -200,6 +202,8 @@ fn request_limit(path: &str) -> usize {
         || path.strip_prefix("/users/").is_some_and(|rest| rest.ends_with("/inbox"));
     if ap_document {
         federation::context::MAX_DOCUMENT_BYTES
+    } else if path == "/api/admin/site/icon" {
+        site_icon::upload_limit() + 16 * 1024
     } else if path == "/api/media/upload" || path.starts_with("/api/admin/emojis/") {
         config().upload_limit_bytes as usize
     } else {

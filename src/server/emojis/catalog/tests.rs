@@ -72,6 +72,9 @@ async fn alias_boundaries_public_legacy_metadata_and_keyset_pages() {
     assert_eq!(page.categories["legacy_split"], "\tlegacy\t");
     assert_eq!(page.categories["legacy_native"], "native category");
     assert!(!page.categories.contains_key("legacy_exact"));
+    let exact = load_group(&mut conn, Some("\tlegacy\t"), "").await.unwrap();
+    assert_eq!(exact.names, ["legacy_split"]);
+    assert!(load_group(&mut conn, Some("hidden"), "").await.unwrap().names.is_empty());
     for (term, expected) in [
         ("red\u{1}blue", &["legacy_exact"][..]),
         ("meta%_alias", &["legacy_split"][..]),
@@ -114,10 +117,16 @@ async fn alias_boundaries_public_legacy_metadata_and_keyset_pages() {
     assert_eq!(cleared.license.as_deref(), Some("attribution"));
 
     let names: Vec<_> = (1..=52).map(|i| format!("page_{i:02}")).collect();
+    let long_category = format!("old {}", "x".repeat(CATEGORY_MAX_CHARS));
     diesel::insert_into(c::table)
         .values(names.iter().enumerate().map(|(index, name)| (
             c::name.eq(name), c::mime_type.eq("image/png"),
-            c::category.eq((index >= 50).then_some("on later pages")),
+            c::category.eq(match index {
+                0..=38 => Some("bulk picker group"),
+                39..=48 => Some(long_category.as_str()),
+                50.. => Some("on later pages"),
+                _ => None,
+            }),
         )).collect::<Vec<_>>())
         .execute(&mut conn)
         .await
@@ -138,6 +147,35 @@ async fn alias_boundaries_public_legacy_metadata_and_keyset_pages() {
     assert!(counts.iter().any(|group| group.category.as_deref() == Some("on later pages") && group.count == 2));
     let filtered = admin::load_page(&mut conn, "", None, Some("on later pages"), false).await.unwrap();
     assert_eq!(filtered.emojis.into_iter().map(|row| row.name).collect::<Vec<_>>(), names[50..]);
+
+    let groups = load_groups(&mut conn).await.unwrap();
+    assert_eq!(
+        groups.iter().map(|group| (group.category.as_deref(), group.first_name.as_str())).collect::<Vec<_>>(),
+        [
+            (Some("bulk picker group"), "page_01"),
+            (Some("explicit"), "legacy_split"),
+            (Some("native category"), "legacy_native"),
+            (Some(long_category.as_str()), "page_40"),
+            (Some("on later pages"), "page_51"),
+            (None, "legacy_exact"),
+        ],
+    );
+    let first = load_group(&mut conn, Some("bulk picker group"), "").await.unwrap();
+    assert_eq!(first.names, names[..32]);
+    assert_eq!(first.next_cursor.as_deref(), Some("page_32"));
+    let cursor = first.next_cursor.as_deref().unwrap();
+    let rest = load_group(&mut conn, Some("bulk picker group"), cursor).await.unwrap();
+    assert_eq!(rest.names, names[32..39]);
+    assert_eq!(rest.next_cursor, None);
+
+    let old_group = load_group(&mut conn, Some(&long_category), "").await.unwrap();
+    assert_eq!(old_group.names, names[39..49]);
+    let missing = format!("{long_category} missing");
+    let error = load_group(&mut conn, Some(&missing), "").await.unwrap_err();
+    assert!(matches!(error, ServerFnError::ServerError { code: 400, .. }));
+    let ungrouped = load_group(&mut conn, None, "").await.unwrap();
+    assert_eq!(ungrouped.names, ["legacy_exact", "page_50"]);
+    assert!(ungrouped.categories.is_empty());
 }
 
 #[tokio::test]
@@ -209,6 +247,8 @@ async fn batch_categories_are_atomic_and_preserve_native_and_archive_metadata() 
     let picker = load_page(&mut conn, "", Some("batch_")).await.unwrap();
     assert_eq!(picker.names, ["batch_restored"]);
     assert!(picker.categories.is_empty());
+    let group = load_group(&mut conn, None, "").await.unwrap();
+    assert_eq!(group, picker);
     assert_eq!(
         c::table.find("batch_restored").select((c::mime_type, c::archive_override, c::storage_key))
             .first::<(String, bool, Option<String>)>(&mut conn).await.unwrap(),

@@ -11,6 +11,7 @@ mod feed;
 mod i18n;
 pub(crate) mod image_crop;
 mod image_crop_source;
+mod preview_url;
 mod legal;
 mod note_navigation;
 mod pages;
@@ -26,6 +27,7 @@ mod route_query;
 mod search;
 mod settings;
 mod shared;
+pub(crate) mod site_icon;
 mod time;
 mod youtube;
 
@@ -1030,8 +1032,7 @@ pub fn App() -> Element {
         }
         document::Script { "{appearance::APPEARANCE_SCRIPT}" }
         document::Link { rel: "manifest", href: "{PWA}/manifest.webmanifest" }
-        document::Link { rel: "apple-touch-icon", href: "{PWA}/icon-192.png" }
-        document::Link { rel: "icon", r#type: "image/svg+xml", href: asset!("/assets/icon.svg") }
+        site_icon::SiteHeadIcons {}
         document::Link { rel: "stylesheet", href: TAILWIND }
         document::Link { rel: "stylesheet", href: STYLES }
         document::Link { rel: "stylesheet", href: EXTENSION_AVATAR }

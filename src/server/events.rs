@@ -499,6 +499,9 @@ pub fn spawn_worker() {
             if super::media::cleanup().await.is_err() {
                 tracing::warn!("Attachment cleanup will retry");
             }
+            if super::site_icon::cleanup().await.is_err() {
+                tracing::warn!("Server icon cleanup will retry");
+            }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });

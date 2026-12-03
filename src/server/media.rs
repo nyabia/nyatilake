@@ -55,7 +55,7 @@ pub async fn initialize() -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("storage initialized twice"))
 }
 
-fn attachment_store(cfg: &super::config::Config) -> anyhow::Result<Operator> {
+pub(super) fn attachment_store(cfg: &super::config::Config) -> anyhow::Result<Operator> {
     opendal::install_default();
     let mut builder = services::S3::default()
         .bucket(
@@ -204,9 +204,15 @@ pub async fn append_imported(
 }
 
 pub(super) async fn read_upload(
-    mut file: FileStream,
+    file: FileStream,
 ) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit), ServerFnError> {
-    let limit = super::config().upload_limit_bytes as usize;
+    read_upload_bounded(file, super::config().upload_limit_bytes as usize).await
+}
+
+pub(super) async fn read_upload_bounded(
+    mut file: FileStream,
+    limit: usize,
+) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit), ServerFnError> {
     if file.size().is_some_and(|size| size > limit as u64) {
         return Err(auth::error(413, "파일별 업로드 크기 제한을 초과했습니다."));
     }
@@ -395,11 +401,7 @@ fn image_decoder(
     Ok(decoder)
 }
 
-pub(super) fn process_image(
-    bytes: &[u8],
-    max_dimension: u32,
-    limit: usize,
-) -> Result<(Vec<u8>, u32, u32), ServerFnError> {
+pub(super) fn decode_still_image(bytes: &[u8]) -> Result<DynamicImage, ServerFnError> {
     let fail = |_| auth::error(400, "읽을 수 있는 PNG·JPEG·WebP 이미지를 선택해 주세요.");
     let format = image::guess_format(bytes).map_err(fail)?;
 
@@ -414,7 +416,7 @@ pub(super) fn process_image(
     }
 
     let animated = match format {
-        ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
+        ImageFormat::Png => image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), image_limits())
             .map_err(fail)?
             .is_apng()
             .map_err(fail)?,
@@ -434,6 +436,15 @@ pub(super) fn process_image(
     let orientation = decoder.orientation().map_err(fail)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(fail)?;
     image.apply_orientation(orientation);
+    Ok(image)
+}
+
+pub(super) fn process_image(
+    bytes: &[u8],
+    max_dimension: u32,
+    limit: usize,
+) -> Result<(Vec<u8>, u32, u32), ServerFnError> {
+    let mut image = decode_still_image(bytes)?;
 
     if image.width() > max_dimension || image.height() > max_dimension {
         image = image.resize(
@@ -446,7 +457,7 @@ pub(super) fn process_image(
     let mut output = Cursor::new(Vec::new());
     image
         .write_to(&mut output, ImageFormat::WebP)
-        .map_err(fail)?;
+        .map_err(db::internal)?;
 
     if output.get_ref().len() > limit {
         return Err(auth::error(

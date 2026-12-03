@@ -3,12 +3,13 @@ mod extensions;
 mod membership;
 mod monitoring;
 mod rules;
+mod site_icon;
 
 use super::{i18n::Message, pages::commit_api_error, route_query, shared::*, AppState, Route};
 use crate::{
     api,
     models::{
-        display_site_short_name, AccountMediaQuota, SiteSettings, SiteSettingsGroup,
+        display_site_short_name, AccountMediaQuota, SiteInfo, SiteSettings, SiteSettingsGroup,
         DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SITE_SHORT_NAME, DEFAULT_SOFTWARE_URL,
     },
 };
@@ -196,6 +197,7 @@ fn SiteSettingsForm(section: AdminSection) -> Element {
             },
             AdminSection::General | AdminSection::Policies => rsx! {
                 SiteEditor { key: "{section}", initial: settings, group: if section == AdminSection::Policies { SiteSettingsGroup::Policies } else { SiteSettingsGroup::General } }
+                if section == AdminSection::General { site_icon::SiteIconEditor {} }
             },
         },
         Some(Err(error)) => {
@@ -309,7 +311,7 @@ fn QuotaAmountField(
 
 #[component]
 fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
-    let mut site = use_site_info();
+    let site = use_site_info();
     let initial_quota = initial.default_media_quota_bytes;
     let quota = use_signal(move || QuotaAmount::new(initial_quota));
     let mut draft = use_signal(|| initial);
@@ -339,25 +341,7 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
                 spawn(async move {
                     match api::update_site_settings(input, Some(group)).await {
                         Ok(settings) => {
-                            site.set(Some(Ok(crate::models::SiteInfo {
-                                name: settings.name.clone(),
-                                short_name: display_site_short_name(settings.short_name.clone()),
-                                description: settings.description.clone(),
-                                software_url: settings
-                                    .software_url
-                                    .clone()
-                                    .unwrap_or_else(|| DEFAULT_SOFTWARE_URL.to_owned()),
-                                has_rules: !settings.rules.trim().is_empty()
-                                    || settings.rule_entries.as_ref().is_some_and(|entries| !entries.is_empty()),
-                                has_terms: !settings.terms.is_empty(),
-                                has_privacy: !settings.privacy.is_empty(),
-                                registration_open: settings.registration_open.unwrap_or(false),
-                                initial_setup: false,
-                                display_timezone: settings
-                                    .display_timezone
-                                    .clone()
-                                    .unwrap_or_else(|| crate::models::DEFAULT_DISPLAY_TIMEZONE.to_owned()),
-                            })));
+                            apply_saved_settings(site, &settings).await;
                             draft.set(settings);
                             saved.set(true);
                         }
@@ -418,6 +402,34 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
                 button { class: "button button-primary", r#type: "submit", disabled: busy(), if busy() { "저장 중" } else { "서버 설정 저장" } }
             }
         }
+    }
+}
+
+async fn apply_saved_settings(mut site: Signal<Option<Result<SiteInfo, ServerFnError>>>, settings: &SiteSettings) {
+    if !site.peek().as_ref().is_some_and(Result::is_ok) {
+        let current = api::site_info().await;
+        if !site.peek().as_ref().is_some_and(Result::is_ok) {
+            site.set(Some(current));
+            return;
+        }
+    }
+
+    // The icon has an independent write path. A settings response must never
+    // replace it, even if a newer upload completed while the form was saving.
+    let mut cached = site.write();
+    if let Some(Ok(current)) = cached.as_mut() {
+        current.name.clone_from(&settings.name);
+        current.short_name = display_site_short_name(settings.short_name.clone());
+        current.description.clone_from(&settings.description);
+        current.software_url = settings.software_url.clone().unwrap_or_else(|| DEFAULT_SOFTWARE_URL.to_owned());
+        current.display_timezone = settings.display_timezone.clone().unwrap_or_else(|| DEFAULT_DISPLAY_TIMEZONE.to_owned());
+
+        current.has_rules = !settings.rules.trim().is_empty()
+            || settings.rule_entries.as_ref().is_some_and(|entries| !entries.is_empty());
+        current.has_terms = !settings.terms.is_empty();
+        current.has_privacy = !settings.privacy.is_empty();
+        current.registration_open = settings.registration_open.unwrap_or(false);
+        current.initial_setup = false;
     }
 }
 

@@ -1,55 +1,19 @@
+mod cache;
 mod groups;
+mod pages;
 mod preferences;
 
-use super::{emoji::EmojiGroup, hide_popover, ErrorNotice};
-use crate::{
-    api,
-    models::EmojiPage,
-    ui::{i18n::Message, AppState},
-};
+use super::{hide_popover, ErrorNotice};
+use crate::ui::{i18n::Message, AppState};
+use cache::{load_groups, Load};
+pub(in crate::ui) use cache::EmojiCatalogCache;
 use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
-use groups::{
-    custom_groups, matching_unicode, personal_group, scroll_to_group, unicode_groups, Choices,
-    CustomExpansion, UnicodeCategoryFooter,
-};
-use lucide_dioxus::{FaceSlightlySmiling, Pin};
+use groups::{browse_groups, category_footer, personal_group, scroll_to_group, Choices};
+use lucide_dioxus::{FaceSlightlySmiling, Pin, X};
+use pages::{load_status, SearchResults};
 use preferences::PickerPreferences;
-use std::{collections::HashMap, rc::Rc};
-
-const MAX_CACHED_PAGES: usize = 64;
-const PAGE_TTL_MS: f64 = 30_000.0;
-
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
-struct PageKey {
-    query: String,
-    after: Option<String>,
-}
-
-#[derive(Clone)]
-enum PageState {
-    Loading,
-    Ready(Rc<EmojiPage>),
-    Failed(String),
-}
-
-struct CachedPage {
-    value: PageState,
-    request: u64,
-    loaded_at: f64,
-}
-
-#[derive(Default)]
-pub(in crate::ui) struct EmojiCatalogCache {
-    pages: HashMap<PageKey, CachedPage>,
-    request: u64,
-}
-
-impl EmojiCatalogCache {
-    pub(in crate::ui) fn invalidate(&mut self) {
-        self.pages.clear();
-    }
-}
+use std::rc::Rc;
 
 pub(in crate::ui) fn popover_open(event: ToggleEvent) -> bool {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -109,70 +73,6 @@ pub(in crate::ui) fn mount_composer_popover(id: &str) {
     let _ = eval.send(id);
 }
 
-fn now_ms() -> f64 {
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    {
-        web_sys::js_sys::Date::now()
-    }
-    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    {
-        0.0
-    }
-}
-
-fn load_page(mut cache: Signal<EmojiCatalogCache>, key: PageKey, refresh: bool) {
-    if cache.peek().pages.get(&key).is_some_and(|entry| {
-        matches!(entry.value, PageState::Loading)
-            || (!refresh && now_ms() - entry.loaded_at < PAGE_TTL_MS)
-    }) {
-        return;
-    }
-
-    let request = {
-        let mut data = cache.write();
-        if !data.pages.contains_key(&key) && data.pages.len() >= MAX_CACHED_PAGES {
-            let first = PageKey::default();
-            let oldest = data
-                .pages
-                .iter()
-                .filter(|(key, _)| **key != first)
-                .min_by_key(|(_, entry)| entry.request)
-                .map(|(key, _)| key.clone());
-            if let Some(oldest) = oldest {
-                data.pages.remove(&oldest);
-            }
-        }
-        data.request += 1;
-        let request = data.request;
-        data.pages.insert(
-            key.clone(),
-            CachedPage {
-                value: PageState::Loading,
-                request,
-                loaded_at: 0.0,
-            },
-        );
-        request
-    };
-
-    dioxus::core::spawn_forever(async move {
-        let query = (!key.query.is_empty()).then(|| key.query.clone());
-        let value = match api::local_emojis(key.after.clone(), query).await {
-            Ok(page) => PageState::Ready(Rc::new(page)),
-            Err(err) => PageState::Failed(err.to_string()),
-        };
-        if let Some(entry) = cache
-            .write()
-            .pages
-            .get_mut(&key)
-            .filter(|entry| entry.request == request)
-        {
-            entry.value = value;
-            entry.loaded_at = now_ms();
-        }
-    });
-}
-
 #[component]
 pub(in crate::ui) fn EmojiCatalog(
     disabled: bool,
@@ -184,25 +84,23 @@ pub(in crate::ui) fn EmojiCatalog(
     let cache = state.emoji_catalog;
     let mut input = use_signal(String::new);
     let mut query = use_signal(String::new);
-    let mut cursors = use_signal(Vec::<String>::new);
     let mut search_field = use_signal(|| None::<Rc<MountedData>>);
     let owner = use_memo(move || state.account.read().as_ref().map(|account| account.id.clone()));
     let mut preferences = use_signal(|| PickerPreferences::load(owner.peek().clone()));
     let mut editing = use_signal(|| false);
     let mut picked = use_signal(|| false);
-    let mut category = use_signal(|| None::<EmojiGroup>);
-    let mut scroll_target = use_signal(|| None::<EmojiGroup>);
-    let open_custom = use_signal(CustomExpansion::new);
+    let mut category = use_signal(|| None::<String>);
+    let mut scroll_target = use_signal(|| None::<String>);
     let scope = current_scope_id().0;
     let catalog_id = format!("emoji-catalog-{scope}");
 
-    let select_category = use_callback(move |group| {
-        category.set(Some(group));
-        scroll_target.set(Some(group));
+    let select_category = use_callback(move |key: Option<String>| {
+        scroll_target.set(key.clone());
+        category.set(key);
     });
     use_effect(move || {
         if let Some(group) = scroll_target() {
-            scroll_to_group(scope, group);
+            scroll_to_group(scope, &group);
             scroll_target.set(None);
         }
     });
@@ -247,51 +145,39 @@ pub(in crate::ui) fn EmojiCatalog(
                 let next = value.trim().trim_matches(':').trim().to_ascii_lowercase();
                 if *query.peek() != next {
                     query.set(next);
-                    cursors.write().clear();
                 }
             }
         });
     });
 
-    let key = PageKey {
-        query: query(),
-        after: cursors.read().last().cloned(),
-    };
-
+    let browsing = use_memo(move || query.read().is_empty());
+    let generation = use_memo(move || cache.read().generation);
     use_effect(move || {
-        load_page(
-            cache,
-            PageKey {
-                query: query(),
-                after: cursors.read().last().cloned(),
-            },
-            false,
-        );
+        generation();
+        if browsing() {
+            load_groups(cache, false);
+        }
     });
 
-    let page = cache
-        .read()
-        .pages
-        .get(&key)
-        .map(|entry| entry.value.clone());
-    let query_value = query();
-    let searching = !query_value.is_empty();
-    let groups = matching_unicode(&query_value);
-    let has_unicode = !groups.is_empty();
+    let index = use_memo(move || cache.read().groups());
+    let index = index();
+    let local = match &index {
+        Some(Load::Ready(groups)) => groups.as_slice(),
+        _ => &[],
+    };
     let editing_now = editing();
     let pin_edit_label = Message::EmojiPinEdit.text();
     let owner = owner.read();
-    let preferences = preferences.read();
+    let pin_preferences = preferences;
+    let preferences = pin_preferences.read();
     let ready = preferences.owner == *owner;
     let search_disabled = disabled || picked();
     let disabled = disabled || !ready || picked();
     let choices = Choices {
         disabled,
-        editing_pins: (ready && editing_now).then_some(preferences.pins.as_slice()),
+        editing_pins: (ready && editing_now).then_some(pin_preferences),
         select,
     };
-    let no_results = searching && !has_unicode
-        && matches!(&page, Some(PageState::Ready(page)) if page.names.is_empty());
     rsx! {
         section { class: "emoji-catalog", id: &catalog_id, aria_label: Message::EmojiPicker.text(),
             onmounted: { let catalog_id = catalog_id.clone(); move |_| {
@@ -316,6 +202,17 @@ pub(in crate::ui) fn EmojiCatalog(
                         }
                     }
                 }
+                if !input.read().is_empty() {
+                    button { class: "icon-button emoji-search-clear", r#type: "button", disabled: search_disabled,
+                        aria_label: Message::EmojiSearchClear.text(), title: Message::EmojiSearchClear.text(),
+                        onclick: move |_| {
+                            input.set(String::new());
+                            query.set(String::new());
+                            focus_search_field(search_field);
+                        },
+                        X {}
+                    }
+                }
                 button { class: "icon-button emoji-pin-toggle", r#type: "button", disabled,
                     aria_label: &pin_edit_label, title: &pin_edit_label,
                     aria_pressed: if editing_now { "true" } else { "false" },
@@ -327,59 +224,28 @@ pub(in crate::ui) fn EmojiCatalog(
             if editing_now {
                 p { class: "emoji-pin-hint", role: "status", {Message::EmojiPinHint.text()} }
             }
-            if !searching {
+            if browsing() {
                 if ready {
                     {personal_group("emoji-pins", Message::EmojiPins, preferences.pins.iter(), choices)}
                     {personal_group("emoji-recent", Message::EmojiRecent, preferences.recent(), choices)}
                 }
-            }
-            if !no_results {
-                match page {
-                    None | Some(PageState::Loading) => rsx! {
-                        p { class: "emoji-catalog-status", role: "status", {Message::EmojiLoading.text()} }
+                match &index {
+                    Some(Load::Ready(_)) if local.is_empty() => rsx! {
+                        p { class: "emoji-catalog-status", role: "status", {Message::EmojiCustomEmpty.text()} }
                     },
-                    Some(PageState::Failed(message)) => rsx! {
-                        ErrorNotice { message }
-                        button { class: "action-popover-option", r#type: "button", disabled,
-                            onclick: move |_| load_page(cache, key.clone(), true), {Message::EmojiRetry.text()} }
+                    Some(Load::Ready(_)) => rsx! {
+                        h2 { class: "emoji-catalog-section-name", {Message::EmojiCustom.text()} }
                     },
-                    Some(PageState::Ready(page)) => rsx! {
-                        if !page.names.is_empty() {
-                            h2 { class: "emoji-catalog-section-name", {Message::EmojiCustom.text()} }
-                            {custom_groups(&page, searching, open_custom, choices)}
-                            if key.after.is_some() || page.next_cursor.is_some() {
-                                div { class: "emoji-catalog-pages",
-                                    button { class: "action-popover-option", r#type: "button", disabled: disabled || key.after.is_none(),
-                                        onclick: move |_| {
-                                            cursors.write().pop();
-                                            focus_search_field(search_field);
-                                        }, {Message::EmojiPrevious.text()} }
-                                    button { class: "action-popover-option", r#type: "button", disabled: disabled || page.next_cursor.is_none(),
-                                        onclick: {
-                                            let next = page.next_cursor.clone();
-                                            move |_| {
-                                                if let Some(cursor) = next.clone() {
-                                                    cursors.write().push(cursor);
-                                                    focus_search_field(search_field);
-                                                }
-                                            }
-                                        }, {Message::EmojiNext.text()} }
-                                }
-                            }
-                        } else if query_value.is_empty() {
-                            p { class: "emoji-catalog-status", role: "status", {Message::EmojiCustomEmpty.text()} }
-                        }
-                    },
+                    Some(Load::Failed(message)) => load_status(Some(message), disabled, move |_| load_groups(cache, true)),
+                    _ => load_status(None, disabled, move |_| load_groups(cache, true)),
                 }
+                {browse_groups(scope, local, category, select_category, choices)}
             } else {
-                p { class: "emoji-catalog-status", role: "status", {Message::EmojiNoResults.text()} }
-            }
-            if has_unicode {
-                {unicode_groups(scope, &groups, searching, category, select_category, choices)}
+                SearchResults { key: "{query}", query: query(), choices, search_field }
             }
           }
-          if !searching && has_unicode {
-              UnicodeCategoryFooter { scope, active: category(), on_select: select_category }
+          if browsing() {
+              {category_footer(scope, local, category, select_category)}
           }
         }
     }

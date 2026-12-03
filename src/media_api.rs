@@ -3,7 +3,7 @@
     reason = "Dioxus generates sibling handlers with one argument per emoji upload query field plus the file stream"
 )]
 
-use crate::models::Attachment;
+use crate::models::{Attachment, SiteInfo};
 use dioxus::fullstack::FileStream;
 use dioxus::prelude::*;
 
@@ -14,6 +14,11 @@ pub async fn upload_media(
     file: FileStream,
 ) -> Result<Attachment, ServerFnError> {
     crate::server::media::upload(file, high_quality.unwrap_or(false), expected_account_id.as_deref()).await
+}
+
+#[post("/api/admin/site/icon")]
+pub async fn upload_site_icon(file: FileStream) -> Result<SiteInfo, ServerFnError> {
+    crate::server::site_icon::upload(file).await
 }
 
 #[post("/api/admin/emojis/{name}?category&aliases&license&sensitive&local_only&allowed_roles")]

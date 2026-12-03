@@ -1,39 +1,78 @@
-use super::{EmojiGroup, EmojiPage, Message};
-use crate::models::local_emoji_name;
+use super::{cache::List, pages::EmojiPages, Message, PickerPreferences};
+use crate::models::{local_emoji_name, EmojiPickerGroup};
 use crate::ui::shared::{emoji::UnicodeEmoji, grouped_unicode, unicode_matches, Twemoji};
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronDown, ChevronLeft, ChevronRight};
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-    sync::LazyLock,
-};
+use std::{fmt::Write, sync::LazyLock};
 
-pub(super) type UnicodeGroup = (EmojiGroup, Vec<&'static UnicodeEmoji>);
-static UNICODE_GROUPS: LazyLock<Vec<UnicodeGroup>> =
-    LazyLock::new(|| grouped_unicode(unicode_matches("")));
+static UNICODE: LazyLock<Vec<Section>> = LazyLock::new(|| {
+    grouped_unicode(unicode_matches("")).into_iter().map(|(group, entries)| Section {
+        key: format!("u-{group:?}"),
+        members: Members::Unicode { label: group.label(), entries },
+    }).collect()
+});
 
-pub(super) type CustomExpansion = BTreeSet<Option<String>>;
+pub(super) struct Section {
+    key: String,
+    members: Members,
+}
 
-pub(super) fn matching_unicode(query: &str) -> Cow<'static, [UnicodeGroup]> {
-    if query.is_empty() {
-        Cow::Borrowed(UNICODE_GROUPS.as_slice())
-    } else {
-        Cow::Owned(grouped_unicode(unicode_matches(query)))
+enum Members {
+    Local(EmojiPickerGroup),
+    Unicode { label: String, entries: Vec<&'static UnicodeEmoji> },
+}
+
+pub(super) fn custom_label(category: Option<&str>) -> &str {
+    static UNCATEGORIZED: LazyLock<String> = LazyLock::new(|| Message::EmojiUncategorized.text());
+    category.unwrap_or(UNCATEGORIZED.as_str())
+}
+
+impl Section {
+    pub(super) fn custom(group: EmojiPickerGroup) -> Self {
+        // Category identity, not its label, sort position, or changeable representative.
+        let key = match &group.category {
+            Some(category) => {
+                let mut key = String::with_capacity(1 + 2 * category.len());
+                key.push('c');
+                for byte in category.bytes() {
+                    write!(key, "{byte:02x}").expect("writing to a String cannot fail");
+                }
+                key
+            }
+            None => "n".to_owned(),
+        };
+        Self { key, members: Members::Local(group) }
+    }
+
+    fn label(&self) -> &str {
+        match &self.members {
+            Members::Local(group) => custom_label(group.category.as_deref()),
+            Members::Unicode { label, .. } => label,
+        }
+    }
+
+    fn icon(&self) -> Element {
+        match &self.members {
+            Members::Local(group) => rsx! {
+                img { src: "/emoji-icons/{group.first_name}", alt: "", loading: "lazy" }
+            },
+            Members::Unicode { entries, .. } => rsx! {
+                Twemoji { emoji: entries[0].emoji.clone(), no_title: true }
+            },
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Choices<'a> {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Choices {
     pub disabled: bool,
-    pub editing_pins: Option<&'a [String]>,
+    pub editing_pins: Option<Signal<PickerPreferences>>,
     pub select: EventHandler<String>,
 }
 
-impl Choices<'_> {
+impl Choices {
     fn pressed(&self, value: &str) -> Option<bool> {
-        self.editing_pins.map(|pins| pins.iter().any(|pin| pin == value))
+        self.editing_pins.map(|preferences| preferences.read().pins.iter().any(|pin| pin == value))
     }
 }
 
@@ -41,7 +80,7 @@ pub(super) fn personal_group<'a>(
     class: &'static str,
     heading: Message,
     values: impl Iterator<Item = &'a String>,
-    choices: Choices<'_>,
+    choices: Choices,
 ) -> Element {
     let mut values = values.peekable();
     if values.peek().is_none() {
@@ -61,114 +100,96 @@ pub(super) fn personal_group<'a>(
     }
 }
 
-pub(super) fn custom_groups(
-    page: &EmojiPage,
-    searching: bool,
-    mut expanded: Signal<CustomExpansion>,
-    choices: Choices<'_>,
-) -> Element {
-    let mut groups = BTreeMap::<Option<&str>, Vec<&str>>::new();
-    for name in &page.names {
-        let category = page.categories.get(name).map(String::as_str);
-        groups.entry(category).or_default().push(name);
-    }
-    let uncategorized = groups.remove(&None);
-    let groups = groups
-        .into_iter()
-        .chain(uncategorized.map(|names| (None, names)));
-    let open_groups = expanded.read();
+pub(super) fn custom_grid<'a>(names: impl IntoIterator<Item = &'a String>, choices: Choices) -> Element {
     rsx! {
-        for (category_key, names) in groups {
-            {
-                let label = category_key.map(str::to_owned).unwrap_or_else(|| Message::EmojiUncategorized.text());
-                let category = category_key.map(str::to_owned);
-                let open = searching || open_groups.contains(&category);
-                rsx! {
-                    section { key: "{category_key:?}", class: "emoji-catalog-group", aria_label: &label,
-                        {group_heading(&label, searching, open, move |_| {
-                            let mut groups = expanded.write();
-                            if !groups.remove(&category) { groups.insert(category.clone()); }
-                        })}
-                        if open {
-                            div { class: "emoji-catalog-grid",
-                                for name in names {
-                                    {
-                                        let value = format!(":{name}:");
-                                        let pressed = choices.pressed(&value);
-                                        rsx! {
-                                            EmojiChoice { key: "{name}", value, disabled: choices.disabled,
-                                                pressed, on_select: choices.select }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+        div { class: "emoji-catalog-grid",
+            for name in names {
+                {
+                    let value = format!(":{name}:");
+                    let pressed = choices.pressed(&value);
+                    rsx! { EmojiChoice { key: "{name}", value, disabled: choices.disabled, pressed, on_select: choices.select } }
                 }
             }
         }
     }
 }
 
-#[component]
-pub(super) fn UnicodeCategoryFooter(
-    scope: usize,
-    active: Option<EmojiGroup>,
-    on_select: EventHandler<EmojiGroup>,
-) -> Element {
-    let groups = UNICODE_GROUPS.as_slice();
-    let index = active.and_then(|active| groups.iter().position(|(group, _)| *group == active));
-    let previous = index
-        .and_then(|index| index.checked_sub(1))
-        .and_then(|index| groups.get(index))
-        .map(|(group, _)| *group);
-    let next = groups.get(index.map_or(0, |index| index + 1)).map(|(group, _)| *group);
-    let previous_label = Message::EmojiCategoryPrevious.text();
-    let next_label = Message::EmojiCategoryNext.text();
-    let mut footer = use_signal(|| None::<Rc<MountedData>>);
-    let mut swipe = use_signal(|| None::<CategorySwipe>);
+pub(super) fn unicode_grid(entries: &[&UnicodeEmoji], choices: Choices) -> Element {
+    rsx! {
+        div { class: "emoji-catalog-grid",
+            for entry in entries {
+                EmojiChoice { key: "{entry.emoji}", value: entry.emoji.clone(), label: entry.name.clone(),
+                    disabled: choices.disabled, pressed: choices.pressed(&entry.emoji), on_select: choices.select }
+            }
+        }
+    }
+}
 
-    let navigate = move |group| {
-        on_select.call(group);
-        focus_category(scope, group);
+pub(super) fn browse_groups(
+    scope: usize,
+    local: &[Section],
+    active: Signal<Option<String>>,
+    select: EventHandler<Option<String>>,
+    choices: Choices,
+) -> Element {
+    let active = active.read();
+    let section = |group: &Section| {
+        let open = active.as_deref() == Some(group.key.as_str());
+        let key = group.key.clone();
+        let label = group.label();
+        rsx! {
+            section { key: "{group.key}", id: group_id(scope, &group.key), class: "emoji-catalog-group", aria_label: label,
+                h3 { class: "emoji-catalog-group-name",
+                    button { class: "emoji-group-toggle", r#type: "button", aria_expanded: open,
+                        onclick: move |_| select.call((!open).then(|| key.clone())),
+                        "{label}" ChevronDown {}
+                    }
+                }
+                if open {
+                    match &group.members {
+                        Members::Local(local) => rsx! { EmojiPages { list: List::Category(local.category.clone()), choices } },
+                        Members::Unicode { entries, .. } => unicode_grid(entries, choices),
+                    }
+                }
+            }
+        }
     };
     rsx! {
-        footer { class: "emoji-picker-footer", role: "group", aria_label: Message::EmojiUnicode.text(),
-            onmounted: move |event| footer.set(Some(event.data())),
-            onpointerdown: move |event: PointerEvent| {
-                if event.is_primary() && event.pointer_type() == "touch" && !super::desktop_picker_autofocus() {
-                    let point = event.client_coordinates();
-                    swipe.set(Some(CategorySwipe { pointer: event.pointer_id(), x: point.x, y: point.y, captured: false }));
-                }
-            },
-            onpointermove: move |event: PointerEvent| {
-                let Some(start) = *swipe.peek() else { return; };
-                if start.pointer != event.pointer_id() || start.captured || start.horizontal_offset(&event, 14.0).is_none() {
-                    return;
-                }
-                if footer.peek().as_deref().is_some_and(|footer| capture_swipe(footer, start.pointer)) {
-                    swipe.set(Some(CategorySwipe { captured: true, ..start }));
-                }
-            },
-            onpointerup: move |event: PointerEvent| {
-                if swipe.peek().is_none_or(|start| start.pointer != event.pointer_id()) { return; }
-                let Some(start) = swipe.write().take() else { return; };
-                if !start.captured { return; }
-                let Some(dx) = start.horizontal_offset(&event, 36.0) else { return; };
-                if let Some(group) = if dx < 0.0 { next } else { previous } {
-                    on_select.call(group);
-                }
-            },
-            onpointercancel: move |event: PointerEvent| {
-                if swipe.peek().is_some_and(|start| start.pointer == event.pointer_id()) {
-                    swipe.set(None);
-                }
-            },
+        for group in local { {section(group)} }
+        h2 { class: "emoji-catalog-section-name", {Message::EmojiUnicode.text()} }
+        for group in UNICODE.iter() { {section(group)} }
+    }
+}
+
+pub(super) fn category_footer(
+    scope: usize,
+    local: &[Section],
+    active: Signal<Option<String>>,
+    select: EventHandler<Option<String>>,
+) -> Element {
+    let groups = local.iter().chain(UNICODE.iter());
+    let active = active.read();
+    let index = groups.clone().position(|group| Some(group.key.as_str()) == active.as_deref());
+    let previous = index.and_then(|i| i.checked_sub(1)).and_then(|i| groups.clone().nth(i));
+    let next = groups.clone().nth(index.map_or(0, |i| i + 1));
+
+    let previous_label = Message::EmojiCategoryPrevious.text();
+    let next_label = Message::EmojiCategoryNext.text();
+    let navigate = move |key: &str| {
+        select.call(Some(key.to_owned()));
+        focus_category(scope, key);
+    };
+    let previous = previous.map(|group| group.key.clone());
+    let next = next.map(|group| group.key.clone());
+    let left = previous.clone();
+    let right = next.clone();
+    rsx! {
+        footer { class: "emoji-picker-footer", role: "group", aria_label: Message::EmojiCategories.text(),
             onkeydown: move |event: KeyboardEvent| {
                 if !event.modifiers().is_empty() || event.is_composing() { return; }
                 let group = match event.key() {
-                    Key::ArrowLeft => previous,
-                    Key::ArrowRight => next,
+                    Key::ArrowLeft => left.as_deref(),
+                    Key::ArrowRight => right.as_deref(),
                     _ => return,
                 };
                 event.prevent_default();
@@ -176,20 +197,24 @@ pub(super) fn UnicodeCategoryFooter(
             },
             button { class: "emoji-category-arrow", r#type: "button", aria_label: &previous_label,
                 title: &previous_label, disabled: previous.is_none(),
-                onclick: move |_| { if let Some(group) = previous { navigate(group); } },
+                onclick: move |_| { if let Some(key) = previous.as_deref() { navigate(key); } },
                 ChevronLeft {}
             }
-            div { class: "emoji-category-tabs",
-                for (group, entries) in groups {
+            div { class: "emoji-category-tabs", id: "emoji-category-strip-{scope}",
+                onmounted: move |_| {
+                    let eval = document::eval(include_str!("strip.js"));
+                    let _ = eval.send(format!("emoji-category-strip-{scope}"));
+                },
+                for group in groups {
                     {
-                        let group = *group;
-                        let id = group_id(scope, group);
+                        let key = group.key.clone();
                         let label = group.label();
+                        let id = group_id(scope, &key);
                         rsx! {
-                            button { key: "{group:?}", id: category_button_id(scope, group), r#type: "button",
-                                title: &label, aria_label: &label, aria_pressed: active == Some(group), aria_controls: &id,
-                                onclick: move |_| on_select.call(group),
-                                Twemoji { emoji: entries[0].emoji.clone() }
+                            button { key: "{group.key}", id: category_button_id(scope, &group.key), r#type: "button",
+                                title: label, aria_label: label, aria_pressed: active.as_deref() == Some(group.key.as_str()), aria_controls: &id,
+                                onclick: move |_| select.call(Some(key.clone())),
+                                {group.icon()}
                             }
                         }
                     }
@@ -197,96 +222,27 @@ pub(super) fn UnicodeCategoryFooter(
             }
             button { class: "emoji-category-arrow", r#type: "button", aria_label: &next_label,
                 title: &next_label, disabled: next.is_none(),
-                onclick: move |_| { if let Some(group) = next { navigate(group); } },
+                onclick: move |_| { if let Some(key) = next.as_deref() { navigate(key); } },
                 ChevronRight {}
             }
         }
     }
 }
 
-#[derive(Clone, Copy)]
-struct CategorySwipe {
-    pointer: i32,
-    x: f64,
-    y: f64,
-    captured: bool,
+fn group_id(scope: usize, key: &str) -> String {
+    format!("emoji-group-{scope}-{key}")
 }
 
-impl CategorySwipe {
-    fn horizontal_offset(self, event: &PointerEvent, threshold: f64) -> Option<f64> {
-        let point = event.client_coordinates();
-        let dx = point.x - self.x;
-        let dy = point.y - self.y;
-        (dx.abs() >= threshold && dx.abs() > 1.5 * dy.abs()).then_some(dx)
-    }
+fn category_button_id(scope: usize, key: &str) -> String {
+    format!("emoji-category-{scope}-{key}")
 }
 
-fn capture_swipe(_footer: &MountedData, _pointer: i32) -> bool {
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    {
-        // Retarget the resulting click to the footer only after it becomes a swipe.
-        _footer
-            .downcast::<web_sys::Element>()
-            .is_some_and(|footer| footer.set_pointer_capture(_pointer).is_ok())
-    }
-    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    false
-}
-
-pub(super) fn unicode_groups(
-    scope: usize,
-    groups: &[UnicodeGroup],
-    searching: bool,
-    mut category: Signal<Option<EmojiGroup>>,
-    on_category: EventHandler<EmojiGroup>,
-    choices: Choices<'_>,
-) -> Element {
-    let active = category();
-    rsx! {
-        h2 { class: "emoji-catalog-section-name", {Message::EmojiUnicode.text()} }
-        for (group, entries) in groups {
-            {
-                let group = *group;
-                let label = group.label();
-                let open = searching || active == Some(group);
-                rsx! {
-                    section { key: "{group:?}", id: group_id(scope, group), class: "emoji-catalog-group", aria_label: &label,
-                        {group_heading(&label, searching, open, move |_| {
-                            if open {
-                                category.set(None);
-                            } else {
-                                on_category.call(group);
-                            }
-                        })}
-                        if open {
-                            div { class: "emoji-catalog-grid",
-                                for entry in entries {
-                                    EmojiChoice { key: "{entry.emoji}", value: entry.emoji.clone(), label: entry.name.clone(),
-                                        disabled: choices.disabled, pressed: choices.pressed(&entry.emoji), on_select: choices.select }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn group_id(scope: usize, group: EmojiGroup) -> String {
-    format!("emoji-group-{scope}-{group:?}")
-}
-
-fn category_button_id(scope: usize, group: EmojiGroup) -> String {
-    format!("emoji-category-{scope}-{group:?}")
-}
-
-fn focus_category(_scope: usize, _group: EmojiGroup) {
+fn focus_category(_scope: usize, _key: &str) {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
         use web_sys::{wasm_bindgen::JsCast, HtmlElement};
         let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
-        if let Some(button) = document.get_element_by_id(&category_button_id(_scope, _group))
+        if let Some(button) = document.get_element_by_id(&category_button_id(_scope, _key))
             .and_then(|node| node.dyn_into::<HtmlElement>().ok())
         {
             let _ = button.focus();
@@ -294,30 +250,23 @@ fn focus_category(_scope: usize, _group: EmojiGroup) {
     }
 }
 
-pub(super) fn scroll_to_group(_scope: usize, _group: EmojiGroup) {
+pub(super) fn scroll_to_group(_scope: usize, _key: &str) {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
-        let Some(group) = document.get_element_by_id(&group_id(_scope, _group)) else { return; };
+        let Some(group) = document.get_element_by_id(&group_id(_scope, _key)) else { return; };
         let Ok(Some(content)) = group.closest(".emoji-catalog-content") else { return; };
         let offset = group.get_bounding_client_rect().top() - content.get_bounding_client_rect().top()
             - f64::from(content.client_top());
         content.set_scroll_top(content.scroll_top() + offset.round() as i32);
-    }
-}
 
-fn group_heading(label: &str, searching: bool, open: bool, on_toggle: impl FnMut(MouseEvent) + 'static) -> Element {
-    rsx! {
-        h3 { class: "emoji-catalog-group-name",
-            if searching {
-                "{label}"
-            } else {
-                button { class: "emoji-group-toggle", r#type: "button", onclick: on_toggle,
-                    aria_expanded: if open { "true" } else { "false" },
-                    "{label}" ChevronDown {}
-                }
-            }
-        }
+        // Heading activation should reveal the corresponding tab without stealing focus.
+        let Some(button) = document.get_element_by_id(&category_button_id(_scope, _key)) else { return; };
+        let Some(strip) = button.parent_element() else { return; };
+        let rect = button.get_bounding_client_rect();
+        let bounds = strip.get_bounding_client_rect();
+        let offset = (rect.left() - bounds.left()).min(0.0) + (rect.right() - bounds.right()).max(0.0);
+        strip.set_scroll_left(strip.scroll_left() + offset.round() as i32);
     }
 }
 
@@ -344,5 +293,26 @@ fn EmojiChoice(
                 Twemoji { emoji: value.clone(), no_title: true }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_targets_survive_representative_changes_and_ambiguous_labels() {
+        let target = |scope, category: Option<&str>, first_name: &str| {
+            let section = Section::custom(EmojiPickerGroup {
+                category: category.map(str::to_owned),
+                first_name: first_name.to_owned(),
+            });
+            group_id(scope, &section.key)
+        };
+        let label = Message::EmojiUncategorized.text();
+        assert_ne!(target(4, None, "a"), target(4, Some(&label), "b"));
+        assert_ne!(target(4, Some("a b"), "a"), target(4, Some("a-b"), "b"));
+        assert_ne!(target(4, Some("고양이"), "a"), target(5, Some("고양이"), "a"));
+        assert_eq!(target(4, Some("고양이"), "a"), target(4, Some("고양이"), "z"));
     }
 }

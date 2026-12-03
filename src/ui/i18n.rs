@@ -114,6 +114,16 @@ messages! {
     AdminHeading => "admin-heading",
     AdminRestricted => "admin-restricted",
     AdminGeneral => "admin-general",
+    AdminIcon => "admin-icon",
+    AdminIconChoose => "admin-icon-choose",
+    AdminIconPreview => "admin-icon-preview",
+    AdminIconCurrent => "admin-icon-current",
+    AdminIconApply => "admin-icon-apply",
+    AdminIconReset => "admin-icon-reset",
+    AdminIconBusy => "admin-icon-busy",
+    AdminIconSaved => "admin-icon-saved",
+    AdminIconRestored => "admin-icon-restored",
+    AdminIconFailed => "admin-icon-failed",
     AdminShortName => "admin-short-name",
     AdminShortNameHint => "admin-short-name-hint",
     AdminSoftwareUrl => "admin-software-url",
@@ -455,11 +465,13 @@ messages! {
     EmojiPicker => "emoji-picker",
     EmojiPickerSearchLabel => "emoji-picker-search-label",
     EmojiPickerSearchPlaceholder => "emoji-picker-search-placeholder",
+    EmojiSearchClear => "emoji-search-clear",
     EmojiRecent => "emoji-recent",
     EmojiPins => "emoji-pins",
     EmojiPinEdit => "emoji-pin-edit",
     EmojiPinHint => "emoji-pin-hint",
     EmojiUnicode => "emoji-unicode",
+    EmojiCategories => "emoji-categories",
     EmojiCategoryPrevious => "emoji-category-previous",
     EmojiCategoryNext => "emoji-category-next",
     EmojiCustom => "emoji-custom",
@@ -594,6 +606,12 @@ pub(super) fn composer_image_preview(name: &str) -> String {
     let mut args = FluentArgs::new();
     args.set("name", name);
     format_message("composer-image-preview", Some(&args))
+}
+
+pub(super) fn site_icon_size_message(limit: u64, too_large: bool) -> String {
+    let mut args = FluentArgs::new();
+    args.set("size", super::shared::bytes_label(limit as i64));
+    format_message(if too_large { "admin-icon-too-large" } else { "admin-icon-hint" }, Some(&args))
 }
 
 pub(super) fn publish_upload(failed: bool, ordinal: usize, total: usize) -> String {

@@ -1,4 +1,8 @@
-use super::storage::{install, install_new, lock_name};
+use super::{
+    emoji_alias_matches,
+    storage::{install, install_new, lock_name},
+    CATEGORY_MAX_CHARS,
+};
 use crate::{
     models::{
         is_emoji_name, EmojiAdminPage, EmojiCategoryCount, EmojiImport, EmojiMetadata,
@@ -15,14 +19,9 @@ use diesel::{
     dsl::{count_star, now},
     pg::Pg,
     prelude::*,
-    sql_types::{Array, Bool, Text},
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::{prelude::ServerFnError, server::axum::http::HeaderMap};
-
-diesel::define_sql_function! {
-    fn emoji_alias_matches(aliases: Array<Text>, needle: Text) -> Bool;
-}
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = a)]
@@ -370,10 +369,10 @@ fn clean_category(value: Option<&str>) -> Result<Option<String>, ServerFnError> 
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    if value.chars().count() > 100 || value.chars().any(char::is_control) {
+    if value.chars().count() > CATEGORY_MAX_CHARS || value.chars().any(char::is_control) {
         return Err(auth::error(
             400,
-            "분류는 제어 문자 없이 100자 이내로 입력해 주세요.",
+            format!("분류는 제어 문자 없이 {CATEGORY_MAX_CHARS}자 이내로 입력해 주세요."),
         ));
     }
     Ok(Some(value.to_owned()))

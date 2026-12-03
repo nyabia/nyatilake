@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 pub const DEFAULT_SOFTWARE_URL: &str = "https://github.com/nyabia/nytailake";
 pub const DEFAULT_DISPLAY_TIMEZONE: &str = "UTC";
 pub(crate) const DEFAULT_SITE_SHORT_NAME: &str = "NyatiLake";
+pub(crate) const SITE_ICON_UPLOAD_LIMIT: usize = 4 * 1024 * 1024;
 
 fn default_software_url() -> String {
     DEFAULT_SOFTWARE_URL.to_owned()
@@ -54,6 +55,8 @@ pub struct SiteInfo {
     /// Local display label, independent of the federated server name.
     #[serde(default = "default_site_short_name")]
     pub short_name: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
     pub description: String,
     #[serde(default = "default_software_url")]
     pub software_url: String,
@@ -73,6 +76,7 @@ impl Default for SiteInfo {
         Self {
             name: String::new(),
             short_name: default_site_short_name(),
+            icon_url: None,
             description: String::new(),
             software_url: default_software_url(),
             has_rules: false,
@@ -633,6 +637,12 @@ pub struct EmojiPage {
     pub next_cursor: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiPickerGroup {
+    pub category: Option<String>,
+    pub first_name: String,
+}
+
 /// Administrator-facing metadata stored beside a local emoji. `allowed_roles`
 /// keeps Misskey role IDs for display and federation decisions; NyatiLake has
 /// no role model of its own, so it does not invent local roles for them.
@@ -812,6 +822,7 @@ mod tests {
         .unwrap();
         assert_eq!(public.software_url, DEFAULT_SOFTWARE_URL);
         assert_eq!(public.short_name, "NyatiLake");
+        assert_eq!(public.icon_url, None);
         assert_eq!(SiteInfo::default().software_url, DEFAULT_SOFTWARE_URL);
 
         let admin = from_value::<SiteSettings>(json!({

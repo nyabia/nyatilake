@@ -13,10 +13,14 @@ use url::Url;
 
 pub async fn info() -> Result<SiteInfo, ServerFnError> {
     let mut conn = db::connection().await?;
+    info_on(&mut conn).await
+}
 
+pub(super) async fn info_on(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteInfo, ServerFnError> {
     let (
         name,
         short_name,
+        icon_version,
         description,
         software_url,
         rules,
@@ -31,6 +35,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
         .select((
             site::name,
             site::short_name,
+            site::icon_version,
             site::description,
             site::software_url,
             site::rules,
@@ -44,6 +49,7 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
         .first::<(
             String,
             String,
+            Option<String>,
             String,
             Option<String>,
             String,
@@ -53,13 +59,14 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
             bool,
             bool,
             String,
-        )>(&mut conn)
+        )>(conn)
         .await
         .map_err(db::internal)?;
 
     Ok(SiteInfo {
         name,
         short_name: display_site_short_name(Some(short_name)),
+        icon_url: icon_version.as_deref().map(super::site_icon::url),
         description,
         software_url: software_url.unwrap_or_else(|| DEFAULT_SOFTWARE_URL.to_owned()),
         has_rules: !rules.trim().is_empty() || has_rule_entries,

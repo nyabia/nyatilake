@@ -682,7 +682,7 @@ fn SingleTimeline(
 pub(super) fn ColumnIcon(column: Column) -> Element {
     match column {
         Column::Home => rsx! { House {} },
-        Column::Local => rsx! { Server {} },
+        Column::Local => rsx! { super::site_icon::LocalSiteIcon { class: "local-column-icon", fallback: rsx! { Server {} } } },
         Column::Social => rsx! { Users {} },
         Column::Notifications => rsx! { Bell {} },
     }

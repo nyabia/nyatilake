@@ -1,14 +1,16 @@
+use super::{emoji_alias_matches, CATEGORY_MAX_CHARS};
 use crate::{
-    models::{is_emoji_name, EmojiPage},
+    models::{is_emoji_name, EmojiPage, EmojiPickerGroup},
     server::{
         auth, db,
-        schema::{custom_emojis, misskey_emoji_assets, misskey_public_emojis},
+        schema::{custom_emojis, local_emoji_admin as a, misskey_emoji_assets, misskey_public_emojis},
+        sql::{lower, strpos},
     },
 };
 use diesel::{
-    dsl::{exists, not},
+    dsl::{exists, min, not},
+    pg::Pg,
     prelude::*,
-    sql_types::{Nullable, Text},
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
@@ -37,57 +39,104 @@ pub async fn list(after: Option<String>, q: Option<String>) -> Result<EmojiPage,
         .map_err(db::internal)
 }
 
-#[derive(QueryableByName)]
-struct CatalogRow {
-    #[diesel(sql_type = Text)]
-    name: String,
-    #[diesel(sql_type = Nullable<Text>)]
-    category: Option<String>,
+#[diesel::dsl::auto_type]
+fn catalog_rows() -> _ {
+    // The view's preview flag excludes archive-only rows and applies the same
+    // archive visibility and category inheritance rules as the old listing.
+    a::table.filter(a::has_preview)
+}
+
+pub async fn picker_groups() -> Result<Vec<EmojiPickerGroup>, ServerFnError> {
+    let mut conn = db::connection().await?;
+    load_groups(&mut conn).await.map_err(db::internal)
+}
+
+async fn load_groups(conn: &mut AsyncPgConnection) -> QueryResult<Vec<EmojiPickerGroup>> {
+    let rows = catalog_rows()
+        .group_by(a::category)
+        .select((a::category, min(a::name).assume_not_null()))
+        .order(a::category.asc().nulls_last())
+        .load::<(Option<String>, String)>(conn)
+        .await?;
+    Ok(rows.into_iter().map(|(category, first_name)| EmojiPickerGroup { category, first_name }).collect())
+}
+
+pub async fn picker_group(category: Option<String>, after: Option<String>) -> Result<EmojiPage, ServerFnError> {
+    let mut conn = db::connection().await?;
+    load_group(&mut conn, category.as_deref(), after.as_deref().unwrap_or_default()).await
+}
+
+async fn load_group(
+    conn: &mut AsyncPgConnection,
+    category: Option<&str>,
+    after: &str,
+) -> Result<EmojiPage, ServerFnError> {
+    let rows = catalog_rows().into_boxed();
+    let rows = match category {
+        Some(category) => {
+            validate_category(conn, category).await?;
+            rows.filter(a::category.eq(category))
+        }
+        None => rows.filter(a::category.is_null()),
+    };
+    load_rows(conn, rows, after).await.map_err(db::internal)
+}
+
+async fn validate_category(conn: &mut AsyncPgConnection, category: &str) -> Result<(), ServerFnError> {
+    // Imported names can exceed the editor's limit. Accept those exact values
+    // only when they still identify an available group.
+    if category.contains('\0')
+        || (category.chars().nth(CATEGORY_MAX_CHARS).is_some()
+            && !diesel::select(exists(catalog_rows().filter(a::category.eq(category))))
+                .get_result::<bool>(conn)
+                .await
+                .map_err(db::internal)?)
+    {
+        return Err(auth::error(400, "이모지 분류가 올바르지 않습니다."));
+    }
+    Ok(())
 }
 
 async fn load_page(conn: &mut AsyncPgConnection, after: &str, term: Option<&str>) -> QueryResult<EmojiPage> {
+    let mut rows = catalog_rows().into_boxed();
+    if let Some(term) = term {
+        // Match literal substrings inside individual aliases, never across array elements.
+        rows = rows.filter(
+            strpos(lower(a::name), lower(term)).gt(0)
+                .or(emoji_alias_matches(a::aliases, lower(term)))
+                .or(emoji_alias_matches(a::legacy_aliases, lower(term))),
+        );
+    }
+    load_rows(conn, rows, after).await
+}
+
+async fn load_rows<'a>(
+    conn: &mut AsyncPgConnection,
+    rows: a::BoxedQuery<'a, Pg>,
+    after: &'a str,
+) -> QueryResult<EmojiPage> {
     const PAGE_SIZE: usize = 32;
-    // Match literal substrings inside individual aliases, never across array elements.
-    // The same snapshot determines visibility, category fallback, and pagination.
-    #[expect(clippy::disallowed_methods, reason = "Diesel cannot use correlated unnest in FROM; search and page visibility must share one statement")]
-    let mut rows = diesel::sql_query(
-        "SELECT c.name, CASE WHEN c.category_explicit THEN c.category ELSE coalesce(c.category, (
-             SELECT nullif(btrim(e.category), '') FROM misskey_emoji_assets e
-             JOIN misskey_public_emojis p ON p.name = e.name
-             WHERE e.host IS NULL AND e.name = c.name
-         )) END AS category
-         FROM custom_emojis c
-         WHERE c.name > $1
-           AND (c.archive_override
-                OR NOT EXISTS (SELECT FROM misskey_emoji_assets e WHERE e.host IS NULL AND e.name = c.name)
-                OR EXISTS (SELECT FROM misskey_public_emojis p WHERE p.name = c.name))
-           AND ($2::text IS NULL OR strpos(lower(c.name), lower($2)) > 0
-                OR EXISTS (SELECT FROM unnest(c.aliases) AS a(alias) WHERE strpos(lower(a.alias), lower($2)) > 0)
-                OR (NOT c.archive_override AND EXISTS (
-                    SELECT FROM misskey_emoji_assets e CROSS JOIN LATERAL unnest(e.aliases) AS a(alias)
-                    WHERE e.host IS NULL AND e.name = c.name AND strpos(lower(a.alias), lower($2)) > 0
-                )))
-         ORDER BY c.name LIMIT $3",
-    )
-    .bind::<Text, _>(after)
-    .bind::<Nullable<Text>, _>(term)
-    .bind::<diesel::sql_types::BigInt, _>(PAGE_SIZE as i64 + 1)
-    .load::<CatalogRow>(conn)
-    .await?;
+    let mut rows = rows
+        .filter(a::name.gt(after))
+        .order(a::name.asc())
+        .limit(PAGE_SIZE as i64 + 1)
+        .select((a::name, a::category))
+        .load::<(String, Option<String>)>(conn)
+        .await?;
     let next_cursor = if rows.len() > PAGE_SIZE {
         rows.truncate(PAGE_SIZE);
-        rows.last().map(|row| row.name.clone())
+        rows.last().map(|(name, _)| name.clone())
     } else {
         None
     };
     let mut categories = std::collections::BTreeMap::new();
     let names = rows
         .into_iter()
-        .map(|row| {
-            if let Some(category) = row.category {
-                categories.insert(row.name.clone(), category);
+        .map(|(name, category)| {
+            if let Some(category) = category {
+                categories.insert(name.clone(), category);
             }
-            row.name
+            name
         })
         .collect();
     Ok(EmojiPage { names, categories, next_cursor })

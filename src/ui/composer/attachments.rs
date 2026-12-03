@@ -1,6 +1,6 @@
 use crate::{
     models::Attachment,
-    ui::{i18n, image_crop_source::stored_image_id, shared::bytes_label},
+    ui::{i18n, image_crop_source::stored_image_id, preview_url::PreviewUrl, shared::bytes_label},
 };
 use dioxus::{html::FileData, prelude::*};
 use lucide_dioxus::*;
@@ -55,21 +55,7 @@ pub(super) enum PendingSource {
     Stored(Attachment),
 }
 
-#[derive(PartialEq)]
-pub(super) struct PreviewUrl(pub(super) String);
-
 impl PreviewUrl {
-    fn for_file(_file: &FileData) -> Option<Rc<Self>> {
-        #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        {
-            let file = _file.inner().downcast_ref::<web_sys::File>()?;
-            let url = web_sys::Url::create_object_url_with_blob(file).ok()?;
-            Some(Rc::new(Self(url)))
-        }
-        #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-        None
-    }
-
     /// Server URLs are stable, so only blob URLs created here are revoked.
     fn for_attachment(attachment: &Attachment) -> Option<Rc<Self>> {
         let url = attachment
@@ -78,15 +64,6 @@ impl PreviewUrl {
             .filter(|url| !url.is_empty())
             .unwrap_or(&attachment.url);
         (!url.is_empty()).then(|| Rc::new(Self(url.clone())))
-    }
-}
-
-impl Drop for PreviewUrl {
-    fn drop(&mut self) {
-        #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        if self.0.starts_with("blob:") {
-            let _ = web_sys::Url::revoke_object_url(&self.0);
-        }
     }
 }
 

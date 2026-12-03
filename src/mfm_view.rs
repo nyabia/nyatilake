@@ -181,7 +181,7 @@ fn collect_document_links(nodes: &[Node], urls: &mut Vec<String>) {
     }
 }
 
-/// Where a mention's decorative logo comes from: this instance's bundled icon
+/// Where a mention's decorative logo comes from: this instance's icon
 /// for a resolved local account, else the peer's cached same-origin
 /// `/site-icons` route. The route is keyed by the mentioned account's own
 /// domain, never the note author's.
@@ -354,7 +354,7 @@ fn MentionLogoView(logo: MentionLogo) -> Element {
                     onerror: move |_| failed.set(true)
                 }
             } else {
-                img { class: "mfm-mention-icon", src: asset!("/assets/icon.svg"), alt: "", aria_hidden: "true" }
+                crate::ui::site_icon::LocalSiteIcon { class: "mfm-mention-icon" }
             }
         }
     }

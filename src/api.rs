@@ -72,6 +72,11 @@ pub async fn update_site_settings(
     crate::server::site::update(input, group).await
 }
 
+#[post("/api/admin/site/icon/reset")]
+pub async fn reset_site_icon() -> Result<SiteInfo, ServerFnError> {
+    crate::server::site_icon::reset().await
+}
+
 #[get("/api/session")]
 pub async fn current_account() -> Result<Option<Account>, ServerFnError> {
     crate::server::auth::current_account().await
@@ -276,6 +281,19 @@ pub async fn local_emojis(
     q: Option<String>,
 ) -> Result<EmojiPage, ServerFnError> {
     crate::server::emojis::list(after, q).await
+}
+
+#[get("/api/emojis/groups")]
+pub async fn local_emoji_groups() -> Result<Vec<EmojiPickerGroup>, ServerFnError> {
+    crate::server::emojis::picker_groups().await
+}
+
+#[get("/api/emojis/group?category&after")]
+pub async fn local_emoji_group(
+    category: Option<String>,
+    after: Option<String>,
+) -> Result<EmojiPage, ServerFnError> {
+    crate::server::emojis::picker_group(category, after).await
 }
 
 #[get("/api/emojis/matches?names")]

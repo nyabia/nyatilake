@@ -193,6 +193,13 @@ diesel::table! {
         federation_mode -> Text,
         display_timezone -> Text,
         short_name -> Text,
+        icon_version -> Nullable<Text>,
+    }
+}
+diesel::table! {
+    site_icon_objects (version) {
+        version -> Text,
+        remove_after -> Nullable<Timestamptz>,
     }
 }
 diesel::table! {
