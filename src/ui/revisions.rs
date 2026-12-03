@@ -281,7 +281,6 @@ pub(super) fn RevisionPage(id: String, before: Option<i32>) -> Element {
     let state = use_context::<AppState>();
     let viewer = (state.viewer_revision)();
     rsx! {
-        document::Title { {Message::NoteRevisions.text()} }
         document::Meta { name: "robots", content: "noindex" }
         main { class: "public-content detail-page revision-page",
             Link { class: "back-link", to: Route::NotePage { id: id.clone() }, {Message::RevisionBack.text()} }

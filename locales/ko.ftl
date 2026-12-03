@@ -1,14 +1,11 @@
 signup = 계정 만들기
-signup-title = 계정 만들기 · { $site }
 initial-setup = 첫 관리자 계정 만들기
-initial-setup-title = 첫 관리자 계정 만들기 · { $site }
 initial-setup-hint = 처음 만드는 계정에는 서버 관리자 권한이 부여됩니다.
 signup-busy = 계정 만드는 중
 signup-closed = 이 서버의 공개 가입이 닫혀 있습니다. 초대 링크로 가입할 수 있어요.
 signup-password-hint = 비밀번호는 12자 이상 입력해 주세요.
 open-registration = 누구나 이 서버에 계정 만들기 허용
 
-login-title = 로그인 · { $site }
 login = 로그인
 login-username = 사용자 이름
 login-password = 비밀번호

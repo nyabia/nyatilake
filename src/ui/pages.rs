@@ -2,7 +2,7 @@ use super::{
     composer::publishing::{PublicationOrigin, TransferStatus},
     deck_order::{DeckWorkspace, MobileWorkspace, use_single_column},
     feed::{FeedColumn, NotificationsColumn},
-    i18n::{account_form_title, Message},
+    i18n::Message,
     note_navigation::{Column, NotePlacement, Workspace},
     profile_header::{ProfileHeader, ProfileLookupError},
     public_note::PublicNoteCard,
@@ -28,7 +28,6 @@ pub fn Landing() -> Element {
         site.name.clone()
     };
     rsx! {
-        document::Title { "{title}" }
         if !site.description.trim().is_empty() { document::Meta { name: "description", content: site.description.clone() } }
         main { class: "landing-main",
             section { class: "landing-hero", aria_labelledby: "landing-title",
@@ -191,7 +190,6 @@ pub fn AccountForm(joining: bool) -> Element {
     } else {
         Message::Login
     };
-    let title = account_form_title(site_name, action);
     let heading = action.text();
 
     let state = use_context::<AppState>();
@@ -213,7 +211,6 @@ pub fn AccountForm(joining: bool) -> Element {
 
     if joining && signed_in {
         return rsx! {
-            document::Title { "{title}" }
             main { class: "login-main", section { class: "login-card",
                 h1 { "{site_name}" }
                 Link { to: Route::Timeline {}, class: "button button-primary", {Message::OpenApp.text()} }
@@ -237,7 +234,6 @@ pub fn AccountForm(joining: bool) -> Element {
                 Message::SignupClosed
             });
         return rsx! {
-            document::Title { "{title}" }
             main { class: "login-main", section { class: "login-card",
                 h1 { "{heading}" }
                 p { {message.text()} }
@@ -250,7 +246,6 @@ pub fn AccountForm(joining: bool) -> Element {
     let submit_label = if challenge { Message::LoginOtpSubmit.text() } else { heading.clone() };
 
     rsx! {
-        document::Title { "{title}" }
         main { class: "login-main",
             form { class: "login-card", method: "post",
             onreset: move |event| {
@@ -582,18 +577,12 @@ pub fn Timeline(
 ) -> Element {
     let state = use_context::<AppState>();
     let notifications = matches!(use_route::<Route>(), Route::Notifications {});
-    let detail = note_id.is_some();
     let narrow = (use_context::<MobileColumns>().narrow)();
     let desktop = narrow == Some(false);
     let viewer = (state.viewer_revision)();
     use_timeline_shortcuts();
 
     rsx! {
-        if notifications {
-            document::Title { "알림 · NyatiLake" }
-        } else if shown && !detail {
-            document::Title { "타임라인 · NyatiLake" }
-        }
         if deck {
             DeckWorkspace { key: "{viewer}",
                 note_id: if notifications { None } else { note_id.clone() },
@@ -793,7 +782,6 @@ fn NoteDetail(id: String) -> Element {
             } else {
                 let title = Message::NoteDetailLoadError.text();
                 rsx! {
-                    document::Title { "{title} · NyatiLake" }
                     document::Meta { name: "robots", content: "noindex" }
                     ErrorNotice { message: title }
                 }
@@ -827,7 +815,6 @@ fn NoteDetail(id: String) -> Element {
                 });
             let conversation = displayed.map(|note| (note.id.clone(), note.reply_count));
             rsx! {
-                document::Title { "{title}" }
                 if let Some(description) = share_description {
                     document::Meta { name: "description", content: description.clone() }
                     document::Meta { property: "og:title", content: title }
@@ -862,7 +849,6 @@ fn NoteUnavailable() -> Element {
     let signed_in = (use_context::<AppState>().account)().is_some();
     let title = Message::NoteDetailUnavailable.text();
     rsx! {
-        document::Title { "{title} · NyatiLake" }
         document::Meta { name: "robots", content: "noindex" }
         section { aria_label: title.clone(),
             h2 { "{title}" }
@@ -978,13 +964,11 @@ fn ProfileDetail(username: String) -> Element {
         Err(err) => {
             commit_api_error(&err);
             rsx! {
-                document::Title { "프로필을 볼 수 없어요 · NyatiLake" }
                 document::Meta { name: "robots", content: "noindex" }
                 ProfileLookupError { username, error: err, on_resolved: move |_| relation_revision += 1 }
             }
         }
         Ok(profile) => rsx! {
-            document::Title { "{profile.user.display_name} (@{profile.user.handle()}) · NyatiLake" }
             document::Meta { name: "description", content: profile.user.bio.clone() }
             document::Meta { property: "og:title", content: format!("{} (@{}) · NyatiLake", profile.user.display_name, profile.user.handle()) }
             document::Meta { property: "og:description", content: profile.user.bio.clone() }
@@ -1075,7 +1059,6 @@ pub fn NotFound(segments: Vec<String>) -> Element {
         None,
     );
     rsx! {
-        document::Title { "페이지를 찾을 수 없어요 · NyatiLake" }
         document::Meta { name: "robots", content: "noindex" }
         main { class: "not-found",
             h1 { "페이지를 찾을 수 없어요" }

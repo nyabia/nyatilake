@@ -1027,7 +1027,7 @@ pub fn App() -> Element {
     state.display.watch(state.interactive, state.account);
     use_effect(move || appearance::apply_document_appearance(&(state.appearance)()));
     rsx! {
-        document::Title { "NyatiLake" }
+        SiteTitle {}
         document::Meta { name: "theme-color", content: "#26796b" }
         document::Meta { name: "nyatilake-appearance-theme", content: appearance::theme_value(initial_appearance.theme) }
         document::Meta { name: "nyatilake-appearance-font-size", content: appearance::font_size_value(initial_appearance.font_size) }
@@ -1044,6 +1044,17 @@ pub fn App() -> Element {
         SessionConnection { recover_session }
         Router::<Route> {}
     }
+}
+
+#[component]
+fn SiteTitle() -> Element {
+    let site = shared::use_site_info();
+    let site = site.read();
+    let name = site.as_ref().and_then(|site| site.as_ref().ok())
+        .map(|site| site.name.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("NyatiLake");
+    rsx! { document::Title { "{name}" } }
 }
 
 #[component]

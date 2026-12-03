@@ -102,7 +102,6 @@ fn PolicyPage(kind: PolicyKind) -> Element {
 fn policy_error(error: &ServerFnError) -> Element {
     commit_api_error(error);
     rsx! {
-        document::Title { "문서를 불러오지 못했어요" }
         document::Meta { name: "robots", content: "noindex" }
         header { class: "legal-header", h1 { "문서를 불러오지 못했어요" } }
         p { class: "legal-unavailable", "잠시 후 다시 시도해 주세요." }
@@ -112,7 +111,6 @@ fn policy_error(error: &ServerFnError) -> Element {
 
 #[component]
 fn PolicyDocument(kind: PolicyKind, published: bool, children: Element) -> Element {
-    let site = use_site_info()().and_then(Result::ok).unwrap_or_default();
     let heading = if !published {
         #[cfg(feature = "server")]
         dioxus::fullstack::FullstackContext::commit_http_status(
@@ -127,13 +125,7 @@ fn PolicyDocument(kind: PolicyKind, published: bool, children: Element) -> Eleme
             PolicyKind::Privacy => "개인정보처리방침".to_owned(),
         }
     };
-    let title = if site.name.trim().is_empty() {
-        heading.clone()
-    } else {
-        format!("{heading} · {}", site.name)
-    };
     rsx! {
-        document::Title { "{title}" }
         if !published { document::Meta { name: "robots", content: "noindex" } }
         header { class: "legal-header", h1 { "{heading}" } }
         if published {

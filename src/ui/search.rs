@@ -77,7 +77,6 @@ pub fn Search(query: SearchQuery) -> Element {
     let placeholder = if kind == SearchKind::Accounts { "이름 또는 @사용자@서버" } else { "글의 단어 또는 ActivityPub 주소" };
     rsx! {
         section { class: "settings-content search-content",
-            document::Title { "검색 · NyatiLake" }
             h1 { "검색" }
             nav { class: "query-tabs search-scopes", aria_label: "검색 대상",
                 for (scope, label) in [(SearchKind::Accounts, "계정"), (SearchKind::Notes, "글")] {

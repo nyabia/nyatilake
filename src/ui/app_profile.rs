@@ -41,14 +41,12 @@ fn AppProfileDetail(username: String) -> Element {
         Err(_) if verified != version() => return rsx! { Loading {} },
         Err(err) => {
             return rsx! {
-                document::Title { "프로필을 볼 수 없어요 · NyatiLake" }
                 ProfileLookupError { username, error: err, on_resolved: move |_| resource.restart() }
             };
         }
     };
     let blocked = profile.relationship.as_ref().is_some_and(|rel| rel.blocked);
     rsx! {
-        document::Title { "{profile.user.display_name} (@{profile.user.handle()}) · NyatiLake" }
         ProfileHeader { user: profile.user, avatar_ears: profile.avatar_ears, relationship: profile.relationship, mention_icons: profile.mention_icons, profile_fields: profile.profile_fields }
         if verified != version() {
             Loading {}

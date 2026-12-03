@@ -103,7 +103,6 @@ pub(super) fn SettingsScreen(section: SettingsSection, mobile: bool) -> Element 
     let title = section.title();
     let heading = Message::SettingsHeading.text();
     rsx! {
-        document::Title { "{title} · {heading} · NyatiLake" }
         div { class: "settings-screen",
             if mobile { MobileSettingsHeader { section, show_sections: account.is_some() } }
             TransferStatus { origin: PublicationOrigin::Page(Route::Settings { section }) }

@@ -726,19 +726,6 @@ pub(super) fn emoji_categories_applied(count: usize, category: &str) -> String {
     format_message("emoji-categories-applied", Some(&args))
 }
 
-pub(super) fn account_form_title(site: &str, heading: Message) -> String {
-    let mut args = FluentArgs::new();
-    args.set("site", site);
-    format_message(
-        match heading {
-            Message::InitialSetup => "initial-setup-title",
-            Message::Signup => "signup-title",
-            _ => "login-title",
-        },
-        Some(&args),
-    )
-}
-
 pub(super) fn note_age(seconds: i64) -> Option<String> {
     let (key, amount) = match seconds {
         0..60 => return Some(Message::NoteTimeNow.text()),
@@ -877,15 +864,6 @@ fn format_message(key: &str, args: Option<&FluentArgs<'_>>) -> String {
         "Invalid Korean message {key}: {errors:?}"
     );
     text.into_owned()
-}
-
-#[cfg(test)]
-#[test]
-fn korean_login_title_formats_site_name() {
-    assert_eq!(
-        account_form_title("우리 서버", Message::Login),
-        "로그인 · \u{2068}우리 서버\u{2069}"
-    );
 }
 
 #[cfg(test)]

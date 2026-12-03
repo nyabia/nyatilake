@@ -9,15 +9,6 @@ use dioxus::prelude::*;
 
 #[component]
 pub(super) fn SavedNotes() -> Element {
-    let title = Message::Bookmarks.text();
-    rsx! {
-        document::Title { "{title} · NyatiLake" }
-        SavedPage {}
-    }
-}
-
-#[component]
-fn SavedPage() -> Element {
     let state = use_context::<AppState>();
     let mut cursors = use_signal(Vec::<String>::new);
     let mut page = use_resource(move || {

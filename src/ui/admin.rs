@@ -146,7 +146,6 @@ pub fn Admin(section: AdminSection) -> Element {
         .as_ref()
         .is_some_and(|account| account.is_admin);
     rsx! {
-        document::Title { "{title} · {admin} · NyatiLake" }
         document::Meta { name: "robots", content: "noindex" }
         main { class: "admin-content settings-screen",
             if can_administer {
