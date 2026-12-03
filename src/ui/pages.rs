@@ -388,8 +388,8 @@ pub fn AccountForm(joining: bool) -> Element {
                     }
                 }
                 if joining && !initial_setup && site.has_rules {
-                    a { class: "public-home-link", href: Route::Rules {}.to_string(),
-                        target: "_blank", rel: "noopener noreferrer", {Message::SignupRulesLink.text()} }
+                    Link { class: "public-home-link", to: Route::Rules {}, new_tab: true,
+                        rel: "noopener noreferrer", {Message::SignupRulesLink.text()} }
                 }
             }
         }

@@ -947,18 +947,8 @@ pub fn App() -> Element {
     let recover_session = snapshot.is_err();
     let session = snapshot.ok().flatten();
 
-    let mut site_info = use_context_provider(|| Signal::new(None));
-    match use_server_future(crate::api::site_info) {
-        Ok(info) => {
-            if site_info.peek().is_none() {
-                site_info.set(info());
-            }
-        }
-        // SSR waits for metadata. During client navigation the frame can render immediately.
-        #[cfg(target_arch = "wasm32")]
-        Err(RenderError::Suspended(_)) => {}
-        Err(error) => return Err(error),
-    }
+    let initial_site = use_server_future(crate::api::site_info)?;
+    use_context_provider(move || Signal::new(initial_site.peek().clone()));
     let mut interactive = use_signal(|| false);
     use_effect(move || interactive.set(true));
     let initial_appearance = session
