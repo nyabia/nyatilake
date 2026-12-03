@@ -30,6 +30,19 @@ fn schema_only_and_ear_declarations_are_real_packages() {
 }
 
 #[test]
+fn local_note_text_requires_a_presentation_module_and_capability() {
+    let mut value = fixture();
+    value["webapp"] = json!({"module": "display.wasm", "local_note_text": true});
+    assert!(parse(&value).is_err());
+    value["capabilities"] = json!(["presentation", "profile"]);
+    assert!(parse(&value).unwrap().webapp.unwrap().local_note_text);
+    value["webapp"].as_object_mut().unwrap().remove("module");
+    assert!(parse(&value).is_err());
+    value["webapp"] = json!({"module": "remote.wasm"});
+    assert!(!parse(&value).unwrap().webapp.unwrap().local_note_text);
+}
+
+#[test]
 fn manifest_rejects_unapproved_surface_and_path_escape() {
     for (field, value) in [
         ("id", json!("org.Example")), ("id", json!("example.-test")),

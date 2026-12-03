@@ -76,6 +76,13 @@ pub(super) async fn permitted(job: &Job) -> anyhow::Result<bool> {
         return Ok(true);
     }
 
+    if kind == "QuoteRequest" || matches!(kind, "Accept" | "Reject") && object["type"] == "QuoteRequest" {
+        if job.public_shared || !diesel::select(active_delivery!(job)).get_result::<bool>(&mut conn).await? {
+            return Ok(false);
+        }
+        return super::super::quote_handshake::may_deliver(&mut conn, &job.actor_id, &job.inbox_uri, &job.activity).await;
+    }
+
     if let Some(original) = object["quote"].as_str() {
         let Some(id) = identity::resolve_note(&mut conn, original).await? else {
             return Ok(false);
@@ -83,7 +90,17 @@ pub(super) async fn permitted(job: &Job) -> anyhow::Result<bool> {
         let Some(source) = quotes::target(&mut conn, &id, &job.actor_id).await? else {
             return Ok(false);
         };
-        if !source.permits_local_author(&mut conn, &job.actor_id).await? {
+        let Some(quote_uri) = object["id"].as_str() else { return Ok(false) };
+        let Some(quote) = identity::resolve_note(&mut conn, quote_uri).await? else { return Ok(false) };
+        let live_edge = notes::table.find(&quote).filter(notes::author_id.eq(&job.actor_id))
+            .filter(notes::deleted_at.is_null()).filter(notes::renote_of.eq(&id)).select(notes::id);
+        if !diesel::select(exists(live_edge)).get_result::<bool>(&mut conn).await? { return Ok(false) }
+        let remote_stamp = match object["quoteAuthorization"].as_str() {
+            Some(stamp) if stamp != quotes::proof_uri(&quote) =>
+                super::super::quote_handshake::approval(&mut conn, &quote, &id).await?.as_deref() == Some(stamp),
+            _ => false,
+        };
+        if !remote_stamp && !source.permits_local_author(&mut conn, &job.actor_id).await? {
             return Ok(false);
         }
     }
@@ -339,7 +356,8 @@ async fn direct_note(conn: &mut AsyncPgConnection, job: &Job, object: &Value) ->
         .filter(note_mentions::account_id.eq(accounts::id))
         .select(note_mentions::account_id));
     let replied_to = exists(parent
-        .filter(parent.field(notes::id).nullable().eq(notes::reply_to))
+        .filter(parent.field(notes::id).nullable().eq(notes::reply_to)
+            .or(not(notes::pure_renote).and(parent.field(notes::id).nullable().eq(notes::renote_of))))
         .filter(parent.field(notes::author_id).eq(accounts::id))
         .select(parent.field(notes::id)));
     let requires_follow = notes::visibility.eq("followers").or(

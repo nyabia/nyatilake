@@ -114,7 +114,7 @@ pub(super) async fn compose(
         let document = note.is_mfm.then(|| nyatilake_mfm::parse(&note.text));
         let mut object = json!({"id":identity::note_uri(note_id, note.misskey_id.as_deref()),"type":"Note","attributedTo":actor,"published":note.created_at.to_rfc3339(),
             "url":format!("{}/notes/{}",origin(), note.misskey_id.clone().unwrap_or_else(|| crate::models::note_path_id(note_id))),"to":to,"cc":cc,
-            "summary":note.cw.as_deref().map(html_text),"inReplyTo":reply,"attachment":attachments,"sensitive":sensitive});
+            "@context":context,"summary":note.cw.as_deref().map(html_text),"inReplyTo":reply,"attachment":attachments,"sensitive":sensitive});
         note_content::set(&mut object, &note.text, document.as_ref());
         if note.visibility == "specified" {
             object["tag"] = json!(to.iter().map(|uri| json!({"type":"Mention","href":uri})).collect::<Vec<_>>());
@@ -136,8 +136,8 @@ pub(super) async fn compose(
                 polls::render(&mut object, poll);
             }
         }
-        quotes::advertise(&mut object, &actor, note.visibility == "public" && note.allow_quotes);
-        quotes::decorate(conn, note_id, &note.author_id, note.renote_of.as_deref(), &mut object)
+        quotes::advertise(&mut object, &actor, &note.visibility, note.allow_quotes);
+        quotes::decorate(conn, note_id, &note.author_id, note.renote_of.as_deref(), &note.visibility, &mut object)
             .await.map_err(internal)?;
         if let Some(document) = &document {
             emojis::add_note_tags(conn, document, &mut object)
@@ -149,6 +149,7 @@ pub(super) async fn compose(
             NoteChange::Create => {}
         }
         let kind = if matches!(change, NoteChange::Create) { "Create" } else { "Update" };
+        let context = object.as_object_mut().unwrap().remove("@context").unwrap();
         json!({"@context":context,"id":id,"type":kind,"actor":actor,"to":object["to"],"cc":object["cc"],"object":object})
     };
     Ok((id, payload))

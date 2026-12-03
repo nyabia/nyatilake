@@ -48,6 +48,9 @@ enum Run {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Webapp {
     pub module: Option<String>,
+    /// The module's display transform is safe on canonical composer output.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_note_text: bool,
     pub when: Option<PropertyCondition>,
     #[serde(default)]
     pub avatar_ears: bool,
@@ -170,6 +173,7 @@ impl Manifest {
                 ensure!(action.editor().is_some(), "invalid attachment action label, icon, protocol, or HTTPS URL");
             }
             self.validate_widgets(&web.widgets)?;
+            ensure!(!web.local_note_text || web.module.is_some(), "local_note_text requires a presentation module");
             if let Some(path) = &web.module {
                 ensure!(module_path(path), "invalid web module path");
             }

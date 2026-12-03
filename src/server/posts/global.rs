@@ -46,7 +46,18 @@ pub(super) fn timeline(viewer: &str, ceiling: Option<&str>) -> notes::BoxedQuery
 
 // A public reference may be embedded, but never becomes a timeline entry by itself.
 pub(super) fn context_notes(viewer: Option<&str>) -> notes::BoxedQuery<'static, Pg> {
-    let query = visible_notes(viewer).filter(public_content());
+    author_context_notes(visible_notes(viewer).filter(public_content()), viewer)
+}
+
+pub(super) fn quote_context_notes(viewer: Option<&str>) -> notes::BoxedQuery<'static, Pg> {
+    author_context_notes(visible_notes(viewer)
+        .filter(notes::visibility.eq_any(["public", "home"]))
+        .filter(notes::author_id.eq_any(accounts::table.filter(author_discoverable()).select(accounts::id))), viewer)
+}
+
+fn author_context_notes(
+    query: notes::BoxedQuery<'static, Pg>, viewer: Option<&str>,
+) -> notes::BoxedQuery<'static, Pg> {
     match viewer {
         Some(viewer) => query.filter(notes::author_id.ne_all(
             mutes::table.filter(mutes::muter_id.eq(viewer.to_owned())).select(mutes::muted_id),

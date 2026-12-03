@@ -3,7 +3,7 @@ use crate::server::{
     auth,
     db::{self, NoteRow, TransactionError},
     federation::outgoing,
-    schema::{media, note_mentions, note_polls, note_revisions as rev, notes},
+    schema::{accounts, media, note_mentions, note_polls, note_revisions as rev, notes},
     text_plugin,
 };
 use chrono::{DateTime, Utc};
@@ -54,9 +54,17 @@ pub(crate) async fn history(
                     cw: note.cw,
                 });
             }
+            let editable = !note.pure_renote && viewer == Some(note.author_id.as_str());
+            let (remote, properties) = accounts::table.find(&note.author_id)
+                .select((accounts::host.is_not_null(), accounts::extension_properties))
+                .first::<(bool, serde_json::Value)>(conn).await?;
             Ok(NoteRevisions {
-                editable: !note.pure_renote && viewer == Some(note.author_id.as_str()),
+                editable,
+                allow_quotes: (editable && matches!(note.visibility.as_str(), "public" | "home"))
+                    .then_some(note.allow_quotes),
                 note_id: note.id,
+                remote,
+                extension_properties: crate::server::federation::properties::public_projection(&properties),
                 items,
                 older_neighbor,
                 next_before,
@@ -161,6 +169,7 @@ pub(crate) async fn edit(
     expected_revision: i32,
     mut body: String,
     cw: Option<String>,
+    allow_quotes: Option<bool>,
 ) -> Result<(), ServerFnError> {
     let user = auth::mutation_user().await?;
     auth::ensure_local_actor(&user)?;
@@ -196,55 +205,77 @@ pub(crate) async fn edit(
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, TransactionError, _>(async move |conn| {
-            let note = notes::table
-                .find(&id)
-                .filter(notes::author_id.eq(&user.id))
-                .filter(notes::deleted_at.is_null())
-                .filter(notes::pure_renote.eq(false))
-                .for_update()
-                .select(NoteRow::as_select())
-                .first::<NoteRow>(conn)
-                .await
-                .optional()?
-                .ok_or_else(|| auth::error(404, "수정할 수 있는 글을 찾을 수 없습니다."))?;
-            let prior = latest(conn, &id).await?.map_or(0, |(n, _)| n);
-            if prior != expected_revision {
-                return Err(auth::error(
-                    409,
-                    "다른 곳에서 글을 수정했습니다. 최신 이력을 확인해 주세요.",
-                )
-                .into());
-            }
-            text_plugin::check_publication(conn, &user.id, execution).await?;
-            if note.text == body && note.cw == cw {
-                return Ok(());
-            }
-            if body.trim().is_empty() {
-                let (file, poll) = diesel::select((
-                    exists(media::table.filter(media::note_id.eq(&id))),
-                    exists(note_polls::table.find(&id)),
-                ))
-                .get_result::<(bool, bool)>(conn)
-                .await?;
-                if !file && !poll && note.renote_of.is_none() {
-                    return Err(auth::error(400, "본문 또는 첨부 파일을 넣어 주세요.").into());
-                }
-            }
-            let at = Utc::now();
-            let is_mfm = note.is_mfm || body != note.text;
-            replace_locked(conn, &note, prior, at, &body, cw.as_deref(), is_mfm).await?;
-            if body != note.text {
-                let mut handles = crate::models::mention_handles(&body);
-                crate::server::direct::normalize_handles(&mut handles);
-                if handles.len() > 32 {
-                    return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다.").into());
-                }
-                diesel::delete(note_mentions::table.filter(note_mentions::note_id.eq(&id))).execute(conn).await?;
-                super::store_mentions(conn, &id, &user.id, &handles, None).await?;
-            }
-            outgoing::enqueue_edited(conn, &id, at).await?;
-            Ok(())
+            edit_locked(conn, &user.id, &id, expected_revision, &body, cw.as_deref(), allow_quotes, execution).await
         })
         .await
         .map_err(|err| err.0)
+}
+
+pub(super) async fn edit_locked(
+    conn: &mut AsyncPgConnection,
+    user_id: &str,
+    id: &str,
+    expected_revision: i32,
+    body: &str,
+    cw: Option<&str>,
+    allow_quotes: Option<bool>,
+    execution: Option<text_plugin::Execution>,
+) -> Result<(), TransactionError> {
+    let note = notes::table
+        .find(id)
+        .filter(notes::author_id.eq(user_id))
+        .filter(notes::local_author)
+        .filter(notes::reference_only.eq(false))
+        .filter(notes::deleted_at.is_null())
+        .filter(notes::pure_renote.eq(false))
+        .for_update()
+        .select(NoteRow::as_select())
+        .first::<NoteRow>(conn)
+        .await
+        .optional()?
+        .ok_or_else(|| auth::error(404, "수정할 수 있는 글을 찾을 수 없습니다."))?;
+    let prior = latest(conn, id).await?.map_or(0, |(n, _)| n);
+    if prior != expected_revision {
+        return Err(auth::error(
+            409,
+            "다른 곳에서 글을 수정했습니다. 최신 이력을 확인해 주세요.",
+        )
+        .into());
+    }
+    text_plugin::check_publication(conn, user_id, execution).await?;
+    let quote_change = allow_quotes.filter(|allowed| {
+        *allowed != note.allow_quotes && matches!(note.visibility.as_str(), "public" | "home")
+    });
+    let body_changed = note.text != body;
+    if !body_changed && note.cw.as_deref() == cw && quote_change.is_none() {
+        return Ok(());
+    }
+    if (body_changed || note.cw.as_deref() != cw) && body.trim().is_empty() {
+        let (file, poll) = diesel::select((
+            exists(media::table.filter(media::note_id.eq(id))),
+            exists(note_polls::table.find(id)),
+        ))
+        .get_result::<(bool, bool)>(conn)
+        .await?;
+        if !file && !poll && note.renote_of.is_none() {
+            return Err(auth::error(400, "본문 또는 첨부 파일을 넣어 주세요.").into());
+        }
+    }
+    if let Some(allowed) = quote_change {
+        diesel::update(notes::table.find(id)).set(notes::allow_quotes.eq(allowed)).execute(conn).await?;
+    }
+    let at = Utc::now();
+    let is_mfm = note.is_mfm || body_changed;
+    replace_locked(conn, &note, prior, at, body, cw, is_mfm).await?;
+    if body_changed {
+        let mut handles = crate::models::mention_handles(body);
+        crate::server::direct::normalize_handles(&mut handles);
+        if handles.len() > 32 {
+            return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다.").into());
+        }
+        diesel::delete(note_mentions::table.filter(note_mentions::note_id.eq(id))).execute(conn).await?;
+        super::store_mentions(conn, id, user_id, &handles, None).await?;
+    }
+    outgoing::enqueue_edited(conn, id, at).await?;
+    Ok(())
 }

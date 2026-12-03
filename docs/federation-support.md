@@ -14,7 +14,8 @@
 | Announce | 활동과 원문이 각각 공개 또는 홈이어야 한다. 원문이 홈이면 리노트 역시 홈으로 저장한다. 삭제된 글이나 순수 리노트는 원문으로 받지 않는다. 아직 저장하지 않은 원문은 로컬에서 팔로우한 actor의 Announce에 한해 조회한다. | [receive.rs `announce`](../src/server/federation/receive.rs) |
 | Delete | object가 서명자의 저장된 글(같은 출처, `federation_objects`의 소유 행)일 때만 삭제로 반영한다. actor 자신의 삭제는 처리하지 않는다. 처리한 삭제는 저장 기록에 `Tombstone`(`formerType: Note`)을 남긴다. ID를 참조한 Delete만 받고 단독 `Tombstone` 객체는 받지 않는다 | [receive.rs `delete_note`](../src/server/federation/receive.rs) |
 | Follow | 로컬 계정에 대한 팔로우 요청. 잠긴 계정은 승인 전까지 대기 | [receive.rs `follow`](../src/server/federation/receive.rs) |
-| Accept / Reject | Accept는 로컬 계정이 보낸 대기 중인 Follow를 수락으로만 바꾼다. Reject는 보낸 Follow 요청에 대응하고, 대응하는 관계가 이미 있으면 함께 삭제한다 | [receive.rs `accept` · `reject`](../src/server/federation/receive.rs) |
+| QuoteRequest | 공개·홈 인용에 대한 FEP-044f 요청과 그에 대응하는 Accept·Reject를 처리한다. 요청자·원문 작성자·객체와 허가 증표의 관계를 확인한다. | [요청·응답](../src/server/federation/quote_handshake.rs) · [인용 검증](../src/server/federation/quotes.rs) |
+| Accept / Reject | Follow에 대한 응답은 보낸 요청과 관계를 대조한다. 인용 요청에 대한 응답은 별도 인용 승인 처리로 분기한다. | [receive.rs](../src/server/federation/receive.rs) |
 | Undo | 저장한 Announce(공유 삭제), Like·EmojiReact·EmojiReaction(반응 삭제), Follow(관계·대기 삭제)를 취소한다. 내장 object의 actor와 원래 행위자를 대조한다. Misskey의 계정 쌍형 Follow 취소는 서명자가 내장한 object에 그 형식이 명시된 경우에만 별도 해석한다. | [receive.rs `undo`](../src/server/federation/receive.rs) |
 | Like · EmojiReact · EmojiReaction | 서명 actor가 열람할 수 있는 글의 반응을 받는다. 지정 공개 글과 순수 리노트는 대상에서 제외한다. `Like`는 내용이 없으면 기본 하트다. 커스텀 이모지는 `Emoji` 태그와 라벨이 맞아야 하고, 발행 권한이 actor와 같은 출처인 아이콘만 보관한다. | [reaction.rs `like` · `incoming_reaction`](../src/server/federation/receive/reaction.rs) |
 
@@ -34,15 +35,17 @@ actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `
 - 글 첨부의 `blurhash`는 ActivityPub 필수 필드가 아니라 [Mastodon의 확장](https://docs.joinmastodon.org/spec/activitypub/#blurhash)(`http://joinmastodon.org/ns#blurhash`)이다. 해시는 흐린 색 미리보기에만 쓴다. 해시 유무가 민감 표시나 열람 권한을 바꾸지 않으며, 누락되거나 잘못된 값 때문에 원본을 미리 가져오지 않는다.
 - 동영상만 있는 Misskey 글의 `video/x-m4v` 첨부는 MP4로 취급한다. 사진이나 실행 파일을 확장자만 보고 동영상으로 제공하지 않는다. 파일의 컨테이너와 HTTP 형식이 맞아야 프록시가 `video/mp4`로 응답한다.
 
-인용은 `quote`·`quoteUri`·`quoteUrl`·`_misskey_quote` 또는 인용 관계를 명시한 태그에서만 찾는다. 일반 본문 링크는 카드로 바꾸지 않는다. 첫 수신 때 원문이 없으면 공개 원문을 조회한다. 원문에 `canQuote`가 없으면 인용 가능으로 본다. 명시한 경우에는 자동 승인 대상이거나 원저자 서버가 발급한 해당 인용의 `QuoteAuthorization`을 검증해야 카드로 연결한다. URL만으로는 수동 승인을 대신할 수 없다. 원문 열람 조건은 별도로 적용한다. [수신·발신과 증표 검증](../src/server/federation/quotes.rs)
+인용은 `quote`·`quoteUri`·`quoteUrl`·`_misskey_quote` 또는 인용 관계를 명시한 Link 태그의 `rel` 문자열·배열에서만 찾는다. 일반 본문 링크는 카드로 바꾸지 않는다. 원문에 `canQuote`가 없으면 인용 가능으로 본다. 정책이 있으면 자동 승인 대상이거나 원저자 서버가 발급한 해당 인용의 `QuoteAuthorization`을 검증해야 카드로 연결한다. URL만으로 승인을 대신할 수 없다. 원문 열람 조건은 별도로 적용한다. 홈은 ActivityPub에서 `Public`을 `cc`에 넣으며 인용할 수 있지만 공개 피드의 독립 항목으로 승격하지 않는다. [인용 검증](../src/server/federation/quotes.rs)
 
-조회 시점에 삭제된 증표는 인정하지 않는다. 이미 저장한 카드의 주기적 재검증이나 원격 철회의 소급 반영, 기존 링크 전용 글의 일괄 변환은 지원하지 않는다.
+발신은 Misskey 구형 인용 표기와 FEP-044f 인용·승인을 함께 다룬다. 인용 허용을 바꾼 뒤 새 요청을 처리할 때 현재 정책을 확인하며, 이미 외부에 전달된 사본의 철회나 상대 화면 반영은 보장하지 않는다. 이관·기존 글의 과거 인용 거부 의사를 추측해 소급 적용하지 않는다. 작성자는 자신의 공개·홈 글을 수정해 허용할 수 있다.
+
+조회 시점에 삭제된 증표는 인정하지 않으며 서명된 Note Update에서는 증표를 다시 검증한다. 이 서버가 요청한 인용에 원저자가 서명한 Reject 또는 승인 증표의 Delete가 도착하면 인용 관계를 제거하고 기존 수신자 중 여전히 적격한 대상에게 이 서버 작성자의 Update를 보낸다. 상대의 Delete나 서명을 그대로 전달하지 않는다. 일반적인 수동 승인 UI는 없으며, 요청하지 않은 제3자 증표의 단독 Delete는 추적하지 않는다. 이미 저장한 카드 전체의 일괄 철회·주기적 재검증이나 기존 링크 전용 글의 일괄 변환은 지원하지 않는다. 화면에 표시하는 원격 배달 글에 작성자에게 묶인 명시적 인용 정보와 적격한 캐시 원문이 있으면 일부 카드를 조회 중 복구한다. 출처나 허가가 불확실하면 링크로 남으며, 이때 DB를 쓰거나 원격 조회·새 피드 항목·알림을 만들지 않는다.
 
 ## 모르는 것과 응답 코드
 
 - 모르는 확장 속성은 내용이 아니라 데이터로 남는다. 고정 프로파일은 원격 `@context`를 가져오지 않고 해석하고, 정의되지 않은 일반 필드는 무시한다. 의미를 재정의하는 용어와 미등록 컨텍스트만 거부한다. [context/extensions.rs](../src/server/federation/context/extensions.rs) · [확장 처리 결정](decisions/20261125-activitystreams-extensions.md)
 - 원격 조회의 서명자를 처음 보는 피어는 `/ap/instance`에서 공개 키와 같은 출처의 빈 `outbox`를 확인할 수 있다. 등록된 객체형 용어는 `@id`의 고정 접두사 표기와 같은 전체 IRI 표기를 구별하지 않지만, `@type` 등 다른 속성은 일치해야 한다. `movedToUri`는 등록된 `as:movedTo` 표기만 받아들인다. 이 표기를 읽는 것과 `Move` 활동을 지원하는 것은 별개다.
-- 프로파일에 없는 활동 type과 object type은 지원 목록에 없는 것으로 처리한다. 제3자 어휘 전체를 열거하지는 않는다. 예: `Move`, `Flag`, `QuoteRequest`를 비롯한 나머지는 `unsupported activity`로 거부한다. [receive.rs](../src/server/federation/receive.rs)
+- 프로파일에 없는 활동 type과 object type은 지원 목록에 없는 것으로 처리한다. 제3자 어휘 전체를 열거하지는 않는다. 예: `Move`, `Flag`를 비롯한 나머지는 `unsupported activity`로 거부한다. [receive.rs](../src/server/federation/receive.rs)
 - HTTP 응답은 코드에 있는 그대로다. 처리·검증 실패(media type, Host, 서명, 컨텍스트, 소유권, 미지원 종류)는 400, 일시 장애는 503, 25초 초과에는 408, 연합 비활성 시 수신함은 404, 접수 성공은 202다. 202는 핸들러가 요청을 받아들여 처리했음을 뜻하고, 중복·무효 작업은 저장 변경 없이도 202다. 상대 화면 반영은 따로 관찰한다. [inbox.rs](../src/server/federation/inbox.rs)
 - 수정한 글은 원래 객체 URI에서 갱신된 `Note` 또는 `Question`으로 읽는다. 삭제한 공개 객체를 조회하면 원래 ID의 `410 Tombstone`만 반환하며 새 글 주소는 넣지 않는다. 다시 쓴 글로 가는 `307`은 HTML 조회에만 적용하고 이전 글·새 글의 공개 범위와 현재 요청자의 열람 권한을 검사한다. 열람할 수 없는 객체와 모르는 객체는 구별하지 않는다. [로컬 글 응답](../src/server/federation/public.rs) · [이관 주소](../src/server/federation/legacy.rs)
 
@@ -51,7 +54,7 @@ actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `
 아직 일정이 없고, 어떤 항목도 지금 지원한다고 말하지 않는다. 모두 코어의 검증 경계(서명, 신원·소유권, audience, 저장·변경, 네트워크 정책) 안에서 구현해야 한다.
 
 - **actor 수명주기**: 프로필 변경을 넘어 actor 삭제와 이동(`Move` 계열)까지. 완전한 `Move`(기존 팔로우·객체 이관)과 `Flag`(신고 전달) 전체를 약속하지는 않는다.
-- **인용 허가 수명주기**: [FEP-044f](https://w3id.org/fep/044f)의 원격 수동 승인 요청과 발행 후 철회 처리는 후속 범위다. [연합 안전 계약](architecture.md#federation-safety)
+- **인용 허가 철회**: 이미 전달한 인용과 허가 전체의 주기적 재검증은 후속 범위다. [연합 안전 계약](architecture.md#federation-safety)
 
 ## 디자인 — 서버 WASM과 프런트엔드 확장
 

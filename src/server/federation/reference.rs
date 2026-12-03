@@ -20,6 +20,7 @@ pub(super) enum ReferenceKind {
     AnnounceTarget,
     ReactionTarget,
     QuoteTarget,
+    QuoteInstrument,
     QuoteAuthorization,
     FeaturedPost,
 }
@@ -97,6 +98,7 @@ impl Missing {
     ) -> anyhow::Result<Fetched> {
         let object = budget.canonical(client, &self.uri, 1, signer).await?;
         let owner = public_owner(&object, &self.uri, self.kind)?;
+        ensure!(self.kind != ReferenceKind::QuoteInstrument || &owner == sender, "foreign quote instrument");
         ensure!(self.kind != ReferenceKind::FeaturedPost || &owner == sender, "foreign featured note");
         let person = if &owner == sender {
             None
@@ -124,7 +126,8 @@ pub(super) fn public_owner(object: &Value, uri: &Url, kind: ReferenceKind) -> an
         matches!(object["type"].as_str(), Some("Note" | "Question"))
             && object["id"].as_str() == Some(uri.as_str())
             && (scope == "public"
-                || (matches!(kind, ReferenceKind::AnnounceTarget | ReferenceKind::ReactionTarget | ReferenceKind::FeaturedPost) && scope == "home")),
+                || (matches!(kind, ReferenceKind::AnnounceTarget | ReferenceKind::ReactionTarget | ReferenceKind::FeaturedPost
+                    | ReferenceKind::QuoteTarget | ReferenceKind::QuoteInstrument) && scope == "home")),
         "reference is not a canonical public post"
     );
     let owner = Url::parse(
@@ -301,12 +304,15 @@ mod tests {
         assert!(public_owner(&note, &id, ReplyParent).is_err());
         note["cc"] = json!([public]);
         assert!(public_owner(&note, &id, ReplyParent).is_err());
-        assert!(public_owner(&note, &id, QuoteTarget).is_err());
+        assert_eq!(public_owner(&note, &id, QuoteTarget).unwrap(), actor);
+        assert_eq!(public_owner(&note, &id, QuoteInstrument).unwrap(), actor);
         assert_eq!(public_owner(&note, &id, AnnounceTarget).unwrap(), actor);
         assert_eq!(public_owner(&note, &id, ReactionTarget).unwrap(), actor);
         note["cc"] = json!([]);
         assert!(public_owner(&note, &id, AnnounceTarget).is_err());
         assert!(public_owner(&note, &id, ReactionTarget).is_err());
+        assert!(public_owner(&note, &id, QuoteInstrument).is_err());
+        assert!(public_owner(&note, &id, QuoteTarget).is_err());
         note["to"] = json!([public]);
         note["attributedTo"] = json!("https://village.example/users/writer");
         assert!(public_owner(&note, &id, AnnounceTarget).is_err());

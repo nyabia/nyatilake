@@ -362,6 +362,9 @@ impl AppState {
             if let Some(task) = job.task { task.cancel(); }
         }
         let Snapshot { target, router, .. } = job.snapshot;
+        if note.visibility.supports_quotes() {
+            self.refresh_quote_settings();
+        }
         for head in self.publish_feeds.peek().iter().filter(|head| head.origin == job.origin) {
             head.insert.call(note.clone());
         }

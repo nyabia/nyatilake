@@ -81,7 +81,7 @@ fn single_mfm_emoji<'a>(document: &'a Document, allowed: &[String]) -> Option<&'
 fn single_html_emoji(body: &HtmlBody) -> Option<&str> {
     fn scan(nodes: &[HtmlInline]) -> Result<Option<&str>, ()> {
         one_emoji(nodes, |node| match node {
-            HtmlInline::Text(text) if text.trim().is_empty() => Ok(None),
+            HtmlInline::Text(text) | HtmlInline::Verbatim(text) if text.trim().is_empty() => Ok(None),
             HtmlInline::Break => Ok(None),
             HtmlInline::Bold(children) | HtmlInline::Italic(children) | HtmlInline::Strike(children) => scan(children),
             HtmlInline::Emoji { name } if is_emoji_name(name) => Ok(Some(name)),
@@ -257,7 +257,7 @@ fn render_inlines(children: &[HtmlInline], context: RenderContext<'_>) -> Elemen
 
 fn render_inline(node: &HtmlInline, context: RenderContext<'_>) -> Element {
     match node {
-        HtmlInline::Text(text) => rsx! { EmojiText { text: text.clone() } },
+        HtmlInline::Text(text) | HtmlInline::Verbatim(text) => rsx! { EmojiText { text: text.clone() } },
         HtmlInline::Break => rsx! { br {} },
         HtmlInline::Bold(children) => rsx! { strong { {render_inlines(children, context)} } },
         HtmlInline::Italic(children) => rsx! { em { {render_inlines(children, context)} } },

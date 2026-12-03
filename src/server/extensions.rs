@@ -63,6 +63,7 @@ diesel::table! {
         server_wasm -> Nullable<Text>,
         web_wasm -> Nullable<Text>,
         deck_widgets -> Jsonb,
+        local_note_text_digest -> Nullable<Text>,
     }
 }
 
@@ -224,15 +225,18 @@ pub(crate) async fn active_web_descriptors(conn: &mut AsyncPgConnection) -> Resu
         .filter(extension_packages::enabled.eq(true))
         .filter(extension_packages::approved.contains([PRESENTATION].as_slice()))
         .order(extension_packages::id)
-        .select(Installed::as_select()).load::<Installed>(conn).await.map_err(db::internal)?;
+        .select((Installed::as_select(), extension_packages::local_note_text_digest))
+        .load::<(Installed, Option<String>)>(conn).await.map_err(db::internal)?;
     let mut out = Vec::new();
-    for row in rows {
+    for (row, text_digest) in rows {
         let Some(web) = decode(row.manifest)?.webapp else { continue; };
         if web.module.is_none() && !web.avatar_ears {
             continue;
         }
         let module_url = web.module.map(|_| format!("/extensions/wasm/{}", row.digest));
-        out.push(WebDescriptor { id: row.id, digest: row.digest, generation: row.generation, module_url, when: web.when, avatar_ears: web.avatar_ears });
+        let local_note_text = text_digest.as_deref() == Some(row.digest.as_str());
+        out.push(WebDescriptor { id: row.id, digest: row.digest, generation: row.generation,
+            module_url, local_note_text, when: web.when, avatar_ears: web.avatar_ears });
     }
     Ok(out)
 }

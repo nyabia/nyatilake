@@ -799,13 +799,9 @@ pub async fn profile_as(
         BTreeMap::new()
     };
 
-    let avatar_ears = !profile_user.extension_properties.is_empty()
-        && super::extensions::active_web_descriptors(&mut conn).await?
-            .iter().any(|entry| entry.decorates_avatar(&profile_user.extension_properties));
     let profile_fields = super::profile_fields::for_profile(&mut conn, &user.id, user.host.is_none()).await?;
     Ok(ProfileView {
         user: profile_user,
-        avatar_ears,
         relationship,
         notes,
         pinned_notes,
@@ -1084,6 +1080,20 @@ async fn store_mentions(
 
 pub async fn create(input: CreateNote, expected_account_id: Option<&str>) -> Result<Note, ServerFnError> {
     create_as(input, auth::mutation_user_for(expected_account_id).await?).await
+}
+
+pub(crate) async fn quote_composer_settings() -> Result<QuoteComposerSettings, ServerFnError> {
+    let user = auth::require_user().await?;
+    auth::ensure_local_actor(&user)?;
+    let mut conn = db::connection().await?;
+    publication::quote_composer_settings(&mut conn, &user.id).await.map_err(db::internal)
+}
+
+pub(crate) async fn dismiss_quote_notice() -> Result<(), ServerFnError> {
+    let user = auth::mutation_user().await?;
+    auth::ensure_local_actor(&user)?;
+    let mut conn = db::connection().await?;
+    publication::dismiss_quote_notice(&mut conn, &user.id).await.map_err(db::internal)
 }
 
 pub async fn renote(
@@ -1689,11 +1699,28 @@ async fn hydrate_notifications(
         .map_err(db::internal)?;
     super::federation::actor::apply_remote_avatars(conn, Some(viewer), actors.values_mut()).await;
 
-    let ids: Vec<_> = rows.iter()
-        .filter(|row| actors.contains_key(&row.actor_id))
-        .filter_map(|row| row.note_id.as_deref())
-        .collect();
-    let notes = notification_previews::batch(conn, &ids, viewer).await?;
+    let mut compact_ids = Vec::new();
+    let mut reply_ids = HashSet::new();
+    for row in rows.iter().filter(|row| actors.contains_key(&row.actor_id)) {
+        let Some(id) = row.note_id.as_deref() else { continue };
+        if row.kind == "reply" {
+            reply_ids.insert(id);
+        } else {
+            compact_ids.push(id);
+        }
+    }
+    let notes = notification_previews::batch(conn, &compact_ids, viewer).await?;
+    let reply_notes: BTreeMap<_, _> = if reply_ids.is_empty() {
+        BTreeMap::new()
+    } else {
+        let replies = visible_notes(Some(viewer))
+            .filter(notes::id.eq_any(reply_ids))
+            .select(NoteRow::as_select())
+            .load(conn)
+            .await
+            .map_err(db::internal)?;
+        hydrate(conn, replies, Some(viewer)).await?.into_iter().map(|note| (note.id.clone(), note)).collect()
+    };
 
     let reaction_emojis: Vec<&str> = rows
         .iter()
@@ -1712,7 +1739,9 @@ async fn hydrate_notifications(
         .into_iter()
         .filter_map(|row| {
             let actor = actors.get(&row.actor_id)?;
-            if row.note_id.as_ref().is_some_and(|id| !notes.contains_key(id)) {
+            if row.note_id.as_ref().is_some_and(|id| {
+                if row.kind == "reply" { !reply_notes.contains_key(id) } else { !notes.contains_key(id) }
+            }) {
                 return None;
             }
             let (reaction, welcome) = match row.kind.as_str() {
@@ -1736,7 +1765,7 @@ async fn hydrate_notifications(
             })
         })
         .collect();
-    Ok(NotificationPage { items, notes, next_cursor })
+    Ok(NotificationPage { items, notes, reply_notes, next_cursor })
 }
 
 pub async fn notifications(before: Option<String>) -> Result<NotificationPage, ServerFnError> {

@@ -77,7 +77,7 @@ async fn read_seed(conn: &mut AsyncPgConnection, source: NoteRow) -> Result<Redr
         recipient_handles,
         reply_recipient_handles,
         quote_id: source.renote_of,
-        allow_quotes: source.allow_quotes,
+        allow_quotes: visibility.supports_quotes().then_some(source.allow_quotes),
         poll,
         text: source.text,
         cw: source.cw,

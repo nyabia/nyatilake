@@ -788,8 +788,9 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
         ProfileImage::Banner => CropTarget::Banner,
     };
     let viewer = (state.viewer_revision)();
-    let current = state.account.read().as_ref().filter(|account| account.host.is_none())
-        .map(|account| ProfileImageSnapshot::capture(viewer, account, slot));
+    let account = state.account.read();
+    let account = account.as_ref().filter(|account| account.host.is_none());
+    let current = account.map(|account| ProfileImageSnapshot::capture(viewer, account, slot));
     let image = current.as_ref().and_then(|s| s.url.as_deref());
     let crop_current = image.and_then(stored_image_id).is_some();
 
@@ -905,10 +906,10 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
     rsx! {
         div { class: "profile-image-field",
             div { class: if is_banner { "profile-image-preview profile-banner-preview" } else { "profile-image-preview" },
-                if let Some(src) = image {
-                    img { src: "{src}", alt: "" }
-                } else if is_banner {
-                    Image {}
+                if is_banner {
+                    if let Some(src) = image { img { src: "{src}", alt: "" } } else { Image {} }
+                } else if let Some(account) = account {
+                    Avatar { account: account.clone() }
                 } else {
                     UserRound {}
                 }

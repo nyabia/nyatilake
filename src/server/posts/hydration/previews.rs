@@ -1,5 +1,5 @@
 use super::{emoji_excerpt, text_prefix, ContextNotes};
-use crate::models::{HtmlBody, RenotePreview, note_path_id};
+use crate::models::{note_path_id, Account, AvatarSubject, HtmlBody, RenotePreview};
 use crate::server::{db::NoteRow, emojis::body::Resolved, note_history::Content, schema::notes};
 use diesel::{dsl::case_when, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -25,7 +25,7 @@ pub(super) async fn load(
     viewer: Option<&str>,
     blocked: &HashSet<String>,
     boost_targets: &HashMap<String, usize>,
-    context_notes: ContextNotes,
+    quote_context_notes: ContextNotes,
 ) -> QueryResult<Vec<Source>> {
     let mut quotes = Vec::new();
     let mut boosts = Vec::new();
@@ -43,8 +43,10 @@ pub(super) async fn load(
 
     // Only inspect the immediate target row. A nested quote is a boolean, not a
     // second target ID to hydrate. Pure boosts already carry the original note.
-    let quoted = || notes::visibility.eq("public").and(notes::id.eq_any(&quotes));
-    context_notes(viewer)
+    let quoted = || notes::visibility.eq_any(["public", "home"])
+        .and(notes::pure_renote.eq(false))
+        .and(notes::id.eq_any(&quotes));
+    quote_context_notes(viewer)
         .filter(quoted().or(notes::id.eq_any(boosts)))
         .select((
             notes::id, notes::misskey_id, notes::author_id,
@@ -67,7 +69,7 @@ impl Source {
 
     pub fn project(
         self,
-        author: &crate::server::db::UserRow,
+        author: &Account,
         document: Option<&nyatilake_mfm::Document>,
         names: &HashSet<String>,
         remote: Option<&Resolved>,
@@ -75,7 +77,7 @@ impl Source {
         content: Option<&Content>,
     ) -> Projected {
         let remote = remote.filter(|_| !self.cw);
-        let html = if !self.quoted || self.cw {
+        let mut html = if !self.quoted || self.cw {
             None
         } else if let Some(doc) = document {
             let empty = BTreeMap::new();
@@ -84,6 +86,7 @@ impl Source {
         } else {
             remote.and_then(|r| r.body.as_ref()).map(|body| body.quote_excerpt(LIMIT as usize))
         };
+        let literal_leaves = html.as_mut().map(HtmlBody::take_quote_literals).unwrap_or_default();
 
         let (excerpt, excerpt_emojis) = document
             .filter(|_| !names.is_empty() && self.mfm_source.as_ref().is_some_and(|text| text.contains(':')))
@@ -101,14 +104,21 @@ impl Source {
                 public_id: self.public_id.unwrap_or_else(|| note_path_id(&self.id)),
                 id: self.id,
                 author: author.display_name.clone(),
+                author_avatar: self.quoted.then(|| AvatarSubject::new(
+                    &author.username, &author.display_name, author.avatar_url.clone(),
+                    author.host.clone(), author.extension_properties.clone(),
+                )),
                 remote_emojis: author.host.is_some() && (!excerpt_emojis.is_empty() || html.is_some()),
                 title: content.and_then(|c| c.title.clone()),
                 poll: content.is_some_and(|c| c.poll.is_some()),
                 excerpt, excerpt_emojis,
+                warning_only: self.cw,
                 has_nested_quote: self.nested,
                 html: None,
+                literal_leaves: Vec::new(),
             },
             html,
+            literal_leaves,
         }
     }
 }
@@ -117,15 +127,22 @@ pub(super) struct Projected {
     quoted: bool,
     summary: RenotePreview,
     html: Option<HtmlBody>,
+    literal_leaves: Vec<usize>,
 }
 
 impl Projected {
     pub fn for_share(&self, pure: bool) -> Option<RenotePreview> {
-        (pure || self.quoted).then(|| RenotePreview {
-            // Keep the legacy boost summary, not a second rich copy of renote_target.
-            html: if pure { None } else { self.html.clone() },
-            has_nested_quote: !pure && self.summary.has_nested_quote,
-            ..self.summary.clone()
+        (pure || self.quoted).then(|| {
+            let mut preview = self.summary.clone();
+            if pure {
+                // The full original is already in renote_target.
+                preview.author_avatar = None;
+                preview.has_nested_quote = false;
+            } else {
+                preview.html = self.html.clone();
+                preview.literal_leaves.clone_from(&self.literal_leaves);
+            }
+            preview
         })
     }
 }

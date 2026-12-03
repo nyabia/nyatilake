@@ -96,11 +96,10 @@ fn InteractiveNoteCard(
     let remote_quote = note.author.host.is_some();
     let card_quote = note.is_mine || note.allow_quotes;
     let home_original = note.visibility == Visibility::Home;
-    let actionable = (matches!(note.visibility, Visibility::Public | Visibility::Home)
-        && !note.pure_renote)
+    let actionable = (note.visibility.supports_quotes() && !note.pure_renote)
         .then_some(note.visibility);
     let shared = note.my_renote_id.is_some();
-    let quote_available = note.visibility == Visibility::Public && !note.pure_renote;
+    let quote_available = actionable.is_some();
     let home_option = actionable.is_some() && !shared;
     let repeat_id = note.my_renote_id.clone().filter(|_| actionable.is_some());
     let has_share_option = home_option || repeat_id.is_some();
@@ -192,31 +191,7 @@ fn InteractiveNoteCard(
                 small {class:"reply-context","수신자 " {note.recipient_handles.iter().map(|h|format!("@{h}")).collect::<Vec<_>>().join(", ")}}
             }
 
-            if let Some(cw) = &note.cw {
-                ContentWarning { title: cw.clone(), revealed: reveal }
-            }
-            if note.cw.is_none() || reveal() {
-                if let Some(title) = &note.title { strong { "{title}" } }
-                if !note.text.is_empty() || note.html.is_some() {
-                    NoteBody {
-                        text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(),
-                        html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
-                        html: note.html.clone(), embeds: true, author_host: note.author.host.clone(),
-                        fold_tall: !expanded,
-                        mfm_mention_urls: note.mfm_mention_urls.clone(),
-                        mention_icons: note.mention_icons.clone(),
-                        extension_properties: note.author.extension_properties.clone(),
-                    }
-                }
-                if let Some(poll) = &note.poll { NotePollView { key: "{note.id}", note_id: note.id.clone(), remote: note.author.host.is_some(), poll: poll.clone() } }
-                if note.text.is_empty() && note.html.is_none() && note.title.is_none() && note.poll.is_none() && !note.has_renote && note.attachments.is_empty() {
-                    span { "본문이 없는 글" }
-                }
-                if note.has_renote { SharedNote { preview: note.renote.clone() } }
-                if !note.attachments.is_empty() {
-                    NoteAttachments { attachments: note.attachments.clone() }
-                }
-            }
+            {note_contents(&note, reveal, !expanded)}
 
             if let Some(id) = &people {
                 ReactionPeople { id: id.clone(), note_id: note.id.clone(), reactions: note.reactions.clone(), interactive,
@@ -314,7 +289,7 @@ fn InteractiveNoteCard(
                 }
             }
 
-            if quoting() {
+            if signed_in && interactive && quote_available && quoting() {
                 InlineComposer { quote_id: note.id.clone(), quote_label: if remote_quote {
                     format!("{} 님의 글 인용 또는 원문 링크 공유", note.author.display_name)
                 } else if card_quote {
@@ -334,6 +309,36 @@ fn InteractiveNoteCard(
                 }
             }
             if let Some(message) = error() { ErrorNotice { message } }
+        }
+    }
+}
+
+fn note_contents(note: &Note, reveal: Signal<bool>, fold_tall: bool) -> Element {
+    rsx! {
+        if let Some(cw) = &note.cw {
+            ContentWarning { title: cw.clone(), revealed: reveal }
+        }
+        if note.cw.is_none() || reveal() {
+            if let Some(title) = &note.title { strong { "{title}" } }
+            if !note.text.is_empty() || note.html.is_some() {
+                NoteBody {
+                    note_id: note.id.clone(), remote: note.author.host.is_some(),
+                    text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(),
+                    html_emojis: note.html_emojis.clone(), html: note.html.clone(),
+                    embeds: true, author_host: note.author.host.clone(), fold_tall,
+                    mfm_mention_urls: note.mfm_mention_urls.clone(),
+                    mention_icons: note.mention_icons.clone(),
+                    extension_properties: note.author.extension_properties.clone(),
+                }
+            }
+            if let Some(poll) = &note.poll { NotePollView { key: "{note.id}", note_id: note.id.clone(), remote: note.author.host.is_some(), poll: poll.clone() } }
+            if note.text.is_empty() && note.html.is_none() && note.title.is_none() && note.poll.is_none() && !note.has_renote && note.attachments.is_empty() {
+                span { "본문이 없는 글" }
+            }
+            if note.has_renote { SharedNote { preview: note.renote.clone() } }
+            if !note.attachments.is_empty() {
+                NoteAttachments { attachments: note.attachments.clone() }
+            }
         }
     }
 }
@@ -914,7 +919,9 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
                                     }
                                     if let Some(welcome) = &item.welcome { p { class: "follow-welcome-text", "{welcome}" } }
                                     if let Some(id) = &item.note_id {
-                                        if let Some(note) = page.notes.get(id) {
+                                        if item.kind == "reply" && page.reply_notes.contains_key(id) {
+                                            NotificationReplyBody { page: data, note_id: id.clone() }
+                                        } else if let Some(note) = page.notes.get(id) {
                                             NotificationNoteLink { id: id.clone(), note: note.clone() }
                                         }
                                     }
@@ -930,12 +937,28 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
     }
 }
 
+#[component]
+fn NotificationReplyBody(page: Signal<Option<NotificationPage>>, note_id: String) -> Element {
+    let reveal = use_signal(|| false);
+    let page = page.read();
+    let Some(note) = page.as_ref().and_then(|page| page.reply_notes.get(&note_id)) else {
+        return rsx! {};
+    };
+    rsx! {
+        article { class: "notification-reply-body",
+            {note_contents(note, reveal, true)}
+        }
+        NoteLink { id: note_id, public_id: note.public_id.clone(), class: "notification-open-note",
+            {Message::NotificationOpenNote.text()}
+        }
+    }
+}
+
 /// The preview deliberately inherits the note link rather than creating links of its own.
 #[component]
 fn NotificationNoteLink(id: String, note: NotificationNote) -> Element {
-    let remote_emoji_note_id = note.remote.then(|| id.clone());
     rsx! {
-        NoteLink { id, public_id: note.public_id, class: "notification-excerpt",
+        NoteLink { id: id.clone(), public_id: note.public_id, class: "notification-excerpt",
             match note.body {
                 NotificationBody::Warning(title) => rsx! {
                     div { class: "notification-preview",
@@ -947,19 +970,20 @@ fn NotificationNoteLink(id: String, note: NotificationNote) -> Element {
                 },
                 NotificationBody::Mfm { text, emojis } if !text.trim().is_empty() => rsx! {
                     div { class: "notification-preview",
-                        crate::mfm_view::MfmParsed {
-                            document: nyatilake_mfm::parse(&text), body_emojis: emojis, remote_emoji_note_id, preview: true
-                        }
+                        NoteBody { note_id: id, remote: note.remote, extension_properties: note.extension_properties,
+                            text, is_mfm: true, body_emojis: emojis, preview: true }
                     }
                 },
                 NotificationBody::Html(body) if !body.blocks.is_empty() => rsx! {
                     div { class: "notification-preview",
-                        crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, preview: true }
+                        NoteBody { note_id: id, remote: note.remote, extension_properties: note.extension_properties,
+                            text: String::new(), html: Some(body), preview: true }
                     }
                 },
                 NotificationBody::Plain { text, emojis } if !text.trim().is_empty() => rsx! {
                     div { class: "notification-preview notification-preview-plain",
-                        crate::mfm_view::ExcerptWithEmojis { text, emojis, remote_emoji_note_id }
+                        NoteBody { note_id: id, remote: note.remote, extension_properties: note.extension_properties,
+                            text, html_emojis: emojis, preview: true }
                     }
                 },
                 _ => rsx! {},

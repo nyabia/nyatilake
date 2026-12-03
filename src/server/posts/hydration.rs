@@ -102,7 +102,7 @@ pub(in crate::server) async fn hydrate(
     rows: Vec<NoteRow>,
     viewer: Option<&str>,
 ) -> Result<Vec<Note>, ServerFnError> {
-    hydrate_with_context(conn, rows, viewer, visible_notes).await
+    hydrate_with_context(conn, rows, viewer, visible_notes, visible_notes).await
 }
 
 pub(super) async fn hydrate_global(
@@ -110,7 +110,7 @@ pub(super) async fn hydrate_global(
     rows: Vec<NoteRow>,
     viewer: Option<&str>,
 ) -> Result<Vec<Note>, ServerFnError> {
-    hydrate_with_context(conn, rows, viewer, super::global::context_notes).await
+    hydrate_with_context(conn, rows, viewer, super::global::context_notes, super::global::quote_context_notes).await
 }
 
 async fn hydrate_with_context(
@@ -118,6 +118,7 @@ async fn hydrate_with_context(
     mut rows: Vec<NoteRow>,
     viewer: Option<&str>,
     context_notes: ContextNotes,
+    quote_context_notes: ContextNotes,
 ) -> Result<Vec<Note>, ServerFnError> {
     if rows.is_empty() {
         return Ok(Vec::new());
@@ -126,6 +127,8 @@ async fn hydrate_with_context(
     let target_positions = batches::append_renote_targets(conn, &mut rows, viewer, context_notes)
         .await
         .map_err(db::internal)?;
+    // Recover only on rows rendered as notes, not on the immediate excerpts we fetch below.
+    federation::quotes::recover_cards(conn, &mut rows).await.map_err(db::internal)?;
     let mut receipts = own_publish_receipts(conn, &rows, viewer).await.map_err(db::internal)?;
     let ids: Vec<_> = rows.iter().map(|n| n.id.as_str()).collect();
     let parents: Vec<_> = rows
@@ -153,7 +156,7 @@ async fn hydrate_with_context(
         .collect();
 
     let blocked_shares = blocked_renotes(conn, &shares).await.map_err(db::internal)?;
-    let previews = previews::load(conn, &rows, viewer, &blocked_shares, &target_positions, context_notes)
+    let previews = previews::load(conn, &rows, viewer, &blocked_shares, &target_positions, quote_context_notes)
         .await.map_err(db::internal)?;
 
     let history_ids: Vec<_> = rows
@@ -239,6 +242,12 @@ async fn hydrate_with_context(
     } else {
         HashSet::new()
     };
+
+    let mut authors: HashMap<_, _> = user_map.values().map(|author| {
+        (author.id.as_str(), author.account(following.contains(&author.id)))
+    }).collect();
+    // The same visibility-filtered batch covers full note and visible quote authors.
+    federation::actor::apply_remote_avatars(conn, viewer, authors.values_mut()).await;
 
     let mut attachment_map = batches::local_attachments(conn, &ids, &rows, &user_map).await?;
     let remote_ids: Vec<_> = rows
@@ -419,7 +428,7 @@ async fn hydrate_with_context(
         .into_iter()
         .filter_map(|source| {
             let id = source.id.clone();
-            let author = user_map.get(&source.author_id)?;
+            let author = authors.get(source.author_id.as_str())?;
             let preview = source.project(author, excerpt_documents.get(&id), body_icons(&id),
                 remote_body_icons.get(&id), &local_domain, history.get(&id));
             Some((id, preview))
@@ -471,8 +480,8 @@ async fn hydrate_with_context(
     let mut hydrated = rows
         .into_iter()
         .map(|row| {
-            let author = user_map
-                .get(&row.author_id)
+            let author = authors
+                .get(row.author_id.as_str())
                 .ok_or_else(|| auth::error(500, "작성자를 찾을 수 없습니다."))?;
 
             let mut reactions = reaction_map.remove(&row.id).unwrap_or_default();
@@ -525,7 +534,7 @@ async fn hydrate_with_context(
                     .get(author.host.as_deref().unwrap_or(""))
                     .cloned(),
                 id: row.id.clone(),
-                author: author.account(following.contains(&author.id)),
+                author: author.clone(),
 
                 text: row.text,
                 html,
@@ -558,16 +567,6 @@ async fn hydrate_with_context(
     emojis::name::apply(conn, hydrated.iter_mut().map(|note| &mut note.author))
         .await
         .map_err(db::internal)?;
-
-    // One batched lookup for the distinct remote authors' avatars under the
-    // profile page's visibility rules; renote targets clone from here too,
-    // so a pure renote's original inherits the same avatar.
-    federation::actor::apply_remote_avatars(
-        conn,
-        viewer,
-        hydrated.iter_mut().map(|note| &mut note.author),
-    )
-    .await;
 
     for (index, target) in renote_targets.into_iter().enumerate() {
         if let Some(target) = target {

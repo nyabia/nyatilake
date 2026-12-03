@@ -119,13 +119,15 @@ pub(crate) fn invalidate() {
     }
 }
 
-pub(in crate::ui) fn use_ears(large: bool, props: &Properties, initial: bool) -> bool {
+pub(in crate::ui) fn use_ears(props: &Properties) -> bool {
     let session = use_context::<AppState>().display;
-    let eligible = large && !props.is_empty();
+    let eligible = !props.is_empty();
     session.demand(eligible);
     eligible && if (session.catalog_read)() {
         session.entries.read().iter().any(|entry| entry.decorates_avatar(props))
-    } else { initial }
+    } else {
+        super::initial_ears(props)
+    }
 }
 
 #[derive(PartialEq)]
@@ -138,19 +140,16 @@ struct Request {
 }
 
 pub(in crate::ui) fn use_text(
-    remote_note_id: Option<&str>,
+    note_id: &str,
+    remote: bool,
     props: &Properties,
     fragments: impl FnOnce() -> Vec<String>,
 ) -> Option<Vec<String>> {
     let session = use_context::<AppState>().display;
-    let eligible = remote_note_id.is_some();
-    session.demand(eligible);
-    let request = remote_note_id.filter(|_| eligible).and_then(|note_id| {
+    session.demand(!note_id.is_empty());
+    let request = (!note_id.is_empty()).then_some(note_id).and_then(|note_id| {
         let entries = session.entries.read();
-        let mut matching = entries.iter().filter(|entry| {
-            entry.module_url.is_some()
-                && entry.when.as_ref().is_none_or(|when| props.get(&when.iri) == Some(&when.equals))
-        });
+        let mut matching = entries.iter().filter(|entry| entry.presents_note(remote, props));
         let entry = matching.next()?;
         if matching.next().is_some() {
             return None;

@@ -31,7 +31,6 @@ pub(crate) mod site_icon;
 mod time;
 mod youtube;
 
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
 use crate::api;
 use crate::models::*;
 use areas::*;
@@ -227,6 +226,12 @@ pub struct AppState {
     default_visibility_ready: Signal<bool>,
     default_visibility_epoch: Signal<u64>,
     last_published: Signal<Option<Visibility>>,
+    quote_settings: Signal<Option<(bool, bool)>>,
+    quote_settings_epoch: Signal<u64>,
+    quote_settings_pending: Signal<bool>,
+    quote_settings_failed: Signal<bool>,
+    quote_notice_saving: Signal<bool>,
+    quote_notice_error: Signal<bool>,
     pub sidebar_expanded: Signal<Option<bool>>,
     pub composer_open: Signal<bool>,
     composer_origin: Signal<Option<PublicationOrigin>>,
@@ -275,6 +280,7 @@ impl AppState {
             #[cfg(all(feature = "web", target_arch = "wasm32"))]
             self.display.invalidate();
             self.viewer_revision += 1;
+            self.quote_notice_saving.set(false);
             self.changed_notes.write().clear();
             self.deleted_notes.write().clear();
             if viewer_changed {
@@ -282,6 +288,11 @@ impl AppState {
                 self.default_visibility.set(None);
                 self.default_visibility_ready.set(false);
                 self.default_visibility_epoch += 1;
+                self.quote_settings.set(None);
+                self.quote_settings_pending.set(false);
+                self.quote_settings_epoch += 1;
+                self.quote_settings_failed.set(false);
+                self.quote_notice_error.set(false);
                 self.mobile_primary_feed.set(FeedKind::Home);
                 self.mobile_primary_feed_saving.set(false);
                 self.mobile_primary_feed_epoch += 1;
@@ -324,6 +335,57 @@ impl AppState {
         }
         false
     }
+    fn refresh_quote_settings(mut self) {
+        if self.account.peek().is_none() {
+            return;
+        }
+        self.quote_settings_epoch += 1;
+        self.quote_settings_pending.set(true);
+        let epoch = *self.quote_settings_epoch.peek();
+        let viewer = *self.viewer_revision.peek();
+        dioxus::core::spawn_forever(async move {
+            let result = api::quote_composer_settings().await;
+            if *self.viewer_revision.peek() != viewer || *self.quote_settings_epoch.peek() != epoch {
+                return;
+            }
+            self.quote_settings_pending.set(false);
+            match result {
+                Ok(settings) => {
+                    let dismissed = settings.notice_dismissed
+                        || self.quote_settings.peek().is_some_and(|previous| previous.1);
+                    self.quote_settings.set(Some((settings.allow_quotes, dismissed)));
+                    self.quote_settings_failed.set(false);
+                }
+                Err(_) => self.quote_settings_failed.set(true),
+            }
+        });
+    }
+
+    fn dismiss_quote_notice(mut self) {
+        if *self.quote_notice_saving.peek() || self.account.peek().is_none() {
+            return;
+        }
+        self.quote_notice_saving.set(true);
+        self.quote_notice_error.set(false);
+        let viewer = *self.viewer_revision.peek();
+        dioxus::core::spawn_forever(async move {
+            let result = api::dismiss_quote_notice().await;
+            if *self.viewer_revision.peek() != viewer {
+                return;
+            }
+            self.quote_notice_saving.set(false);
+            match result {
+                Ok(()) => {
+                    self.quote_settings_epoch += 1;
+                    let allow = self.quote_settings.peek().map_or(true, |settings| settings.0);
+                    self.quote_settings.set(Some((allow, true)));
+                    self.refresh_quote_settings();
+                }
+                Err(_) => self.quote_notice_error.set(true),
+            }
+        });
+    }
+
 
     fn set_default_visibility(mut self, value: Option<Visibility>) {
         let was_ready = *self.default_visibility_ready.peek();
@@ -636,7 +698,7 @@ impl AppState {
                     if *draft.visibility.peek() == old_visibility {
                         draft.visibility.set(seed.input.visibility);
                     }
-                    if *draft.allow_quotes.peek() == old_allow_quotes {
+                    if !*draft.allow_quotes_chosen.peek() && *draft.allow_quotes.peek() == old_allow_quotes {
                         draft.allow_quotes.set(seed.input.allow_quotes);
                     }
                 }
@@ -951,6 +1013,8 @@ pub fn App() -> Element {
 
     let initial_site = use_server_future(crate::api::site_info)?;
     use_context_provider(move || Signal::new(initial_site.peek().clone()));
+    let initial_avatars = use_server_future(cat_display::initial_avatar_catalog)?;
+    use_context_provider(move || cat_display::AvatarCatalog(initial_avatars));
     let mut interactive = use_signal(|| false);
     use_effect(move || interactive.set(true));
     let initial_appearance = session
@@ -991,6 +1055,12 @@ pub fn App() -> Element {
         ),
         default_visibility_epoch: Signal::new(0),
         last_published: Signal::new(session.as_ref().and_then(|s| composer::last_scope(&s.account.id))),
+        quote_settings: Signal::new(None),
+        quote_settings_epoch: Signal::new(0),
+        quote_settings_pending: Signal::new(false),
+        quote_settings_failed: Signal::new(false),
+        quote_notice_saving: Signal::new(false),
+        quote_notice_error: Signal::new(false),
 
         sidebar_expanded: Signal::new(None),
         composer_open: Signal::new(false),
@@ -1060,6 +1130,25 @@ fn SiteTitle() -> Element {
 #[component]
 fn SessionConnection(recover_session: bool) -> Element {
     let state = use_context::<AppState>();
+    let mut quote_context = use_signal(|| None::<(String, bool, u64)>);
+    use_effect(move || {
+        let account = (state.account)().map(|account| account.id);
+        let open = (state.composer_open)();
+        let viewer = (state.viewer_revision)();
+        if !(state.interactive)() {
+            return;
+        }
+        let next = account.map(|id| (id, open, viewer));
+        let should_load = next.as_ref().is_some_and(|(id, open, viewer)| {
+            quote_context.peek().as_ref().is_none_or(|(previous_id, previous_open, previous_viewer)| {
+                previous_id != id || previous_viewer != viewer || (*open && !previous_open)
+            })
+        });
+        quote_context.set(next);
+        if should_load {
+            state.refresh_quote_settings();
+        }
+    });
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     use_future(move || async move {
         if !recover_session {

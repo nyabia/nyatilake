@@ -1,5 +1,6 @@
 use crate::models::{EmojiOccurrence, HtmlBlock, HtmlBody, HtmlInline};
 use nyatilake_mfm::{Document, Node};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(in crate::ui) fn rewrite(
     text: &mut String,
@@ -88,6 +89,21 @@ fn excerpt(text: &mut String, emojis: &mut Vec<EmojiOccurrence>, replace: &mut i
     }
 }
 
+// Conservative scanner for flattened excerpts and source snapshots. A prefix
+// may end in the middle of a protected token; never send that tail to a guest.
+fn balanced_prefix(text: &str, open: u8, close: u8) -> usize {
+    let mut depth = 0;
+    for (index, byte) in text.bytes().enumerate() {
+        if byte == open {
+            depth += 1;
+        } else if byte == close {
+            depth -= 1;
+            if depth == 0 { return index + 1; }
+        }
+    }
+    text.len()
+}
+
 fn rewrite_range(
     source: &str,
     start: usize,
@@ -99,7 +115,7 @@ fn rewrite_range(
     let mut plain = start;
     let mut at = start;
     let mut word_start = true;
-    let mut write = |from, to| {
+    let mut offer = |from, to| {
         let Some(input) = source.get(from..to).filter(|s| !s.trim().is_empty()) else { return };
         if let Some(next) = replace(input).filter(|next| next != input) {
             let out = output.get_or_insert_with(|| String::with_capacity(source.len()));
@@ -108,24 +124,48 @@ fn rewrite_range(
             *written = to;
         }
     };
+    let mut write = |from: usize, to: usize| {
+        let mut start = from;
+        let text = &source[from..to];
+        if !text.is_ascii() {
+            for (index, glyph) in text.grapheme_indices(true) {
+                if nyatilake_mfm::is_display_emoji(glyph) {
+                    offer(start, from + index);
+                    start = from + index + glyph.len();
+                }
+            }
+        }
+        offer(start, to);
+    };
     while at < end {
         let rest = &source[at..end];
         let c = rest.chars().next().expect("nonempty text suffix");
         let protected = if c == '`' {
             let n = rest.bytes().take_while(|&b| b == b'`').count();
             Some(rest[n..].find(&rest[..n]).map_or(rest.len(), |i| n + i + n))
-        } else if let Some(inner) = rest.strip_prefix("$[") {
-            Some(inner.find(']').map_or(rest.len(), |i| i + 3))
+        } else if rest.starts_with("$[") {
+            Some(1 + balanced_prefix(&rest[1..], b'[', b']'))
+        } else if c == '[' {
+            let label = balanced_prefix(rest, b'[', b']');
+            let tail = &rest[label..];
+            Some(label + if tail.starts_with('(') { balanced_prefix(tail, b'(', b')') } else { 0 })
         } else if let Some(inner) = rest.strip_prefix("<plain>") {
             Some(inner.find("</plain>").map_or(rest.len(), |i| i + 15))
-        } else if word_start && !c.is_whitespace() {
+        } else if rest.starts_with("https://") || rest.starts_with("http://") {
+            Some(rest.find(char::is_whitespace).unwrap_or(rest.len()))
+        } else if c == ':' {
+            let name = rest[1..].bytes().take_while(|b| b.is_ascii_alphanumeric() || b"_+-".contains(b)).count();
+            (name > 0 && (rest.as_bytes().get(name + 1) == Some(&b':') || name + 1 == rest.len()))
+                .then_some((name + 2).min(rest.len()))
+        } else {
+            None
+        }.or_else(|| {
+            if !word_start || c.is_whitespace() { return None; }
             let word = rest.split_whitespace().next().expect("nonempty word");
             (word.contains(['@', '#']) || word.contains("://") || word.contains("](")
                 || (word.starts_with(':') && word[1..].contains(':')))
                 .then_some(word.len())
-        } else {
-            None
-        };
+        });
 
         if let Some(len) = protected {
             write(plain, at);
@@ -157,6 +197,7 @@ mod tests {
                 children: vec![HtmlInline::Text("@author".into())],
             },
             HtmlInline::Code("code".into()),
+            HtmlInline::Verbatim("MFM plain".into()),
         ];
         let mut children = vec![HtmlInline::Text("visible".into())];
         children.extend(protected.clone());
@@ -197,5 +238,15 @@ mod tests {
         assert_eq!(seen, ["hello", "world"]);
         assert_eq!(text, "greetings @author `keep code` :blob: https://example.org earth");
         assert_eq!(emojis[0].start, text.find(":blob:").unwrap());
+    }
+
+    #[test]
+    fn source_snapshots_keep_link_labels_nested_controls_and_graphemes_out_of_guest() {
+        let mut source = "start [two words](https://test/nana) $[x $[y a] b] 👩🏽‍💻 :banana: end".to_owned();
+        rewrite(&mut source, &mut None, &mut None, &mut vec![], |fragment| {
+            assert!(!fragment.contains("👩🏽‍💻"));
+            Some(fragment.replace("start", "first").replace("end", "last").to_ascii_uppercase())
+        });
+        assert_eq!(source, "FIRST [two words](https://test/nana) $[x $[y a] b] 👩🏽‍💻 :banana: LAST");
     }
 }

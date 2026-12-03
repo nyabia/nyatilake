@@ -24,14 +24,42 @@ pub struct WebDescriptor {
     pub digest: String,
     pub generation: i64,
     pub module_url: Option<String>,
+    #[serde(default)]
+    pub local_note_text: bool,
     pub when: Option<PropertyCondition>,
     pub avatar_ears: bool,
 }
 
 impl WebDescriptor {
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    pub(crate) fn presents_note(&self, remote: bool, properties: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
+        self.module_url.is_some() && (remote || self.local_note_text)
+            && self.when.as_ref().is_none_or(|when| properties.get(&when.iri) == Some(&when.equals))
+    }
+
     pub(crate) fn decorates_avatar(&self, properties: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
         self.avatar_ears && self.when.as_ref().is_some_and(|when| properties.get(&when.iri) == Some(&when.equals))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn local_note_presentation_requires_a_module_opt_in_and_the_subject_property() {
+    use std::collections::BTreeMap;
+    let iri = "https://example.test/ns#flag";
+    let subject = BTreeMap::from([(iri.to_owned(), serde_json::json!(true))]);
+    let mut entry: WebDescriptor = serde_json::from_value(serde_json::json!({
+        "id": "example.test.flag", "generation": 1, "digest": "abc", "module_url": "/extensions/wasm/abc",
+        "when": { "iri": iri, "equals": true }, "avatar_ears": false
+    })).unwrap();
+    assert!(entry.presents_note(true, &subject));
+    assert!(!entry.presents_note(false, &subject));
+    entry.local_note_text = true;
+    assert!(entry.presents_note(false, &subject));
+    assert!(!entry.presents_note(false, &BTreeMap::new()));
+    entry.module_url = None;
+    assert!(!entry.presents_note(true, &subject));
+    assert!(!entry.presents_note(false, &subject));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

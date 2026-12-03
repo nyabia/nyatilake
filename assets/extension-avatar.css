@@ -2,11 +2,12 @@
 .avatar[data-cat]::before,.avatar[data-cat]::after {
   content:"";
   position:absolute;
-  bottom:100%;
+  inset-block-end:93%;
   inline-size:30%;
   block-size:25%;
   background:var(--teal);
   clip-path:polygon(0 100%,12% 0,100% 100%);
+  pointer-events:none;
 }
-.avatar[data-cat]::before { left:0; }
-.avatar[data-cat]::after { right:0; transform:scaleX(-1); }
+.avatar[data-cat]::before { left:7%; }
+.avatar[data-cat]::after { right:7%; transform:scaleX(-1); }

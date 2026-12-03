@@ -3,7 +3,7 @@ use super::{
     store_mentions, validate_note, visibility_name, visible_row,
 };
 use crate::{
-    models::{mention_handles, reply_text_handles, CreateNote, Note, Visibility},
+    models::{mention_handles, reply_text_handles, CreateNote, Note, QuoteComposerSettings, Visibility},
     server::{
         auth,
         db::{self, MediaRow, NoteRow, TransactionError, UserRow},
@@ -25,25 +25,51 @@ pub async fn create_as(input: CreateNote, user: UserRow) -> Result<Note, ServerF
     let mut conn = db::connection().await?;
     let id = (*conn)
         .transaction::<_, TransactionError, _>(async |conn| {
-            lock_author(conn, &user.id).await?;
-            if let Some((id, deleted_at)) = notes::table
-                .filter(notes::author_id.eq(&user.id))
-                .filter(notes::request_id.eq(&prepared.input.request_id))
-                .select((notes::id, notes::deleted_at))
-                .first::<(String, Option<chrono::DateTime<Utc>>)>(conn)
-                .await
-                .optional()?
-            {
-                if deleted_at.is_some() {
-                    return Err(auth::error(409, "이미 삭제된 작성 요청입니다.").into());
-                }
-                return Ok(id);
-            }
-            create_locked(conn, &user.id, prepared, None).await
+            create_prepared_locked(conn, &user.id, prepared).await
         })
         .await
         .map_err(|error| error.0)?;
     read_created(&mut conn, &user.id, &id).await
+}
+
+pub(super) async fn create_prepared_locked(
+    conn: &mut AsyncPgConnection, user_id: &str, prepared: Prepared,
+) -> Result<String, TransactionError> {
+    lock_author(conn, user_id).await?;
+    if let Some((id, deleted_at)) = notes::table
+        .filter(notes::author_id.eq(user_id))
+        .filter(notes::request_id.eq(&prepared.input.request_id))
+        .select((notes::id, notes::deleted_at))
+        .first::<(String, Option<chrono::DateTime<Utc>>)>(conn)
+        .await
+        .optional()?
+    {
+        if deleted_at.is_some() {
+            return Err(auth::error(409, "이미 삭제된 작성 요청입니다.").into());
+        }
+        return Ok(id);
+    }
+    create_locked(conn, user_id, prepared, None).await
+}
+
+async fn quote_preference(conn: &mut AsyncPgConnection, user_id: &str) -> QueryResult<bool> {
+    accounts::table.find(user_id).select(accounts::last_allow_quotes).first(conn).await
+}
+
+pub(super) async fn quote_composer_settings(conn: &mut AsyncPgConnection, user_id: &str) -> QueryResult<QuoteComposerSettings> {
+    let (allow_quotes, notice_dismissed) = accounts::table.find(user_id)
+        .select((accounts::last_allow_quotes, accounts::quote_notice_dismissed))
+        .first(conn)
+        .await?;
+    Ok(QuoteComposerSettings { allow_quotes, notice_dismissed })
+}
+
+pub(super) async fn dismiss_quote_notice(conn: &mut AsyncPgConnection, user_id: &str) -> QueryResult<()> {
+    diesel::update(accounts::table.find(user_id).filter(accounts::quote_notice_dismissed.eq(false)))
+        .set(accounts::quote_notice_dismissed.eq(true))
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 pub(super) struct Prepared {
@@ -158,12 +184,12 @@ pub(super) async fn create_locked(
         redraft::check_audience(conn, source, input.visibility, audience, &recipients).await?;
     }
     let (quote, quote_author) = if let Some(target_id) = &input.quote_id {
-        if input.reply_to.is_some() || !matches!(input.visibility, Visibility::Public | Visibility::Home) {
+        if input.reply_to.is_some() || !input.visibility.supports_quotes() {
             return Err(auth::error(400, "인용은 공개 또는 홈 범위의 독립 글로 작성해 주세요.").into());
         }
         let target = federation::quotes::target(conn, target_id, user_id)
             .await?
-            .ok_or_else(|| auth::error(404, "인용할 수 있는 공개 글을 찾을 수 없습니다."))?;
+            .ok_or_else(|| auth::error(404, "인용할 수 있는 공개 또는 홈 글을 찾을 수 없습니다."))?;
         if target.permits_local_author(conn, user_id).await? {
             (Some(target_id.as_str()), Some(target.author))
         } else {
@@ -173,6 +199,15 @@ pub(super) async fn create_locked(
         }
     } else {
         (None, None)
+    };
+    let can_allow_quotes = input.visibility.supports_quotes();
+    let allow_quotes = if can_allow_quotes {
+        match input.allow_quotes.or_else(|| original.map(|source| source.allow_quotes)) {
+            Some(choice) => choice,
+            None => quote_preference(conn, user_id).await?,
+        }
+    } else {
+        false
     };
 
     let source_id = original.map(|source| source.id.as_str());
@@ -194,7 +229,7 @@ pub(super) async fn create_locked(
             notes::reply_recipient_ids.eq(reply_recipients.as_deref()),
             notes::request_id.eq(if original.is_some() { &id } else { &input.request_id }),
             notes::renote_of.eq(quote),
-            notes::allow_quotes.eq(input.allow_quotes && input.visibility == Visibility::Public),
+            notes::allow_quotes.eq(allow_quotes),
         ))
         .execute(conn)
         .await?;
@@ -246,6 +281,13 @@ pub(super) async fn create_locked(
             "visibility":visibility_name(input.visibility),"reply_to":input.reply_to,"author_local":true}),
     )
     .await?;
+    if can_allow_quotes {
+        // Both create and redraft hold the author lock; replays never reach this write.
+        diesel::update(accounts::table.find(user_id).filter(accounts::last_allow_quotes.ne(allow_quotes)))
+            .set(accounts::last_allow_quotes.eq(allow_quotes))
+            .execute(conn)
+            .await?;
+    }
     Ok(id)
 }
 

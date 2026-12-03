@@ -165,11 +165,14 @@ pub fn ContentWarning(title: String, mut revealed: Signal<bool>) -> Element {
 
 #[component]
 pub fn NoteBody(
+    note_id: String,
+    remote: bool,
     text: String,
-    is_mfm: bool,
-    body_emojis: Vec<String>,
-    html_emojis: Vec<EmojiOccurrence>,
-    remote_emoji_note_id: Option<String>,
+    #[props(default)] is_mfm: bool,
+    #[props(default)] body_emojis: Vec<String>,
+    #[props(default)] html_emojis: Vec<EmojiOccurrence>,
+    /// Compact preview inside an existing note link: no links, inspectors or source-link extraction.
+    #[props(default)] preview: bool,
     #[props(default)] html: Option<HtmlBody>,
     #[props(default)] embeds: bool,
     #[props(default)] fold_tall: bool,
@@ -188,7 +191,7 @@ pub fn NoteBody(
         |(text, mfm): (String, bool)| mfm.then(|| nyatilake_mfm::parse(&text)),
     ));
     let mut document = parsed.read().clone();
-    let source_link = if html.is_none() && !is_mfm {
+    let source_link = if !preview && html.is_none() && !is_mfm {
         text.rsplit_once("\n\n")
             .filter(|(_, url)| nyatilake_mfm::is_safe_url(url))
             .map(|(plain, url)| (plain.len(), url.to_owned()))
@@ -199,7 +202,7 @@ pub fn NoteBody(
         text.truncate(*len);
     }
     let replacements = super::cat_display::use_text(
-        remote_emoji_note_id.as_deref(),
+        &note_id, remote,
         &extension_properties,
         || {
             let mut fragments = Vec::new();
@@ -240,18 +243,19 @@ pub fn NoteBody(
         Vec::new()
     };
     let plain = html.is_none() && !is_mfm;
+    let remote_emoji_note_id = remote.then_some(note_id);
     let content = match (html, is_mfm) {
         (Some(body), _) => rsx! {
-            crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, mention_icons, author_host, inspect_emojis: true }
+            crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, mention_icons, author_host, inspect_emojis: !preview, preview }
         },
         (None, true) => rsx! {
             crate::mfm_view::MfmParsed {
                 document: document.unwrap_or_default(), body_emojis, remote_emoji_note_id,
-                author_host, mfm_mention_urls, mention_icons, inspect_emojis: true,
+                author_host, mfm_mention_urls, mention_icons, inspect_emojis: !preview, preview,
             }
         },
         (None, false) => rsx! {
-            crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id, author_host, inspect_emojis: true }
+            crate::mfm_view::ExcerptWithEmojis { text, emojis: html_emojis, remote_emoji_note_id, author_host, inspect_emojis: !preview }
             if let Some((_, link)) = source_link {
                 "\n\n" a { href: &link, rel: "nofollow noopener noreferrer", "{link}" }
             }
@@ -443,18 +447,29 @@ pub fn SharedNote(preview: Option<RenotePreview>) -> Element {
         !state
             .as_ref()
             .is_some_and(|app| app.deleted_notes.read().contains(&p.id))
+    }).map(|mut note| {
+        if let Some(html) = &mut note.html { html.restore_quote_literals(&note.literal_leaves); }
+        note
     }) {
         Some(note) => rsx! {
             div { class: "shared-note",
-                strong { class: "shared-note-author", "{note.author}" }
-                if let Some(title) = &note.title { p { "{title}" } }
-                if let Some(body) = note.html {
-                    div { class: "note-body",
-                        crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id: note.remote_emojis.then(|| note.id.clone()), inspect_emojis: true }
+                div { class: "shared-note-author",
+                    if let Some(subject) = note.author_avatar.clone() {
+                        AvatarView { subject, size: AvatarSize::Compact }
                     }
-                } else if !note.excerpt.is_empty() {
-                    p { class: "shared-note-plain", crate::mfm_view::ExcerptWithEmojis { text: note.excerpt, emojis: note.excerpt_emojis,
-                        remote_emoji_note_id: note.remote_emojis.then(|| note.id.clone()) } }
+                    strong { "{note.author}" }
+                }
+                if let Some(title) = &note.title { p { "{title}" } }
+                if note.warning_only {
+                    p { class: "shared-note-plain", "{note.excerpt}" }
+                } else if note.html.is_some() || !note.excerpt.is_empty() {
+                    NoteBody {
+                        preview: note.html.is_none(),
+                        note_id: note.id.clone(), text: note.excerpt, html: note.html, html_emojis: note.excerpt_emojis,
+                        remote: note.author_avatar.as_ref().map_or(note.remote_emojis, |author| author.host.is_some()),
+                        author_host: note.author_avatar.as_ref().and_then(|author| author.host.clone()),
+                        extension_properties: note.author_avatar.as_ref().map(|author| author.extension_properties.clone()).unwrap_or_default(),
+                    }
                 }
                 if note.has_nested_quote { p { class: "shared-note-nested", {Message::QuoteHasNested.text()} } }
                 if note.poll { span { class: "shared-note-meta", "투표 · " } }
@@ -510,33 +525,43 @@ pub fn Brand(
 }
 
 #[component]
-pub fn Avatar(account: Account, #[props(default)] large: bool, #[props(default)] initial_ears: bool) -> Element {
-    let initial = account
-        .display_name
-        .chars()
-        .next()
-        .or_else(|| account.username.chars().next())
-        .unwrap_or('N');
-    let tone = account
-        .username
-        .bytes()
-        .fold(0_usize, |n, b| n + b as usize)
-        % 5;
+pub fn Avatar(account: Account, #[props(default)] large: bool) -> Element {
+    let subject = AvatarSubject::new(
+        &account.username, &account.display_name, account.avatar_url,
+        account.host, account.extension_properties,
+    );
+    let size = if large { AvatarSize::Large } else { AvatarSize::Normal };
+    rsx! { AvatarView { subject, size } }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AvatarSize {
+    Normal,
+    Large,
+    Compact,
+}
+
+#[component]
+fn AvatarView(subject: AvatarSubject, size: AvatarSize) -> Element {
+    let AvatarSubject { avatar_url, initial, tone, extension_properties, .. } = subject;
+    let class = match size {
+        AvatarSize::Normal => "avatar",
+        AvatarSize::Large => "avatar avatar-large",
+        AvatarSize::Compact => "avatar avatar-compact",
+    };
     // A remembered address rather than a flag: a failed load shows the
     // initial, and a replaced or refreshed URL is tried again.
     let mut broken = use_signal(|| None::<String>);
-    let src = account.avatar_url.clone();
-    let failed = src
-        .as_deref()
-        .is_some_and(|url| broken().as_deref() == Some(url));
-    let ears = super::cat_display::use_ears(large, &account.extension_properties, initial_ears);
+    let ears = super::cat_display::use_ears(&extension_properties);
     rsx! {
-        span { class: if large { "avatar avatar-large" } else { "avatar" }, "data-tone": "{tone}", "data-cat": ears.then_some("true"), aria_hidden: "true",
-            if let Some(src) = src.filter(|_| !failed) {
-                img { class: "profile-avatar-image", src: src.clone(), alt: "", loading: "lazy", referrerpolicy: "no-referrer",
-                    onerror: move |_| broken.set(Some(src.clone())) }
-            } else {
-                "{initial}"
+        span { class, "data-tone": "{tone}", "data-cat": ears.then_some("true"), aria_hidden: "true",
+            span { class: "avatar-face",
+                if let Some(src) = avatar_url.filter(|url| broken.read().as_deref() != Some(url.as_str())) {
+                    img { class: "profile-avatar-image", src: src.clone(), alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+                        onerror: move |_| broken.set(Some(src.clone())) }
+                } else {
+                    "{initial}"
+                }
             }
         }
     }

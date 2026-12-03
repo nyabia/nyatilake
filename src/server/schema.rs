@@ -20,6 +20,8 @@ diesel::table! {
         extension_revision -> BigInt,
         profile_fields -> Jsonb,
         profile_fields_revision -> BigInt,
+        last_allow_quotes -> Bool,
+        quote_notice_dismissed -> Bool,
     }
 }
 diesel::table! {
@@ -765,3 +767,22 @@ diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, notes);
 diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, media);
 diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, federation_object_recipients);
 diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, federation_actors);
+
+diesel::table! {
+    federation_quote_grants (quote_id) {
+        quote_id -> Text,
+        target_id -> Text,
+    }
+}
+diesel::allow_tables_to_appear_in_same_query!(federation_quote_grants, notes);
+diesel::allow_tables_to_appear_in_same_query!(federation_quote_grants, accounts);
+
+diesel::table! {
+    federation_quote_requests (quote_id) {
+        quote_id -> Text,
+        target_id -> Text,
+        issuer_id -> Text,
+        state -> Text,
+        approval_uri -> Nullable<Text>,
+    }
+}

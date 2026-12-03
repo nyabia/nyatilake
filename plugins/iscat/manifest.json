@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "io.github.nyabia.iscat",
   "name": "isCat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "AGPL-3.0-only",
   "capabilities": ["composer", "presentation", "profile"],
   "server": {
@@ -12,6 +12,7 @@
   },
   "webapp": {
     "module": "iscat.wasm",
+    "local_note_text": true,
     "when": {"iri": "https://misskey-hub.net/ns#isCat", "equals": true},
     "avatar_ears": true
   },

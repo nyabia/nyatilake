@@ -16,7 +16,7 @@ Misskey와는 커스텀 이모지 반응 및 취소도 양방향으로 확인했
 
 격리된 Misskey 2026.11.0과 잠긴 두 계정의 Follow·Accept·Reject 및 승인 후 해제를 양방향으로 확인했다. Misskey가 Undo 안에서 처음 요청 ID와 다른 계정쌍 기반 ID를 사용하는 경우도 양쪽 관계가 사라졌다. WebFinger 계정 주소를 입력해 같은 원격 프로필을 열었다.
 
-단일·복수 투표는 실제 Misskey에서 Question·기표·Update를 양방향으로 주고받아 양쪽 집계가 일치했다. 지정 수신자 글과 답글은 원래 상대만 읽었고 관계없는 합성 계정은 404였다. 자기 인용은 양방향으로 원문 카드가 표시됐고, 명시적으로 인용을 허용한 로컬 원문도 확인했다. 다른 서버의 인용 허가를 조회·교환할 수 없는 경우에는 일반 링크로 남긴다. Mastodon의 원격 인용 카드에는 인용 승인을 확인하는 별도 절차가 있다. [Mastodon 인용 계약](https://docs.joinmastodon.org/spec/activitypub/#quote-posts-and-quote-controls)
+단일·복수 투표는 실제 Misskey에서 Question·기표·Update를 양방향으로 주고받아 양쪽 집계가 일치했다. 지정 수신자 글과 답글은 원래 상대만 읽었고 관계없는 합성 계정은 404였다. 자기 인용은 양방향으로 원문 카드가 표시됐고, 명시적으로 인용을 허용한 로컬 원문도 확인했다. 당시 인용 허가를 조회·교환할 수 없는 경우에는 일반 링크로 남겼다. 이 과거 실험은 이후 추가된 FEP-044f 요청·승인의 실제 피어 왕복을 검증하지 않는다. [Mastodon 인용 계약](https://docs.joinmastodon.org/spec/activitypub/#quote-posts-and-quote-controls)
 
 2026-11-20 격리 환경에서 실제 Misskey와 가로형 GIF를 본문 안에 넣어 양방향으로 보냈다. NyatiLake에서 보낸 글은 Misskey API에 이모지 이름과 아이콘이 있었고, Misskey의 이미지 경로에서도 가로세로 512×48과 서로 다른 두 프레임을 확인했다. Misskey에서 보낸 HTML과 MFM 원문은 각각의 형식을 유지하면서 같은 출처의 NyatiLake 아이콘 주소로 GIF 원본을 읽었다. 새로 수신한 글과 이미 수신해 둔 HTML 글을 모두 열어 봤다.
 

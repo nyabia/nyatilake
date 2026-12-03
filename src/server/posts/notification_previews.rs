@@ -34,19 +34,19 @@ pub(super) async fn batch(
         .await
         .map_err(db::internal)?;
     let authors: Vec<_> = subjects.iter().map(|subject| subject.author_id.as_str()).collect();
-    let local_authors: HashSet<String> = accounts::table
+    let author_display = accounts::table
         .filter(accounts::id.eq_any(authors))
-        .filter(accounts::host.is_null())
-        .select(accounts::id)
-        .load::<String>(conn)
+        .select((accounts::id, accounts::host.is_null(), accounts::extension_properties))
+        .load::<(String, bool, serde_json::Value)>(conn)
         .await
         .map_err(db::internal)?
         .into_iter()
-        .collect();
+        .map(|(id, local, props)| (id, (local, crate::server::federation::properties::public_projection(&props))))
+        .collect::<std::collections::HashMap<_, _>>();
 
     let candidates: Vec<_> = subjects.iter().map(Subject::emoji_names).collect();
     let mut local_names: Vec<_> = subjects.iter().zip(&candidates)
-        .filter(|(subject, _)| local_authors.contains(&subject.author_id))
+        .filter(|(subject, _)| author_display[&subject.author_id].0)
         .flat_map(|(_, names)| names.iter().map(String::as_str))
         .collect();
     local_names.sort_unstable();
@@ -56,15 +56,15 @@ pub(super) async fn batch(
 
     let remote_ids: Vec<_> = subjects.iter().zip(&candidates)
         .filter(|(subject, names)| subject.cw.is_none() && (!subject.is_mfm || !names.is_empty()))
-        .filter(|(subject, _)| !local_authors.contains(&subject.author_id))
+        .filter(|(subject, _)| !author_display[&subject.author_id].0)
         .map(|(subject, _)| subject.id.as_str())
         .collect();
     let mut remote = emojis::body::by_note(conn, &remote_ids).await.map_err(db::internal)?;
 
     Ok(subjects.into_iter().zip(candidates).map(|(subject, names)| {
         let source = remote.remove(&subject.id);
-        let local = local_authors.contains(&subject.author_id);
-        subject.project(local, source, &local_icons, names)
+        let (local, properties) = &author_display[&subject.author_id];
+        subject.project(*local, properties.clone(), source, &local_icons, names)
     }).collect())
 }
 
@@ -80,6 +80,7 @@ impl Subject {
     fn project(
         self,
         local: bool,
+        extension_properties: BTreeMap<String, serde_json::Value>,
         source: Option<emojis::body::Resolved>,
         local_icons: &HashSet<String>,
         mut names: Vec<String>,
@@ -95,7 +96,7 @@ impl Subject {
         } else {
             plain_or_html_body(self.text, source)
         };
-        (self.id, NotificationNote { public_id, remote: !local, body })
+        (self.id, NotificationNote { public_id, remote: !local, extension_properties, body })
     }
 }
 
@@ -136,7 +137,7 @@ mod tests {
     fn warned_notification_never_serializes_body() {
         let subject = subject("$[spin :secret:]", true, Some("<b>스포일러</b>"));
         let names = subject.emoji_names();
-        let (_, preview) = subject.project(true, None, &HashSet::new(), names);
+        let (_, preview) = subject.project(true, BTreeMap::new(), None, &HashSet::new(), names);
         let value = serde_json::to_value(preview).unwrap();
         assert_eq!(value["body"], serde_json::json!({"warning": "<b>스포일러</b>"}));
         assert!(!value.to_string().contains("secret"));
@@ -148,7 +149,7 @@ mod tests {
         let local = HashSet::from(["cat".into(), "code".into()]);
         let subject = subject(text, true, None);
         let names = subject.emoji_names();
-        let (_, preview) = subject.project(true, None, &local, names);
+        let (_, preview) = subject.project(true, BTreeMap::new(), None, &local, names);
         assert_eq!(preview.body, NotificationBody::Mfm { text: text.into(), emojis: vec!["cat".into()] });
     }
 
@@ -160,7 +161,7 @@ mod tests {
             body: Some(HtmlBody { blocks: vec![paragraph.clone(), HtmlBlock::Source { url: "https://peer.example/hidden".into() }] }),
             mfm_mention_urls: Default::default(), mfm_mention_aliases: Default::default(),
         };
-        let (_, preview) = subject("flattened", false, None).project(false, Some(source), &HashSet::new(), Vec::new());
+        let (_, preview) = subject("flattened", false, None).project(false, BTreeMap::new(), Some(source), &HashSet::new(), Vec::new());
         assert!(preview.remote);
         assert_eq!(preview.body, NotificationBody::Html(HtmlBody { blocks: vec![paragraph] }));
     }
@@ -186,25 +187,40 @@ mod tests {
                 accounts::display_name.eq(id), accounts::password_hash.eq("!"),
             )))
             .execute(&mut conn).await.unwrap();
+        let cat = "https://misskey-hub.net/ns#isCat";
+        let properties = serde_json::json!({(cat): true});
+        diesel::update(accounts::table.find("np_reader"))
+            .set(accounts::extension_properties.eq(&properties))
+            .execute(&mut conn).await.unwrap();
         diesel::insert_into(blocks::table)
             .values((blocks::blocker_id.eq("np_reader"), blocks::blocked_id.eq("np_blocked")))
             .execute(&mut conn).await.unwrap();
+        let reply_body = "CW_BODY\n".repeat(60);
         diesel::insert_into(notes::table)
             .values([
                 ("np_public", "np_reader", "public", "$[tada **공개**]", None),
-                ("np_warned", "np_actor", "public", "CW_BODY", Some("스포일러")),
+                ("np_warned", "np_actor", "public", reply_body.as_str(), Some("스포일러")),
                 ("np_private", "np_actor", "specified", "PRIVATE_BODY", None),
                 ("np_blocked_note", "np_blocked", "public", "BLOCKED_BODY", None),
+                ("np_deleted_note", "np_actor", "public", "DELETED_BODY", None),
             ].map(|(id, author, visibility, text, cw)| (
                 notes::id.eq(id), notes::author_id.eq(author), notes::audience_id.eq(author),
-                notes::visibility.eq(visibility), notes::text.eq(text), notes::cw.eq(cw), notes::request_id.eq(id),
+                notes::visibility.eq(visibility), notes::text.eq(text.to_owned()), notes::cw.eq(cw), notes::request_id.eq(id),
             )))
+            .execute(&mut conn).await.unwrap();
+        diesel::update(notes::table.find("np_warned")).set(notes::reply_to.eq("np_public"))
+            .execute(&mut conn).await.unwrap();
+        diesel::update(notes::table.find("np_deleted_note")).set(notes::deleted_at.eq(Utc::now()))
             .execute(&mut conn).await.unwrap();
 
         let rows = [
             ("reaction", "np_public", "❤️"),
             ("renote", "np_public", ""),
             ("reply", "np_warned", ""),
+            ("reply", "np_warned", ""),
+            ("reply", "np_private", ""),
+            ("reply", "np_blocked_note", ""),
+            ("reply", "np_deleted_note", ""),
             ("mention", "np_private", ""),
             ("quote", "np_blocked_note", ""),
         ].into_iter().enumerate().map(|(index, (kind, id, detail))| NoticeRow {
@@ -212,10 +228,18 @@ mod tests {
             note_id: Some(id.into()), detail: detail.into(), created_at: Utc::now(), read_at: None,
         }).collect();
         let page = hydrate_notifications(&mut conn, rows, "np_reader", None).await.unwrap();
-        assert_eq!(page.items.iter().map(|item| item.kind.as_str()).collect::<Vec<_>>(), ["reaction", "renote", "reply"]);
+        assert_eq!(page.items.iter().map(|item| item.kind.as_str()).collect::<Vec<_>>(), ["reaction", "renote", "reply", "reply"]);
         assert_eq!(page.items[0].reaction.as_deref(), Some("❤️"));
-        assert_eq!(page.notes.keys().map(String::as_str).collect::<Vec<_>>(), ["np_public", "np_warned"]);
+        assert_eq!(page.notes.keys().map(String::as_str).collect::<Vec<_>>(), ["np_public"]);
         assert!(matches!(&page.notes["np_public"].body, NotificationBody::Mfm { text, .. } if text == "$[tada **공개**]"));
-        assert_eq!(page.notes["np_warned"].body, NotificationBody::Warning("스포일러".into()));
+        assert_eq!(page.notes["np_public"].extension_properties.get(cat), Some(&serde_json::Value::Bool(true)));
+        assert!(!page.items[0].actor.extension_properties.contains_key(cat));
+        assert_eq!(page.reply_notes.keys().map(String::as_str).collect::<Vec<_>>(), ["np_warned"]);
+        let reply = &page.reply_notes["np_warned"];
+        assert_eq!(reply.reply_to.as_deref(), Some("np_public"));
+        assert_eq!(reply.cw.as_deref(), Some("스포일러"));
+        assert_eq!(reply.text, reply_body);
+        let wire = serde_json::to_string(&page).unwrap();
+        assert!(!["PRIVATE_BODY", "BLOCKED_BODY", "DELETED_BODY"].into_iter().any(|marker| wire.contains(marker)));
     }
 }

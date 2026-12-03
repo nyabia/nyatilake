@@ -71,7 +71,6 @@ pub(super) fn ProfileLookupError(
 #[component]
 pub(super) fn ProfileHeader(
     user: Account,
-    avatar_ears: bool,
     relationship: Option<Relationship>,
     #[props(default)] mention_icons: std::collections::BTreeMap<String, String>,
     profile_fields: Vec<ProfileField>,
@@ -111,7 +110,7 @@ pub(super) fn ProfileHeader(
                 } else { WavesHorizontal {} }
             }
             div { class: "profile-details",
-                div { class: "profile-top", Avatar { account: account.clone(), large: true, initial_ears: avatar_ears } }
+                div { class: "profile-top", Avatar { account: account.clone(), large: true } }
                 h1 { DisplayName { account: account.clone() } } p { class: "profile-username", "@{account.handle()}" }
                 if !account.bio.is_empty() { div { class: "profile-bio", if account.host.is_some() { "{account.bio}" } else { Mfm { text: account.bio, mention_icons } } } }
                 if let Some(welcome) = account.extension_properties.get(crate::models::FOLLOW_WELCOME).and_then(crate::models::follow_welcome) {

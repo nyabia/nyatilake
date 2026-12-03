@@ -110,9 +110,9 @@ fn bounds_link_metadata_separately_from_short_labels() {
     }];
     children.extend(std::iter::repeat_n(link.clone(), count + 1));
     let excerpt = HtmlBody { blocks: vec![paragraph(children)] }.quote_excerpt(280);
-    let mut expected = vec![label.clone()];
+    let mut expected = vec![HtmlInline::Verbatim("go".into())];
     expected.extend(std::iter::repeat_n(link, count));
-    expected.push(label);
+    expected.push(HtmlInline::Verbatim("go".into()));
     assert_eq!(excerpt.blocks, vec![paragraph(expected)]);
 }
 
@@ -132,12 +132,25 @@ fn mfm_uses_static_markup_and_only_backed_emoji() {
             HtmlInline::Text(" ".into()),
             HtmlInline::Emoji { name: "cat".into() },
             HtmlInline::Text(" ".into()),
-            HtmlInline::Text(":fake:".into()),
+            HtmlInline::Verbatim(":fake:".into()),
             HtmlInline::Text(" ".into()),
-            HtmlInline::Text(":bad-name:".into()),
+            HtmlInline::Verbatim(":bad-name:".into()),
         ])] },
         HtmlBlock::Code { text: "<script>:cat:</script>".into() },
     ]);
+}
+
+#[test]
+fn quote_literal_sidecar_distinguishes_identical_labels_without_new_wire_nodes() {
+    let mut body = mfm("morning **<plain>morning</plain>**", 280);
+    let projected = body.clone();
+    let indices = body.take_quote_literals();
+    assert_eq!(body.blocks, [paragraph(vec![HtmlInline::Text("morning ".into()),
+        HtmlInline::Bold(vec![HtmlInline::Text("morning".into())])])]);
+    let mut wire: HtmlBody = serde_json::from_value(serde_json::to_value(&body).unwrap()).unwrap();
+    wire.restore_quote_literals(&indices);
+    assert_eq!(wire, projected);
+    assert_eq!(indices, [1]);
 }
 
 #[test]
@@ -157,5 +170,5 @@ fn mfm_bare_remote_mentions_preserve_guest_urls_and_count_the_display_host() {
 
     assert_eq!(project(20, profile).blocks, vec![mention(Some(profile))]);
     assert_eq!(project(20, "javascript:alert(1)").blocks, vec![mention(None)]);
-    assert_eq!(project(19, profile).blocks, vec![paragraph(vec![label])]);
+    assert_eq!(project(19, profile).blocks, vec![paragraph(vec![HtmlInline::Verbatim("@Reader".into())])]);
 }

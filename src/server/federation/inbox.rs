@@ -150,7 +150,14 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
         }
         attempted.push(kind);
         if kind == ReferenceKind::QuoteAuthorization {
-            authorization = budget.canonical(&client, missing.uri(), 2, signer).await.ok();
+            let fetched = budget.canonical(&client, missing.uri(), 2, signer).await;
+            // A response to our durable request must remain retryable on a temporary
+            // issuer outage. Optional third-party card discovery can still fall back.
+            authorization = if activity["type"] == "Accept" {
+                Some(fetched?)
+            } else {
+                fetched.ok()
+            };
         } else {
             match missing.fetch(&client, &mut budget, signer, &actor_uri, &notes).await {
                 Ok(fetched) => notes.push(fetched),

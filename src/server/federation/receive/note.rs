@@ -309,7 +309,7 @@ mod tests {
     use crate::server::{
         db,
         federation::identity,
-        schema::{accounts, federation_actors, follows, outbox, remote_attachments},
+        schema::{accounts, blocks, federation_actors, follows, outbox, remote_attachments},
     };
     use clap::Parser;
     use diesel_async::AsyncConnection;
@@ -467,9 +467,11 @@ mod tests {
         let public = "https://www.w3.org/ns/activitystreams#Public";
         let original_uri = "https://original.example/notes/target";
         let quote_uri = "https://quoter.example/notes/quote";
-        let original = json!({"id":original_uri,"type":"Note","attributedTo":author.uri,"content":"target","to":[public]});
-        let quote = json!({"id":quote_uri,"type":"Note","attributedTo":quoter.uri,"content":"comment","to":[public],
-            "_misskey_quote":original_uri});
+        let original = json!({"id":original_uri,"type":"Note","attributedTo":author.uri,"content":"target",
+            "to":[format!("{}/followers", author.uri)],"cc":[public]});
+        // Misskey 2026.11.0 renderNote emits both legacy quote fields and Public in cc for HOME.
+        let quote = json!({"id":quote_uri,"type":"Note","attributedTo":quoter.uri,"content":"comment",
+            "to":[format!("{}/followers", quoter.uri)],"cc":[public],"_misskey_quote":original_uri,"quoteUrl":original_uri});
         let discover = NoteSource::Delivery(reference::Resolution {
             notes: &[], attempted: &[], authorization: None,
         });
@@ -483,12 +485,72 @@ mod tests {
             .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
         assert_eq!(saved, (None, format!("comment\n\n{original_uri}")));
 
+        let retained_uri = "https://quoter.example/notes/already-delivered";
+        let retained = json!({"id":retained_uri, "type":"Note", "attributedTo":quoter.uri, "content":"retained comment",
+            "to":[format!("{}/followers", quoter.uri)],"cc":[public],"tag":[{"type":"Link","href":original_uri,
+                "rel":["https://misskey-hub.net/ns/#_misskey_quote"]}]});
+        let without_target = NoteSource::Delivery(reference::Resolution {
+            notes: &[], attempted: &[ReferenceKind::QuoteTarget], authorization: None,
+        });
+        create_note(&mut conn, &quoter, &retained, &retained, without_target).await.unwrap();
+        let retained_id = identity::resolve_note(&mut conn, retained_uri).await.unwrap().unwrap();
+        let old = || notes::table.find(&retained_id).select(crate::server::db::NoteRow::as_select());
+        let old_row = old().first(&mut conn).await.unwrap();
+        assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
+            .await.unwrap()[0].renote.is_none());
+
         create_note(&mut conn, &author, &original, &original, NoteSource::Reference).await.unwrap();
         let original_id = identity::resolve_note(&mut conn, original_uri).await.unwrap().unwrap();
+        let original_scope: (String, bool) = notes::table.find(&original_id)
+            .select((notes::visibility, notes::reference_only)).first(&mut conn).await.unwrap();
+        assert_eq!(original_scope, ("home".into(), true));
+        let old_row = old().first(&mut conn).await.unwrap();
+        let restored = crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
+            .await.unwrap().pop().unwrap().renote.unwrap();
+        assert_eq!(restored.id, original_id);
+        assert_eq!(old().first::<db::NoteRow>(&mut conn).await.unwrap().renote_of, None);
+        let edge_block = blocks::table.filter(
+            blocks::blocker_id.eq(&author.account_id).and(blocks::blocked_id.eq(&quoter.account_id)));
+        diesel::insert_into(blocks::table).values((
+            blocks::blocker_id.eq(&author.account_id), blocks::blocked_id.eq(&quoter.account_id),
+        )).execute(&mut conn).await.unwrap();
+        let old_row = old().first(&mut conn).await.unwrap();
+        assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
+            .await.unwrap()[0].renote.is_none());
+        diesel::delete(edge_block).execute(&mut conn).await.unwrap();
         create_note(&mut conn, &quoter, &quote, &quote, discover).await.unwrap();
         let saved = notes::table.find(&id).select((notes::renote_of, notes::text))
             .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
         assert_eq!(saved, (Some(original_id.clone()), "comment".into()));
+
+        let local_id = "quote-local-home";
+        let local_uri = identity::note_uri(local_id, None);
+        let mut local_quote = quote.clone();
+        local_quote["id"] = json!("https://quoter.example/notes/local-home-quote");
+        local_quote["_misskey_quote"] = json!(local_uri);
+        local_quote["quoteUrl"] = json!(local_uri);
+        // Model a known HOME original and comment-only delivery retained by
+        // the old guard. No replay or new notification is needed to render it.
+        diesel::insert_into(notes::table).values((
+            notes::id.eq(local_id), notes::author_id.eq("quote_test_reader"), notes::audience_id.eq("quote_test_reader"),
+            notes::text.eq("unlisted local original"), notes::request_id.eq(local_id), notes::visibility.eq("home"),
+            notes::allow_quotes.eq(false), notes::local_author.eq(true),
+        )).execute(&mut conn).await.unwrap();
+        create_note(&mut conn, &quoter, &local_quote, &local_quote, discover).await.unwrap();
+        let local_quote_id = identity::resolve_note(&mut conn, local_quote["id"].as_str().unwrap())
+            .await.unwrap().unwrap();
+        let local_comment = || notes::table.find(&local_quote_id).select(db::NoteRow::as_select());
+        let old_local = local_comment().first::<db::NoteRow>(&mut conn).await.unwrap();
+        assert_eq!(old_local.renote_of, None);
+        assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_local], Some("quote_test_reader"))
+            .await.unwrap()[0].renote.is_none());
+        diesel::update(notes::table.find(local_id)).set(notes::allow_quotes.eq(true))
+            .execute(&mut conn).await.unwrap();
+        let old_local = local_comment().first(&mut conn).await.unwrap();
+        let rendered = crate::server::posts::hydration::hydrate(&mut conn, vec![old_local], Some("quote_test_reader"))
+            .await.unwrap().pop().unwrap();
+        assert_eq!(rendered.renote.unwrap().id, local_id);
+        assert_eq!(local_comment().first::<db::NoteRow>(&mut conn).await.unwrap().renote_of, None);
 
         let plain_uri = "https://quoter.example/notes/plain";
         let plain = json!({"id":plain_uri,"type":"Note","attributedTo":quoter.uri,"content":original_uri,"to":[public]});
@@ -505,6 +567,9 @@ mod tests {
         original["interactionPolicy"] = json!({"canQuote":{"manualApproval":[public]}});
         diesel::update(federation_objects::table.find(original_uri))
             .set(federation_objects::raw_json.eq(original)).execute(&mut conn).await.unwrap();
+        let old_row = old().first(&mut conn).await.unwrap();
+        assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
+            .await.unwrap()[0].renote.is_none());
         let error = create_note(&mut conn, &quoter, &stamped, &stamped, discover).await.unwrap_err();
         assert_eq!(error.downcast_ref::<Missing>().unwrap().kind(), ReferenceKind::QuoteAuthorization);
 
@@ -552,7 +617,7 @@ mod tests {
         assert_eq!(notes::table.find(id).select(notes::renote_of)
             .get_result::<Option<String>>(&mut conn).await.unwrap(), None);
 
-        diesel::update(notes::table.find(&original_id)).set(notes::visibility.eq("home"))
+        diesel::update(notes::table.find(&original_id)).set(notes::visibility.eq("followers"))
             .execute(&mut conn).await.unwrap();
         let restricted_uri = "https://quoter.example/notes/restricted";
         let mut restricted = stamped;

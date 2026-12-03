@@ -9,7 +9,7 @@ use note::{locally_followed, note_body, text_from_html};
 use super::super::posts;
 use super::{
     actor::FederatedActor,
-    db, identity,
+    db, identity, quote_handshake,
     reference::{self, Missing, ReferenceKind, Resolution},
 };
 use anyhow::{anyhow, ensure, Context};
@@ -154,7 +154,7 @@ pub(super) async fn receive(
 
             if matches!(
                 kind.as_str(),
-                "Create" | "Update" | "Announce" | "Like" | "EmojiReact" | "EmojiReaction" | "Add" | "Remove"
+                "Create" | "Update" | "Announce" | "Like" | "EmojiReact" | "EmojiReaction" | "Add" | "Remove" | "QuoteRequest" | "https://w3id.org/fep/044f#QuoteRequest"
             ) {
                 let signer = accounts::table
                     .find(&actor.account_id)
@@ -170,6 +170,9 @@ pub(super) async fn receive(
             }
 
             for fetched in resolution.notes {
+                // A fetched quote instrument must pass the request's target, signer and
+                // audience checks before retaining even a reference-only copy.
+                if quote_handshake::is_request(&kind) { continue; }
                 let import = conn
                     .transaction::<(), anyhow::Error, _>(async |conn| {
                         reference::store(conn, &actor, fetched).await
@@ -184,6 +187,9 @@ pub(super) async fn receive(
 
             match kind.as_str() {
                 "Follow" => follow::follow(conn, &actor, activity, id.as_str(), &object).await?,
+                k if quote_handshake::is_request(k) => quote_handshake::incoming(conn, &actor, activity, &object, resolution).await?,
+                "Accept" | "Reject" if quote_handshake::is_request_response(activity, &object) =>
+                    quote_handshake::response(conn, &actor, activity, &object, resolution).await?,
                 "Accept" => follow::accept(conn, &actor, &object).await?,
                 "Reject" => follow::reject(conn, &actor, &object).await?,
                 "Undo" => undo(conn, &actor, &activity["object"], &object, pair_undo).await?,
@@ -227,7 +233,11 @@ pub(super) async fn receive(
                     )
                     .await?
                 }
-                "Delete" => delete_note(conn, &actor, &object).await?,
+                "Delete" => {
+                    if !quote_handshake::withdraw(conn, &actor, &object).await? {
+                        delete_note(conn, &actor, &object).await?;
+                    }
+                }
                 "Add" | "Remove" => super::featured::change(
                     conn, &actor, activity, &object, id.as_str(), resolution,
                 ).await?,

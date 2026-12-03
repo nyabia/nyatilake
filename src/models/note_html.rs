@@ -10,6 +10,7 @@
 
 #[cfg(feature = "server")]
 mod mentions;
+mod quote_literals;
 #[cfg(feature = "server")]
 mod quote_excerpt;
 #[cfg(feature = "server")]
@@ -63,6 +64,9 @@ pub enum HtmlBlock {
 #[serde(rename_all = "snake_case")]
 pub enum HtmlInline {
     Text(String),
+    /// Display the literal label, but never offer it to a presentation module.
+    #[serde(skip)]
+    Verbatim(String),
     Break,
     Bold(Vec<HtmlInline>),
     Italic(Vec<HtmlInline>),
@@ -169,7 +173,7 @@ impl HtmlInline {
             // A mention routes inside the app, not to an external destination.
             Self::Mention { children, .. } => children,
             Self::Bold(children) | Self::Italic(children) | Self::Strike(children) => children,
-            Self::Text(_) | Self::Break | Self::Code(_) | Self::Emoji { .. } => return,
+            Self::Text(_) | Self::Verbatim(_) | Self::Break | Self::Code(_) | Self::Emoji { .. } => return,
         };
         for child in children {
             child.collect_links(urls);
@@ -600,7 +604,7 @@ fn collect_text(blocks: &[HtmlBlock], output: &mut String) {
 fn collect_inline_text(children: &[HtmlInline], output: &mut String) {
     for child in children {
         match child {
-            HtmlInline::Text(value) | HtmlInline::Code(value) => output.push_str(value),
+            HtmlInline::Text(value) | HtmlInline::Verbatim(value) | HtmlInline::Code(value) => output.push_str(value),
             HtmlInline::Break => output.push('\n'),
             HtmlInline::Emoji { name } => {
                 output.push(':');

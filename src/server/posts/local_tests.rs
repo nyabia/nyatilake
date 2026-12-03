@@ -5,6 +5,7 @@ use crate::server::schema::{accounts, blocks, follows, misskey_note_recipients, 
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
 async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     use clap::Parser;
+    use crate::server::federation::properties::CAT_IRI;
     super::super::CONFIG.get_or_init(|| super::super::config::Config::parse_from(["test"]));
     let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
     db::migrate(url.clone(), None).await.unwrap();
@@ -24,6 +25,11 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
                     accounts::username.eq(*id),
                     accounts::display_name.eq(*name),
                     accounts::password_hash.eq("!"),
+                    accounts::extension_properties.eq(if *id == "boost_sharer" {
+                        serde_json::json!({ (CAT_IRI): true })
+                    } else {
+                        serde_json::json!({})
+                    }),
                 )
             })
             .collect::<Vec<_>>(),
@@ -35,8 +41,8 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
         .values([
             (
                 notes::id.eq("boost_parent"),
-                notes::author_id.eq("boost_author"),
-                notes::audience_id.eq("boost_author"),
+                notes::author_id.eq("boost_sharer"),
+                notes::audience_id.eq("boost_sharer"),
                 notes::text.eq("Parent"),
                 notes::visibility.eq("public"),
                 notes::request_id.eq("p"),
@@ -149,6 +155,7 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     assert!(original.reactions[0].mine);
     assert!(original.renote_target.is_none());
     assert!(activity.reactions.is_empty());
+    assert!(activity.renote.as_ref().unwrap().author_avatar.is_none());
 
     let both = page(
         &mut conn,
@@ -176,10 +183,15 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     let quote = read_thread(&mut conn, "boost_original", viewer).await.unwrap();
     assert_eq!(quote.note.renote.as_ref().unwrap().id, "boost_parent");
     assert_eq!(quote.note.renote.as_ref().unwrap().excerpt, "Parent");
+    let guest_quote = read_thread(&mut conn, "boost_original", None).await.unwrap();
+    let quoted_avatar = guest_quote.note.renote.unwrap().author_avatar.unwrap();
+    assert_eq!(quoted_avatar.initial, 'S');
+    assert_eq!(quoted_avatar.extension_properties.get(CAT_IRI), Some(&serde_json::Value::Bool(true)));
+    assert!(!guest_quote.note.author.extension_properties.contains_key(CAT_IRI));
     diesel::update(notes::table.find("boost_parent")).set(notes::visibility.eq("home"))
         .execute(&mut conn).await.unwrap();
     let quote = read_thread(&mut conn, "boost_original", viewer).await.unwrap();
-    assert!(quote.note.renote.is_none());
+    assert_eq!(quote.note.renote.as_ref().map(|target| target.id.as_str()), Some("boost_parent"));
     diesel::update(notes::table.find("boost_parent")).set(notes::visibility.eq("public"))
         .execute(&mut conn).await.unwrap();
 

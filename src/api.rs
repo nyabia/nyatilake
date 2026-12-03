@@ -213,6 +213,16 @@ pub async fn create_note(input: CreateNote, expected_account_id: Option<String>)
     crate::server::posts::create(input, expected_account_id.as_deref()).await
 }
 
+#[get("/api/settings/quote-composer")]
+pub async fn quote_composer_settings() -> Result<QuoteComposerSettings, ServerFnError> {
+    crate::server::posts::quote_composer_settings().await
+}
+
+#[post("/api/settings/quote-composer/dismiss-notice")]
+pub async fn dismiss_quote_notice() -> Result<(), ServerFnError> {
+    crate::server::posts::dismiss_quote_notice().await
+}
+
 #[get("/api/notes/{original_id}/redraft")]
 pub async fn redraft_seed(original_id: String) -> Result<RedraftSeed, ServerFnError> {
     crate::server::posts::redraft::seed(original_id).await
@@ -243,8 +253,10 @@ pub async fn note_revisions(id: String, before: Option<i32>) -> Result<NoteRevis
 }
 
 #[post("/api/notes/{id}/edit")]
-pub async fn edit_note(id: String, expected_revision: i32, body: String, cw: Option<String>) -> Result<(), ServerFnError> {
-    crate::server::posts::revisions::edit(id, expected_revision, body, cw).await
+pub async fn edit_note(
+    id: String, expected_revision: i32, body: String, cw: Option<String>, allow_quotes: Option<bool>,
+) -> Result<(), ServerFnError> {
+    crate::server::posts::revisions::edit(id, expected_revision, body, cw, allow_quotes).await
 }
 
 #[post("/api/settings/profile-media")]

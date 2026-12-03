@@ -91,7 +91,7 @@ pub fn plain_label(children: &[HtmlInline]) -> Option<String> {
     let mut text = String::new();
     for child in children {
         match child {
-            HtmlInline::Text(value) => text.push_str(value),
+            HtmlInline::Text(value) | HtmlInline::Verbatim(value) => text.push_str(value),
             HtmlInline::Break => text.push(' '),
             _ => return None,
         }
@@ -105,7 +105,7 @@ pub fn inline_label(children: &[HtmlInline]) -> String {
     fn flatten(children: &[HtmlInline], text: &mut String) {
         for child in children {
             match child {
-                HtmlInline::Text(value) | HtmlInline::Code(value) => text.push_str(value),
+                HtmlInline::Text(value) | HtmlInline::Verbatim(value) | HtmlInline::Code(value) => text.push_str(value),
                 HtmlInline::Break => text.push(' '),
                 HtmlInline::Emoji { name } => {
                     text.push(':');

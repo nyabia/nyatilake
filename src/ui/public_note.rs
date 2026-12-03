@@ -48,7 +48,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
                 if !note.text.is_empty() || note.html.is_some() {
                     NoteBody {
                         text: note.text.clone(), is_mfm: note.is_mfm, body_emojis: note.body_emojis.clone(),
-                        html_emojis: note.html_emojis.clone(), remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
+                        html_emojis: note.html_emojis.clone(), note_id: note.id.clone(), remote: note.author.host.is_some(),
                         html: note.html.clone(), embeds: true, author_host: note.author.host.clone(),
                         fold_tall: !expanded,
                         mfm_mention_urls: note.mfm_mention_urls.clone(),

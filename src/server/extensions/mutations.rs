@@ -16,6 +16,9 @@ use serde_json::json;
 use std::collections::HashMap;
 
 const BUILTIN_ISCAT: &str = "io.github.nyabia.iscat";
+// Exact v0.1.0 release manifest and shared guest (sha256: 59cd3d2d…6459689e).
+// Unrecognized compiler outputs, patched packages and deliberate rollbacks are not upgraded.
+const BUILTIN_ISCAT_V1_DIGEST: &str = "2874d84cfc61e8965cdfef4443e664dd3c6df4629afec532524bd261d28294fa";
 const BUILTIN_DECK_PACK: &str = "io.github.nyabia.deck-clock";
 const BUILTIN_DECK_PACK_V1_DIGEST: &str = "5c6351a3f7b02ba7eef5329893e1a8fd77b6325f8cb66182305b9cc139f94a45";
 
@@ -249,13 +252,17 @@ async fn install(
         // Keep the registry manifest readable during a rolling replacement.
         if let Some(web) = encoded["webapp"].as_object_mut() {
             web.remove("widgets");
+            web.remove("local_note_text");
         }
         let widgets = serde_json::to_value(&bundle.widgets).map_err(db::internal)?;
+        let text_digest = manifest.webapp.as_ref().is_some_and(|web| web.local_note_text)
+            .then_some(bundle.digest.as_str());
         let fields = (
             packages::digest.eq(&bundle.digest), packages::manifest.eq(&encoded),
             packages::approved.eq(&approved), packages::enabled.eq(enabled), packages::generation.eq(generation),
             packages::server_wasm.eq(bundle.server_digest()), packages::web_wasm.eq(bundle.web_digest()),
             packages::deck_widgets.eq(widgets),
+            packages::local_note_text_digest.eq(text_digest),
         );
         if row.is_some() {
             diesel::update(packages::table.find(id)).set(fields).execute(conn).await?;
@@ -296,7 +303,7 @@ async fn provision_deck_pack(conn: &mut AsyncPgConnection, app: &url::Url) -> an
 pub(crate) async fn provision() -> anyhow::Result<()> {
     let mut conn = db::connection().await?;
     let app = url::Url::parse(&crate::server::config().public_url)?;
-    provision_builtin(&mut conn, &app, BUILTIN_ISCAT, Bundle::builtin, None).await?;
+    provision_builtin(&mut conn, &app, BUILTIN_ISCAT, Bundle::builtin, Some(BUILTIN_ISCAT_V1_DIGEST)).await?;
     provision_deck_pack(&mut conn, &app).await
 }
 

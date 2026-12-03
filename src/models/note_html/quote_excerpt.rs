@@ -25,7 +25,7 @@ impl HtmlBody {
         mention_urls: &BTreeMap<String, String>,
     ) -> Self {
         let mut blocks = Vec::new();
-        MfmExcerpt { budget: Budget::new(limit), emojis, author_host, local_domain, mention_urls }
+        MfmExcerpt { budget: Budget::new(limit), limited: document.limited, emojis, author_host, local_domain, mention_urls }
             .blocks(&document.nodes, 0, &mut blocks);
         Self { blocks }
     }
@@ -57,7 +57,7 @@ impl Budget {
     }
 
     fn literal(&mut self, parts: &[&str]) -> HtmlInline {
-        HtmlInline::Text(parts.iter().map(|part| self.text(part)).collect())
+        HtmlInline::Verbatim(parts.iter().map(|part| self.text(part)).collect())
     }
 
     fn emoji(&mut self, name: &str, backed: bool) -> HtmlInline {
@@ -97,7 +97,7 @@ impl Budget {
         if let Some(url) = self.href(url) {
             output.push(HtmlInline::Link { url, children });
         } else {
-            output.extend(children);
+            output.extend(children.into_iter().map(protect_label));
         }
     }
 
@@ -113,14 +113,14 @@ impl Budget {
         }
         let acct = acct.filter(|acct| is_valid_acct(acct));
         if acct.is_some_and(|acct| acct.len() > self.metadata_bytes) {
-            output.extend(children);
+            output.extend(children.into_iter().map(protect_label));
             return;
         }
 
         // The typed renderer can expand a plain label with the resolved host.
         let extra = mention_expansion(acct, &children);
         if extra > self.chars {
-            output.extend(children);
+            output.extend(children.into_iter().map(protect_label));
             return;
         }
         self.chars -= extra;
@@ -186,6 +186,7 @@ impl Budget {
             }
             match node {
                 HtmlInline::Text(text) => push_text(&mut output, self.text(text), HtmlInline::Text),
+                HtmlInline::Verbatim(text) => push_text(&mut output, self.text(text), HtmlInline::Verbatim),
                 HtmlInline::Code(text) => push_text(&mut output, self.text(text), HtmlInline::Code),
                 HtmlInline::Break => output.push(self.visible_break()),
                 HtmlInline::Emoji { name } => output.push(self.emoji(name, true)),
@@ -238,6 +239,22 @@ fn push_text(output: &mut Vec<HtmlInline>, text: &str, wrap: fn(String) -> HtmlI
     }
 }
 
+// A clipped link/mention may lose its navigation target, but its label is
+// still protected. Formatting survives; only text leaves change eligibility.
+fn protect_label(mut node: HtmlInline) -> HtmlInline {
+    fn protect(node: &mut HtmlInline) {
+        match node {
+            HtmlInline::Text(text) => *node = HtmlInline::Verbatim(std::mem::take(text)),
+            HtmlInline::Bold(children) | HtmlInline::Italic(children) | HtmlInline::Strike(children) => {
+                children.iter_mut().for_each(protect);
+            }
+            _ => {}
+        }
+    }
+    protect(&mut node);
+    node
+}
+
 fn flush_paragraph(output: &mut Vec<HtmlBlock>, inline: &mut Vec<HtmlInline>) {
     if !inline.is_empty() {
         output.push(HtmlBlock::Paragraph { children: std::mem::take(inline) });
@@ -246,6 +263,7 @@ fn flush_paragraph(output: &mut Vec<HtmlBlock>, inline: &mut Vec<HtmlInline>) {
 
 struct MfmExcerpt<'a> {
     budget: Budget,
+    limited: bool,
     emojis: &'a HashSet<String>,
     author_host: Option<&'a str>,
     local_domain: &'a str,
@@ -302,8 +320,9 @@ impl MfmExcerpt<'_> {
 
     fn inline(&mut self, node: &Node, depth: usize, output: &mut Vec<HtmlInline>) {
         match node {
+            Node::Text(text) if !self.limited => push_text(output, self.budget.text(text), HtmlInline::Text),
             Node::Text(text) | Node::Plain(text) | Node::UnicodeEmoji(text) => {
-                push_text(output, self.budget.text(text), HtmlInline::Text);
+                push_text(output, self.budget.text(text), HtmlInline::Verbatim);
             }
             Node::InlineCode(text) | Node::CodeBlock { code: text, .. } => {
                 push_text(output, self.budget.text(text), HtmlInline::Code);
@@ -344,7 +363,7 @@ impl MfmExcerpt<'_> {
     fn mention(&mut self, output: &mut Vec<HtmlInline>, label: &str) {
         let text = self.budget.text(label);
         if text != label {
-            push_text(output, text, HtmlInline::Text);
+            push_text(output, text, HtmlInline::Verbatim);
             return;
         }
         // Match the full MFM view's normalization and guest lookup, using only

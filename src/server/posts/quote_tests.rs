@@ -16,10 +16,141 @@ async fn database(authors: &[(&str, Option<&str>)]) -> AsyncPgConnection {
 }
 
 async fn publish(conn: &mut AsyncPgConnection, author: &str, key: &str, text: String, target: Option<&str>) -> String {
-    let input = CreateNote { text, quote_id: target.map(str::to_owned), allow_quotes: true,
+    let input = CreateNote { text, quote_id: target.map(str::to_owned), allow_quotes: Some(true),
         request_id: key.to_owned(), ..Default::default() };
     let prepared = publication::Prepared { input, mentions: Vec::new(), execution: None };
-    publication::create_locked(conn, author, prepared, None).await.unwrap()
+    publication::create_prepared_locked(conn, author, prepared).await.unwrap()
+}
+
+async fn publish_input(
+    conn: &mut AsyncPgConnection, author: &str, payload: serde_json::Value,
+) -> Result<Note, TransactionError> {
+    let input = serde_json::from_value::<CreateNote>(payload).unwrap();
+    validate_note(&input)?;
+    let prepared = publication::Prepared { input, mentions: Vec::new(), execution: None };
+    let id = conn.transaction(async |conn| publication::create_prepared_locked(conn, author, prepared).await).await?;
+    Ok(publication::read_created(conn, author, &id).await?)
+}
+
+fn input(key: &str, visibility: Visibility) -> serde_json::Value {
+    json!({"request_id": key, "text": key, "attachment_ids": [], "visibility": visibility})
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn remembers_successful_public_or_home_quote_choices_per_account() {
+    let author = "quote_preference_writer";
+    let other = "quote_preference_other";
+    let mut conn = database(&[(author, None), (other, None)]).await;
+    let fresh = QuoteComposerSettings { allow_quotes: true, notice_dismissed: false };
+    assert_eq!(publication::quote_composer_settings(&mut conn, author).await.unwrap(), fresh);
+    let home = publish_input(&mut conn, author, input("first home", Visibility::Home)).await.unwrap();
+    let public = publish_input(&mut conn, other, input("first public", Visibility::Public)).await.unwrap();
+    assert!(home.allow_quotes && public.allow_quotes);
+
+    let mut opt_out = input("opt out", Visibility::Home);
+    opt_out["allow_quotes"] = json!(false);
+    let saved = publish_input(&mut conn, author, opt_out.clone()).await.unwrap();
+    assert!(!saved.allow_quotes);
+    assert!(!publish_input(&mut conn, author, input("next public", Visibility::Public)).await.unwrap().allow_quotes);
+
+    for (name, visibility) in [("followers", Visibility::Followers), ("direct", Visibility::Specified)] {
+        let mut hidden = input(name, visibility);
+        hidden["allow_quotes"] = json!(true);
+        if visibility == Visibility::Specified {
+            hidden["recipient_handles"] = json!([other]);
+        }
+        let restricted = publish_input(&mut conn, author, hidden).await.unwrap();
+        assert!(!restricted.allow_quotes);
+        let mut impossible = input("quote restricted original", Visibility::Home);
+        impossible["quote_id"] = json!(restricted.id);
+        assert!(publish_input(&mut conn, author, impossible).await.is_err());
+    }
+    let mut rejected = input("missing quoted note", Visibility::Home);
+    rejected["quote_id"] = json!("no_such_quote");
+    rejected["allow_quotes"] = json!(true);
+    assert!(publish_input(&mut conn, author, rejected).await.is_err());
+    assert_eq!(publication::quote_composer_settings(&mut conn, author).await.unwrap(),
+        QuoteComposerSettings { allow_quotes: false, notice_dismissed: false });
+
+    publication::dismiss_quote_notice(&mut conn, author).await.unwrap();
+    publication::dismiss_quote_notice(&mut conn, author).await.unwrap();
+    assert_eq!(publication::quote_composer_settings(&mut conn, author).await.unwrap(),
+        QuoteComposerSettings { allow_quotes: false, notice_dismissed: true });
+    assert_eq!(publication::quote_composer_settings(&mut conn, other).await.unwrap(), fresh);
+    assert!(read_thread(&mut conn, &home.id, Some(author)).await.unwrap().note.allow_quotes);
+
+    let mut opt_in = input("opt back in", Visibility::Public);
+    opt_in["allow_quotes"] = json!(true);
+    assert!(publish_input(&mut conn, author, opt_in).await.unwrap().allow_quotes);
+    let replay = publish_input(&mut conn, author, opt_out).await.unwrap();
+    assert_eq!(replay.id, saved.id);
+    assert!(!replay.allow_quotes);
+    assert_eq!(publication::quote_composer_settings(&mut conn, author).await.unwrap(),
+        QuoteComposerSettings { allow_quotes: true, notice_dismissed: true });
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn home_quote_permission_is_owned_and_context_only() {
+    let author = "quote_home_author";
+    let other = "quote_home_other";
+    let mut conn = database(&[(author, None), (other, None)]).await;
+    let mut original_input = input("unlisted original", Visibility::Home);
+    original_input["allow_quotes"] = json!(false);
+    let original = publish_input(&mut conn, author, original_input).await.unwrap();
+    let mut quote_input = input("without permission", Visibility::Home);
+    quote_input["quote_id"] = json!(original.id);
+    let fallback = publish_input(&mut conn, other, quote_input.clone()).await.unwrap();
+    assert!(!fallback.has_renote);
+    assert!(fallback.text.contains(&format!("/notes/{}", original.public_id)));
+
+    let mut owner_quoted = input("self quote", Visibility::Home);
+    owner_quoted["quote_id"] = json!(original.id);
+    assert_eq!(publish_input(&mut conn, author, owner_quoted).await.unwrap().renote.unwrap().id, original.id);
+    let edit_permission = |user_id, revision| {
+        let original = &original;
+        async move |conn: &mut AsyncPgConnection| {
+            revisions::edit_locked(conn, user_id, &original.id, revision, &original.text, None, Some(true), None).await
+        }
+    };
+    assert!(conn.transaction(edit_permission(other, 0)).await.is_err());
+    conn.transaction(edit_permission(author, 0)).await.unwrap();
+    let edited = read_thread(&mut conn, &original.public_id, None).await.unwrap().note;
+    assert_eq!((edited.id, edited.visibility, edited.allow_quotes), (original.id.clone(), Visibility::Home, true));
+    assert!(!publication::quote_composer_settings(&mut conn, author).await.unwrap().allow_quotes);
+    assert!(conn.transaction(edit_permission(author, 0)).await.is_err());
+
+    quote_input["request_id"] = json!("home quote now allowed");
+    let home_quote = publish_input(&mut conn, other, quote_input.clone()).await.unwrap();
+    assert_eq!(home_quote.renote.unwrap().id, original.id);
+    quote_input["request_id"] = json!("public quote now allowed");
+    quote_input["visibility"] = json!(Visibility::Public);
+    let public_quote = publish_input(&mut conn, other, quote_input).await.unwrap();
+    let guest = read_thread(&mut conn, &public_quote.public_id, None).await.unwrap().note;
+    assert_eq!(guest.renote.unwrap().id, original.id);
+
+    let local = page(&mut conn, local_notes(other, None), None, Some(other)).await.unwrap();
+    assert!(!local.items.iter().any(|note| note.id == original.id));
+    let local_quote = local.items.iter().find(|note| note.id == public_quote.id).unwrap();
+    assert_eq!(local_quote.renote.as_ref().unwrap().id, original.id);
+
+    assert!(!global::event_candidate(&mut conn, &original.id).await.unwrap());
+    assert!(!global::event_candidate(&mut conn, &home_quote.id).await.unwrap());
+    let global = page_global(&mut conn, other, None, None).await.unwrap();
+    assert!(!global.items.iter().any(|note| note.id == original.id));
+    let quote = global.items.iter().find(|note| note.id == public_quote.id).unwrap();
+    assert_eq!(quote.renote.as_ref().unwrap().id, original.id);
+    assert!(quote.renote_target.is_none());
+
+    diesel::insert_into(blocks::table).values((blocks::blocker_id.eq(author), blocks::blocked_id.eq(other)))
+        .execute(&mut conn).await.unwrap();
+    assert!(read_thread(&mut conn, &public_quote.public_id, None).await.unwrap().note.renote.is_none());
+    diesel::delete(blocks::table.filter(blocks::blocker_id.eq(author)).filter(blocks::blocked_id.eq(other)))
+        .execute(&mut conn).await.unwrap();
+    diesel::update(notes::table.find(&original.id)).set(notes::deleted_at.eq(diesel::dsl::now))
+        .execute(&mut conn).await.unwrap();
+    assert!(read_thread(&mut conn, &public_quote.public_id, None).await.unwrap().note.renote.is_none());
 }
 
 #[tokio::test]
@@ -33,6 +164,7 @@ async fn published_quotes_stop_after_one_visible_original() {
         custom_emojis::mime_type.eq("image/png"))).execute(&mut conn).await.unwrap();
 
     let c = publish(&mut conn, outer, "chain-c", "only after navigation".into(), None).await;
+    diesel::update(notes::table.find(&c)).set(notes::visibility.eq("home")).execute(&mut conn).await.unwrap();
     let url = "https://github.com/yaml/yamlscript";
     let text = format!("日本語の段落 :quote_cat:\n\n{} [source]({url})", "あ".repeat(240));
     let b = publish(&mut conn, inner, "chain-b", text, Some(&c)).await;

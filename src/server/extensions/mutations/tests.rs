@@ -185,6 +185,41 @@ async fn active_widget_catalog_respects_approval_and_preserves_disabled_provisio
     assert!(matches!(result, Err(diesel::result::Error::RollbackTransaction)));
 }
 
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn local_note_text_opt_in_cannot_survive_an_unrelated_package_replacement() {
+    use crate::server::extensions::active_web_descriptors;
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+    let app = url::Url::parse("https://app.example.org").unwrap();
+    let id = format!("org.example.display-{}", Uuid::now_v7().simple());
+    let mut manifest: serde_json::Value = serde_json::from_slice(include_bytes!("../../../../plugins/iscat/manifest.json")).unwrap();
+    manifest["id"] = json!(id);
+    let load = |manifest: &serde_json::Value| Bundle::load(manifest.to_string().as_bytes(), |_| {
+        Ok(include_bytes!(concat!(env!("OUT_DIR"), "/iscat.wasm")).as_slice().into())
+    }).unwrap();
+    let current = load(&manifest);
+    install(&mut conn, &current, fresh_provision(), &app).await.unwrap();
+    let entry = async |conn: &mut AsyncPgConnection| active_web_descriptors(conn).await.unwrap().into_iter().find(|entry| entry.id == id);
+    assert!(entry(&mut conn).await.unwrap().local_note_text);
+    let stored = packages::table.find(&id).select(packages::manifest).first::<serde_json::Value>(&mut conn).await.unwrap();
+    assert!(stored.pointer("/webapp/local_note_text").is_none());
+    set_enabled(&mut conn, &id, &current.digest, false).await.unwrap();
+    assert!(entry(&mut conn).await.is_none());
+    set_enabled(&mut conn, &id, &current.digest, true).await.unwrap();
+
+    // Simulate the catalog write of an older server: it cannot clear new columns.
+    manifest["webapp"].as_object_mut().unwrap().remove("local_note_text");
+    manifest["version"] = json!("0.1.0");
+    let replacement = load(&manifest);
+    diesel::update(packages::table.find(&id)).set((
+        packages::digest.eq(&replacement.digest), packages::manifest.eq(manifest),
+    )).execute(&mut conn).await.unwrap();
+    assert!(!entry(&mut conn).await.unwrap().local_note_text);
+}
+
 fn legacy_deck_pack(padding: &[u8]) -> Bundle {
     let manifest = include_bytes!("fixtures/deck-clock-v1.json");
     Bundle::load(&[manifest.as_slice(), padding].concat(), |_| {

@@ -377,6 +377,11 @@ async fn enqueue_note(
     }
 
     let (id, payload) = activity::compose(conn, note_id, &note, &recipients, change).await?;
+    if matches!(change, NoteChange::Create) && !note.pure_renote && matches!(note.visibility.as_str(), "public" | "home") {
+        if let Some(target) = note.renote_of.as_deref().filter(|_| payload["object"]["quote"].is_string()) {
+            super::quote_handshake::enqueue(conn, note_id, &note.author_id, target, &payload).await?;
+        }
+    }
     let use_shared = matches!(change, NoteChange::Create)
         && note.visibility == "public"
         && payload["object"]["type"] == "Note"

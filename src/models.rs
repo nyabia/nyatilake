@@ -222,6 +222,12 @@ pub enum Visibility {
     Specified,
 }
 
+impl Visibility {
+    pub fn supports_quotes(self) -> bool {
+        matches!(self, Self::Public | Self::Home)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DisplayMode {
@@ -323,6 +329,32 @@ pub struct NotePoll {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarSubject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    pub initial: char,
+    pub tone: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extension_properties: BTreeMap<String, serde_json::Value>,
+}
+
+impl AvatarSubject {
+    pub(crate) fn new(
+        username: &str,
+        display_name: &str,
+        avatar_url: Option<String>,
+        host: Option<String>,
+        extension_properties: BTreeMap<String, serde_json::Value>,
+    ) -> Self {
+        let initial = display_name.chars().next().or_else(|| username.chars().next()).unwrap_or('N');
+        let tone = username.bytes().map(usize::from).sum::<usize>() % 5;
+        Self { avatar_url, initial, tone, host, extension_properties }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenotePreview {
     #[serde(default)]
     pub id: String,
@@ -332,9 +364,17 @@ pub struct RenotePreview {
     pub title: Option<String>,
     pub public_id: String,
     pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_avatar: Option<AvatarSubject>,
     pub excerpt: String,
+    /// A quoted warning is a label, not display-transformable body text.
+    #[serde(default)]
+    pub warning_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<HtmlBody>,
+    /// Sorted zero-based Text leaf ordinals in this quote's HTML; never source IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub literal_leaves: Vec<usize>,
     #[serde(default)]
     pub has_nested_quote: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -478,7 +518,13 @@ pub struct NoteRevision {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteRevisions {
     pub note_id: String,
+    #[serde(default)]
+    pub remote: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extension_properties: BTreeMap<String, serde_json::Value>,
     pub editable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_quotes: Option<bool>,
     pub items: Vec<NoteRevision>,
     /// The first row on the next page, for comparing this page's last version.
     pub older_neighbor: Option<NoteRevision>,
@@ -493,6 +539,12 @@ pub struct PollDraft {
     pub expires_in_seconds: Option<i64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuoteComposerSettings {
+    pub allow_quotes: bool,
+    pub notice_dismissed: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateNote {
     #[serde(default)]
@@ -501,8 +553,9 @@ pub struct CreateNote {
     pub reply_recipient_handles: Option<Vec<String>>,
     #[serde(default)]
     pub quote_id: Option<String>,
-    #[serde(default)]
-    pub allow_quotes: bool,
+    /// Omission uses the default for a new note or preserves the original policy in a redraft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_quotes: Option<bool>,
     #[serde(default)]
     pub poll: Option<PollDraft>,
     pub text: String,
@@ -526,8 +579,6 @@ pub struct RedraftSeed {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileView {
     pub user: Account,
-    #[serde(default)]
-    pub avatar_ears: bool,
     #[serde(default)]
     pub relationship: Option<Relationship>,
     pub notes: FeedPage,
@@ -587,6 +638,8 @@ pub struct Notification {
 pub struct NotificationNote {
     pub public_id: String,
     pub remote: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extension_properties: BTreeMap<String, serde_json::Value>,
     pub body: NotificationBody,
 }
 
@@ -602,9 +655,12 @@ pub enum NotificationBody {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationPage {
     pub items: Vec<Notification>,
-    /// One visible preview per distinct subject on this page, keyed by note id.
+    /// Compact previews for non-reply events, keyed by note id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub notes: BTreeMap<String, NotificationNote>,
+    /// Full, viewer-readable reply notes, keyed by the notification's note id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reply_notes: BTreeMap<String, Note>,
     pub next_cursor: Option<String>,
 }
 

@@ -44,7 +44,8 @@ pub struct DraftState {
     pub(super) cw_open: Signal<bool>,
     pub(in crate::ui) visibility: Signal<Visibility>,
     pub(super) visibility_chosen: Signal<bool>,
-    pub(in crate::ui) allow_quotes: Signal<bool>,
+    pub(in crate::ui) allow_quotes: Signal<Option<bool>>,
+    pub(in crate::ui) allow_quotes_chosen: Signal<bool>,
     pub(super) files: Signal<Vec<PendingFile>>,
     pub(super) poll: Signal<Option<PollDraft>>,
     pub(in crate::ui) request_id: Signal<Option<String>>,
@@ -65,7 +66,8 @@ pub struct DraftValues {
     cw_open: bool,
     visibility: Visibility,
     visibility_chosen: bool,
-    allow_quotes: bool,
+    allow_quotes: Option<bool>,
+    allow_quotes_chosen: bool,
     pub(super) files: Vec<PendingFile>,
     poll: Option<PollDraft>,
     request_id: Option<String>,
@@ -77,7 +79,7 @@ impl DraftValues {
         !self.text.is_empty()
             || !self.cw.is_empty()
             || self.cw_open
-            || self.allow_quotes
+            || self.allow_quotes.is_some()
             || !self.files.is_empty()
             || self.poll.is_some()
             || self.reply.manual
@@ -95,14 +97,14 @@ impl DraftValues {
     pub fn adopt_seed_metadata(
         &mut self,
         old_visibility: Visibility,
-        old_allow_quotes: bool,
+        old_allow_quotes: Option<bool>,
         visibility: Visibility,
-        allow_quotes: bool,
+        allow_quotes: Option<bool>,
     ) {
         if self.visibility == old_visibility {
             self.visibility = visibility;
         }
-        if self.allow_quotes == old_allow_quotes {
+        if !self.allow_quotes_chosen && self.allow_quotes == old_allow_quotes {
             self.allow_quotes = allow_quotes;
         }
     }
@@ -116,6 +118,7 @@ impl DraftValues {
             visibility: input.visibility,
             visibility_chosen: false,
             allow_quotes: input.allow_quotes,
+            allow_quotes_chosen: false,
             files: seed
                 .attachments
                 .iter()
@@ -244,7 +247,7 @@ impl DraftState {
     pub(super) fn occupied(self) -> bool {
         !self.text.read().is_empty() || *self.cw_open.read() || !self.cw.read().is_empty()
             || !self.files.read().is_empty() || self.poll.read().is_some() || self.reply.read().manual
-            || *self.visibility_chosen.read() || *self.allow_quotes.read() || self.restored_quote.read().is_some()
+            || *self.visibility_chosen.read() || self.allow_quotes.read().is_some() || self.restored_quote.read().is_some()
     }
 
     pub(super) fn restore_publication(
@@ -254,6 +257,7 @@ impl DraftState {
         let values = DraftValues {
             text: input.text, cw_open: input.cw.is_some(), cw: input.cw.unwrap_or_default(),
             visibility, visibility_chosen: true, allow_quotes: input.allow_quotes, files,
+            allow_quotes_chosen: input.allow_quotes.is_some(),
             poll: input.poll, request_id: Some(input.request_id), reply,
         };
         self.load(Some(values), visibility, Some(owner));
@@ -273,7 +277,7 @@ impl DraftState {
                     && self.cw.peek().is_empty()
                     && self.files.peek().is_empty()
                     && self.poll.peek().is_none()
-                    && !*self.allow_quotes.peek()
+                    && self.allow_quotes.peek().is_none()
                     && self.request_id.peek().is_none()))
             && *self.visibility.peek() != scope
         {
@@ -307,6 +311,7 @@ impl DraftState {
         self.visibility.set(values.visibility);
         self.visibility_chosen.set(values.visibility_chosen);
         self.allow_quotes.set(values.allow_quotes);
+        self.allow_quotes_chosen.set(values.allow_quotes_chosen);
         self.files.set(values.files);
         self.poll.set(values.poll);
         self.request_id.set(values.request_id);
@@ -324,6 +329,7 @@ impl DraftState {
             visibility: *self.visibility.peek(),
             visibility_chosen: *self.visibility_chosen.peek(),
             allow_quotes: *self.allow_quotes.peek(),
+            allow_quotes_chosen: *self.allow_quotes_chosen.peek(),
             files: self.files.peek().clone(),
             poll: self.poll.peek().clone(),
             request_id: self.request_id.peek().clone(),
@@ -338,7 +344,8 @@ impl DraftState {
             cw_open: Signal::new(false),
             visibility: Signal::new(visibility),
             visibility_chosen: Signal::new(false),
-            allow_quotes: Signal::new(false),
+            allow_quotes: Signal::new(None),
+            allow_quotes_chosen: Signal::new(false),
             files: Signal::new(Vec::new()),
             poll: Signal::new(None),
             request_id: Signal::new(None),
@@ -364,6 +371,19 @@ mod tests {
             ..Default::default()
         }
         .has_content());
+    }
+
+    #[test]
+    fn explicit_redraft_quote_choice_survives_seed_refresh() {
+        let mut untouched = DraftValues { allow_quotes: Some(false), ..Default::default() };
+        untouched.adopt_seed_metadata(Visibility::Public, Some(false), Visibility::Home, Some(true));
+        assert_eq!(untouched.allow_quotes, Some(true));
+
+        let mut chosen = DraftValues {
+            allow_quotes: Some(false), allow_quotes_chosen: true, ..Default::default()
+        };
+        chosen.adopt_seed_metadata(Visibility::Public, Some(false), Visibility::Home, Some(true));
+        assert_eq!(chosen.allow_quotes, Some(false));
     }
 
     #[test]

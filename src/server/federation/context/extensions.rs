@@ -33,7 +33,7 @@ const REJECTED: &str = "unsupported or redefined context term";
 pub(super) fn structured_term(key: &str) -> bool {
     // Scalar blurhash and the legacy move alias are not embedded objects.
     !matches!(key, "blurhash" | "movedToUri")
-        && (TABLE.reserved.contains(key) || TABLE.terms.contains_key(key))
+        && (TABLE.reserved.contains(key) || TABLE.terms.contains_key(key) || TABLE.protects_iri(key))
 }
 
 pub(super) fn check_entry(

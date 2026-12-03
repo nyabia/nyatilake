@@ -22,16 +22,9 @@ const CONTENT_FIELDS: [&str; 6] = [
     "tag",
 ];
 
-const QUOTE_FIELDS: [&str; 9] = [
+const QUOTE_POLICY_FIELDS: [&str; 2] = [
     "interactionPolicy",
     "https://gotosocial.org/ns#interactionPolicy",
-    "quote",
-    "https://w3id.org/fep/044f#quote",
-    "quoteUri",
-    "quoteUrl",
-    "_misskey_quote",
-    "quoteAuthorization",
-    "https://w3id.org/fep/044f#quoteAuthorization",
 ];
 
 fn addresses(value: &Value) -> anyhow::Result<Vec<String>> {
@@ -140,9 +133,9 @@ pub(super) async fn update(
     }
 
     let fields = raw.as_object_mut().context("invalid stored note")?;
-    for key in CONTENT_FIELDS.into_iter().chain(QUOTE_FIELDS) {
-        if let Some(policy) = object.get(key) {
-            fields.insert(key.to_owned(), policy.clone());
+    for key in CONTENT_FIELDS.into_iter().chain(QUOTE_POLICY_FIELDS).chain(super::super::quotes::reference_fields()) {
+        if let Some(value) = object.get(key) {
+            fields.insert(key.to_owned(), value.clone());
         } else {
             fields.remove(key);
         }

@@ -972,7 +972,7 @@ fn ProfileDetail(username: String) -> Element {
             document::Meta { name: "description", content: profile.user.bio.clone() }
             document::Meta { property: "og:title", content: format!("{} (@{}) · NyatiLake", profile.user.display_name, profile.user.handle()) }
             document::Meta { property: "og:description", content: profile.user.bio.clone() }
-            ProfileHeader { user: profile.user, avatar_ears: profile.avatar_ears, relationship: profile.relationship.clone(), mention_icons: profile.mention_icons, profile_fields: profile.profile_fields, on_change: move |_| relation_revision += 1 }
+            ProfileHeader { user: profile.user, relationship: profile.relationship.clone(), mention_icons: profile.mention_icons, profile_fields: profile.profile_fields, on_change: move |_| relation_revision += 1 }
             if checking_access {
                 Loading {}
             } else if profile.relationship.as_ref().is_some_and(|rel| rel.blocked) {

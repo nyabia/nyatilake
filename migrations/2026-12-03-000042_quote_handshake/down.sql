@@ -1,0 +1,1 @@
+DROP TABLE federation_quote_requests, federation_quote_grants;

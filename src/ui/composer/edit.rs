@@ -16,17 +16,19 @@ pub(in crate::ui) struct EditSession {
     pub(super) cw_open: bool,
     pub(super) text_dirty: bool,
     pub(super) cw_dirty: bool,
+    pub(super) allow_quotes: Option<bool>,
+    pub(super) allow_quotes_dirty: bool,
     pub(super) revision: Option<i32>,
     pub(super) working: bool,
     pub(super) conflict: bool,
-    pub(super) latest: Option<NoteRevision>,
+    pub(super) latest: Option<(NoteRevision, std::collections::BTreeMap<String, serde_json::Value>)>,
     pub(super) preview_files: Option<Vec<PendingFile>>,
     pub(super) error: Option<String>,
 }
 
 impl EditSession {
     fn dirty(&self) -> bool {
-        self.text_dirty || self.cw_dirty
+        self.text_dirty || self.cw_dirty || self.allow_quotes_dirty
     }
 }
 
@@ -110,6 +112,9 @@ impl AppState {
                 match result {
                     Ok(history) if history.editable && history.note_id == id => {
                         if let Some(current) = history.items.into_iter().next() {
+                            if !session.allow_quotes_dirty {
+                                session.allow_quotes = history.allow_quotes;
+                            }
                             missing_media = session.preview_files.is_none();
                             session.revision = Some(current.revision);
                             if session.conflict {
@@ -120,7 +125,7 @@ impl AppState {
                                     session.cw_open = current.cw.is_some();
                                     session.cw = current.cw.clone().unwrap_or_default();
                                 }
-                                session.latest = Some(current);
+                                session.latest = Some((current, history.extension_properties));
                             } else {
                                 session.text = current.body;
                                 session.cw_open = current.cw.is_some();
@@ -146,7 +151,7 @@ impl AppState {
     }
 
     pub(super) fn save_edit(mut self, id: String) {
-        let (revision, text, cw) = {
+        let (revision, text, cw, allow_quotes) = {
             let mut sessions = self.edit_sessions.write();
             let Some(session) = sessions.get_mut(&id).filter(|s| !s.working && !s.conflict) else {
                 return;
@@ -159,12 +164,13 @@ impl AppState {
             }
             session.error = None;
             session.working = true;
-            (revision, session.text.clone(), session.cw_open.then(|| session.cw.clone()))
+            (revision, session.text.clone(), session.cw_open.then(|| session.cw.clone()),
+                session.allow_quotes_dirty.then_some(session.allow_quotes).flatten())
         };
         let generation = self.composer_draft.generation;
         let viewer = *generation.peek();
         dioxus::core::spawn_forever(async move {
-            let result = api::edit_note(id.clone(), revision, text, cw).await;
+            let result = api::edit_note(id.clone(), revision, text, cw, allow_quotes).await;
             if *generation.peek() != viewer {
                 return;
             }

@@ -61,12 +61,20 @@ pub(super) fn store_scope(account_id: &str, scope: Visibility) {
 }
 
 fn quote_default_scope(scope: Option<Visibility>) -> Option<Visibility> {
-    scope.filter(|scope| matches!(scope, Visibility::Public | Visibility::Home))
+    scope.filter(|scope| scope.supports_quotes())
 }
 
 fn private_reply_scope_changed(parent: Visibility, chosen: Visibility) -> bool {
     matches!(parent, Visibility::Followers | Visibility::Specified) && chosen != parent
 }
+fn quote_choice(explicit: Option<bool>, remembered: Option<bool>) -> bool {
+    explicit.or(remembered).unwrap_or(true)
+}
+
+fn quote_warning_visible(requested: bool, checked: bool, dismissed: Option<bool>) -> bool {
+    requested && !checked && dismissed == Some(false)
+}
+
 
 const QUOTE_SCOPE_REQUIRED: &str = "인용은 공개 또는 홈으로만 게시할 수 있어요. 공개 범위를 직접 골라 주세요.";
 const NEW_SCOPE_REQUIRED: &str = "기본 공개 범위를 확인하지 못했어요. 게시하려면 공개 범위를 직접 골라 주세요.";
@@ -129,6 +137,7 @@ pub fn Composer(
         mut visibility,
         mut visibility_chosen,
         mut allow_quotes,
+        mut allow_quotes_chosen,
         mut files,
         mut poll,
         mut request_id,
@@ -175,6 +184,7 @@ pub fn Composer(
     let mut preview_revealed = use_signal(|| false);
     let mut image_viewer = use_signal(|| None::<AttachmentGallery>);
     let mut revealed_media = use_signal(HashSet::<uuid::Uuid>::new);
+    let mut quote_warning = use_signal(|| false);
 
     // A reused dialog must not carry transient state into another draft.
     let mut previous_context = use_signal(|| {
@@ -240,6 +250,7 @@ pub fn Composer(
             preview_revealed.set(false);
             image_viewer.set(None);
             revealed_media.write().clear();
+            quote_warning.set(false);
 
             // Attachment plugin sessions belong to the draft they were opened
             // for; switching drafts must not carry them over.
@@ -393,7 +404,8 @@ pub fn Composer(
             if quoting {
                 state.refresh_recent_scope();
             }
-            allow_quotes.set(false);
+            allow_quotes.set(None);
+            allow_quotes_chosen.set(false);
             files.set(Vec::new());
             poll.set(None);
             error.set(None);
@@ -468,9 +480,6 @@ pub fn Composer(
         let draft_text = text.peek().clone();
         let draft_poll = poll.peek().clone();
         let draft_cw = cw_open().then(|| cw.peek().clone()).filter(|value| !value.trim().is_empty());
-        // The server stores this only for public notes; the checkbox is only
-        // shown there and already preloads the original choice.
-        let allow = draft_visibility == Visibility::Public && allow_quotes();
         let id = match &redraft {
             Some(session) => match session.request_id() {
                 Some(id) => id.to_owned(),
@@ -484,6 +493,14 @@ pub fn Composer(
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         };
+        if draft_visibility.supports_quotes() && allow_quotes.peek().is_none()
+            && (state.quote_settings.peek().is_none() || *state.quote_settings_pending.peek()
+                || *state.quote_settings_failed.peek())
+        {
+            error.set(Some(Message::QuoteSettingsLoadFailed.text()));
+            return;
+        }
+
 
         let seed = redraft.as_ref().and_then(|session| session.seed.as_ref());
         let input = CreateNote {
@@ -491,7 +508,9 @@ pub fn Composer(
             reply_recipient_handles,
             text: draft_text,
             quote_id: seed.map_or_else(|| submit_quote.clone(), |seed| seed.input.quote_id.clone()),
-            allow_quotes: allow,
+            allow_quotes: draft_visibility.supports_quotes().then(|| {
+                quote_choice(*allow_quotes.peek(), (*state.quote_settings.peek()).map(|settings| settings.0))
+            }),
             poll: draft_poll,
             cw: draft_cw,
             visibility: draft_visibility,
@@ -499,6 +518,7 @@ pub fn Composer(
             request_id: id,
             ..Default::default()
         };
+        quote_warning.set(false);
         let target = redraft.map_or_else(|| publishing::Target::Create {
             standalone, reply: submit_parent.as_ref().map(|note| (note.clone(), reply.peek().clone())),
         }, |session| {
@@ -528,7 +548,8 @@ pub fn Composer(
             text.set(String::new());
             cw.set(String::new());
             cw_open.set(false);
-            allow_quotes.set(false);
+            allow_quotes.set(None);
+            allow_quotes_chosen.set(false);
             poll.set(None);
             request_id.set(None);
             restored_quote.set(None);
@@ -810,6 +831,15 @@ pub fn Composer(
         .as_ref()
         .map(|id| format!("{id}-{edit_loaded}"))
         .unwrap_or_default();
+    let quote_settings = (state.quote_settings)();
+    let editor_allow_quotes = if edit_active {
+        edit_session.and_then(|session| session.allow_quotes)
+    } else {
+        display_scope.filter(|scope| scope.supports_quotes())
+            .map(|_| quote_choice(allow_quotes(), quote_settings.map(|settings| settings.0)))
+    };
+    let quote_target = edit_target.clone();
+
 
     let edit_notice = edit_session.zip(edit_target).map(|(session, id)| rsx! {
         p { class: "composer-direct-hint", {Message::RevisionHint.text()} }
@@ -825,14 +855,16 @@ pub fn Composer(
                 {if edit_conflict { Message::EditRebase } else { Message::EditRetry }.text()}
             }
         }
-        if let Some(latest) = &session.latest {
+        if let Some((latest, author_properties)) = &session.latest {
             Disclosure { class: "composer-revision-preview", label: Message::EditLatest.text(),
                 if let Some(cw) = &latest.cw {
                     Disclosure { class: "revision-warning", label: cw.clone(),
-                        p { "{latest.body}" }
+                        NoteBody { note_id: session.public_id.clone(), remote: false, text: latest.body.clone(),
+                            extension_properties: author_properties.clone(), preview: true }
                     }
                 } else {
-                    p { "{latest.body}" }
+                    NoteBody { note_id: session.public_id.clone(), remote: false, text: latest.body.clone(),
+                        extension_properties: author_properties.clone(), preview: true }
                 }
             }
         }
@@ -934,6 +966,11 @@ pub fn Composer(
                             aria_label: if edit_active { Message::EditBody.text() } else if redraft_active { "다시 쓸 글 내용".into() } else if reply_to.is_some() { "답글 내용".into() } else if quote_id.is_some() { "인용 내용".into() } else { "새 글 내용".into() },
                             placeholder: if redraft_active { "원글을 고쳐 새로 써 보세요." } else if reply_to.is_some() { "답글을 입력하세요." } else { "무슨 생각을 하고 있나요?" },
                             value: "{editor_text}", rows: "3", disabled: input_disabled,
+                            onfocus: move |_| {
+                                if modal_open.is_none() && !draft.occupied() {
+                                    state.refresh_quote_settings();
+                                }
+                            },
                             onmounted: move |event| {
                                 let mounted = event.data();
                                 editor.set(Some(mounted.clone()));
@@ -1082,15 +1119,51 @@ pub fn Composer(
             }
 
             if let Some(message) = error() { ErrorNotice { message } }
-            if !edit_active && display_scope == Some(Visibility::Public) {
+            if let Some(checked) = editor_allow_quotes {
                 label { class: "composer-checkbox quote-permission",
-                    input { r#type: "checkbox", checked: allow_quotes(), disabled: input_disabled,
+                    input { r#type: "checkbox", checked, disabled: input_disabled,
                         onchange: move |event| {
-                            allow_quotes.set(event.checked());
-                            invalidate_request.call(());
+                            let checked = event.checked();
+                            quote_warning.set(!checked);
+                            if let Some(id) = &quote_target {
+                                state.update_edit(id, |session| {
+                                    session.allow_quotes = Some(checked);
+                                    session.allow_quotes_dirty = true;
+                                });
+                            } else {
+                                allow_quotes.set(Some(checked));
+                                allow_quotes_chosen.set(true);
+                                invalidate_request.call(());
+                            }
                         },
                     }
-                    "다른 사람의 인용 허용"
+                    {Message::QuotePermission.text()}
+                }
+                if quote_warning_visible(quote_warning(), checked,
+                    quote_settings.filter(|_| !(state.quote_settings_pending)() && !(state.quote_settings_failed)())
+                        .map(|settings| settings.1)) {
+                    div { class: "composer-direct-hint quote-warning", role: "status",
+                        span { {Message::QuoteWarning.text()} }
+                        button { class: "text-button", r#type: "button", disabled: (state.quote_notice_saving)(),
+                            onclick: move |_| state.dismiss_quote_notice(),
+                            {Message::QuoteWarningClose.text()}
+                        }
+                        if (state.quote_notice_error)() {
+                            p { role: "alert", {Message::QuoteWarningSaveFailed.text()} }
+                        }
+                    }
+                }
+                if quote_warning() && !checked && (state.quote_settings_pending)() {
+                    p { class: "composer-direct-hint", role: "status", {Message::QuoteSettingsLoading.text()} }
+                }
+            }
+            if (state.quote_settings_failed)() {
+                div { class: "composer-direct-hint", role: "status",
+                    span { {Message::QuoteSettingsLoadFailed.text()} }
+                    button { class: "text-button", r#type: "button",
+                        onclick: move |_| state.refresh_quote_settings(),
+                        {Message::QuoteSettingsRetry.text()}
+                    }
                 }
             }
             if !edit_active && display_scope.is_none() {
@@ -1394,7 +1467,7 @@ fn RedraftContext(session: RedraftSession, retry: EventHandler<()>) -> Element {
                     if !original.text.is_empty() || original.html.is_some() {
                         NoteBody {
                             text: original.text, is_mfm: original.is_mfm, body_emojis: original.body_emojis,
-                            html_emojis: original.html_emojis, remote_emoji_note_id: original.author.host.as_ref().map(|_| original.id.clone()),
+                            html_emojis: original.html_emojis, note_id: original.id.clone(), remote: original.author.host.is_some(),
                             html: original.html, author_host: original.author.host.clone(),
                             mfm_mention_urls: original.mfm_mention_urls,
                             mention_icons: original.mention_icons,
@@ -1485,7 +1558,7 @@ fn ReplyContext(note: Note) -> Element {
                 if !note.text.is_empty() || note.html.is_some() {
                     NoteBody {
                         text: note.text, is_mfm: note.is_mfm, body_emojis: note.body_emojis,
-                        html_emojis: note.html_emojis, remote_emoji_note_id: note.author.host.as_ref().map(|_| note.id.clone()),
+                        html_emojis: note.html_emojis, note_id: note.id.clone(), remote: note.author.host.is_some(),
                         html: note.html, author_host: note.author.host.clone(),
                         mfm_mention_urls: note.mfm_mention_urls,
                         mention_icons: note.mention_icons,
@@ -1521,5 +1594,19 @@ mod scope_tests {
         for scope in [Visibility::Public, Visibility::Home] {
             assert_eq!(quote_default_scope(Some(scope)), Some(scope));
         }
+    }
+
+    #[test]
+    fn explicit_quote_choices_survive_late_settings_and_notice_requires_uncheck() {
+        use super::{quote_choice, quote_warning_visible};
+        assert!(quote_choice(None, None));
+        assert!(!quote_choice(None, Some(false)));
+        assert!(quote_choice(Some(true), Some(false)));
+        assert!(!quote_choice(Some(false), Some(true)));
+        assert!(!quote_warning_visible(false, false, Some(false)));
+        assert!(!quote_warning_visible(true, true, Some(false)));
+        assert!(!quote_warning_visible(true, false, None));
+        assert!(!quote_warning_visible(true, false, Some(true)));
+        assert!(quote_warning_visible(true, false, Some(false)));
     }
 }

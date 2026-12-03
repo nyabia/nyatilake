@@ -164,11 +164,14 @@ fn version_label(revision: i32) -> String {
     if revision == 0 { Message::RevisionOriginal.text() } else { revision_number(revision) }
 }
 
-fn snapshot(item: &NoteRevision) -> Element {
+fn snapshot(item: &NoteRevision, history: &NoteRevisions) -> Element {
     let body = if item.body.is_empty() {
         rsx! { p { class: "revision-field-note", {Message::RevisionEmptyValue.text()} } }
     } else {
-        rsx! { p { class: "revision-field-text", dir: "auto", "{item.body}" } }
+        rsx! { div { class: "revision-field-text", dir: "auto",
+            super::shared::NoteBody { note_id: history.note_id.clone(), remote: history.remote,
+                extension_properties: history.extension_properties.clone(), text: item.body.clone(), preview: true }
+        } }
     };
     rsx! {
         div { class: "revision-snapshot",
@@ -187,7 +190,8 @@ fn snapshot(item: &NoteRevision) -> Element {
     }
 }
 
-fn version_entry(item: &NoteRevision, previous: Option<&NoteRevision>) -> Element {
+// Comparisons describe actual stored edits, not differences between display plugins.
+fn version_entry(item: &NoteRevision, previous: Option<&NoteRevision>, history: &NoteRevisions) -> Element {
     let version = version_label(item.revision);
     rsx! {
         li { key: "{item.revision}", class: "revision-version", "data-revision": item.revision,
@@ -210,13 +214,13 @@ fn version_entry(item: &NoteRevision, previous: Option<&NoteRevision>) -> Elemen
                 }
                 NativeDisclosure { class: "revision-disclosure revision-version-snapshot",
                     label: rsx! { {Message::RevisionShowVersion.text()} },
-                    {snapshot(item)}
+                    {snapshot(item, history)}
                 }
             } else {
                 if item.revision != 0 {
                     p { class: "revision-field-note", {Message::RevisionMissingComparison.text()} }
                 }
-                {snapshot(item)}
+                {snapshot(item, history)}
             }
         }
     }
@@ -345,7 +349,7 @@ fn RevisionHistory(id: String, before: Option<i32>, modal: Option<ModalActions>)
             }
             ol { class: "revision-list", role: "list",
                 for (i, item) in history.items.iter().enumerate() {
-                    {version_entry(item, older_version(history, i))}
+                    {version_entry(item, older_version(history, i), history)}
                 }
             }
         }
@@ -379,7 +383,9 @@ mod tests {
     fn last_visible_version_can_compare_across_a_page_boundary() {
         let mut history = NoteRevisions {
             note_id: "note".to_owned(),
+            remote: false, extension_properties: Default::default(),
             editable: false,
+            allow_quotes: None,
             items: vec![version(21), version(20), version(19)],
             older_neighbor: Some(version(18)),
             next_before: Some(19),
