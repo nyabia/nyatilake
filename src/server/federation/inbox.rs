@@ -2,7 +2,7 @@ use super::{
     actor::{self, Person},
     context,
     fetch::FetchBudget,
-    network, receive as domain,
+    network, peer, receive as domain,
     reference::{Missing, ReferenceKind, Resolution},
     signature,
 };
@@ -14,11 +14,11 @@ use dioxus::server::axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 use tokio::sync::Semaphore;
 use url::Url;
 
-static ADMISSION: OnceLock<Semaphore> = OnceLock::new();
+static ADMISSION: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(peer::GLOBAL_SLOTS));
 #[derive(Debug)]
 pub(crate) struct Retryable;
 impl std::fmt::Display for Retryable {
@@ -54,17 +54,22 @@ pub async fn receive(request: Request) -> Response {
     if !super::super::config().federation_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let Ok(_permit) = ADMISSION.get_or_init(|| Semaphore::new(16)).try_acquire() else {
+    let Ok(_permit) = ADMISSION.try_acquire() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match tokio::time::timeout(std::time::Duration::from_secs(25), receive_inner(request)).await {
-        Ok(Ok(())) => StatusCode::ACCEPTED.into_response(),
-        Ok(Err(error)) if is_retryable(&error) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        Ok(Err(_)) => StatusCode::BAD_REQUEST.into_response(),
-        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    let mut verified = None;
+    let status = match tokio::time::timeout(std::time::Duration::from_secs(25), receive_inner(request, &mut verified)).await {
+        Ok(Ok(())) => StatusCode::ACCEPTED,
+        Ok(Err(error)) if is_retryable(&error) => StatusCode::SERVICE_UNAVAILABLE,
+        Ok(Err(_)) => StatusCode::BAD_REQUEST,
+        Err(_) => StatusCode::REQUEST_TIMEOUT,
+    };
+    if let Some(peer) = verified {
+        peer::received(peer, status).await;
     }
+    status.into_response()
 }
-async fn receive_inner(request: Request) -> anyhow::Result<()> {
+async fn receive_inner(request: Request, verified: &mut Option<peer::Authority>) -> anyhow::Result<()> {
     let (parts, body) = request.into_parts();
     let mime = parts
         .headers
@@ -119,6 +124,8 @@ async fn receive_inner(request: Request) -> anyhow::Result<()> {
         &person.public_key.id,
         &person.public_key.public_key_pem,
     )?;
+    let authority = peer::Authority::from_url(&actor_uri).context("invalid verified authority")?;
+    let _peer_slot = peer::Admission::acquire(verified.insert(authority)).ok_or(Retryable)?;
 
     let mut notes = Vec::new();
     let mut attempted = Vec::new();

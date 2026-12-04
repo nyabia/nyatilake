@@ -1,0 +1,1 @@
+DROP TABLE federation_actor_lookup_handles;

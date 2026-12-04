@@ -1,6 +1,6 @@
 //! PostgreSQL durable handoff/results with dedicated JetStream execution.
 //! Tokens and execution leases recover crashes without retaining DB locks over HTTP.
-use super::{actor, db, network, signature};
+use super::{actor, db, network, peer::{self, Outcome}, signature};
 use crate::server::schema::federation_deliveries;
 use anyhow::{anyhow, Context};
 use async_nats::jetstream::{self, consumer::PullConsumer};
@@ -9,7 +9,7 @@ use diesel::{
     prelude::*,
     sql_types::{Bool, Timestamptz},
 };
-use diesel_async::RunQueryDsl;
+use diesel_async::{AsyncConnection, RunQueryDsl};
 use dioxus::server::axum::http::{header::CONTENT_TYPE, HeaderMap, Method, Uri};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -45,8 +45,8 @@ pub fn spawn_worker() {
     tokio::spawn(super::site_profile::worker());
     tokio::spawn(async {
         loop {
-            if let Err(error) = run().await {
-                tracing::warn!(%error, "federation delivery reconnecting");
+            if run().await.is_err() {
+                tracing::warn!("federation delivery reconnecting");
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -140,8 +140,8 @@ async fn run() -> anyhow::Result<()> {
     // A relay/publish failure must not cancel another destination's HTTP work.
     let relay_task = tokio::spawn(async move {
         loop {
-            if let Err(error) = relay(&js).await {
-                tracing::warn!(%error, "federation handoff will retry");
+            if relay(&js).await.is_err() {
+                tracing::warn!("federation handoff will retry");
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -181,6 +181,8 @@ async fn dispatch_ready(js: &jetstream::Context) -> anyhow::Result<usize> {
         .filter(ready.field(d::next_attempt_at).le(now))
         .filter(ready.field(d::leased_until).is_null().or(ready.field(d::leased_until).lt(now)))
         .filter(ready.field(d::dispatch_until).is_null().or(ready.field(d::dispatch_until).lt(now)))
+        .filter(peer::federation_peer_ready(ready.field(d::inbox_uri)))
+        .filter(peer::federation_peer_publish_room(ready.field(d::inbox_uri)))
         .filter(not(exists(
             prior
                 .filter(prior.field(d::actor_id).eq(ready.field(d::actor_id)))
@@ -264,6 +266,8 @@ async fn cleanup() -> anyhow::Result<()> {
     diesel::delete(d::table.filter(d::id.eq_any(deliveries)))
         .execute(&mut conn)
         .await?;
+    actor::expire_lookup_handles(&mut conn).await?;
+    diesel::select(peer::federation_peer_prune()).get_result::<i64>(&mut conn).await?;
     Ok(())
 }
 
@@ -325,6 +329,13 @@ async fn claim(dispatch: &Dispatch) -> anyhow::Result<Option<Job>> {
     use federation_deliveries as d;
 
     let mut conn = db::connection().await.map_err(err)?;
+    // Imported rows can retain a non-canonical URL spelling (e.g. Unicode or IPv6).
+    // Never trust a peer label from the broker or spend an attempt on a spelling alias.
+    let stored = d::table.find(&dispatch.id).filter(d::dispatch_generation.eq(dispatch.generation))
+        .select(d::inbox_uri).first::<String>(&mut conn).await.optional()?;
+    let Some(stored) = stored else { return Ok(None) };
+    let parsed = Url::parse(&stored).ok();
+    let normalized = parsed.as_ref().map(Url::as_str).unwrap_or(stored.as_str());
     // Generation fences expired publish attempts; execution lease and the
     // predecessor predicate also guard duplicate consumers and per-inbox order.
     let prior = diesel::alias!(d as claim_prior);
@@ -332,10 +343,12 @@ async fn claim(dispatch: &Dispatch) -> anyhow::Result<Option<Job>> {
         d::table
             .filter(d::id.eq(&dispatch.id))
             .filter(d::dispatch_generation.eq(dispatch.generation))
+            .filter(d::inbox_uri.eq(&stored))
             .filter(d::delivered_at.is_null())
             .filter(d::failed_at.is_null())
             .filter(d::next_attempt_at.le(now))
             .filter(d::leased_until.is_null().or(d::leased_until.lt(now)))
+            .filter(peer::federation_peer_ready(normalized))
             .filter(not(exists(
                 prior
                     .filter(prior.field(d::actor_id).eq(d::actor_id))
@@ -354,7 +367,19 @@ async fn claim(dispatch: &Dispatch) -> anyhow::Result<Option<Job>> {
     .get_result::<Job>(&mut conn)
     .await
     .optional()?;
-    drop(conn);
+    if job.is_none() {
+        // A token may already be in JetStream when another job starts the cooldown.
+        // Return the publish lease without incrementing attempts or waiting out 120s.
+        diesel::update(d::table.filter(d::id.eq(&dispatch.id))
+            .filter(d::dispatch_generation.eq(dispatch.generation))
+            .filter(d::dispatch_until.is_not_null())
+            .filter(d::leased_until.is_null().or(d::leased_until.lt(now)))
+            .filter(d::delivered_at.is_null()).filter(d::failed_at.is_null()))
+            .set((d::dispatch_until.eq(None::<chrono::DateTime<chrono::Utc>>),
+                d::next_attempt_at.eq(case_when((stored != normalized).into_sql::<Bool>(),
+                    peer::federation_peer_deferred_until(normalized, d::next_attempt_at)).otherwise(d::next_attempt_at))))
+            .execute(&mut conn).await?;
+    }
     Ok(job)
 }
 
@@ -365,85 +390,63 @@ async fn execute(
     if !permitted(job).await? {
         return finish_cancelled(job).await;
     }
-    let result = deliver(client, job).await;
+    let result = deliver(client, job).await.unwrap_or(Attempt {
+        peer: None, outcome: Outcome::Temporary, status: None, retry_seconds: 0,
+    });
+    let success = result.outcome == Outcome::Success;
+    // Do not follow redirects; retain the existing per-job retry budget for non-4xx replies.
+    let retry_job = result.outcome == Outcome::Temporary || result.status.is_some_and(|s| !s.is_client_error());
+    let final_failure = !success && (!retry_job || job.attempt_count >= 16);
+    let error = (!success).then(|| result.status.map(|s| format!("HTTP {}", s.as_u16()))
+        .unwrap_or_else(|| "delivery unavailable".to_owned()));
+    let delay = (1_i64 << job.attempt_count.clamp(1, 11)).max(i64::from(result.retry_seconds));
+    use federation_deliveries as d;
     let mut conn = db::connection().await.map_err(err)?;
-    match result {
-        Ok(status) if status.is_success() => {
-            diesel::update(
-                federation_deliveries::table
-                    .filter(federation_deliveries::id.eq(&job.id))
-                    .filter(federation_deliveries::attempt_count.eq(job.attempt_count))
-                    .filter(
-                        federation_deliveries::dispatch_generation.eq(job.generation),
-                    ),
-            )
+    (*conn).transaction::<_, anyhow::Error, _>(async |conn| {
+        let changed = diesel::update(d::table.filter(d::id.eq(&job.id))
+            .filter(d::attempt_count.eq(job.attempt_count)).filter(d::dispatch_generation.eq(job.generation))
+            .filter(d::delivered_at.is_null()).filter(d::failed_at.is_null()))
             .set((
-                federation_deliveries::delivered_at.eq(diesel::dsl::now),
-                federation_deliveries::leased_until
-                    .eq(None::<chrono::DateTime<chrono::Utc>>),
-                federation_deliveries::dispatch_until
-                    .eq(None::<chrono::DateTime<chrono::Utc>>),
-                federation_deliveries::last_error.eq(None::<String>),
-            ))
-            .execute(&mut conn)
-            .await?;
-        }
-        Ok(status) if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) => {
-            diesel::update(
-                federation_deliveries::table
-                    .filter(federation_deliveries::id.eq(&job.id))
-                    .filter(federation_deliveries::attempt_count.eq(job.attempt_count))
-                    .filter(
-                        federation_deliveries::dispatch_generation.eq(job.generation),
-                    ),
-            )
-            .set((
-                federation_deliveries::failed_at.eq(diesel::dsl::now),
-                federation_deliveries::leased_until
-                    .eq(None::<chrono::DateTime<chrono::Utc>>),
-                federation_deliveries::dispatch_until
-                    .eq(None::<chrono::DateTime<chrono::Utc>>),
-                federation_deliveries::last_error
-                    .eq(Some(format!("HTTP {}", status.as_u16()))),
-            ))
-            .execute(&mut conn)
-            .await?;
-        }
-        other => {
-            let terminal = job.attempt_count >= 16;
-            let delay = 2_i64.pow(job.attempt_count.clamp(1, 11) as u32).min(3600);
-            let error = match other {
-                Ok(status) => format!("HTTP {}", status.as_u16()),
-                Err(_) => "delivery unavailable".to_owned(),
-            };
-            // failed_at is the durable dead-letter state; it releases successors.
-            use federation_deliveries as d;
-
-            diesel::update(
-                d::table
-                    .filter(d::id.eq(&job.id))
-                    .filter(d::attempt_count.eq(job.attempt_count))
-                    .filter(d::dispatch_generation.eq(job.generation)),
-            )
-            .set((
-                d::failed_at.eq(case_when(terminal.into_sql::<Bool>(), now.into_sql::<Timestamptz>())),
+                d::delivered_at.eq(case_when(success.into_sql::<Bool>(), now.into_sql::<Timestamptz>())),
+                d::failed_at.eq(case_when(final_failure.into_sql::<Bool>(), now.into_sql::<Timestamptz>())),
                 d::leased_until.eq(None::<chrono::DateTime<chrono::Utc>>),
                 d::dispatch_until.eq(None::<chrono::DateTime<chrono::Utc>>),
-                d::next_attempt_at.eq(now.into_sql::<Timestamptz>() + delay.seconds()),
-                d::last_error.eq(error),
-            ))
-            .execute(&mut conn)
-            .await?;
+                d::next_attempt_at.eq(case_when((success || final_failure).into_sql::<Bool>(), d::next_attempt_at)
+                    .otherwise(now.into_sql::<Timestamptz>() + delay.seconds())),
+                d::last_error.eq(error.as_deref()),
+            )).execute(conn).await?;
+        if changed == 1 {
+            if let Some(peer) = &result.peer {
+                peer::sent(conn, peer, result.outcome, result.status, result.retry_seconds).await?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    }).await
 }
+
+struct Attempt {
+    peer: Option<peer::Authority>,
+    outcome: Outcome,
+    status: Option<reqwest::StatusCode>,
+    retry_seconds: i32,
+}
+
+fn retry_after(value: Option<&reqwest::header::HeaderValue>, received_at: chrono::DateTime<chrono::Utc>) -> i32 {
+    let Some(s) = value.and_then(|v| v.to_str().ok()).map(str::trim) else { return 0 };
+    if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) {
+        return s.parse::<u64>().unwrap_or(u64::MAX).min(3600) as i32;
+    }
+    chrono::DateTime::parse_from_rfc2822(s).map(|d| (d.to_utc() - received_at).num_seconds().clamp(0, 3600) as i32).unwrap_or(0)
+}
+
 async fn deliver(
     client: &reqwest_middleware::ClientWithMiddleware,
     job: &Job,
-) -> anyhow::Result<reqwest::StatusCode> {
+) -> anyhow::Result<Attempt> {
     let key = actor::local_signing_key(&job.actor_id).await?;
     let inbox: Url = job.inbox_uri.parse()?;
+    let authority = peer::Authority::from_url(&inbox).context("invalid destination authority")?;
+    anyhow::ensure!(Some(&authority) != peer::Authority::from_url(&Url::parse(&super::origin())?).as_ref(), "destination is local");
     let uri: Uri = inbox.as_str().parse()?;
     let mut activity = job.activity.clone();
     super::private_media::address(&mut activity, &job.actor_id, &job.inbox_uri).await?;
@@ -458,13 +461,22 @@ async fn deliver(
         &key.id,
         &key.private_pem,
     )?;
-    Ok(client
-        .post(inbox)
-        .headers(headers)
-        .body(bytes)
-        .send()
-        .await?
-        .status())
+    let response = client.post(inbox).headers(headers).body(bytes).send().await;
+    match response {
+        Ok(response) => {
+            let status = response.status();
+            let outcome = Outcome::from_status(status);
+            let retry_seconds = if outcome == Outcome::Temporary {
+                retry_after(response.headers().get(reqwest::header::RETRY_AFTER), chrono::Utc::now())
+            } else { 0 };
+            Ok(Attempt { peer: Some(authority), outcome, status: Some(status), retry_seconds })
+        }
+        Err(e) if super::fetch::destination_denied(&e) =>
+            Ok(Attempt { peer: None, outcome: Outcome::Rejected, status: None, retry_seconds: 0 }),
+        Err(reqwest_middleware::Error::Reqwest(e)) if !e.is_builder() =>
+            Ok(Attempt { peer: Some(authority), outcome: Outcome::Temporary, status: None, retry_seconds: 0 }),
+        Err(_) => anyhow::bail!("delivery preparation unavailable"),
+    }
 }
 
 async fn finish_cancelled(job: &Job) -> anyhow::Result<()> {

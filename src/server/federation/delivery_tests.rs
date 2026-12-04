@@ -9,6 +9,8 @@ mod fanout;
 mod fixtures;
 #[path = "delivery_tests/lease.rs"]
 mod lease;
+#[path = "delivery/peer_tests.rs"]
+mod peer_traffic;
 
 /// Inserts one delivery intent for the synthetic `sender` account.
 async fn enqueue(id: &str, inbox: &str, payload: Value) {

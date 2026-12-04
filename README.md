@@ -106,6 +106,10 @@ Misskey의 계정·관계·글과 첨부 참조를 옮기는 도구가 있다. �
 
 운영 확장은 기본으로 꺼져 있다. [서버 노드 부하](plugins/node-load/README.md)는 관리자만 볼 수 있다. [가입 수용량 조절](plugins/registration-capacity/README.md)은 한도를 설정한 뒤에만 일반 가입을 조절하고, 관리자가 수동으로 닫은 가입을 열지 않는다. [가입 CAPTCHA](docs/signup-captcha.md)는 선택한 reCAPTCHA 또는 hCaptcha를 일반·초대 가입 모두에 적용한다.
 
+**관리 → 작업 모니터링 → 연합 서버**에서 상대 서버별로 우리가 보낸 결과와 서명을 확인한 뒤 받은 결과를 나눠 본다. 한쪽 방향의 일시 실패나 관측 기록이 없다는 사실만으로 상대 서버가 다운됐다고 판단하지 않는다. [큐와 배달 상태 읽기](docs/queue-monitoring.md)
+
+로그인 비밀번호나 인증 앱 코드를 반복해서 잘못 입력하면 잠시 뒤에 다시 시도해야 한다. 웹 노드를 바꿔도 대기 시간은 같다. 글 첨부가 거부되면 전송 화면에서 어느 파일이 너무 큰지, 계정 저장 공간이 부족한지, 지원하지 않는 형식인지 확인할 수 있다.
+
 ## 개발 실행
 
 필수 도구는 Rust stable과 `wasm32-unknown-unknown`, just, Dioxus CLI 0.7.10, Docker Compose, PostgreSQL 클라이언트 라이브러리(`libpq`; Arch/CachyOS는 `postgresql-libs`, Windows는 PostgreSQL 설치본의 `lib` 디렉터리를 `PQ_LIB_DIR`로 지정)다.

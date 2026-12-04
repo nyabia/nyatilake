@@ -1,0 +1,10 @@
+DROP FUNCTION federation_peer_publish_room(text);
+DROP INDEX federation_delivery_peer_published;
+DROP FUNCTION federation_peer_deferred_until(text, timestamptz);
+DROP FUNCTION federation_peer_ready(text);
+DROP FUNCTION federation_peer_prune();
+DROP FUNCTION federation_peer_received(jsonb);
+DROP FUNCTION federation_peer_sent(text, text, integer, integer);
+DROP FUNCTION federation_peer_backoff(integer, integer);
+DROP FUNCTION federation_peer_uri_authority(text);
+DROP TABLE federation_peer_traffic;

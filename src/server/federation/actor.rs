@@ -11,7 +11,7 @@ use diesel::{
     sql_types::{Bool, Nullable, Text},
     upsert::excluded,
 };
-use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
     extract::Path,
     http::{HeaderMap, StatusCode},
@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
+
+mod lookup;
 
 #[derive(Clone, Debug)]
 pub struct FederatedActor {
@@ -274,21 +276,6 @@ pub(crate) async fn store_person_in(
     find_remote_with(conn, &person.id)
         .await?
         .ok_or_else(|| anyhow!("actor was not saved"))
-}
-
-pub async fn store_person(
-    raw: &serde_json::Value,
-    expected: &Url,
-) -> anyhow::Result<FederatedActor> {
-    let mut conn = db::connection()
-        .await
-        .map_err(|_| anyhow!(super::inbox::Retryable))?;
-    let expected = expected.clone();
-    (*conn)
-        .transaction::<FederatedActor, anyhow::Error, _>(async move |conn| {
-            store_person_in(conn, raw, &expected).await
-        })
-        .await
 }
 
 /// Mirrored display fields from a verified remote Person. The caps match the
@@ -754,7 +741,7 @@ pub(super) async fn local_signing_key(account_id: &str) -> anyhow::Result<LocalS
     })
 }
 
-/// Resolve a canonical actor URL for a signed-in local account.
+/// Resolve a remote handle or canonical actor URL for a signed-in local account.
 pub async fn resolve_remote_actor(
     url: String,
 ) -> Result<crate::models::Account, dioxus::prelude::ServerFnError> {
@@ -765,18 +752,12 @@ pub async fn resolve_remote_actor_as(
     url: String,
     user: db::UserRow,
 ) -> Result<crate::models::Account, dioxus::prelude::ServerFnError> {
-    use super::super::schema::{accounts, follows};
+    use super::super::schema::follows;
 
-    let actor = discover_remote_actor_as(&url, &user).await?;
+    let row = discover_remote_actor_as(&url, &user).await?;
     let mut conn = db::connection().await?;
-    let row = accounts::table
-        .find(&actor.account_id)
-        .select(db::UserRow::as_select())
-        .first::<db::UserRow>(&mut conn)
-        .await
-        .map_err(db::internal)?;
     let following = diesel::select(diesel::dsl::exists(
-        follows::table.find((&user.id, &actor.account_id)),
+        follows::table.find((&user.id, &row.id)),
     ))
     .get_result::<bool>(&mut conn)
     .await
@@ -789,87 +770,12 @@ pub async fn resolve_remote_actor_as(
 pub(in crate::server) async fn discover_remote_actor_as(
     url: &str,
     user: &db::UserRow,
-) -> Result<FederatedActor, dioxus::prelude::ServerFnError> {
-    use super::super::auth;
+) -> Result<db::UserRow, dioxus::prelude::ServerFnError> {
+    lookup::discover(url, user).await
+}
 
-    auth::ensure_local_actor(user)?;
-    if !super::super::config().federation_enabled {
-        return Err(auth::error(503, "연합이 비활성화되어 있습니다."));
-    }
-    if url.len() > 2048 {
-        return Err(auth::error(400, "원격 계정 주소가 너무 깁니다."));
-    }
-
-    static RESOLVE_LIMIT: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
-    let _permit = RESOLVE_LIMIT
-        .get_or_init(|| tokio::sync::Semaphore::new(8))
-        .try_acquire()
-        .map_err(|_| {
-            auth::error(
-                503,
-                "원격 계정 조회가 많습니다. 잠시 후 다시 시도해 주세요.",
-            )
-        })?;
-
-    let client = super::network::client(&super::super::config().federation_test_origins)
-        .map_err(|_| auth::error(503, "연합 연결을 준비할 수 없습니다."))?;
-    let (uri, expected_name) = tokio::time::timeout(
-        std::time::Duration::from_secs(8),
-        super::discovery::actor_url(url, &client),
-    )
-    .await
-    .map_err(|_| auth::error(503, "원격 계정 조회 시간이 초과되었습니다."))?
-    .map_err(|error| match error.downcast_ref::<super::discovery::WebFingerFailure>() {
-        Some(super::discovery::WebFingerFailure::NotFound) => {
-            auth::error(404, "원래 서버에서 계정을 찾을 수 없습니다.")
-        }
-        Some(super::discovery::WebFingerFailure::Denied) => {
-            auth::error(403, "이 서버에는 연합 조회를 보낼 수 없습니다.")
-        }
-        None if super::inbox::is_retryable(&error) => {
-            auth::error(503, "원격 계정 조회를 다시 시도해 주세요.")
-        }
-        None => auth::error(400, "원격 계정 주소를 확인할 수 없습니다."),
-    })?;
-
-    let local = Url::parse(&super::origin())
-        .map_err(|_| auth::error(500, "서버 주소가 올바르지 않습니다."))?;
-    if uri.origin() == local.origin() || uri.fragment().is_some() {
-        return Err(auth::error(400, "원격 actor 주소가 필요합니다."));
-    }
-
-    let mut budget = super::fetch::FetchBudget::default();
-    let signer = super::instance::InstanceActor::get()
-        .await
-        .map_err(|_| auth::error(503, "인스턴스 서명 키를 사용할 수 없습니다."))?;
-    let raw = budget
-        .canonical(&client, &uri, 0, signer)
-        .await
-        .map_err(|e| {
-            if super::inbox::is_retryable(&e) {
-                auth::error(503, "원격 계정 조회를 다시 시도해 주세요.")
-            } else {
-                auth::error(400, "원격 actor를 확인할 수 없습니다.")
-            }
-        })?;
-
-    let person = Person::deserialize(&raw)
-        .map_err(|_| auth::error(400, "원격 actor 형식이 올바르지 않습니다."))?;
-    if expected_name.is_some_and(|name| !person.preferred_username.eq_ignore_ascii_case(&name)) {
-        return Err(auth::error(
-            400,
-            "계정 주소와 원격 프로필 이름이 일치하지 않습니다.",
-        ));
-    }
-    verify_person(&person, &uri)
-        .map_err(|_| auth::error(400, "원격 actor를 확인할 수 없습니다."))?;
-    let actor = store_person(&raw, &uri)
-        .await
-        .map_err(|_| auth::error(503, "원격 계정을 저장할 수 없습니다."))?;
-    if let Err(error) = super::featured::refresh(&raw, &actor, true, &client, &mut budget, signer).await {
-        tracing::debug!(retryable = super::inbox::is_retryable(&error), "remote pins were not refreshed");
-    }
-    Ok(actor)
+pub(super) async fn expire_lookup_handles(conn: &mut AsyncPgConnection) -> QueryResult<usize> {
+    lookup::expire_handles(conn).await
 }
 
 #[cfg(test)]

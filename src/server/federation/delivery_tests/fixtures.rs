@@ -308,6 +308,13 @@ pub(super) async fn insert_misskey_recipients(
     Ok(())
 }
 
+pub(super) async fn advance_peer_clock(conn: &mut AsyncPgConnection, authority: &str) -> QueryResult<usize> {
+    use crate::server::federation::peer::federation_peer_traffic as p;
+    diesel::update(p::table.find((authority, "send")).filter(p::resend_not_before.gt(now)))
+        .set(p::resend_not_before.eq((now_tz() - 1.seconds()).nullable()))
+        .execute(conn).await
+}
+
 pub(super) fn token(id: &str, generation: i64) -> super::super::Dispatch {
     super::super::Dispatch {
         id: id.into(),

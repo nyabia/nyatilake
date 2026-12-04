@@ -1,5 +1,6 @@
 mod diagnostics;
 mod failures;
+mod peers;
 
 use super::{api, commit_api_error, ErrorNotice, Loading, Message};
 use crate::models::{ConsumerSnapshot, QueueSnapshot};
@@ -30,6 +31,27 @@ impl Sample {
 
 #[component]
 pub(super) fn Monitoring() -> Element {
+    let mut show_peers = use_signal(|| false);
+    let peers_selected = show_peers();
+    rsx! {
+        h2 { {Message::AdminMonitoring.text()} }
+        div { class: "query-tabs monitoring-views", role: "group", aria_label: Message::MonitoringViews.text(),
+            button { class: "query-tab", r#type: "button", aria_pressed: !peers_selected,
+                onclick: move |_| show_peers.set(false), {Message::MonitoringQueues.text()}
+            }
+            button { class: "query-tab", r#type: "button", aria_pressed: peers_selected,
+                onclick: move |_| show_peers.set(true), {Message::PeerTitle.text()}
+            }
+        }
+        div { hidden: peers_selected, QueueMonitoring {} }
+        if peers_selected {
+            peers::Peers {}
+        }
+    }
+}
+
+#[component]
+fn QueueMonitoring() -> Element {
     let mut snapshot = use_server_future(api::queue_snapshot)?;
     let mut samples = use_signal(Vec::<Sample>::new);
     let timezone = use_display_timezone();
@@ -57,7 +79,6 @@ pub(super) fn Monitoring() -> Element {
     let history = samples();
 
     rsx! {
-        h2 { {Message::AdminMonitoring.text()} }
         div { class: "queue-toolbar",
             button { class: "button", r#type: "button", onclick: move |_| snapshot.restart(),
                 RefreshCw {} {Message::QueueRefresh.text()}

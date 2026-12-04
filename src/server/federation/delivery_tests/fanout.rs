@@ -155,6 +155,8 @@ pub(super) async fn verify_fanout_delivery() {
     let (js, consumer) = queue().await.unwrap();
     let client =
         network::client(&super::super::super::super::config().federation_test_origins).unwrap();
+    let wake = js.clone();
+    let fixture = Url::parse(&crate::server::config().federation_test_origins[0]).unwrap();
     let relay_task = tokio::spawn(async move { relay(&js).await });
     let worker = tokio::spawn(async move { consume(&client, consumer).await });
 
@@ -182,12 +184,18 @@ pub(super) async fn verify_fanout_delivery() {
             read_times.push(read.elapsed().as_secs_f64() * 1000.);
 
             let mut conn = db::connection().await.unwrap();
+            // All 264 synthetic destinations share one HTTP listener. Advance this
+            // fixture's host clock; each actual failed job still waits its own retry.
+            let advanced = fixtures::advance_peer_clock(&mut conn, fixture.authority()).await.unwrap();
             let totals = fixtures::fanout_totals(&mut conn).await.unwrap();
             assert_eq!(totals.1, 0);
             if totals.0 == 602 {
                 break totals;
             }
             drop(conn);
+            if advanced > 0 {
+                dispatch_ready(&wake).await.unwrap();
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })

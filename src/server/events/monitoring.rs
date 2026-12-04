@@ -1,5 +1,7 @@
 mod failures;
 pub(crate) use failures::{failure, failures};
+mod peers;
+pub(crate) use peers::page as peer_page;
 mod retry;
 pub(crate) use retry::retry;
 
@@ -19,10 +21,15 @@ use diesel_async::RunQueryDsl;
 use dioxus::prelude::ServerFnError;
 use std::time::Duration;
 
-pub async fn snapshot() -> Result<QueueSnapshot, ServerFnError> {
+async fn require_admin() -> Result<(), ServerFnError> {
     if !auth::require_user().await?.is_admin {
         return Err(auth::error(403, "관리자만 이용할 수 있습니다."));
     }
+    Ok(())
+}
+
+pub async fn snapshot() -> Result<QueueSnapshot, ServerFnError> {
+    require_admin().await?;
     let observed_at = Utc::now();
     let (pending, retrying, leased, failed_last_hour, cancelled_last_hour, outbox) = {
         let mut conn = db::connection().await?;

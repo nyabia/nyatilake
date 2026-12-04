@@ -18,6 +18,9 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    let fast_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fast_origin = format!("http://{}", fast_listener.local_addr().unwrap());
+    let origins = format!("{origin},{fast_origin}");
 
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
@@ -95,6 +98,10 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
             }),
         );
 
+    let fast_app = app.clone();
+    let fast_server = tokio::spawn(async move {
+        dioxus::server::axum::serve(fast_listener, fast_app).await.unwrap()
+    });
     let server =
         tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await.unwrap() });
 
@@ -108,7 +115,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         "https://local.example",
         "--federation-enabled",
         "--federation-test-origins",
-        &origin,
+        &origins,
     ]);
     config.validate().unwrap();
     assert!(super::super::super::super::CONFIG.set(config).is_ok());
@@ -152,7 +159,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     fixtures::expire_execution_lease(&mut conn, "first").await.unwrap();
     drop(conn);
 
-    let client = network::client(std::slice::from_ref(&origin)).unwrap();
+    let client = network::client(&crate::server::config().federation_test_origins).unwrap();
     let fixture_host = origin.strip_prefix("http://").unwrap();
     let mut policy_conn = db::connection().await.unwrap();
     diesel::insert_into(federation_domain_rules::table)
@@ -195,6 +202,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
 
     let mut conn = db::connection().await.unwrap();
     fixtures::set_next_attempt_now(&mut conn, "first").await.unwrap();
+    fixtures::advance_peer_clock(&mut conn, fixture_host).await.unwrap();
     drop(conn);
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
 
@@ -229,6 +237,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .await
         .unwrap();
     message.double_ack().await.unwrap();
+    fixtures::advance_peer_clock(&mut db::connection().await.unwrap(), fixture_host).await.unwrap();
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
     let message = next(&consumer).await;
     let token: Dispatch = serde_json::from_slice(&message.payload).unwrap();
@@ -316,7 +325,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     .await
     .unwrap();
 
-    enqueue("parallel_fast", &format!("{origin}/fast"), delete.clone()).await;
+    enqueue("parallel_fast", &format!("{fast_origin}/fast"), delete.clone()).await;
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
     tokio::time::timeout(Duration::from_secs(2), fast_done.notified())
         .await
@@ -411,4 +420,5 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     fanout::verify_shared_audience(&origin).await;
     js.delete_stream(STREAM).await.unwrap();
     server.abort();
+    fast_server.abort();
 }

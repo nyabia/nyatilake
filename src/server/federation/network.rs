@@ -68,24 +68,23 @@ pub(super) fn public_unicast(ip: IpAddr) -> bool {
     !denied.iter().any(|net| net.contains(&ip))
 }
 
+pub(super) fn allowed_url(url: &Url, is_fixture: impl FnOnce(&str) -> bool) -> bool {
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return false;
+    }
+    (url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && matches!(url.host(), Some(url::Host::Domain(host)) if !host.trim_end_matches('.').eq_ignore_ascii_case("localhost")))
+        || is_fixture(&url.origin().ascii_serialization())
+}
+
 #[derive(Clone)]
 struct DestinationPolicy {
     fixture_origins: Arc<HashSet<String>>,
 }
 impl DestinationPolicy {
     fn allows(&self, url: &Url) -> bool {
-        if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
-            return false;
-        }
-        if self
-            .fixture_origins
-            .contains(&url.origin().ascii_serialization())
-        {
-            return true;
-        }
-        url.scheme() == "https"
-            && url.port_or_known_default() == Some(443)
-            && matches!(url.host(), Some(url::Host::Domain(host)) if !host.trim_end_matches('.').eq_ignore_ascii_case("localhost"))
+        allowed_url(url, |origin| self.fixture_origins.contains(origin))
     }
     fn permits_loopback_name(&self, host: &str) -> bool {
         host.eq_ignore_ascii_case("localhost") && !self.fixture_origins.is_empty()

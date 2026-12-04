@@ -664,18 +664,8 @@ pub async fn open_mentioned_profile(username: String) -> Result<String, ServerFn
     let (username, host) = match lookup {
         Ok(user) => (user.username, user.host),
         Err(ProfileMiss::Unknown) if profile_handle_parts(handle, local_domain).1.is_some() => {
-            let actor = super::federation::actor::discover_remote_actor_as(handle, &current).await?;
-            let mut conn = db::connection().await?;
-            let (username, host) = accounts::table
-                .find(&actor.account_id)
-                .filter(diesel::dsl::not(accounts::is_suspended))
-                .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
-                .select((accounts::username, accounts::host))
-                .first::<(String, Option<String>)>(&mut conn)
-                .await
-                .optional()
-                .map_err(db::internal)?
-                .ok_or_else(profile_not_found)?;
+            let UserRow { username, host, .. } =
+                super::federation::actor::discover_remote_actor_as(handle, &current).await?;
             // A remote row cannot be routed through our own local handle namespace.
             if host.as_deref().is_some_and(|host| host.eq_ignore_ascii_case(local_domain)) {
                 return Err(profile_not_found());

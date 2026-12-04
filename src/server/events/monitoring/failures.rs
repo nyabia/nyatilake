@@ -1,3 +1,4 @@
+use super::require_admin;
 use crate::models::{QueueFailure, QueueFailurePage};
 use crate::server::{auth, db, schema::federation_deliveries as f};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -57,13 +58,6 @@ async fn one(conn: &mut AsyncPgConnection, sequence: i64) -> Result<QueueFailure
         auth::error(404, "발송 기록이 없거나 보관 기간이 지났습니다.")
     })?;
     Ok(present(row, Utc::now()))
-}
-
-async fn require_admin() -> Result<(), ServerFnError> {
-    if !auth::require_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이용할 수 있습니다."));
-    }
-    Ok(())
 }
 
 /// A terminal failure releases successors, so retry must check for any later intent in the lane.

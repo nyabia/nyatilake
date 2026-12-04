@@ -4,6 +4,7 @@ mod bookmark_folders;
 pub use bookmark_folders::{BookmarkEdit, BookmarkFolder};
 mod deck;
 pub use deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck};
+pub(crate) mod federation_peers;
 mod mentions;
 mod monitoring;
 pub use monitoring::{ConsumerSnapshot, QueueFailure, QueueFailurePage, QueueSnapshot};

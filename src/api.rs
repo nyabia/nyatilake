@@ -1,5 +1,6 @@
 pub(crate) mod bookmark_folders;
 pub(crate) mod extension_admin;
+pub(crate) mod federation_peers;
 pub(crate) mod profile_extensions;
 pub(crate) mod operations;
 pub(crate) mod profile_fields;
