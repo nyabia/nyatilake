@@ -1,0 +1,186 @@
+use super::{ANIMATION_ATTEMPTS, SHRINK_DEN, SHRINK_NUM, ViewerLimits, decode_limits, fit};
+use crate::server::media::Upload;
+use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat};
+use std::io::Cursor;
+
+const MAX_FRAMES: usize = 600;
+const MAX_FRAME_PIXELS: u64 = 32_000_000;
+const MAX_TOTAL_PIXELS: u64 = 64_000_000;
+
+#[derive(Debug)]
+enum Error {
+    Invalid,
+    Bounds,
+    Output,
+}
+
+fn u24(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes()[..3]);
+}
+
+fn encode(bytes: &[u8], edge: u32, limits: &ViewerLimits) -> Result<Upload, Error> {
+    let mut decoder =
+        image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|_| Error::Invalid)?;
+    decoder
+        .set_limits(decode_limits())
+        .map_err(|_| Error::Bounds)?;
+    let (source_w, source_h) = decoder.dimensions();
+    let pixels = u64::from(source_w) * u64::from(source_h);
+    if pixels == 0 || pixels > MAX_FRAME_PIXELS {
+        return Err(Error::Bounds);
+    }
+    let loops = match decoder.loop_count() {
+        image::metadata::LoopCount::Infinite => 0,
+        image::metadata::LoopCount::Finite(count) => {
+            u16::try_from(count.get()).map_err(|_| Error::Invalid)?
+        }
+    };
+    let (width, height) = fit(source_w, source_h, edge, limits.pixels);
+    let mut output = Vec::new();
+    output.extend_from_slice(b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x12\0\0\0");
+    u24(&mut output, width - 1);
+    u24(&mut output, height - 1);
+    output.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0");
+    output.extend_from_slice(&loops.to_le_bytes());
+    let mut count = 0usize;
+    for frame in decoder.into_frames() {
+        count += 1;
+        if count > MAX_FRAMES || pixels * count as u64 > MAX_TOTAL_PIXELS {
+            return Err(Error::Bounds);
+        }
+        let frame = frame.map_err(|_| Error::Invalid)?;
+        let (numerator, denominator) = frame.delay().numer_denom_ms();
+        if denominator == 0 || numerator % denominator != 0 {
+            return Err(Error::Invalid);
+        }
+        let duration = numerator / denominator;
+        if duration > 0x00ff_ffff {
+            return Err(Error::Invalid);
+        }
+        let buffer = frame.into_buffer();
+        let buffer = if (width, height) == (source_w, source_h) {
+            buffer
+        } else {
+            image::imageops::resize(
+                &buffer,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            )
+        };
+        let mut still = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(buffer)
+            .write_to(&mut still, ImageFormat::WebP)
+            .map_err(|_| Error::Invalid)?;
+        let still = still.into_inner();
+        if still.get(12..16) != Some(b"VP8L") {
+            return Err(Error::Invalid);
+        }
+        let chunks = &still[12..];
+        let frame_size = 16usize.checked_add(chunks.len()).ok_or(Error::Output)?;
+        if output
+            .len()
+            .checked_add(8 + frame_size)
+            .is_none_or(|n| n > limits.bytes || n > u32::MAX as usize)
+        {
+            return Err(Error::Output);
+        }
+        output.extend_from_slice(b"ANMF");
+        output.extend_from_slice(&(frame_size as u32).to_le_bytes());
+        output.extend_from_slice(&[0; 6]);
+        u24(&mut output, width - 1);
+        u24(&mut output, height - 1);
+        u24(&mut output, duration);
+        output.push(2);
+        output.extend_from_slice(chunks);
+    }
+    if count == 0 {
+        return Err(Error::Invalid);
+    }
+    let size = u32::try_from(output.len() - 8).map_err(|_| Error::Output)?;
+    output[4..8].copy_from_slice(&size.to_le_bytes());
+    Ok(Upload {
+        bytes: output,
+        mime: "image/webp",
+        dimensions: Some((width, height)),
+    })
+}
+
+pub(super) fn sanitize(
+    bytes: &[u8],
+    limits: &ViewerLimits,
+) -> Result<Upload, dioxus::prelude::ServerFnError> {
+    let mut edge = limits.edge;
+    for _ in 0..ANIMATION_ATTEMPTS {
+        match encode(bytes, edge, limits) {
+            Ok(upload) => return Ok(upload),
+            Err(Error::Invalid) => return Err(super::invalid()),
+            Err(Error::Bounds) => return Err(super::too_large()),
+            Err(Error::Output) => {}
+        }
+        let next = (edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
+        if next == edge {
+            break;
+        }
+        edge = next;
+    }
+    Err(super::too_large())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::media::note_attachment::{NoteAttachmentQuality, process_note_attachment};
+    use clap::Parser;
+    use image::{Rgba, RgbaImage};
+
+    fn fixture(loops: u16) -> Vec<u8> {
+        let mut bytes =
+            b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x12\0\0\0\x01\0\0\x01\0\0ANIM\x06\0\0\0\0\0\0\0"
+                .to_vec();
+        bytes.extend_from_slice(&loops.to_le_bytes());
+        for (color, duration) in [([200, 40, 80, 128], 120u32), ([10, 180, 30, 96], 270u32)] {
+            let image = DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, Rgba(color)));
+            let mut still = Cursor::new(Vec::new());
+            image.write_to(&mut still, ImageFormat::WebP).unwrap();
+            let still = still.into_inner();
+            bytes.extend_from_slice(b"ANMF");
+            bytes.extend_from_slice(&((16 + still.len() - 12) as u32).to_le_bytes());
+            bytes.extend_from_slice(&[0; 6]);
+            bytes.extend_from_slice(&[1, 0, 0, 1, 0, 0]);
+            u24(&mut bytes, duration);
+            bytes.push(2);
+            bytes.extend_from_slice(&still[12..]);
+        }
+        bytes.extend_from_slice(b"JUNK\x04\0\0\0test");
+        let length = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&length.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn animated_webp_preserves_frames_timing_alpha_and_loop_without_metadata() {
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        for loops in [0, 3] {
+            let result =
+                process_note_attachment(fixture(loops), NoteAttachmentQuality::Standard).unwrap();
+            assert_eq!(result.viewer.mime, "image/webp");
+            assert_eq!(result.viewer.dimensions, Some((2, 2)));
+            assert_eq!(result.preview.unwrap().mime, "image/webp");
+            assert!(!result.viewer.bytes.windows(4).any(|part| part == b"JUNK"));
+            let decoder =
+                image::codecs::webp::WebPDecoder::new(Cursor::new(&result.viewer.bytes)).unwrap();
+            match (loops, decoder.loop_count()) {
+                (0, image::metadata::LoopCount::Infinite) => {}
+                (3, image::metadata::LoopCount::Finite(count)) => assert_eq!(count.get(), 3),
+                _ => panic!("loop count changed"),
+            }
+            let frames = decoder.into_frames().collect_frames().unwrap();
+            assert_eq!(frames.len(), 2);
+            assert_eq!(frames[0].delay().numer_denom_ms(), (120, 1));
+            assert_eq!(frames[1].delay().numer_denom_ms(), (270, 1));
+            assert_eq!(frames[0].buffer().get_pixel(0, 0).0, [200, 40, 80, 128]);
+            assert_eq!(frames[1].buffer().get_pixel(0, 0).0, [10, 180, 30, 96]);
+        }
+    }
+}

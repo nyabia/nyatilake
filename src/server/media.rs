@@ -189,6 +189,7 @@ pub async fn append_imported(
         items.push(Attachment {
             id: row.id,
             url: String::new(),
+            download_url: None,
             preview_url: None,
             mime_type: row.mime,
             alt: row.alt,
@@ -260,7 +261,7 @@ pub async fn upload(
     } = processed?;
 
     let id = Uuid::new_v4().to_string();
-    let key = format!("attachments/{id}.webp");
+    let key = format!("attachments/{}", download_name(&id, viewer.mime));
     let preview_key = preview.as_ref().map(|_| format!("attachments/{id}-preview.webp"));
     let size = viewer.bytes.len() as i64;
     let preview_size = preview.as_ref().map(|p| p.bytes.len() as i64);
@@ -339,12 +340,11 @@ pub async fn upload(
             .map_err(|error| error.0)?;
     }
 
-    // The stored MIME travels with the object, so a direct bucket read
-    // answers with the same type the proxy would, whatever `.webp` in the
-    // key may disguise.
+    let disposition = content_disposition("inline", &download_name(&id, &row.mime_type));
     let write = storage()
         .write_with(&key, viewer.bytes)
-        .content_type(&row.mime_type);
+        .content_type(&row.mime_type)
+        .content_disposition(&disposition);
     match tokio::time::timeout(Duration::from_secs(60), write).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => {
@@ -509,6 +509,22 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Response {
     }
 }
 
+pub async fn serve_download(Path(id): Path<String>, headers: HeaderMap) -> Response {
+    match load(id, &headers).await {
+        Ok((row, _, _)) => {
+            let name = download_name(&row.id, &row.mime_type);
+            match stream(&row, &headers).await {
+                Ok(mut response) => {
+                    set_disposition(&mut response, "attachment", &name);
+                    response
+                }
+                Err(_) => (StatusCode::NOT_FOUND, "첨부를 찾을 수 없습니다.").into_response(),
+            }
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "첨부를 찾을 수 없습니다.").into_response(),
+    }
+}
+
 async fn load(id: String, headers: &HeaderMap) -> Result<(MediaRow, bool, bool), ServerFnError> {
     let viewer = auth::current_user_from_headers(headers).await?;
     let anonymous = viewer.is_none();
@@ -597,7 +613,18 @@ async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnEr
     if profile {
         return revalidate::stored(&row.storage_key, &row.mime_type, row.size_bytes as u64, &headers).await;
     }
-    stream(&row, &headers).await
+    let mut response = stream(&row, &headers).await?;
+    let name = download_name(&row.id, &row.mime_type);
+    set_disposition(
+        &mut response,
+        if row.mime_type == "application/octet-stream" {
+            "attachment"
+        } else {
+            "inline"
+        },
+        &name,
+    );
+    Ok(response)
 }
 
 pub(crate) async fn stream(row: &MediaRow, headers: &HeaderMap) -> Result<Response, ServerFnError> {
@@ -683,6 +710,46 @@ pub(super) async fn stream_body(
     Ok(response)
 }
 
+pub(super) fn download_name(id: &str, mime: &str) -> String {
+    let ext = match mime {
+        "image/webp" => "webp",
+        "image/png" | "image/apng" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "audio/ogg" => "ogg",
+        "audio/mpeg" => "mp3",
+        _ => "bin",
+    };
+    let safe_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(128)
+        .collect();
+    let safe_id = if safe_id.is_empty() {
+        "attachment"
+    } else {
+        &safe_id
+    };
+    format!("{safe_id}.{ext}")
+}
+
+fn content_disposition(kind: &str, name: &str) -> String {
+    format!("{kind}; filename=\"{name}\"")
+}
+
+pub(super) fn set_disposition(response: &mut Response, kind: &str, name: &str) {
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        content_disposition(kind, name)
+            .parse()
+            .expect("ASCII disposition"),
+    );
+}
+
 async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
     let mut conn = db::connection().await?;
 
@@ -742,7 +809,13 @@ async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
 /// Attachment object keys carry the media id; the optional `-preview`
 /// suffix marks the timeline rendition. Both belong to the same row.
 fn attachment_id_from_key(key: &str) -> Option<&str> {
-    let stem = key.strip_prefix("attachments/")?.strip_suffix(".webp")?;
+    let (stem, ext) = key.strip_prefix("attachments/")?.rsplit_once('.')?;
+    if !matches!(
+        ext,
+        "webp" | "png" | "jpg" | "gif" | "mp4" | "mov" | "webm" | "mkv" | "ogg" | "mp3" | "bin"
+    ) {
+        return None;
+    }
     let id = stem.strip_suffix("-preview").unwrap_or(stem);
     Uuid::parse_str(id).ok().map(|_| id)
 }
@@ -1011,6 +1084,42 @@ pub(super) fn emoji_mime(bytes: &[u8]) -> Result<&'static str, ServerFnError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn download_names_follow_served_bytes() {
+        assert_eq!(download_name("id", "image/webp"), "id.webp");
+        assert_eq!(download_name("id", "image/apng"), "id.png");
+        assert_eq!(download_name("id", "video/mp4"), "id.mp4");
+        assert_eq!(download_name("id", "text/html"), "id.bin");
+        assert_eq!(download_name("악성\r\n\"", "image/jpeg"), "attachment.jpg");
+    }
+
+    #[test]
+    fn download_headers_and_object_keys() {
+        let mut response = StatusCode::OK.into_response();
+        set_disposition(
+            &mut response,
+            "attachment",
+            &download_name("id", "image/webp"),
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"id.webp\""
+        );
+        let id = "9f8e7d6c-5b4a-3210-fe98-76543210abcd";
+        assert_eq!(
+            attachment_id_from_key(&format!("attachments/{id}.mp4")),
+            Some(id)
+        );
+        assert_eq!(
+            attachment_id_from_key(&format!("attachments/{id}-preview.webp")),
+            Some(id)
+        );
+        assert_eq!(
+            attachment_id_from_key(&format!("attachments/{id}.html")),
+            None
+        );
+    }
+
     use super::*;
     #[tokio::test]
     #[ignore = "requires the local Compose Silo service and nyatilake bucket (just db-up)"]

@@ -87,12 +87,17 @@ pub fn launch() {
             .route("/extensions/wasm/{digest}", get(extensions::serve_web))
             .route("/extensions/attachment-editor/{id}/{session}", get(attachment_editor::frame))
             .route("/media/{id}", get(media::serve))
+            .route("/media/{id}/download", get(media::serve_download))
             .route("/media/{id}/preview", get(media::serve_preview))
             .route("/avatar/{account}", get(profile_images::avatar))
             .route("/identicon/{account}", get(profile_images::identicon))
             .route("/site-icon/{version}", get(site_icon::serve))
             .route("/site-icons/{host}", get(federation::site_profile::icon))
             .route("/remote-media/{id}", get(federation::attachments::serve))
+            .route(
+                "/remote-media/{id}/download",
+                get(federation::attachments::serve_download),
+            )
             .route(
                 "/profile-media/{account}/{slot}",
                 get(federation::actor::profile_media),

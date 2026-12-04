@@ -157,6 +157,7 @@ const FIT: usize = 2;
 #[component]
 pub(in crate::ui) fn ImageViewer(
     url: String, alt: String, index: usize, total: usize,
+    #[props(default)] download_url: Option<String>,
     on_step: EventHandler<isize>, on_close: EventHandler<()>,
 ) -> Element {
     let mut zoom = use_signal(|| FIT);
@@ -256,6 +257,9 @@ pub(in crate::ui) fn ImageViewer(
                     else if zoom() == FIT { {Message::ImageFit.text()} } else { "{percent}%" }
                 }
                 button { r#type: "button", disabled: zoom() + 1 == ZOOM.len(), aria_label: Message::ImageZoomIn.text(), title: Message::ImageZoomIn.text(), onclick: move |_| resize.call(1), ZoomIn {} }
+                if let Some(download_url) = download_url {
+                    a { href: download_url, download: "", rel: "noopener noreferrer", {Message::ImageDownload.text()} }
+                }
                 a { href: url, target: "_blank", rel: "noopener noreferrer", aria_label: Message::ImageNewTab.text(), title: Message::ImageNewTab.text(), ExternalLink {} span { {Message::ImageNewTab.text()} } }
                 button { r#type: "button", autofocus: true, aria_label: Message::ImageClose.text(), title: Message::ImageClose.text(), onclick: move |_| close.call(()), X {} span { {Message::ImageClose.text()} } }
             }

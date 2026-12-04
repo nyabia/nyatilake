@@ -91,6 +91,19 @@ impl Cached {
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
+
+    pub(in crate::server) async fn download(
+        &self,
+        headers: &HeaderMap,
+        id: &str,
+    ) -> Result<Response, StatusCode> {
+        let mut response = media::stream_body(&self.key, &self.mime, self.size, headers)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let name = media::download_name(id, &self.mime);
+        media::set_disposition(&mut response, "attachment", &name);
+        Ok(response)
+    }
 }
 
 /// Read-through access to the one sanitized copy of `source` under `scope`

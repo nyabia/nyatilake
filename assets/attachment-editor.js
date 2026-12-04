@@ -18,6 +18,9 @@
   let capabilities = [];
   let hostToolbar = false;
   let hostConfirmsUpload = false;
+  let hostAcceptsWebP = false;
+  let exportFormat = "png";
+  let animation = false;
   let recoverySlot;
   let recoveryKey;
   let releaseSlot;
@@ -44,21 +47,52 @@
   const reject = (requestId, message) => sendEditor("error", { requestId, message });
   const parseCapabilities = (value) =>
     Array.isArray(value) && value.every((item) => typeof item === "string") ? value : [];
-  const rejectPng = (requestId, message) => {
+  const rejectImage = (requestId, message) => {
     reject(requestId, message);
     sendHost("result-error", { message });
   };
-  async function pngFile({ bytes, mime, width, height }) {
-    if (mime !== "image/png" || !(bytes instanceof ArrayBuffer) || bytes.byteLength < 33 || bytes.byteLength > cap ||
+  function validWebP(view, width, height) {
+    const size = view.byteLength;
+    const le = p => view.getUint32(p, true);
+    const u24 = p => le(p) & 0xffffff;
+    const tag = p => view.getUint32(p);
+    function lossless(p, end) {
+      if (end - p < 14 || tag(p) !== 0x5650384c) return false; // VP8L
+      const n = le(p + 4), bits = le(p + 9);
+      return n >= 5 && p + 8 + n + n % 2 === end && view.getUint8(p + 8) === 0x2f &&
+        bits >>> 29 === 0 && (bits & 0x3fff) + 1 === width && ((bits >>> 14) & 0x3fff) + 1 === height;
+    }
+    if (tag(0) !== 0x52494646 || le(4) !== size - 8 || tag(8) !== 0x57454250) return false;
+    if (tag(12) === 0x5650384c) return lossless(12, size);
+    if (!animation || size < 44 || tag(12) !== 0x56503858 || le(16) !== 10 ||
+        le(20) !== 0x12 || u24(24) + 1 !== width || u24(27) + 1 !== height ||
+        tag(30) !== 0x414e494d || le(34) !== 6) return false; // VP8X + ANIM
+    let frames = 0;
+    for (let p = 44; p < size;) {
+      if (size - p < 38 || tag(p) !== 0x414e4d46) return false; // ANMF
+      const end = p + 8 + le(p + 4);
+      if (end > size || u24(p + 8) !== 0 || u24(p + 11) !== 0 ||
+          u24(p + 14) + 1 !== width || u24(p + 17) + 1 !== height ||
+          !u24(p + 20) || view.getUint8(p + 23) !== 2 || !lossless(p + 24, end)) return false;
+      if (++frames > 256 || frames * width * height > 64000000) return false;
+      p = end;
+    }
+    return frames >= 2;
+  }
+  async function drawingFile({ bytes, mime, width, height }) {
+    if (mime !== `image/${exportFormat}` || !(bytes instanceof ArrayBuffer) ||
+        bytes.byteLength < (exportFormat === "png" ? 33 : 25) || bytes.byteLength > cap ||
         !Number.isInteger(width) || width < 1 || width > 4096 ||
         !Number.isInteger(height) || height < 1 || height > 4096 || width * height > 16777216) return null;
     const header = new DataView(bytes);
-    if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
-        header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452 ||
-        header.getUint32(16) !== width || header.getUint32(20) !== height) return null;
+    if (exportFormat === "webp") {
+      if (!validWebP(header, width, height)) return null;
+    } else if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
+               header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452 ||
+               header.getUint32(16) !== width || header.getUint32(20) !== height) return null;
 
     try {
-      const file = new File([bytes], `drawing-${session}.png`, { type: mime });
+      const file = new File([bytes], `drawing-${session}.${exportFormat}`, { type: mime });
       const bitmap = await createImageBitmap(file);
       const matches = bitmap.width === width && bitmap.height === height;
       bitmap.close();
@@ -101,9 +135,9 @@
     state = "validating";
     timer = setTimeout(() => {
       state = "active";
-      rejectPng(requestId, "그림 확인 시간이 초과되었어요. 다시 시도해 주세요.");
+      rejectImage(requestId, "그림 확인 시간이 초과되었어요. 다시 시도해 주세요.");
     }, 12000);
-    const file = await pngFile(data);
+    const file = await drawingFile(data);
     if (state !== "validating" || requestId !== request) return;
     clearTimeout(timer);
     if (file && Date.now() < deadline) {
@@ -111,7 +145,7 @@
       sendHost("complete", { requestId, file, deadline });
     } else {
       state = "active";
-      rejectPng(requestId, "PNG를 읽지 못했거나 파일 크기 또는 이미지 크기가 허용 범위를 벗어났어요.");
+      rejectImage(requestId, `요청한 ${exportFormat.toUpperCase()} 그림을 읽지 못했거나 크기가 허용 범위를 벗어났어요.`);
     }
   }
   function acknowledge(event) {
@@ -136,6 +170,7 @@
         state = "starting";
         editor.searchParams.set("nyatiMode", "embed");
         hostToolbar = data.hostToolbar === true;
+        hostAcceptsWebP = data.acceptsWebP === true;
         editor.searchParams.set("hostOrigin", parentOrigin);
         editor.searchParams.set("session", session);
         timer = setTimeout(() => close("unavailable"), 60000);
@@ -158,6 +193,11 @@
     if (source !== editorWindow || origin !== editor.origin || channel !== editorChannel) return;
     if (state === "starting" && type === "ready") {
       const config = { canvas: { width: 1920, height: 1080 } };
+      if (hostAcceptsWebP && data.supportsWebP === true) {
+        exportFormat = "webp";
+        config.exportFormat = exportFormat;
+        if (data.supportsAnimatedWebP === true) config.animation = animation = true;
+      }
       if (data.supportsHostToolbar === true && hostToolbar) config.hostToolbar = true;
       if (data.supportsCanvasBackground === true) config.canvas.background = "white";
       if (parseCapabilities(data.capabilities).includes("layer-preset")) {

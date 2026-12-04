@@ -164,6 +164,7 @@ impl MediaRow {
         crate::models::Attachment {
             id: self.id.clone(),
             url: format!("/media/{}", self.id),
+            download_url: Some(format!("/media/{}/download", self.id)),
             preview_url: self
                 .preview_storage_key
                 .as_ref()

@@ -2,7 +2,7 @@ use super::{AppState, Phase, Upload};
 use crate::models::Attachment;
 use uuid::Uuid;
 use web_sys::{
-    js_sys::{escape, futures::JsFuture, Promise},
+    js_sys::{futures::JsFuture, Promise},
     wasm_bindgen::{closure::Closure, JsCast},
     ProgressEvent, XmlHttpRequest, XmlHttpRequestUpload,
 };
@@ -18,7 +18,7 @@ pub(super) async fn send(upload: &Upload, account: &str, state: AppState, key: U
     let xhr = XmlHttpRequest::new().map_err(|_| None)?;
     xhr.open("POST", &format!("/api/media/upload?{}", query.finish())).map_err(|_| None)?;
     let mime = file.type_();
-    let disposition = format!("attachment; filename=\"{}\"", String::from(escape(&file.name())));
+    let disposition = "attachment; filename=\"attachment\"".to_owned();
     let size = file.size().to_string();
     for (name, value) in [("Accept", "application/json"), ("Content-Type", &mime), ("X-Content-Size", &size), ("Content-Disposition", &disposition)] {
         xhr.set_request_header(name, value).map_err(|_| None)?;

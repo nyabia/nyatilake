@@ -534,6 +534,7 @@ mod tests {
         PendingFile::stored(Attachment {
             id: id.into(),
             url: format!("/media/{id}"),
+            download_url: Some(format!("/media/{id}/download")),
             preview_url: None,
             blurhash: None,
             mime_type: "image/png".into(),

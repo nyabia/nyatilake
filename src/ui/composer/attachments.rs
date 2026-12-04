@@ -270,7 +270,7 @@ impl PendingFile {
     }
 
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    pub(super) fn browser_png(file: web_sys::File) -> Option<Self> {
+    pub(super) fn browser_image(file: web_sys::File) -> Option<Self> {
         let reader = web_sys::FileReader::new().ok()?;
         let preview = web_sys::Url::create_object_url_with_blob(&file)
             .ok()

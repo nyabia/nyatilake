@@ -63,7 +63,7 @@ credentials, on a different registrable site from the app, including private
 public suffix rules. A sibling subdomain on the same site is not sufficient.
 
 `attachment-editor/v1` uses the embedding messages of
-[NyatiDraw](https://github.com/nyabia/nyatidraw) to return one PNG to the current
+[NyatiDraw](https://github.com/nyabia/nyatidraw) to return one image file to the current
 draft. NyatiLake opens the declared URL in an isolated frame only after the user
 selects the action. The editor can see what the user draws there, but receives
 no NyatiLake login credentials, account ID, draft text, or existing attachments.
@@ -72,6 +72,22 @@ NyatiLake requests a new 1920×1080 canvas. If `ready.supportsCanvasBackground`
 is `true`, it requests `config.canvas.background: "white"`: a white bottom
 layer and a separate selected transparent drawing layer. Restored projects
 keep their own dimensions and layers. Other hosts' defaults are unaffected.
+
+When the composer accepts WebP and the editor advertises `ready.supportsWebP: true`,
+the broker sends `init.config.exportFormat: "webp"`. Otherwise it omits that key
+for the original PNG contract; installed package manifests need no changes. A WebP
+request requires a lossless WebP with valid VP8L frame data, not a PNG with a
+different MIME. The broker checks chunk headers and byte limits before decoding, checks dimensions and
+creates `drawing-<session>.webp` (`image/webp`) or `.png` (`image/png`).
+With `ready.supportsAnimatedWebP: true` as well, the broker also requests
+`init.config.animation: true`. Single-frame work still returns a still WebP.
+Multi-frame work returns an animated WebP (`VP8X`, `ANIM`, one full-canvas
+`ANMF`/`VP8L` per exposure). Timing, repeats, playback loop and transparency
+are preserved; onion-skin previews are never included. Exceeding 64 million
+total frame pixels or either side's byte budget is an error, not a request to
+flatten. A still-WebP-only or PNG-only editor receives no animation option.
+The media server independently decodes and sanitizes uploads. An animated
+WebP remains animated in the viewer/download; its preview is a still image.
 
 If `ready.supportsRecovery` is `true` and browser storage and locking are
 available, `init.recoveryKey` identifies one unfinished drawing per NyatiLake
@@ -82,10 +98,10 @@ editor keeps the layered project in its own IndexedDB. Once the editor shows
 A second tab cannot edit it simultaneously. Browser data removal, storage
 failure, or checkpoint expiry can prevent recovery; export NTDR for a permanent copy.
 
-**완료** uploads one validated PNG and adds it to the invoking draft without
+**완료** uploads the validated drawing and adds it to the invoking draft without
 publishing the post. Only then does the host retire its key and send
 `ack {requestId, attached:true}`. Closing without attaching or a failed upload
-preserves the last checkpoint. Without recovery, the PNG stays local until
+preserves the last checkpoint. Without recovery, the image stays local until
 post submission; save the project before closing. Escape or a click outside
 the drawing does not discard it.
 
@@ -106,7 +122,7 @@ contains the editor destination, full status and available export commands.
 
 | Capability | Host behavior |
 | --- | --- |
-| `host-complete` | If in `initialized`, show **완료** immediately left of **닫기** and send `request-complete`. The editor returns its normal `complete` with an editor-generated `requestId` and PNG; only the usual validated attachment and `ack` flow closes the workbench. |
+| `host-complete` | If in `initialized`, show **완료** immediately left of **닫기** and send `request-complete`. The editor returns its normal `complete` with an editor-generated `requestId` and the negotiated image; only the usual validated attachment and `ack` flow closes the workbench. |
 | `project-download` | If in `initialized`, show **작업 파일** in **더 보기** and send `request-project-download`; the editor performs its normal project download in place. |
 | `png-download` | If in `initialized`, show **PNG 다운로드** in **더 보기** and send `request-png-download`. |
 | `png-copy` | If in `initialized`, show **PNG 복사** in **더 보기** and send `request-png-copy`. Clipboard access is subject to browser permission and user-activation rules; the editor must report failures instead of claiming success. |

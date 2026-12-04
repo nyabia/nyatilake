@@ -109,6 +109,7 @@ pub async fn append(
     for row in rows {
         notes.entry(row.note_id).or_default().push(Attachment {
             url: format!("/remote-media/{}", row.id),
+            download_url: Some(format!("/remote-media/{}/download", row.id)),
             preview_url: None,
             id: row.id,
             mime_type: attachment_format::normalized(&row.declared_mime).to_owned(),
@@ -264,6 +265,17 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Response, StatusCode> {
+    response(id, headers, false).await
+}
+
+pub async fn serve_download(
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    response(id, headers, true).await
+}
+
+async fn response(id: String, headers: HeaderMap, download: bool) -> Result<Response, StatusCode> {
     if !config().federation_enabled {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -320,7 +332,11 @@ pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Respons
         return Err(StatusCode::NOT_FOUND);
     }
     // Only a public shared copy may be redirected to its public link.
-    cached.respond(&headers, !source.restricted && !proxy).await
+    if download {
+        cached.download(&headers, &id).await
+    } else {
+        cached.respond(&headers, !source.restricted && !proxy).await
+    }
 }
 
 pub async fn cleanup() -> anyhow::Result<()> {

@@ -108,6 +108,7 @@ impl Broker {
         }
         if kind == "start" || kind == "start-with-upload-confirmation" {
             let _ = Reflect::set(&packet, &"hostToolbar".into(), &true.into());
+            let _ = Reflect::set(&packet, &"acceptsWebP".into(), &true.into());
         }
         if let Some(request) = request {
             let _ = Reflect::set(&packet, &"requestId".into(), &request.into());
@@ -298,8 +299,8 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
         Phase::Unavailable => notice.as_deref().unwrap_or(UNAVAILABLE),
         Phase::Drawing if !approved => UNAVAILABLE,
         Phase::Drawing => notice.as_deref().unwrap_or(match (recovery, complete) {
-            (true, true) => "편집기의 저장 상태를 확인하세요. ‘완료’를 누르면 PNG를 업로드해 첨부해요.",
-            (true, false) => "편집기의 저장 상태를 확인하세요. 편집기 안의 ‘완료’를 누르면 PNG를 업로드해 첨부해요.",
+            (true, true) => "편집기의 저장 상태를 확인하세요. ‘완료’를 누르면 그림을 업로드해 첨부해요.",
+            (true, false) => "편집기의 저장 상태를 확인하세요. 편집기 안의 ‘완료’를 누르면 그림을 업로드해 첨부해요.",
             (false, true) => "자동 복구를 사용할 수 없어요. 닫기 전에 필요한 작업 파일을 저장해 주세요.",
             (false, false) => "자동 복구를 사용할 수 없어요. 닫기 전 작업 파일을 저장하거나 편집기 안의 ‘완료’로 첨부해 주세요.",
         }),
@@ -361,8 +362,8 @@ async fn prepare_attachment(
     }
 
     if recovery {
-        let png = pending.local_file().expect("browser PNG is a local file").clone();
-        let attachment = crate::media_api::upload_media(None, Some(invocation.account_id.clone()), png.into())
+        let image = pending.local_file().expect("browser image is a local file").clone();
+        let attachment = crate::media_api::upload_media(None, Some(invocation.account_id.clone()), image.into())
             .await.map_err(|_| "그림을 업로드하지 못했어요. 로그인 상태와 연결을 확인하고 다시 시도해 주세요.".to_owned())?;
         pending.set_uploaded(attachment);
     }
@@ -383,8 +384,8 @@ fn pending_file(files: usize, max_bytes: u64, file: File) -> Result<PendingFile,
             bytes_label(max_bytes as i64)
         ));
     }
-    if file.type_() != "image/png" || file.size() < 33.0 {
-        return Err("PNG 그림이 아니에요.".into());
+    if !matches!(file.type_().as_str(), "image/png" | "image/webp") || file.size() == 0.0 {
+        return Err("PNG 또는 WebP 그림이 아니에요.".into());
     }
-    PendingFile::browser_png(file).ok_or_else(|| "그림 파일을 추가하지 못했어요.".into())
+    PendingFile::browser_image(file).ok_or_else(|| "그림 파일을 추가하지 못했어요.".into())
 }

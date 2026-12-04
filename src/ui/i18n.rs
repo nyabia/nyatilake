@@ -114,6 +114,7 @@ messages! {
     ImageFit => "image-fit",
     ImageReadingWidth => "image-reading-width",
     ImageNewTab => "image-new-tab",
+    ImageDownload => "image-download",
     ImageClose => "image-close",
     ImageLoadFailed => "image-load-failed",
     AdminHeading => "admin-heading",

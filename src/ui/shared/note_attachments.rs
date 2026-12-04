@@ -51,7 +51,7 @@ pub(in crate::ui) fn NoteAttachments(attachments: Vec<Attachment>) -> Element {
             if let Some((images, index)) = gallery {
                 {let previous = index.checked_sub(1).map(|at| images[at].id.clone());
                 let next = images.get(index + 1).map(|attachment| attachment.id.clone());
-                rsx! { ImageViewer { url: images[index].url.clone(), alt: images[index].alt.clone(), index, total: images.len(),
+                rsx! { ImageViewer { url: images[index].url.clone(), download_url: images[index].download_url.clone(), alt: images[index].alt.clone(), index, total: images.len(),
                     on_step: move |step| {
                         let target = if step < 0 { &previous } else { &next };
                         if let Some(id) = target {
@@ -98,7 +98,9 @@ fn NoteAttachment(
                 } else if attachment.mime_type.starts_with("audio/") {
                     audio { src: "{attachment.url}", controls: true, preload: "none", aria_label: "첨부 오디오" }
                 }
-                a { href: "{attachment.url}", download: "", rel: "noopener noreferrer", class: "text-button", if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" } }
+                if let Some(download_url) = &attachment.download_url {
+                    a { href: "{download_url}", download: "", rel: "noopener noreferrer", class: "text-button", if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" } }
+                }
             }
         }
     }
@@ -199,6 +201,7 @@ mod tests {
         let mut attachment = Attachment {
             id: "one".into(),
             url: "/media/one".into(),
+            download_url: Some("/media/one/download".into()),
             preview_url: None,
             blurhash: None,
             mime_type: "image/webp".into(),

@@ -280,6 +280,9 @@ pub struct Attachment {
     pub id: String,
     /// Full viewer URL for the image (or the media file for audio/video).
     pub url: String,
+    /// Authorized same-origin download URL, independent of the viewer's storage URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
     /// Smaller timeline image, when the server stored a separate preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_url: Option<String>,

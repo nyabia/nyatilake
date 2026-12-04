@@ -4,6 +4,8 @@
 //! metadata dropped), never upscale, and share the timeline preview spec.
 //! Video, audio, remote media and emoji keep their own pipelines.
 
+mod animated_webp;
+
 use super::super::auth;
 use dioxus::prelude::ServerFnError;
 use image::{
@@ -234,40 +236,43 @@ fn animation(
     let (preview_data, preview_w, preview_h) =
         encode_capped(&frame, preview_edge, u64::MAX, preview_bytes, Some(PREVIEW_QUALITY))?;
 
-    // Existing animation sanitizer: fresh infinite-loop GIF, metadata stripped,
-    // animation preserved. A re-encode can grow past the byte cap, so retry
-    // with a smaller long edge a bounded number of times.
-    let mime = format.to_mime_type();
-    let mut edge = limits.edge;
-    let mut upload = None;
-    for _ in 0..ANIMATION_ATTEMPTS {
-        match crate::server::federation::attachment_format::sanitize_image(
-            bytes.to_vec(),
-            mime,
-            mime,
-            edge,
-            limits.bytes,
-        ) {
-            Ok(rendered) => {
-                upload = Some(rendered);
+    // Re-encode animation without metadata, retrying within the byte budget.
+    let upload = if format == ImageFormat::WebP {
+        animated_webp::sanitize(bytes, limits)?
+    } else {
+        let mime = format.to_mime_type();
+        let mut edge = limits.edge;
+        let mut upload = None;
+        for _ in 0..ANIMATION_ATTEMPTS {
+            match crate::server::federation::attachment_format::sanitize_image(
+                bytes.to_vec(),
+                mime,
+                mime,
+                edge,
+                limits.bytes,
+            ) {
+                Ok(rendered) => {
+                    upload = Some(rendered);
+                    break;
+                }
+                Err(status)
+                    if status == dioxus::server::axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+                }
+                Err(_) => break,
+            }
+            let next = (edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
+            if next == edge {
                 break;
             }
-            Err(status)
-                if status == dioxus::server::axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE => {}
-            Err(_) => break,
+            edge = next;
         }
-        let next = (edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
-        if next == edge {
-            break;
-        }
-        edge = next;
-    }
-    let upload = upload.ok_or_else(|| {
-        auth::error(
-            400,
-            "애니메이션 이미지를 처리하지 못했습니다(형식 또는 크기 한도).",
-        )
-    })?;
+        upload.ok_or_else(|| {
+            auth::error(
+                400,
+                "애니메이션 이미지를 처리하지 못했습니다(형식 또는 크기 한도).",
+            )
+        })?
+    };
 
     Ok(ProcessedNoteAttachment {
         viewer: AttachmentRendition {
