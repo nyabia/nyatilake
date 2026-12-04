@@ -1,4 +1,5 @@
 pub(crate) mod monitoring;
+pub(crate) mod stream_metrics;
 
 use super::{
     auth, db,
@@ -846,7 +847,7 @@ pub async fn subscribe(
 pub async fn stream() -> Result<ServerEvents<LiveEvent>, ServerFnError> {
     let headers = auth::request_headers()?;
     let account = auth::require_user().await?.id;
-    let updates = subscribe(account).await?;
+    let updates = subscribe(account.clone()).await?;
     let stream = async_stream::stream! {
         futures_util::pin_mut!(updates);
         while let Some(event) = updates.next().await {
@@ -854,7 +855,7 @@ pub async fn stream() -> Result<ServerEvents<LiveEvent>, ServerFnError> {
             yield Ok::<_, dioxus::server::axum::BoxError>(event);
         }
     };
-    Ok(ServerEvents::from_stream(stream))
+    Ok(ServerEvents::from_stream(stream_metrics::connection(&account, stream)))
 }
 
 #[cfg(test)]

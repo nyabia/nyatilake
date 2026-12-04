@@ -55,11 +55,20 @@ pub(crate) async fn status(id: &str, digest: &str, point: OperationsPoint) -> Re
         let mut status = Status { sampled, current, active_users, queue_depth, queue_age, web, workers, nodes: vec![],
             limits: None, reason: "metrics".into(), ordinary_open: manual && automatic };
         if point == OperationsPoint::NodeLoad {
+            use operations_node_streams as streams;
+            let measurements: std::collections::HashMap<_, _> = streams::table
+                .select((streams::node_id, streams::connections, streams::accounts, streams::peak))
+                .load::<(String, i64, Option<i64>, Option<i64>)>(conn).await?
+                .into_iter().map(|(id, connections, accounts, peak)| (id, (connections, accounts, peak))).collect();
             status.nodes = n::table.order((n::fresh.desc(), n::role, n::node_id)).select((n::node_id, n::role, n::observed_at,
                 n::fresh, n::responsive, n::scheduler_ms, n::parallelism, n::pool_used, n::pool_limit, n::pool_waiting, n::resident_kib, n::cpu_percent))
                 .load::<(String, String, DateTime<Utc>, bool, bool, i64, i32, i32, i32, i32, Option<i64>, Option<i32>)>(conn).await?
-                .into_iter().map(|(id, role, seen, fresh, responsive, scheduler_ms, parallelism, pool_used, pool_limit, pool_waiting, resident_kib, cpu_percent)|
-                    Node { id, role, seen, fresh, responsive, scheduler_ms, parallelism, pool_used, pool_limit, pool_waiting, resident_kib, cpu_percent }).collect();
+                .into_iter().map(|(id, role, seen, fresh, responsive, scheduler_ms, parallelism, pool_used, pool_limit, pool_waiting, resident_kib, cpu_percent)| {
+                    let (stream_connections, stream_accounts, stream_peak) = measurements.get(&id)
+                        .map_or((None, None, None), |&(connections, accounts, peak)| (Some(connections), accounts, peak));
+                    Node { id, role, seen, fresh, responsive, scheduler_ms, parallelism, pool_used, pool_limit, pool_waiting, resident_kib, cpu_percent,
+                        stream_connections, stream_accounts, stream_peak }
+                }).collect();
         } else if let Some((users_per_web, jobs_per_worker, max_age_seconds, evaluated, valid, why)) = p::table.find(id)
             .select((p::users_per_web, p::jobs_per_worker, p::max_age_seconds, p::evaluated_generation,
                 p::valid_until.gt(statement_timestamp()), p::reason)).first::<(i32, i32, i32, Option<i64>, bool, String)>(conn).await.optional()? {

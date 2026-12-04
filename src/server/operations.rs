@@ -56,6 +56,7 @@ async fn heartbeat(id: &str, role: &str, parallelism: i32, cpu: Option<i32>, due
     let used = pool.size.saturating_sub(pool.available) as i32;
     let mut conn = db::connection().await?;
     let delay = due.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let streams = super::events::stream_metrics::snapshot();
     conn.transaction(async |conn| {
         extensions::lock_catalog(conn).await?;
         diesel::insert_into(n::table).values((n::node_id.eq(id), n::role.eq(role), n::observed_at.eq(statement_timestamp()),
@@ -66,6 +67,15 @@ async fn heartbeat(id: &str, role: &str, parallelism: i32, cpu: Option<i32>, due
                 n::pool_waiting.eq(excluded(n::pool_waiting)), n::resident_kib.eq(excluded(n::resident_kib)),
                 n::cpu_percent.eq(excluded(n::cpu_percent))))
             .execute(conn).await?;
+        use tables::operations_node_streams as streams_table;
+        diesel::insert_into(streams_table::table).values((
+            streams_table::node_id.eq(id), streams_table::connections.eq(streams.connections),
+            streams_table::accounts.eq(streams.accounts), streams_table::peak.eq(streams.peak),
+        )).on_conflict(streams_table::node_id).do_update().set((
+            streams_table::connections.eq(excluded(streams_table::connections)),
+            streams_table::accounts.eq(excluded(streams_table::accounts)),
+            streams_table::peak.eq(excluded(streams_table::peak)),
+        )).execute(conn).await?;
         diesel::select(operations_sample_fleet()).get_result::<bool>(conn).await?;
         Ok(())
     }).await

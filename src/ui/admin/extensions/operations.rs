@@ -47,6 +47,9 @@ fn NodeDetails(node: Node) -> Element {
     let seen = node.seen.format("%F %T").to_string();
     let memory = node.resident_kib.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
     let cpu = node.cpu_percent.map(|v| format!("{v}%")).unwrap_or_else(|| "—".into());
+    let connections = node.stream_connections.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
+    let accounts = node.stream_accounts.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
+    let peak = node.stream_peak.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
     rsx! {
         details { summary { "{node.role} · " {state.text()} " · {node.id}" }
             dl { class: "storage-details",
@@ -55,6 +58,9 @@ fn NodeDetails(node: Node) -> Element {
                 div { dt { {Message::OpsRuntime.text()} } dd { "{node.scheduler_ms} · {node.parallelism}" } }
                 div { dt { {Message::OpsCpu.text()} } dd { "{cpu}" } }
                 div { dt { {Message::OpsRss.text()} } dd { "{memory}" } }
+                div { dt { {Message::OpsStreams.text()} } dd { "{connections}" } }
+                div { dt { {Message::OpsStreamAccounts.text()} } dd { "{accounts}" } }
+                div { dt { {Message::OpsStreamPeak.text()} } dd { "{peak}" } }
             }
         }
     }

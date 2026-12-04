@@ -16,6 +16,12 @@ diesel::table! {
 }
 
 diesel::table! {
+    operations_node_streams (node_id) {
+        node_id -> Text, connections -> BigInt, accounts -> Nullable<BigInt>, peak -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
     operations_sample (singleton) {
         singleton -> Bool, observed_at -> Timestamptz, active_users -> BigInt, queue_depth -> BigInt, queue_age -> BigInt,
     }

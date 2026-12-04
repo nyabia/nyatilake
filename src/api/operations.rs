@@ -22,6 +22,7 @@ pub struct Node {
     pub fresh: bool, pub responsive: bool, pub scheduler_ms: i64, pub parallelism: i32,
     pub cpu_percent: Option<i32>,
     pub pool_used: i32, pub pool_limit: i32, pub pool_waiting: i32, pub resident_kib: Option<i64>,
+    pub stream_connections: Option<i64>, pub stream_accounts: Option<i64>, pub stream_peak: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
