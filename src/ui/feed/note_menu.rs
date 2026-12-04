@@ -118,6 +118,7 @@ pub(in crate::ui) fn NoteMenu(
         }
     });
 
+    let mut populated = use_signal(|| false);
     let mut feedback = use_signal(|| CopyFeedback::Idle);
     let (origin_label, origin_url) = if remote_author {
         (Message::NoteActionViewRemote, source_url.clone())
@@ -143,6 +144,11 @@ pub(in crate::ui) fn NoteMenu(
         }
         div { class: "note-action-popover note-more-popover", id: &id, "popover": "auto",
             role: "group", aria_label: Message::NoteActionMore.text(),
+            ontoggle: move |event| {
+                if !*populated.peek() && super::popover_open(event) {
+                    populated.set(true);
+                }
+            },
             NoteMenuItem { label: Message::NoteActionCopy.text(), autofocus: true, onclick: copy, Copy {} }
             match feedback() {
                 CopyFeedback::Idle => rsx! {},
@@ -168,37 +174,39 @@ pub(in crate::ui) fn NoteMenu(
                     }
                 },
             }
-            if let Some(file) = on_folders {
-                NoteMenuItem { label: Message::BookmarkFileNote.text(), action: "bookmark-folders",
-                    popup: id.clone(), popup_action: "hide", aria_haspopup: "dialog",
-                    onclick: move |_| file.call(trigger.peek().clone()), lucide_dioxus::FolderInput {} }
-            }
-            NoteMenuItem { label: Message::NoteActionThread.text(), popup: id.clone(), popup_action: "hide", onclick: open, MessageCircle {} }
-            if let Some(url) = origin_url {
-                NoteMenuItem { label: origin_label.text(), href: url, ExternalLink {} }
-            } else if remote_author {
-                NoteMenuItem { label: origin_label.text(), disabled: true, title: Message::NoteOriginMissing.text(), ExternalLink {} }
-            }
-            if let Some(popup) = reaction_people {
-                NoteMenuItem { label: Message::ReactionPeople.text(), reaction_popup: popup.clone(),
-                    popup: popup.clone(), aria_controls: &popup, aria_haspopup: "dialog", Users {} }
-            }
-            if can_revise {
-                NoteMenuItem { label: Message::NoteActionEdit.text(), action: "edit", aria_haspopup: "dialog",
-                    popup: id.clone(), popup_action: "hide", onclick: move |_| owner_action.call(OwnedAction::Edit), Pencil {} }
-                NoteMenuItem { label: Message::NoteActionRedraft.text(), action: "redraft", aria_haspopup: "dialog",
-                    popup: id.clone(), popup_action: "hide", onclick: move |_| owner_action.call(OwnedAction::Redraft), PencilLine {} }
-            }
-            if let Some(pinned) = pin_state {
-                NoteMenuItem { label: if pinned { Message::NoteActionUnpin.text() } else { Message::NoteActionPin.text() },
-                    disabled: pin_busy(), onclick: move |_| owner_action.call(OwnedAction::Pin(!pinned)), Pin {} }
-            }
-            if let Some(message) = pin_error() {
-                small { class: "copy-feedback", role: "alert", "{message}" }
-            }
-            if let Some(on_delete) = on_delete {
-                NoteMenuItem { label: Message::NoteActionRemove.text(), danger: true, popup: id.clone(), popup_action: "hide",
-                    onclick: move |_| on_delete.call(()), Trash {} }
+            if populated() {
+                if let Some(file) = on_folders {
+                    NoteMenuItem { label: Message::BookmarkFileNote.text(), action: "bookmark-folders",
+                        popup: id.clone(), popup_action: "hide", aria_haspopup: "dialog",
+                        onclick: move |_| file.call(trigger.peek().clone()), lucide_dioxus::FolderInput {} }
+                }
+                NoteMenuItem { label: Message::NoteActionThread.text(), popup: id.clone(), popup_action: "hide", onclick: open, MessageCircle {} }
+                if let Some(url) = origin_url {
+                    NoteMenuItem { label: origin_label.text(), href: url, ExternalLink {} }
+                } else if remote_author {
+                    NoteMenuItem { label: origin_label.text(), disabled: true, title: Message::NoteOriginMissing.text(), ExternalLink {} }
+                }
+                if let Some(popup) = reaction_people {
+                    NoteMenuItem { label: Message::ReactionPeople.text(), reaction_popup: popup.clone(),
+                        popup: popup.clone(), aria_controls: &popup, aria_haspopup: "dialog", Users {} }
+                }
+                if can_revise {
+                    NoteMenuItem { label: Message::NoteActionEdit.text(), action: "edit", aria_haspopup: "dialog",
+                        popup: id.clone(), popup_action: "hide", onclick: move |_| owner_action.call(OwnedAction::Edit), Pencil {} }
+                    NoteMenuItem { label: Message::NoteActionRedraft.text(), action: "redraft", aria_haspopup: "dialog",
+                        popup: id.clone(), popup_action: "hide", onclick: move |_| owner_action.call(OwnedAction::Redraft), PencilLine {} }
+                }
+                if let Some(pinned) = pin_state {
+                    NoteMenuItem { label: if pinned { Message::NoteActionUnpin.text() } else { Message::NoteActionPin.text() },
+                        disabled: pin_busy(), onclick: move |_| owner_action.call(OwnedAction::Pin(!pinned)), Pin {} }
+                }
+                if let Some(message) = pin_error() {
+                    small { class: "copy-feedback", role: "alert", "{message}" }
+                }
+                if let Some(on_delete) = on_delete {
+                    NoteMenuItem { label: Message::NoteActionRemove.text(), danger: true, popup: id.clone(), popup_action: "hide",
+                        onclick: move |_| on_delete.call(()), Trash {} }
+                }
             }
         }
     }
