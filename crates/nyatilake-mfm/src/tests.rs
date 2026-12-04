@@ -93,6 +93,68 @@ fn effects_are_allowlisted_bounded_and_preserve_unsupported_source() {
 }
 
 #[test]
+fn nested_sparkle_and_animated_colors_preserve_the_content() {
+    let source = "<center>$[sparkle $[rainbow.speed=3s $[bg.color=20152e $[fg.color=ff66cc $[tada TITLE 🐱]]]]]</center>";
+    let document = parse(source);
+    assert!(!document.limited);
+    let [Node::Center(children)] = document.nodes.as_slice() else {
+        panic!("expected center: {document:?}");
+    };
+    let expected = [
+        ("sparkle", "mfm-effect mfm-sparkle", ""),
+        ("rainbow", "mfm-effect mfm-rainbow", "--mfm-speed:3s;--mfm-delay:0s;"),
+        ("bg", "mfm-effect", "background-color:#20152e;"),
+        ("fg", "mfm-effect", "color:#ff66cc;"),
+        ("tada", "mfm-effect mfm-tada", "--mfm-speed:1s;--mfm-delay:0s;"),
+    ];
+    let mut children = children.as_slice();
+    for (name, class, style) in expected {
+        let [Node::Function { effect, children: nested }] = children else {
+            panic!("expected {name}: {children:?}");
+        };
+        assert_eq!((effect.name(), effect.class(), effect.style()), (name, class, style));
+        children = nested;
+    }
+    assert_eq!(children, [Node::Text("TITLE ".into()), Node::UnicodeEmoji("🐱".into())]);
+    assert_eq!(to_plain_text(&document), "TITLE 🐱");
+}
+
+#[test]
+fn sparkle_and_list_animations_parse_without_hiding_neighbors() {
+    let document = parse("$[sparkle SPARKLE]\n- $[jelly jelly] 🐱\n- $[bounce bounce]");
+    assert!(!document.limited);
+    assert_eq!(to_plain_text(&document), "SPARKLE\n- jelly 🐱\n- bounce");
+    let [Node::Function { effect, .. }, Node::Newline, Node::Text(_),
+        Node::Function { effect: jelly, .. }, Node::Text(_), Node::UnicodeEmoji(_),
+        Node::Newline, Node::Text(_), Node::Function { effect: bounce, .. }] = document.nodes.as_slice() else {
+        panic!("expected decorated list: {document:?}");
+    };
+    assert_eq!(effect.name(), "sparkle");
+    assert!(effect.is_animated());
+    assert_eq!(jelly.name(), "jelly");
+    assert_eq!(bounce.name(), "bounce");
+}
+
+#[test]
+fn sparkle_rejects_arguments_and_counts_toward_animation_budget() {
+    for source in [
+        "$[sparkle.speed=3s text]",
+        "$[sparkle.foo=bar text]",
+        "$[fg.color=ff66cc;display:none text]",
+        "$[bg.color=20152e,url=x text]",
+        "$[rainbow.speed=3s;display:none text]",
+    ] {
+        assert_eq!(parse(source).nodes, [Node::Text(source.into())], "{source}");
+    }
+    let source = "$[sparkle x] ".repeat(MAX_ANIMATIONS + 1);
+    let document = parse(&source);
+    assert!(document.limited);
+    assert!(to_plain_text(&document).ends_with("$[sparkle x] "));
+    let source = "$[sparkle $[rainbow unfinished";
+    assert_eq!(to_plain_text(&parse(source)), source);
+}
+
+#[test]
 fn misskey_border_wraps_nested_colors_inside_multiline_bold() {
     let source = concat!(
         "@reader@peer.example \n",

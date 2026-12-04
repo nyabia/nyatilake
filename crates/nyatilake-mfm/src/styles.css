@@ -18,7 +18,6 @@
     animation-iteration-count: infinite;
     animation-timing-function: linear;
 }
-.mfm .mfm-effect .mfm-effect { animation:none!important; transform:none!important; font-size:inherit!important; }
 .mfm .mfm-tada { animation-name:mfm-tada; animation-fill-mode:both; font-size:150%; }
 .mfm .mfm-jelly { animation-name:mfm-jelly; animation-fill-mode:both; }
 .mfm .mfm-twitch { animation-name:mfm-twitch; animation-timing-function:ease; }
@@ -29,10 +28,22 @@
 .mfm .mfm-jump { animation-name:mfm-jump; }
 .mfm .mfm-bounce { animation-name:mfm-bounce; transform-origin:center bottom; }
 .mfm .mfm-rainbow { animation-name:mfm-rainbow; }
+.mfm .mfm-sparkle { position:relative; }
+.mfm .mfm-sparkle::after {
+    content:"";
+    position:absolute;
+    inset:-.2em;
+    pointer-events:none;
+    background:
+        radial-gradient(circle, currentColor 0 1px, transparent 2px) 0 0 / .7em .7em,
+        radial-gradient(circle, currentColor 0 1px, transparent 2px) .35em .35em / 1em 1em;
+    animation:mfm-sparkle 1.5s ease-in-out infinite alternate;
+}
 .mfm .mfm-blur { filter:blur(.2em); }
 .mfm .mfm-blur:hover, .mfm .mfm-blur:focus { filter:none; }
 @media (prefers-reduced-motion:reduce) {
     .mfm .mfm-effect { animation:none!important; }
+    .mfm .mfm-sparkle::after { animation:none; }
     .mfm .mfm-rainbow {
         background-image:linear-gradient(to right, red, orange, yellow, lime, cyan, blue, magenta);
         background-clip:text;
@@ -162,6 +173,11 @@
 @keyframes mfm-rainbow {
     0% { filter: hue-rotate(0deg) contrast(150%) saturate(150%); }
     100% { filter: hue-rotate(360deg) contrast(150%) saturate(150%); }
+}
+
+@keyframes mfm-sparkle {
+    from { opacity:.25; }
+    to { opacity:.9; }
 }
 
 .inline-custom-emoji {

@@ -20,7 +20,7 @@ impl Effect {
     pub fn is_animated(&self) -> bool {
         matches!(
             self.name.as_str(),
-            "tada" | "jelly" | "twitch" | "shake" | "spin" | "jump" | "bounce" | "rainbow"
+            "tada" | "jelly" | "twitch" | "shake" | "spin" | "jump" | "bounce" | "rainbow" | "sparkle"
         )
     }
 }
@@ -200,6 +200,8 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             "mfm-effect"
         }
 
+        "sparkle" => "mfm-effect mfm-sparkle",
+
         "blur" => "mfm-effect mfm-blur",
         _ => return None,
     };
@@ -266,6 +268,6 @@ fn take_number<'a>(
     (number.is_finite() && (min..=max).contains(&number)).then_some(number)
 }
 
-/// Shared stylesheet for the Dioxus adapter. Nested transforms/animations are
-/// disabled, and the containing note clips effects instead of covering controls.
+/// Shared stylesheet for the Dioxus adapter. The containing note clips effects
+/// instead of covering controls.
 pub const STYLES: &str = include_str!("styles.css");
