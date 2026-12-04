@@ -9,6 +9,8 @@ pub(crate) const COMPOSER: &str = "composer";
 pub(crate) const PRESENTATION: &str = "presentation";
 pub(crate) const PROFILE: &str = "profile";
 pub(crate) const DECK_WIDGET: &str = "deck-widget";
+pub(crate) const LINK_PREVIEW: &str = "link-preview";
+pub(crate) const SIGNUP_CAPTCHA: &str = "signup-captcha";
 const ATTACHMENT_POINT: &str = "composer.attachment/v1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +27,12 @@ pub(crate) struct Manifest {
     pub webapp: Option<Webapp>,
     #[serde(default)]
     pub federation: Federation,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<super::OperationsPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signup_captcha: Option<super::CaptchaProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_preview: Option<super::LinkPreviewProvider>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,12 +144,22 @@ impl Manifest {
         ensure!(label(&self.name), "invalid package name");
         ensure!(self.version.len() <= 64 && semver::Version::parse(&self.version).is_ok(), "expected a SemVer version");
         ensure!(self.license.len() <= 128 && spdx::Expression::parse(&self.license).is_ok(), "expected an SPDX license expression");
-        ensure!(self.server.is_some() || self.webapp.is_some(), "expected server or webapp");
+        ensure!(self.server.is_some() || self.webapp.is_some() || !self.operations.is_empty()
+            || self.signup_captcha.is_some() || self.link_preview.is_some(), "expected a supported extension point");
 
         let mut capabilities = HashSet::new();
         for name in &self.capabilities {
-            ensure!(matches!(name.as_str(), COMPOSER | DECK_WIDGET | PRESENTATION | PROFILE), "unsupported capability {name}");
+            ensure!(matches!(name.as_str(), COMPOSER | DECK_WIDGET | PRESENTATION | PROFILE | LINK_PREVIEW | SIGNUP_CAPTCHA)
+                || super::OperationsPoint::ALL.iter().any(|p| p.capability() == name), "unsupported capability {name}");
             ensure!(capabilities.insert(name), "duplicate capability {name}");
+        }
+        super::captcha_provider::validate(self)?;
+        if let Some(provider) = &self.link_preview {
+            ensure!(self.grants(LINK_PREVIEW) && provider.valid(), "invalid link preview declaration or capability");
+        }
+        let mut points = HashSet::new();
+        for point in &self.operations {
+            ensure!(points.insert(point) && self.grants(point.capability()), "duplicate operations point or missing capability");
         }
 
         let mut iris = HashSet::new();

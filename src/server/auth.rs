@@ -2,6 +2,8 @@ use super::{
     db::{self, UserRow},
     schema::{account_authenticators, accounts, sessions},
 };
+use super::signup_captcha::Admission;
+use crate::api::signup_captcha::CaptchaProof;
 use crate::models::Account;
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, SaltString},
@@ -107,17 +109,22 @@ async fn require_session() -> Result<(UserRow, String), ServerFnError> {
 
 async fn user_from_session_hash(session_hash: &str) -> Result<Option<UserRow>, ServerFnError> {
     let mut conn = db::connection().await?;
-    sessions::table
+    let result = sessions::table
         .inner_join(accounts::table)
         .filter(sessions::token_hash.eq(session_hash))
         .filter(sessions::expires_at.gt(Utc::now()))
         .filter(accounts::host.is_null())
         .filter(accounts::is_suspended.eq(false))
-        .select(UserRow::as_select())
-        .first(&mut conn)
+        .select((UserRow::as_select(), super::operations::operations_activity_due(accounts::id)))
+        .first::<(UserRow, bool)>(&mut conn)
         .await
         .optional()
-        .map_err(db::internal)
+        .map_err(db::internal)?;
+    let Some((user, due)) = result else { return Ok(None); };
+    if due {
+        super::operations::touch(&mut conn, &user.id).await.map_err(db::internal)?;
+    }
+    Ok(Some(user))
 }
 
 pub async fn current_user() -> Result<Option<UserRow>, ServerFnError> {
@@ -145,7 +152,7 @@ pub(in crate::server) async fn mutation_user_for(expected_account_id: Option<&st
     Ok(user)
 }
 
-fn require_expected_account(account_id: &str, expected_account_id: Option<&str>) -> Result<(), ServerFnError> {
+pub(super) fn require_expected_account(account_id: &str, expected_account_id: Option<&str>) -> Result<(), ServerFnError> {
     if expected_account_id.is_some_and(|expected| expected != account_id) {
         return Err(error(412, "이 작업을 시작한 계정으로 다시 로그인해 주세요."));
     }
@@ -273,6 +280,7 @@ async fn issue_session(
         ))
         .execute(conn)
         .await?;
+    super::operations::touch(conn, account_id).await?;
     Ok(token)
 }
 
@@ -372,10 +380,7 @@ pub fn valid_username(username: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-async fn new_credentials(
-    username: String,
-    password: String,
-) -> Result<(String, String), ServerFnError> {
+fn signup_username(username: &str, password: &str) -> Result<String, ServerFnError> {
     let username = username.trim().to_ascii_lowercase();
     if !valid_username(&username) {
         return Err(error(
@@ -383,15 +388,18 @@ async fn new_credentials(
             "아이디는 영문 소문자·숫자·밑줄 1~32자여야 합니다.",
         ));
     }
-    validate_new_password(&password)?;
+    validate_new_password(password)?;
+    Ok(username)
+}
+
+async fn hash_new_password(password: String) -> Result<String, ServerFnError> {
     let permit = password_permit()?;
-    let hash = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _permit = permit;
         hash_password(&password)
     })
     .await
-    .map_err(db::internal)??;
-    Ok((username, hash))
+    .map_err(db::internal)?
 }
 
 async fn insert_account(
@@ -426,7 +434,8 @@ pub async fn create_account(
     password: String,
     is_admin: bool,
 ) -> Result<Account, ServerFnError> {
-    let (username, hash) = new_credentials(username, password).await?;
+    let username = signup_username(&username, &password)?;
+    let hash = hash_new_password(password).await?;
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
         claim_initial_setup(conn).await?;
@@ -449,14 +458,16 @@ async fn claim_initial_setup(conn: &mut diesel_async::AsyncPgConnection) -> Quer
 
 const INVITATION_UNAVAILABLE: &str = "사용할 수 없는 초대 링크입니다.";
 
-pub async fn signup(
+pub(crate) async fn signup(
     username: String,
     password: String,
     invitation: Option<String>,
+    captcha: Option<CaptchaProof>,
 ) -> Result<Account, ServerFnError> {
     use super::{membership, schema::site_settings as site};
 
     require_same_origin()?;
+    private_response();
 
     let invitation = invitation
         .map(|token| {
@@ -464,7 +475,7 @@ pub async fn signup(
         })
         .transpose()?;
 
-    {
+    let bootstrap = {
         let mut conn = db::connection().await?;
         if let Some(hash) = invitation.as_deref() {
             if !membership::available(&mut conn, hash)
@@ -473,17 +484,20 @@ pub async fn signup(
             {
                 return Err(error(403, INVITATION_UNAVAILABLE));
             }
-        } else if !site::table
-            .find(true)
-            .select(site::registration_open.or(site::initial_setup))
-            .first::<bool>(&mut conn)
-            .await
-            .map_err(db::internal)?
-        {
-            return Err(registration_closed());
+            false
+        } else {
+            let (initial, open) = site::table.find(true)
+                .select((site::initial_setup, site::registration_open.and(super::operations::operations_capacity_open())))
+                .first::<(bool, bool)>(&mut conn).await.map_err(db::internal)?;
+            if !initial && !open {
+                return Err(registration_closed());
+            }
+            initial
         }
-    }
-    let (username, hash) = new_credentials(username, password).await?;
+    };
+    let username = signup_username(&username, &password)?;
+    let admission = if bootstrap { Admission::Bootstrap } else { Admission::prepare(captcha).await? };
+    let hash = hash_new_password(password).await?;
     let mut conn = db::connection().await?;
 
     let (user, token) = register(
@@ -491,6 +505,7 @@ pub async fn signup(
         &username,
         hash,
         invitation.as_deref(),
+        admission,
         session_duration(),
     )
     .await
@@ -508,24 +523,24 @@ async fn register(
     username: &str,
     password_hash: String,
     invitation_hash: Option<&str>,
+    admission: Admission,
     duration: Duration,
 ) -> Result<(UserRow, String), db::TransactionError> {
-    use super::{membership, schema::site_settings as site};
+    use super::membership;
     conn.transaction(async |conn| {
-        let is_admin = claim_initial_setup(conn).await?;
+        let is_admin = matches!(admission, Admission::Bootstrap);
+        if is_admin && (invitation_hash.is_some() || !claim_initial_setup(conn).await?) {
+            return Err(registration_closed().into());
+        }
         if let Some(hash) = invitation_hash {
             if !membership::consume(conn, hash).await? {
                 return Err(error(403, INVITATION_UNAVAILABLE).into());
             }
-        } else if !is_admin
-            && !site::table
-                .find(true)
-                .select(site::registration_open)
-                .for_share()
-                .first::<bool>(conn)
-                .await?
-        {
+        } else if !is_admin && !super::operations::ordinary_registration_allowed(conn).await? {
             return Err(registration_closed().into());
+        }
+        if !is_admin {
+            admission.confirm(conn).await?;
         }
         let user = insert_account(conn, username, password_hash, is_admin).await?;
         let token = issue_session(conn, &user.id, duration).await?;
@@ -583,11 +598,19 @@ mod invitation_tests {
             .await
             .unwrap();
 
+        let stale = register(&mut conn, &first, "test-password-hash".into(), Some(&hash),
+            Admission::Open("stale-policy".into()), duration).await;
+        assert!(matches!(stale, Err(db::TransactionError(ServerFnError::ServerError { code: 409, .. }))));
+        assert!(membership::available(&mut conn, &hash).await.unwrap());
+
+        let admission = Admission::open_fixture(&mut conn).await;
+
         let duplicate = register(
             &mut conn,
             &existing,
             "test-password-hash".into(),
             Some(&hash),
+            admission,
             duration,
         )
         .await;
@@ -600,12 +623,15 @@ mod invitation_tests {
         ));
         assert!(membership::available(&mut conn, &hash).await.unwrap());
 
+        let first_admission = Admission::open_fixture(&mut conn).await;
+        let second_admission = Admission::open_fixture(&mut concurrent).await;
         let (a, b) = tokio::join!(
             register(
                 &mut conn,
                 &first,
                 "test-password-hash".into(),
                 Some(&hash),
+                first_admission,
                 duration
             ),
             register(
@@ -613,6 +639,7 @@ mod invitation_tests {
                 &second,
                 "test-password-hash".into(),
                 Some(&hash),
+                second_admission,
                 duration
             ),
         );
@@ -633,12 +660,14 @@ mod invitation_tests {
                 ..
             }))
         ));
+        let admission = Admission::open_fixture(&mut conn).await;
         assert!(matches!(
             register(
                 &mut conn,
                 &rejected_name,
                 "test-password-hash".into(),
                 Some(&hash),
+                admission,
                 duration
             )
             .await,

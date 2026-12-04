@@ -1,5 +1,6 @@
 use super::{
     feed::{reaction_people_id, NoteMenu, ReactionPeople},
+    i18n::{view_reply_count, Message},
     shared::{
         available_renote_target, ContentWarning, NoteBody, NoteHeading, NotePollView,
         RenoteAttribution, ReplyAttribution, SharedNote, UnavailableRenote,
@@ -51,6 +52,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
                         html_emojis: note.html_emojis.clone(), note_id: note.id.clone(), remote: note.author.host.is_some(),
                         html: note.html.clone(), embeds: true, author_host: note.author.host.clone(),
                         fold_tall: !expanded,
+                        link_card: note.link_card.clone(),
                         mfm_mention_urls: note.mfm_mention_urls.clone(),
                         mention_icons: note.mention_icons.clone(),
                         extension_properties: note.author.extension_properties.clone(),
@@ -69,10 +71,13 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
                 ReactionPeople { id: id.clone(), note_id: note.id.clone(), reactions: note.reactions.clone(), interactive }
             }
             div { class: "note-actions",
-                Link { to: Route::NotePage { id: note.public_id.clone() }, class: "note-action", title: "답글 보기", aria_label: "답글 {note.reply_count}개 보기", MessageCircle {} span { "{note.reply_count}" } }
+                Link { to: Route::NotePage { id: note.public_id.clone() }, class: "note-action note-reply-view",
+                    title: Message::NoteActionViewReplies.text(), aria_label: view_reply_count(note.reply_count),
+                    MessageCircle {} span { "{note.reply_count}" }
+                }
                 div { class: "note-secondary-actions",
                     NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive,
-                        remote_author: note.author.host.is_some(),
+                        remote_author: note.author.host.is_some(), visibility: note.visibility,
                         reaction_people: people, owned_note: None }
                 }
             }

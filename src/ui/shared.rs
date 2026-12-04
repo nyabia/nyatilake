@@ -175,6 +175,7 @@ pub fn NoteBody(
     #[props(default)] preview: bool,
     #[props(default)] html: Option<HtmlBody>,
     #[props(default)] embeds: bool,
+    #[props(default)] link_card: Option<LinkCard>,
     #[props(default)] fold_tall: bool,
     /// Author host for mention resolution in MFM bodies of remote notes.
     #[props(default)]
@@ -265,6 +266,20 @@ pub fn NoteBody(
         class: "note-body", style: plain.then_some("white-space: pre-wrap"), {content}
     } };
     let embeds = rsx! {
+        if let Some(card) = link_card {
+            a { class: "note-link-card", href: card.url, target: "_blank", rel: "nofollow noopener noreferrer",
+                if let Some(image) = card.thumbnail {
+                    img { class: "note-link-card-thumb", src: image, alt: "", width: "56", height: "56", loading: "lazy" }
+                } else {
+                    span { class: "note-link-card-thumb", aria_hidden: "true", ExternalLink { size: 18 } }
+                }
+                span { class: "note-link-card-copy",
+                    strong { "{card.title}" }
+                    if !card.description.is_empty() { span { "{card.description}" } }
+                    small { "{card.host}" }
+                }
+            }
+        }
         if !urls.is_empty() {
             super::youtube::YoutubeEmbeds { urls }
         }

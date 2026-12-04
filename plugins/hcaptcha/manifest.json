@@ -1,0 +1,9 @@
+{
+  "manifest_version": 1,
+  "id": "io.github.nyabia.hcaptcha",
+  "name": "hCaptcha",
+  "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "capabilities": ["signup-captcha"],
+  "signup_captcha": "hcaptcha"
+}

@@ -274,6 +274,18 @@ async fn install(
     }).await.map_err(|e| e.0)
 }
 
+async fn uninstall(conn: &mut AsyncPgConnection, id: &str, digest: &str) -> Result<(), ServerFnError> {
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        lock_writer(conn).await?;
+        if diesel::delete(packages::table.find(id).filter(packages::digest.eq(digest))).execute(conn).await? == 0 {
+            return Err(conflict("extension absent or installed digest changed").into());
+        }
+        next_generation(conn).await?;
+        changed(conn, id).await?;
+        Ok(())
+    }).await.map_err(|e| e.0)
+}
+
 type Loader = fn() -> anyhow::Result<Bundle>;
 
 async fn provision_builtin(
@@ -329,6 +341,7 @@ pub(crate) async fn run_cli(command: &ExtensionCommand) -> anyhow::Result<()> {
             let enabled = matches!(command, ExtensionCommand::Enable { .. });
             set_enabled(&mut conn, id, digest, enabled).await?;
         }
+        ExtensionCommand::Uninstall { id, digest } => uninstall(&mut conn, id, digest).await?,
         ExtensionCommand::List => {
             for p in super::list_installed(&mut conn).await? {
                 println!("{} {} {} {}\t{}", p.id, p.version, p.digest, if p.enabled { "enabled" } else { "disabled" }, p.capabilities.join(","));

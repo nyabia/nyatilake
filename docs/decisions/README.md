@@ -28,7 +28,7 @@
 | [초대 링크를 통한 가입](20261121-invitation-signup.md) | `implemented` | 공개 가입을 닫아도 초대 링크로 가입할 수 있으며, 계정 생성과 초대 횟수 차감을 함께 확정한다. |
 | [첫 웹 가입자의 관리자 권한](20261121-first-administrator.md) | `implemented` | 첫 로컬 계정이 생성되면 초기 설정이 끝나며 이후 가입은 기존 권한을 따른다. |
 | [ActivityStreams 확장 처리](20261125-activitystreams-extensions.md) | `implemented` | 독립 확장 정의만 무시하고 고정 프로파일의 의미를 바꾸는 입력은 거부한다. |
-| [확장 패키지와 실행 경계](20261127-extension-package.md) | `suggested` (일부 구현) | 첫 설치형 확장은 공개 Actor 속성과 서버·웹 텍스트 훅을 쓴다. 분석 워커·외부 편집기 액션·배치 정책은 제안이다. |
+| [확장 패키지와 실행 경계](20261127-extension-package.md) | `suggested` (일부 구현) | 텍스트 훅·첨부 액션·덱 위젯과 선언형 운영·가입·링크 카드가 구현됐다. 범용 분석 워커와 RPC는 제안이다. |
 | [서버 규칙의 항목과 순서](20261202-structured-server-rules.md) | `implemented` | 기존 평문을 안내문으로 보존하고 개별 규칙에는 순서와 독립적인 링크를 부여한다. |
 
 ## 작성과 상태

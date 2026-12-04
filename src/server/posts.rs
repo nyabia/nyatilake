@@ -1,5 +1,6 @@
 pub(super) mod global;
 mod home;
+mod share;
 pub(super) mod hydration;
 mod notification_previews;
 pub(crate) mod revisions;
@@ -596,6 +597,7 @@ async fn read_thread(
         .await?
     };
     Ok(NoteThread {
+        share: share::note(&note, viewer),
         note,
         parent,
         replies,
@@ -801,6 +803,7 @@ pub async fn profile_as(
 
     let profile_fields = super::profile_fields::for_profile(&mut conn, &user.id, user.host.is_none()).await?;
     Ok(ProfileView {
+        share: share::profile(&profile_user, viewer),
         user: profile_user,
         relationship,
         notes,

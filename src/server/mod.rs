@@ -8,10 +8,12 @@ pub mod emojis;
 pub mod events;
 pub(crate) mod extensions;
 pub mod federation;
+mod link_cards;
 pub mod media;
 mod media_restore;
 pub mod membership;
 mod note_history;
+pub(crate) mod operations;
 mod original_media;
 #[cfg(test)]
 mod note_routes_tests;
@@ -25,6 +27,7 @@ pub mod relationships;
 pub mod schema;
 pub mod search;
 pub mod settings;
+pub(crate) mod signup_captcha;
 pub mod site;
 pub(crate) mod site_icon;
 pub(crate) mod sql;
@@ -77,6 +80,7 @@ pub fn launch() {
 
         initialize().await?;
         events::initialize().await?;
+        operations::spawn_reporter(config().role);
         if config().role == Role::All {
             events::spawn_worker();
             federation::delivery::spawn_worker();
@@ -154,7 +158,8 @@ pub fn launch() {
 
         let router = note_routes(router, config().federation_enabled)
             .layer(middleware::from_fn(request_limits))
-            .layer(middleware::map_response(private_responses));
+            .layer(middleware::map_response(private_responses))
+            .layer(middleware::from_fn(signup_captcha::isolate_widget_host));
 
         Ok(router)
     });
@@ -349,6 +354,7 @@ async fn run_cli() -> anyhow::Result<()> {
         None => {
             initialize().await?;
             events::initialize().await?;
+            operations::spawn_reporter(config().role);
             events::spawn_worker();
             federation::delivery::spawn_worker();
             tokio::signal::ctrl_c().await?;

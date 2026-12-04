@@ -87,7 +87,7 @@ fn decode(manifest: Value) -> Result<Manifest, ServerFnError> {
 
 // Lock the catalog even when no enabled package matches. In a caller's
 // transaction the lock remains held until its writes commit or roll back.
-async fn lock_catalog(conn: &mut AsyncPgConnection) -> Result<(), ServerFnError> {
+pub(crate) async fn lock_catalog(conn: &mut AsyncPgConnection) -> Result<(), ServerFnError> {
     extension_registry::table.find(true)
         .select(extension_registry::singleton).for_share()
         .first::<bool>(conn).await.map_err(db::internal)?;
@@ -113,11 +113,22 @@ pub(crate) async fn active_manifests(conn: &mut AsyncPgConnection) -> Result<Vec
     }).collect()
 }
 
+pub(super) async fn link_providers(conn: &mut AsyncPgConnection) -> Result<Vec<crate::extensions::LinkPreviewProvider>, ServerFnError> {
+    use crate::extensions::LINK_PREVIEW;
+    let rows = extension_packages::table.filter(extension_packages::enabled)
+        .filter(extension_packages::approved.contains(vec![LINK_PREVIEW]))
+        .order(extension_packages::id).select(extension_packages::manifest)
+        .load::<Value>(conn).await.map_err(db::internal)?;
+    rows.into_iter().map(decode).filter_map(|m| m.map(|m| m.link_preview).transpose()).collect()
+}
+
 pub(crate) async fn list_installed(conn: &mut AsyncPgConnection) -> Result<Vec<Package>, ServerFnError> {
     let rows = extension_packages::table.order(extension_packages::id)
         .select(Installed::as_select()).load::<Installed>(conn).await.map_err(db::internal)?;
     rows.into_iter().map(|row| {
         let manifest = decode(row.manifest)?;
+        let operations = manifest.operations.iter().copied().filter(|p| row.enabled
+            && manifest.grants(p.capability()) && row.approved.iter().any(|g| g == p.capability())).collect();
         let attachment = manifest.webapp.and_then(|web| web.actions.into_iter().next())
             .map(|action| action.into_action(row.id.clone()));
         Ok(Package {
@@ -127,6 +138,7 @@ pub(crate) async fn list_installed(conn: &mut AsyncPgConnection) -> Result<Vec<P
             digest: row.digest,
             enabled: row.enabled,
             capabilities: row.approved,
+            operations,
             properties: manifest.federation.properties.into_iter().map(|p| p.iri).collect(),
             attachment,
         })

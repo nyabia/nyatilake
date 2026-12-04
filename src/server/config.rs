@@ -78,6 +78,13 @@ pub struct Config {
     /// Exact loopback origins for isolated federation fixtures only.
     #[arg(long, env = "FEDERATION_TEST_ORIGINS", value_delimiter = ',')]
     pub federation_test_origins: Vec<String>,
+    /// Dedicated cross-site origin serving only signup CAPTCHA widgets.
+    #[arg(long, env = "NYATILAKE_CAPTCHA_WIDGET_ORIGIN")]
+    pub captcha_widget_origin: Option<url::Url>,
+    #[arg(long, env = "NYATILAKE_RECAPTCHA_SECRET", hide_env_values = true)]
+    pub recaptcha_secret: Option<String>,
+    #[arg(long, env = "NYATILAKE_HCAPTCHA_SECRET", hide_env_values = true)]
+    pub hcaptcha_secret: Option<String>,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -134,6 +141,8 @@ pub enum ExtensionCommand {
     Enable { id: String, digest: String },
     /// Disable the specified installed digest.
     Disable { id: String, digest: String },
+    /// Uninstall this exact installed package; keep its immutable version pins.
+    Uninstall { id: String, digest: String },
     /// Print installed versions and digests.
     List,
 }
@@ -184,6 +193,9 @@ impl Config {
                 && public.password().is_none(),
             "PUBLIC_URL must have no path, query, fragment or credentials"
         );
+        if let Some(widget) = &self.captcha_widget_origin {
+            super::signup_captcha::validate_origin(&public, widget)?;
+        }
         anyhow::ensure!(
             (1..=30).contains(&self.db_pool_size),
             "DB_POOL_SIZE must be between 1 and 30"

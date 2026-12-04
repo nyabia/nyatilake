@@ -84,6 +84,34 @@ async fn activation_is_digest_checked_and_never_partially_committed() {
     assert!(matches!(result, Err(diesel::result::Error::RollbackTransaction)));
 }
 
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn operations_points_follow_approval_disable_and_uninstall() {
+    use crate::extensions::OperationsPoint;
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    let result = conn.transaction::<(), diesel::result::Error, _>(async |conn| {
+        let id = format!("test.ops.a{}", Uuid::new_v4().simple());
+        let app = url::Url::parse("https://app.example.org").unwrap();
+        let manifest = json!({"manifest_version":1,"id":id,"version":"1.0.0","name":"operations","license":"MIT",
+            "capabilities":["admin-node-load","registration-capacity"],"operations":["registration.capacity/v1","admin.node-load/v1"]});
+        let b = Bundle::load(manifest.to_string().as_bytes(), |_| panic!("no guest artifacts")).unwrap();
+        let listed = |items: Vec<crate::api::extension_admin::Package>| items.into_iter().find(|p| p.id == id).map(|p| p.operations);
+        install(conn, &b, Action::Install { approve: &["admin-node-load".into()] }, &app).await.unwrap();
+        assert_eq!(listed(super::super::list_installed(conn).await.unwrap()), Some(vec![OperationsPoint::NodeLoad]));
+        assert!(uninstall(conn, &id, "outdated").await.is_err());
+        set_enabled(conn, &id, &b.digest, false).await.unwrap();
+        assert_eq!(listed(super::super::list_installed(conn).await.unwrap()), Some(vec![]));
+        uninstall(conn, &id, &b.digest).await.unwrap();
+        assert_eq!(listed(super::super::list_installed(conn).await.unwrap()), None);
+        let modified = Bundle::load(format!("{manifest}\n").as_bytes(), |_| unreachable!()).unwrap();
+        assert!(install(conn, &modified, Action::Install { approve: &[] }, &app).await.is_err(), "immutable version pins survive uninstall");
+        Err(diesel::result::Error::RollbackTransaction)
+    }).await;
+    assert!(matches!(result, Err(diesel::result::Error::RollbackTransaction)));
+}
+
 fn editor(id: &str, version: &str, url: &str) -> Bundle {
     let manifest = json!({
         "manifest_version": 1, "id": id, "version": version, "name": "Fixture editor", "license": "MIT",

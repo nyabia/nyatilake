@@ -405,12 +405,10 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
 }
 
 async fn apply_saved_settings(mut site: Signal<Option<Result<SiteInfo, ServerFnError>>>, settings: &SiteSettings) {
+    let fresh = api::site_info().await;
     if !site.peek().as_ref().is_some_and(Result::is_ok) {
-        let current = api::site_info().await;
-        if !site.peek().as_ref().is_some_and(Result::is_ok) {
-            site.set(Some(current));
-            return;
-        }
+        site.set(Some(fresh));
+        return;
     }
 
     // The icon has an independent write path. A settings response must never
@@ -427,7 +425,8 @@ async fn apply_saved_settings(mut site: Signal<Option<Result<SiteInfo, ServerFnE
             || settings.rule_entries.as_ref().is_some_and(|entries| !entries.is_empty());
         current.has_terms = !settings.terms.is_empty();
         current.has_privacy = !settings.privacy.is_empty();
-        current.registration_open = settings.registration_open.unwrap_or(false);
+        if let Ok(fresh) = fresh { current.registration_open = fresh.registration_open; }
+        else if settings.registration_open == Some(false) { current.registration_open = false; }
         current.initial_setup = false;
     }
 }

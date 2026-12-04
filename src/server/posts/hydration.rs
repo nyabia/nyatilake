@@ -513,6 +513,7 @@ async fn hydrate_with_context(
                 Vec::new()
             };
             Ok(Note {
+                link_card: None,
                 recipient_handles: recipients.remove(&row.id).unwrap_or_default(),
                 allow_quotes: row.allow_quotes,
                 title: content.title,
@@ -567,6 +568,7 @@ async fn hydrate_with_context(
     emojis::name::apply(conn, hydrated.iter_mut().map(|note| &mut note.author))
         .await
         .map_err(db::internal)?;
+    crate::server::link_cards::project(conn, &mut hydrated, viewer).await?;
 
     for (index, target) in renote_targets.into_iter().enumerate() {
         if let Some(target) = target {

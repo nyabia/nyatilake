@@ -1,0 +1,14 @@
+{
+  "manifest_version": 1,
+  "id": "io.github.nyabia.pixiv-card",
+  "name": "Pixiv 작품 링크 카드",
+  "version": "1.0.0",
+  "license": "CC0-1.0",
+  "capabilities": ["link-preview"],
+  "link_preview": {
+    "point": "note.link-card/v1",
+    "host": "www.pixiv.net",
+    "path_prefix": "/artworks/",
+    "label": "Pixiv 작품"
+  }
+}

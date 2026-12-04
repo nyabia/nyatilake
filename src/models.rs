@@ -1,5 +1,7 @@
 mod media_blurhash;
 pub(crate) use media_blurhash::valid_media_blurhash;
+mod bookmark_folders;
+pub use bookmark_folders::{BookmarkEdit, BookmarkFolder};
 mod deck;
 pub use deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck};
 mod mentions;
@@ -405,7 +407,25 @@ impl EmojiOccurrence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkCard {
+    pub url: String,
+    pub host: String,
+    pub title: String,
+    pub description: String,
+    pub thumbnail: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareMetadata {
+    pub title: String,
+    pub description: String,
+    pub image: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_card: Option<LinkCard>,
     #[serde(default)]
     pub recipient_handles: Vec<String>,
     #[serde(default)]
@@ -505,6 +525,8 @@ pub struct SearchResults {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteThread {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<ShareMetadata>,
     pub note: Note,
     pub parent: Option<Note>,
     pub replies: FeedPage,
@@ -581,6 +603,8 @@ pub struct RedraftSeed {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<ShareMetadata>,
     pub user: Account,
     #[serde(default)]
     pub relationship: Option<Relationship>,

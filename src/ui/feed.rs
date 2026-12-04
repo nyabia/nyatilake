@@ -1,7 +1,7 @@
 use super::{
     areas::InlineComposer,
     composer::publishing::{use_publication_origin, use_publish_feed, TransferStatus},
-    i18n::Message,
+    i18n::{view_reply_count, Message},
     note_navigation::{card_body_clicked, use_note_link, Column, NoteLink, NotePlacement},
     shared::*,
     AppState, Route,
@@ -142,21 +142,8 @@ fn InteractiveNoteCard(
     });
 
     let bookmark_note = note.clone();
-    let bookmark = use_callback(move |()| {
-        if busy() {
-            return;
-        }
-        let note = bookmark_note.clone();
-        busy.set(true);
-        error.set(None);
-        spawn(async move {
-            match api::set_bookmark(note.id.clone(), !note.bookmarked).await {
-                Ok(saved) => state.set_bookmarked(note, saved),
-                Err(err) => error.set(Some(err.to_string())),
-            }
-            busy.set(false);
-        });
-    });
+    let folder_note = note.clone();
+    let bookmark = use_callback(move |()| state.bookmark_actions.toggle(state, bookmark_note.clone()));
 
     let react_id = id.clone();
     let react = use_callback(move |emoji: Option<String>| {
@@ -202,31 +189,35 @@ fn InteractiveNoteCard(
                 if signed_in || note.visibility != Visibility::Specified {
                     div { class: "note-reply-actions",
                         if signed_in {
-                            {let parent = note.clone(); rsx! {
-                                button { class: "note-action", r#type: "button", title: "답글 쓰기", aria_label: "답글 쓰기",
+                            {let parent = note.clone(); let label = Message::NoteActionReply.text(); rsx! {
+                                button { class: "note-action", r#type: "button", title: &label, aria_label: &label,
                                     "data-note-shortcut": "reply",
                                     disabled: !interactive, aria_haspopup: "dialog",
                                     onmounted: move |event| reply_trigger.set(Some(event.data())),
                                     onclick: move |_| state.open_composer(Some(parent.clone()), reply_trigger.peek().clone(), origin.clone()), Reply {} }
                             }}
                         } else {
-                            Link { to: Route::Login {}, class: "note-action", title: "로그인하고 답글 쓰기", aria_label: "로그인하고 답글 쓰기", Reply {} }
+                            {let label = Message::NoteActionLoginToReply.text(); rsx! {
+                                Link { to: Route::Login {}, class: "note-action", title: &label, aria_label: &label, Reply {} }
+                            }}
                         }
                         if note.reply_count > 0 {
-                            NoteLink { id: note.id.clone(), public_id: note.public_id.clone(), class: "note-reply-count", title: "답글 {note.reply_count}개 보기", aria_label: "답글 {note.reply_count}개 보기", "{note.reply_count}" }
+                            {let label = view_reply_count(note.reply_count); rsx! {
+                                NoteLink { id: note.id.clone(), public_id: note.public_id.clone(), class: "note-reply-count", title: label.clone(), aria_label: label, "{note.reply_count}" }
+                            }}
                         }
                     }
                 }
 
                 if signed_in && (actionable.is_some() || shared || quote_available) {
-                    div { class: "renote-actions", role: "group", aria_label: "글 공유",
+                    div { class: "renote-actions", role: "group", aria_label: Message::NoteActionShare.text(),
                         if actionable.is_some() || shared {
                             NoteAction { class_name: if shared { "note-action active" } else { "note-action" },
-                                label: match (shared, home_original) {
-                                    (true, _) => "리노트 취소",
-                                    (false, true) => "홈에 리노트",
-                                    (false, false) => "공개로 리노트",
-                                },
+                                label: (match (shared, home_original) {
+                                    (true, _) => Message::NoteActionRenoteUndo,
+                                    (false, true) => Message::NoteActionRenoteHome,
+                                    (false, false) => Message::NoteActionRenotePublic,
+                                }).text(),
                                 disabled: !interactive || busy(),
                                 onclick: {
                                     let existing = note.my_renote_id.clone();
@@ -241,25 +232,25 @@ fn InteractiveNoteCard(
                         }
                         if has_share_option || quote_available {
                             NoteAction { class_name: "note-action renote-scope-trigger",
-                                label: if quote_available { "리노트 및 인용 옵션" } else { "리노트 옵션" },
+                                label: (if quote_available { Message::NoteActionRenoteQuoteOptions } else { Message::NoteActionRenoteOptions }).text(),
                                 disabled: !interactive || (busy() && !quote_available), popup: renote_popup_id.clone(), shortcut: "renote",
                                 aria_controls: &renote_popup_id, ChevronDown {} }
                             ActionPopover { id: renote_popup_id.clone(), class_name: "renote-scope-popover",
-                                label: if quote_available { "리노트 및 인용" } else { "리노트" },
+                                label: (if quote_available { Message::NoteActionRenoteQuote } else { Message::NoteActionRenote }).text(),
                                 if home_option {
-                                    NoteMenuItem { label: "홈에 리노트", action: "renote-home", autofocus: !busy(),
+                                    NoteMenuItem { label: Message::NoteActionRenoteHome.text(), action: "renote-home", autofocus: !busy(),
                                         disabled: busy(), popup: renote_popup_id.clone(), popup_action: "hide",
                                         onclick: move |_| share.call(RenoteAction::Create(Visibility::Home)), House {} }
                                 }
                                 if let Some(id) = repeat_id {
-                                    NoteMenuItem { label: "다시 리노트", action: "renote-repeat", autofocus: !busy(),
+                                    NoteMenuItem { label: Message::NoteActionRenoteRepeat.text(), action: "renote-repeat", autofocus: !busy(),
                                         disabled: busy(), popup: renote_popup_id.clone(), popup_action: "hide",
                                         onclick: move |_| share.call(RenoteAction::Repeat(id.clone())), Repeat2 {} }
                                 }
                                 if quote_available {
                                     NoteMenuItem {
-                                        label: if remote_quote { "인용 또는 원문 링크로 공유" }
-                                            else if card_quote { "인용하기" } else { "원문 링크로 공유" },
+                                        label: (if remote_quote { Message::NoteActionQuoteRemote }
+                                            else if card_quote { Message::NoteActionQuote } else { Message::NoteActionQuoteLink }).text(),
                                         action: "renote-quote", autofocus: !has_share_option || busy(), aria_expanded: quoting(),
                                         popup: renote_popup_id.clone(), popup_action: "hide", onclick: move |_| quoting.toggle(),
                                         if remote_quote || card_quote { MessageCircle {} } else { ExternalLink {} }
@@ -277,12 +268,13 @@ fn InteractiveNoteCard(
                         NoteAction {
                             class_name: "note-action note-bookmark",
                             label: if note.bookmarked { Message::NoteActionUnbookmark.text() } else { Message::NoteActionBookmark.text() },
-                            aria_pressed: note.bookmarked, disabled: !interactive || busy(),
+                            aria_pressed: note.bookmarked, disabled: !interactive || busy() || (state.bookmark_actions.pending)(),
                             onclick: move |_| bookmark.call(()), Bookmark {}
                         }
                     }
                     NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive,
-                        remote_author: note.author.host.is_some(),
+                        remote_author: note.author.host.is_some(), visibility: note.visibility,
+                        on_folders: signed_in.then(|| EventHandler::new(move |_| state.bookmark_actions.panel.set(Some(Some(folder_note.clone()))))),
                         reaction_people: people,
                         on_delete: note.is_mine.then(|| EventHandler::new(move |_| deleting.set(true))),
                         owned_note: can_revise.then(|| note.clone()) }
@@ -329,6 +321,7 @@ fn note_contents(note: &Note, reveal: Signal<bool>, fold_tall: bool) -> Element 
                     mfm_mention_urls: note.mfm_mention_urls.clone(),
                     mention_icons: note.mention_icons.clone(),
                     extension_properties: note.author.extension_properties.clone(),
+                    link_card: note.link_card.clone(),
                 }
             }
             if let Some(poll) = &note.poll { NotePollView { key: "{note.id}", note_id: note.id.clone(), remote: note.author.host.is_some(), poll: poll.clone() } }
@@ -417,10 +410,17 @@ struct PageSlot {
     notes: Option<Vec<Note>>,
     height_px: f64,
     loading: bool,
-    error: Option<String>,
+    error: Option<(FeedRead, String)>,
     visited: bool,
     version: (u64, u64),
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FeedRead {
+    history: u64,
+    head: Option<u64>,
+}
+
 impl PageSlot {
     fn new(before: Option<String>) -> Self {
         Self {
@@ -433,6 +433,17 @@ impl PageSlot {
             visited: false,
             version: (0, 0),
         }
+    }
+
+    fn requested_read(&self, version: (u64, u64), latest: bool) -> Option<FeedRead> {
+        let read = FeedRead {
+            history: version.0,
+            head: latest.then_some(version.1),
+        };
+        (!self.loading
+            && (self.notes.is_none() || self.version.0 != version.0 || latest)
+            && !self.error.as_ref().is_some_and(|(failed, _)| *failed == read))
+        .then_some(read)
     }
 }
 
@@ -545,18 +556,13 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
         let wanted: Vec<_> = snapshot
             .iter()
             .enumerate()
-            .filter(|(i, slot)| {
-                *i >= lower
-                    && *i <= upper
-                    && !slot.loading
-                    && slot.error.is_none()
-                    && (slot.notes.is_none()
-                        || slot.version.0 != version.0
-                        || (*i == 0 && at_top && *head_dirty.peek()))
-            })
-            .map(|(i, slot)| {
+            .filter_map(|(i, slot)| {
+                if i < lower || i > upper {
+                    return None;
+                }
                 let latest = i == 0 && at_top && (slot.notes.is_none() || *head_dirty.peek());
-                (i, slot.before.clone(), latest)
+                slot.requested_read(version, latest)
+                    .map(|read| (i, slot.before.clone(), read))
             })
             .collect();
 
@@ -572,14 +578,20 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
             }
         }
 
-        for (index, before, latest) in wanted {
-            slots.write()[index].loading = true;
+        let viewer = *state.viewer_revision.peek();
+        for (index, before, read) in wanted {
+            {
+                let mut pages = slots.write();
+                pages[index].loading = true;
+                pages[index].error = None;
+            }
+            let latest = read.head.is_some();
             let query_ceiling = if latest { None } else { ceiling.peek().clone() };
             spawn(async move {
                 let mutation_version = *state.note_version.peek();
                 let result = api::feed(kind, before.clone(), query_ceiling).await;
 
-                if *generation.peek() != current_generation {
+                if *generation.peek() != current_generation || *state.viewer_revision.peek() != viewer {
                     return;
                 }
                 if let Ok(page) = &result {
@@ -651,7 +663,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                             generation += 1;
                         }
                     }
-                    Err(err) => slot.error = Some(err.to_string()),
+                    Err(err) => slot.error = Some((read, err.to_string())),
                 }
             });
         }
@@ -719,7 +731,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                         } else if slot.error.is_none() {
                             div { style: if slot.visited { format!("height: {}px", slot.height_px) } else { "min-height: 11.25rem".into() }, Loading {} }
                         }
-                        if let Some(message) = &slot.error {
+                        if let Some((_, message)) = &slot.error {
                             ErrorNotice { message: message.clone() }
                             button { class: "button retry-button", onclick: move |_| { slots.write()[index].error = None; }, "다시 시도" }
                         }
@@ -1005,7 +1017,7 @@ fn notification_action(kind: &str) -> Message {
     }
 }
 #[cfg(test)]
-mod publish_tests {
+mod tests {
     use super::*;
 
     fn saved(id: &str, text: &str) -> Note {
@@ -1024,5 +1036,36 @@ mod publish_tests {
         insert_saved_note(&mut head, saved("02", "stale acknowledgement"));
         assert_eq!(head.iter().map(|n| (n.id.as_str(), n.text.as_str())).collect::<Vec<_>>(),
             [("03", "same body"), ("02", "newer server text"), ("01", "same body")]);
+    }
+
+    #[test]
+    fn a_failed_live_edge_read_reopens_on_reconnect_and_new_posts() {
+        let mut head = PageSlot::new(None);
+        head.notes = Some(vec![saved("01", "already shown")]);
+        head.version = (1, 2);
+
+        let first = head.requested_read((1, 3), true).unwrap();
+        head.error = Some((first, "offline".into()));
+        assert!(head.requested_read((1, 3), true).is_none());
+
+        let reconnect = head.requested_read((2, 3), true).unwrap();
+        assert_eq!(reconnect.head, Some(3));
+        head.error = Some((reconnect, "connection not ready".into()));
+        assert!(head.requested_read((2, 3), true).is_none());
+        assert_eq!(head.requested_read((2, 4), true).unwrap().head, Some(4));
+    }
+
+    #[test]
+    fn a_scrolled_feed_recovers_frozen_history_without_consuming_its_live_head() {
+        let mut head = PageSlot::new(None);
+        head.notes = Some(vec![saved("01", "still reading")]);
+        head.version = (1, 2);
+
+        assert!(head.requested_read((1, 3), false).is_none());
+        let reconnect = head.requested_read((2, 3), false).unwrap();
+        assert!(reconnect.head.is_none());
+        head.error = Some((reconnect, "offline".into()));
+        assert!(head.requested_read((2, 4), false).is_none());
+        assert_eq!(head.requested_read((2, 4), true).unwrap().head, Some(4));
     }
 }

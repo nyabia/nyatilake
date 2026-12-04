@@ -10,6 +10,8 @@ pub struct Package {
     pub digest: String,
     pub enabled: bool,
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub operations: Vec<crate::extensions::OperationsPoint>,
     pub properties: Vec<String>,
     pub attachment: Option<AttachmentAction>,
 }

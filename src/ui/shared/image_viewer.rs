@@ -3,14 +3,17 @@ use dioxus::prelude::*;
 use lucide_dioxus::{ChevronLeft, ChevronRight, ExternalLink, X, ZoomIn, ZoomOut};
 use std::rc::Rc;
 
+mod swipe;
+use swipe::{Action, Swipe};
+
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 mod browser {
-    use dioxus::prelude::EventHandler;
+    use dioxus::prelude::{EventHandler, Signal, WritableExt};
     use std::{cell::Cell, rc::Rc};
     use web_sys::{
         js_sys::{Array, Math},
         wasm_bindgen::{closure::Closure, JsCast, JsValue},
-        Element, Event, FocusOptions, History, HtmlDialogElement, HtmlElement, Window,
+        Element, Event, FocusOptions, History, HtmlDialogElement, HtmlElement, VisualViewport, Window,
     };
 
     // Keep Dioxus scroll (0–1) and NoteHistory placement/settings (2–7) intact.
@@ -135,6 +138,28 @@ mod browser {
             focus_without_scroll(&close);
         }
     }
+
+    pub(super) struct ViewportZoom {
+        viewport: VisualViewport,
+        resize: Closure<dyn FnMut(Event)>,
+    }
+
+    impl ViewportZoom {
+        pub(super) fn watch(mut zoomed: Signal<bool>) -> Option<Rc<Self>> {
+            let viewport = web_sys::window()?.visual_viewport()?;
+            zoomed.set(viewport.scale() > 1.01);
+            let measured = viewport.clone();
+            let resize = Closure::<dyn FnMut(Event)>::new(move |_| zoomed.set(measured.scale() > 1.01));
+            viewport.add_event_listener_with_callback("resize", resize.as_ref().unchecked_ref()).ok()?;
+            Some(Rc::new(Self { viewport, resize }))
+        }
+    }
+
+    impl Drop for ViewportZoom {
+        fn drop(&mut self) {
+            let _ = self.viewport.remove_event_listener_with_callback("resize", self.resize.as_ref().unchecked_ref());
+        }
+    }
 }
 
 pub(in crate::ui) fn focus_image_opener(opener: Rc<MountedData>) {
@@ -163,6 +188,10 @@ pub(in crate::ui) fn ImageViewer(
     let mut zoom = use_signal(|| FIT);
     let mut source = use_signal(|| None::<(u32, u32)>);
     let mut auto_read = use_signal(|| true);
+    let mut swipe = use_signal(Swipe::default);
+    let viewport_zoomed = use_signal(|| false);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let _viewport_zoom = use_hook(|| browser::ViewportZoom::watch(viewport_zoomed));
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     let contain_dialog_keys = use_hook(|| {
         use web_sys::wasm_bindgen::closure::Closure;
@@ -191,6 +220,7 @@ pub(in crate::ui) fn ImageViewer(
 
     let resize = use_callback(move |delta: isize| {
         let next = zoom.peek().saturating_add_signed(delta).min(ZOOM.len() - 1);
+        swipe.write().interrupt();
         zoom.set(next);
     });
     let step = use_callback(move |delta: isize| {
@@ -200,6 +230,7 @@ pub(in crate::ui) fn ImageViewer(
                 browser::keep_step_focus(dialog, _next, total);
             }
 
+            swipe.write().interrupt();
             zoom.set(FIT);
             auto_read.set(true);
             source.set(None);
@@ -228,6 +259,11 @@ pub(in crate::ui) fn ImageViewer(
                 event.prevent_default(); event.stop_propagation(); close.call(());
             },
             onclick: move |event| event.stop_propagation(),
+            onpointerdown: move |event: PointerEvent| {
+                if !event.is_primary() && event.pointer_type() == "touch" {
+                    swipe.write().interrupt();
+                }
+            },
             onkeydown: move |event: KeyboardEvent| {
                 event.stop_propagation();
                 if !event.modifiers().is_empty() { return; }
@@ -238,7 +274,8 @@ pub(in crate::ui) fn ImageViewer(
                 }
                 event.prevent_default();
             },
-            ViewerImage { key: "{index}:{url}", url: url.clone(), alt: alt.clone(), percent, reading, source, on_close: close }
+            ViewerImage { key: "{index}:{url}", url: url.clone(), alt: alt.clone(), percent, reading, source, swipe,
+                viewport_zoomed: viewport_zoomed(), on_close: close, on_step: step }
             if total > 1 {
                 button { class: "viewer-previous viewer-step", r#type: "button", disabled: index == 0,
                     aria_label: Message::ImagePrevious.text(), title: Message::ImagePrevious.text(),
@@ -268,12 +305,15 @@ pub(in crate::ui) fn ImageViewer(
 }
 
 #[component]
-fn ViewerImage(url: String, alt: String, percent: u16, reading: bool, mut source: Signal<Option<(u32, u32)>>, on_close: EventHandler<()>) -> Element {
+fn ViewerImage(
+    url: String, alt: String, percent: u16, reading: bool, mut source: Signal<Option<(u32, u32)>>,
+    mut swipe: Signal<Swipe>, viewport_zoomed: bool, on_close: EventHandler<()>, on_step: EventHandler<isize>,
+) -> Element {
     let mut failed = use_signal(|| false);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     let mut stage = use_signal(|| None::<web_sys::Element>);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    let mut drag = use_signal(|| None::<(i32, i32, f64, f64)>);
+    let mut drag = use_signal(|| None::<(i32, i32, i32, f64, f64)>);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     let mut image = use_signal(|| None::<web_sys::HtmlImageElement>);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -286,34 +326,63 @@ fn ViewerImage(url: String, alt: String, percent: u16, reading: bool, mut source
     let size = f64::from(percent) / 100.0;
     let geometry = source().map(|(w, h)| format!("--source-width:{w}px;--source-ratio:{}", f64::from(w) / f64::from(h))).unwrap_or_default();
     let pan = percent > 100 || reading;
+    let swiping = !pan && !viewport_zoomed;
     rsx! {
-        div { class: "viewer-stage", style: "--image-zoom:{size};{geometry}", "data-pan": pan, "data-reading": reading,
-            onclick: move |_| { if !pan { on_close.call(()); } },
+        div { class: "viewer-stage", style: "--image-zoom:{size};{geometry}", "data-pan": pan, "data-reading": reading, "data-swipe": swiping,
+            onclick: move |_| { if swiping && !swipe.peek().suppress_click { on_close.call(()); } },
             onmounted: move |_e| {
                 #[cfg(all(feature = "web", target_arch = "wasm32"))]
                 stage.set(_e.data().downcast::<web_sys::Element>().cloned());
             },
             onpointerdown: move |_e: PointerEvent| {
+                let kind = _e.pointer_type();
+                if kind == "touch" {
+                    if swiping && _e.is_primary() {
+                        let p = _e.client_coordinates();
+                        swipe.write().start(_e.pointer_id(), p.x, p.y);
+                    }
+                    return;
+                }
+                *swipe.write() = Swipe::default();
                 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                if pan && _e.pointer_type() == "mouse" && _e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
+                if pan && kind == "mouse" && _e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
                     if let Some(el) = stage.peek().as_ref() {
                         let p = _e.client_coordinates();
                         let _ = el.set_pointer_capture(_e.pointer_id());
-                        drag.set(Some((el.scroll_left(), el.scroll_top(), p.x, p.y)));
+                        drag.set(Some((_e.pointer_id(), el.scroll_left(), el.scroll_top(), p.x, p.y)));
                     }
                 }
             },
             onpointermove: move |_e: PointerEvent| {
+                if swiping {
+                    let p = _e.client_coordinates();
+                    swipe.write().track(_e.pointer_id(), p.x, p.y);
+                }
                 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                if let (Some((left, top, x, y)), Some(el)) = (*drag.peek(), stage.peek().as_ref()) {
+                if let (Some((_, left, top, x, y)), Some(el)) = (drag.peek().filter(|d| d.0 == _e.pointer_id()), stage.peek().as_ref()) {
                     let p = _e.client_coordinates();
                     el.set_scroll_left(left + (x - p.x) as i32);
                     el.set_scroll_top(top + (y - p.y) as i32);
                 }
             },
-            onlostpointercapture: move |_| {
+            onpointerup: move |event: PointerEvent| {
+                if !swiping {
+                    swipe.write().cancel(event.pointer_id());
+                    return;
+                }
+                let p = event.client_coordinates();
+                let action = swipe.write().finish(event.pointer_id(), p.x, p.y);
+                match action {
+                    Some(Action::Close) => on_close.call(()),
+                    Some(Action::Step(delta)) => on_step.call(delta),
+                    None => {}
+                }
+            },
+            onpointercancel: move |event: PointerEvent| swipe.write().cancel(event.pointer_id()),
+            onlostpointercapture: move |event: PointerEvent| {
+                swipe.write().cancel(event.pointer_id());
                 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                drag.set(None);
+                if drag.peek().is_some_and(|d| d.0 == event.pointer_id()) { drag.set(None); }
             },
             div { class: "viewer-canvas",
                 if failed() { p { role: "status", {Message::ImageLoadFailed.text()} } } else {

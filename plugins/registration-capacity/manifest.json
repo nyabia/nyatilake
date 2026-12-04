@@ -1,0 +1,4 @@
+{
+  "manifest_version": 1, "id": "io.github.nyabia.registration-capacity", "name": "가입 수용량 조절", "version": "1.0.0", "license": "AGPL-3.0-only",
+  "capabilities": ["registration-capacity"], "operations": ["registration.capacity/v1"]
+}

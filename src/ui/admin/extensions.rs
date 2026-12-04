@@ -1,3 +1,5 @@
+mod operations;
+mod signup_captcha;
 use super::{commit_api_error, ErrorNotice, Loading, Message};
 use crate::api::extension_admin::{self, Package};
 use dioxus::prelude::*;
@@ -9,14 +11,22 @@ pub(super) fn Extensions() -> Element {
         let _ = (state.extension_revision)();
         extension_admin::list()
     })?;
+    let mut captcha = use_server_future(move || {
+        let _ = (state.extension_revision)();
+        crate::api::signup_captcha::admin_captcha()
+    })?;
     rsx! {
         h2 { {Message::AdminExtensions.text()} }
         p { {Message::ExtensionInstallHint.text()} }
+        signup_captcha::CaptchaSettings { config: captcha }
         match packages() {
             Some(Ok(items)) if items.is_empty() => rsx! { p { {Message::ExtensionsEmpty.text()} } },
             Some(Ok(items)) => rsx! {
                 for item in items {
-                    PackageCard { key: "{item.id}", package: item, reload: move |_| packages.restart() }
+                    PackageCard { key: "{item.id}", package: item, reload: move |_| {
+                        packages.restart();
+                        captcha.restart();
+                    } }
                 }
             },
             Some(Err(err)) => { commit_api_error(&err); rsx! { ErrorNotice { message: err.to_string() } } },
@@ -46,6 +56,9 @@ fn PackageCard(package: Package, reload: EventHandler<()>) -> Element {
                 if !package.properties.is_empty() {
                     div { dt { {Message::PublicProfileFields.text()} } dd { for iri in package.properties { div { "{iri}" } } } }
                 }
+            }
+            for point in package.operations {
+                operations::OperationsPanel { id: package.id.clone(), digest: package.digest.clone(), point }
             }
             if let Some(message) = error() { ErrorNotice { message } }
             button { class: "button", r#type: "button", disabled: busy(), onclick: move |_| {

@@ -3697,6 +3697,7 @@ dependencies = [
  "http-signature-normalization-http",
  "image",
  "ipnet",
+ "libc",
  "lucide-dioxus",
  "md-5",
  "negotiator",
@@ -3724,6 +3725,7 @@ dependencies = [
  "wasmtime",
  "web-sys",
  "webp",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

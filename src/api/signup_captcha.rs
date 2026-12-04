@@ -1,0 +1,69 @@
+use crate::extensions::CaptchaProvider;
+use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+
+
+pub(crate) const MAX_TOKEN_BYTES: usize = 8192;
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum SignupCaptcha {
+    Off,
+    Required { provider: CaptchaProvider, origin: String, revision: String },
+    Unavailable,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct CaptchaProof {
+    pub revision: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProviderPackage {
+    pub id: String,
+    pub digest: String,
+    pub provider: CaptchaProvider,
+    pub enabled: bool,
+    pub secret_ready: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CaptchaSelection {
+    pub package_id: String,
+    pub package_digest: String,
+    pub site_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AdminCaptcha {
+    pub revision: String,
+    pub selection: Option<CaptchaSelection>,
+    pub packages: Vec<ProviderPackage>,
+    pub widget_origin: Option<String>,
+    pub ready: bool,
+}
+
+#[get("/api/signup/captcha")]
+pub(crate) async fn signup_captcha() -> Result<SignupCaptcha, ServerFnError> {
+    crate::server::signup_captcha::public_config().await
+}
+
+#[get("/api/admin/extensions/signup-captcha")]
+pub(crate) async fn admin_captcha() -> Result<AdminCaptcha, ServerFnError> {
+    use crate::server::{auth, signup_captcha};
+    if !auth::require_user().await?.is_admin {
+        return Err(auth::error(403, "관리자만 이용할 수 있습니다."));
+    }
+    signup_captcha::admin_config().await
+}
+
+#[post("/api/admin/extensions/signup-captcha")]
+pub(crate) async fn update_captcha(
+    revision: String,
+    selection: Option<CaptchaSelection>,
+) -> Result<(), ServerFnError> {
+    use crate::server::{auth, signup_captcha};
+    if !auth::mutation_user().await?.is_admin {
+        return Err(auth::error(403, "관리자만 이용할 수 있습니다."));
+    }
+    signup_captcha::update_config(&revision, selection.as_ref()).await
+}

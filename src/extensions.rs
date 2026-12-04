@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+mod captcha_provider;
+pub(crate) use captcha_provider::CaptchaProvider;
+#[cfg(feature = "server")]
+mod link_preview;
+#[cfg(feature = "server")]
+pub(crate) use link_preview::LinkPreviewProvider;
+mod operations;
+pub(crate) use operations::OperationsPoint;
+
 mod deck_widgets;
 pub use deck_widgets::DeckWidget;
 pub(crate) use deck_widgets::{WidgetDestination, WidgetModule, WidgetStyle, WidgetValue};
@@ -121,4 +130,4 @@ pub(crate) fn separate_site(app: &url::Url, editor: &url::Url) -> bool {
 #[cfg(feature = "server")]
 mod manifest;
 #[cfg(feature = "server")]
-pub(crate) use manifest::{Manifest, COMPOSER, DECK_WIDGET, PRESENTATION, PROFILE};
+pub(crate) use manifest::{Manifest, COMPOSER, DECK_WIDGET, LINK_PREVIEW, PRESENTATION, PROFILE, SIGNUP_CAPTCHA};

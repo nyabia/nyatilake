@@ -15,6 +15,18 @@ use dioxus::prelude::*;
 use lucide_dioxus::*;
 use std::rc::Rc;
 
+mod signup_captcha;
+
+#[component]
+fn ShareHead(data: ShareMetadata) -> Element {
+    rsx! {
+        document::Meta { name: "description", content: data.description.clone() }
+        document::Meta { property: "og:title", content: data.title }
+        document::Meta { property: "og:description", content: data.description }
+        document::Meta { property: "og:image", content: data.image }
+    }
+}
+
 #[component]
 pub fn Landing() -> Element {
     let state = use_context::<AppState>();
@@ -183,14 +195,8 @@ pub fn AccountForm(joining: bool) -> Element {
     };
 
     let initial_setup = site.initial_setup;
-    let action = if joining && initial_setup {
-        Message::InitialSetup
-    } else if joining {
-        Message::Signup
-    } else {
-        Message::Login
-    };
-    let heading = action.text();
+    let mut captcha_pass: signup_captcha::CaptchaPass = use_signal(|| None);
+    let mut captcha_attempt = use_signal(|| 0_u64);
 
     let state = use_context::<AppState>();
     let signed_in = (state.account)().is_some();
@@ -208,6 +214,10 @@ pub fn AccountForm(joining: bool) -> Element {
         .and_then(|result| result.as_ref().ok())
         .cloned()
         .flatten();
+    let bootstrap = joining && initial_setup && token.is_none();
+    let checking_captcha = joining && !bootstrap;
+    let action = if bootstrap { Message::InitialSetup } else if joining { Message::Signup } else { Message::Login };
+    let heading = action.text();
 
     if joining && signed_in {
         return rsx! {
@@ -243,6 +253,7 @@ pub fn AccountForm(joining: bool) -> Element {
     }
     let challenge = needs_code();
     let submitting = busy();
+    let captcha_blocked = checking_captcha && captcha_pass.read().is_none();
     let submit_label = if challenge { Message::LoginOtpSubmit.text() } else { heading.clone() };
 
     rsx! {
@@ -266,6 +277,12 @@ pub fn AccountForm(joining: bool) -> Element {
                 if busy() {
                     return;
                 }
+                let captcha = if checking_captcha {
+                    let Some(proof) = captcha_pass() else { return; };
+                    proof
+                } else {
+                    None
+                };
                 busy.set(true);
                 error.set(None);
 
@@ -275,9 +292,9 @@ pub fn AccountForm(joining: bool) -> Element {
                 }
                 spawn(async move {
                     let result = if let Some(token) = token {
-                        api::signup_with_invitation(name, pass, token).await
+                        api::signup_with_invitation(name, pass, token, captcha).await
                     } else if joining {
-                        api::signup(name, pass).await
+                        api::signup(name, pass, captcha).await
                     } else {
                         api::login(name, pass, otp).await
                     };
@@ -314,7 +331,11 @@ pub fn AccountForm(joining: bool) -> Element {
                             if let Some(field) = otp_field() {
                                 focus_account_field(field);
                             }
-                            if joining && initial_setup {
+                            if checking_captcha {
+                                captcha_pass.set(None);
+                                captcha_attempt += 1;
+                            }
+                            if bootstrap {
                                 if let Ok(site) = api::site_info().await {
                                     info.set(Some(Ok(site)));
                                 }
@@ -325,7 +346,7 @@ pub fn AccountForm(joining: bool) -> Element {
                 });
             },
                 h1 { "{heading}" }
-                if joining && initial_setup {
+                if bootstrap {
                     p { class: "section-description", {Message::InitialSetupHint.text()} }
                 }
                 div { class: "login-field",
@@ -364,8 +385,11 @@ pub fn AccountForm(joining: bool) -> Element {
                         p { id: "login-otp-hint", class: "section-description", {Message::LoginOtpHint.text()} }
                     }
                 }
+                if checking_captcha {
+                    signup_captcha::SignupChallenge { key: "{captcha_attempt}", pass: captcha_pass }
+                }
                 if let Some(message) = error() { ErrorNotice { message } }
-                button { r#type: "submit", class: "button button-primary login-submit", disabled: submitting,
+                button { r#type: "submit", class: "button button-primary login-submit", disabled: submitting || captcha_blocked,
                     if submitting {
                         LoaderCircle { class: "loading-icon" }
                         {if joining { Message::SignupBusy } else { Message::LoginSubmitting }.text()}
@@ -794,31 +818,11 @@ fn NoteDetail(id: String) -> Element {
             } else {
                 Some(&thread.note)
             };
-            let author = displayed.map_or(&thread.note.author, |note| &note.author);
-
-            let title = format!("{}님의 글 · NyatiLake", author.display_name);
-            let indexed = thread.note.visibility == Visibility::Public
-                && displayed.is_some_and(|note| note.visibility == Visibility::Public);
-
-            let share_description = displayed
-                .filter(|note| {
-                    note.visibility != Visibility::Specified
-                        && thread.note.visibility != Visibility::Specified
-                })
-                .map(|note| {
-                    note.cw
-                        .as_deref()
-                        .unwrap_or(&note.text)
-                        .chars()
-                        .take(160)
-                        .collect::<String>()
-                });
+            let indexed = thread.share.is_some() && displayed.is_some();
             let conversation = displayed.map(|note| (note.id.clone(), note.reply_count));
             rsx! {
-                if let Some(description) = share_description {
-                    document::Meta { name: "description", content: description.clone() }
-                    document::Meta { property: "og:title", content: title }
-                    document::Meta { property: "og:description", content: description }
+                if standalone && indexed {
+                    if let Some(data) = thread.share { ShareHead { data } }
                 }
                 if !indexed { document::Meta { name: "robots", content: "noindex" } }
                 if standalone {
@@ -969,9 +973,9 @@ fn ProfileDetail(username: String) -> Element {
             }
         }
         Ok(profile) => rsx! {
-            document::Meta { name: "description", content: profile.user.bio.clone() }
-            document::Meta { property: "og:title", content: format!("{} (@{}) · NyatiLake", profile.user.display_name, profile.user.handle()) }
-            document::Meta { property: "og:description", content: profile.user.bio.clone() }
+            if !checking_access {
+                if let Some(data) = profile.share { ShareHead { data } }
+            }
             ProfileHeader { user: profile.user, relationship: profile.relationship.clone(), mention_icons: profile.mention_icons, profile_fields: profile.profile_fields, on_change: move |_| relation_revision += 1 }
             if checking_access {
                 Loading {}

@@ -45,6 +45,10 @@ SQL 변경은 [스키마](../src/server/schema.rs), [PostgreSQL 함수의 Diesel
 
 브라우저 쪽에서는 [App](../src/ui/mod.rs)이 [stream_updates](../src/live.rs)로 SSE를 열고 홈·로컬 등 바뀐 영역을 표시한다. [FeedColumn](../src/ui/feed.rs)에서 `api::feed` 호출을 따라가면 [posts.rs](../src/server/posts.rs)의 `feed_as`에 도착한다. 홈 후보를 모으고 과거 페이지를 채우는 코드는 [home.rs](../src/server/posts/home.rs)에 있다. 누락된 글을 조사할 때는 후보 조회, 현재 사용자의 가시성·뮤트 조건, 실시간 구독 순으로 범위를 좁힌다. 연결 복구와 페이지 경계는 각각 [실시간 복구 테스트](../src/server/events/recovery_tests.rs)와 [홈 조회 테스트](../src/server/posts/home/tests.rs)에서 확인한다.
 
+재접속 직후 피드가 멎으면 먼저 [페이지 상태](../src/ui/feed.rs)의 `requested_read`를 확인한다. 직전 요청이 실패해도 변경 신호가 새로 오면 첫 페이지를 다시 읽어야 한다. 위로 스크롤해 과거 글을 읽고 있을 때는 그 페이지의 상한을 유지한다.
+
+링크 카드가 비어 있으면 [실시간 워커](../src/server/events.rs)의 `consume`이 [링크 카드](../src/server/link_cards.rs)의 `published`를 호출했는지, `fill`·`project`에서 비로그인 공개 범위와 URL 조건을 만족하는지 확인한다. 링크를 읽는 화면은 원격 조회를 시작하지 않는다. [대상과 만료 정책](link-cards.md)
+
 ## 손보려는 기능에서 시작하기
 
 | 궁금한 점 | 따라갈 코드 |
@@ -63,6 +67,9 @@ SQL 변경은 [스키마](../src/server/schema.rs), [PostgreSQL 함수의 Diesel
 | 다른 기기에서 같은 덱을 어떻게 여는가? | [배치 타입](../src/models/deck.rs)의 `DeckLayout`·`widget_names` → [계정별 저장소](../src/server/settings/deck.rs)의 `get`·`save`. `save`는 계정과 판이 모두 맞아야 배치를 교체한다. [덱 화면](../src/ui/deck_order.rs)의 `DeckCard`가 칼럼을 그리고, 컨테이너 안의 각 위젯 키는 [표시기](../src/ui/deck_widgets.rs)의 `WidgetView`가 활성 카탈로그와 맞춘다. [모바일 탐색](../src/ui/shared/mobile_navigation.rs)은 데스크톱의 열 배치 대신 한 칼럼을 고르는 진입점이다. |
 | 작성 중 붙여넣기·드롭한 파일은 어디로 들어가나? | [작성창](../src/ui/composer.rs)의 `paste`·`on_drop`·파일 입력 `onchange` → [클립보드·드롭](../src/ui/composer/transfer.rs) → [첨부](../src/ui/composer/attachments.rs) `add_files`. [게시 큐](../src/ui/composer/publishing.rs)의 `enqueue_publish`가 출발 칼럼과 요청·첨부·계정을 보관한다. [전송 화면](../src/ui/composer/publishing/view.rs)의 `TransferStatus`는 그 칼럼에 대기 글이나 실패 안내를, `PublicationQueue`는 메뉴에 재시도·복원을 표시한다. |
 | 첨부 이미지는 어디서 가리고 확대하는가? | [노트 첨부](../src/ui/shared/note_attachments.rs)의 `NoteAttachments`가 공개된 이미지만 갤러리에 넣는다. 가린 상태에서는 [색 미리보기](../src/ui/shared/concealed_attachment.rs) `ConcealedAttachment`가 URL을 요청하지 않고 색을 그린다. 공개·앱 카드와 작성창 미리보기는 같은 [전체 화면 뷰어](../src/ui/shared/image_viewer.rs) `ImageViewer`를 쓴다. |
+| 사진을 밀었는데 닫히거나 넘어가지 않나? | [뷰어](../src/ui/shared/image_viewer.rs)에서 [스와이프 판정](../src/ui/shared/image_viewer/swipe.rs)으로 전달하는 배율·손가락 수·가로세로 이동을 확인한다. |
+| 글을 분류하거나 북마크 해제를 되돌리는가? | [분류 화면](../src/ui/bookmarks/panel.rs)의 `FolderDialog` → [북마크 API](../src/api/bookmark_folders.rs)의 `change` → [트랜잭션](../src/server/bookmarks/mutations.rs)의 `apply`. 분류 목록·글 열람 권한은 [서버](../src/server/bookmarks.rs)의 `folders`·`page`에서 구분한다. |
+| 가입 허용은 누가 결정하나? | [노드 보고와 가입 검사](../src/server/operations.rs)의 `spawn_reporter`·`ordinary_registration_allowed`, [가입 캡챠](../src/server/signup_captcha.rs)의 `Admission`, [계정 트랜잭션](../src/server/auth.rs)의 `register`를 차례로 본다. 자동 공개 가입과 초대 사용, 외부 증명 검사는 각각 다른 경계다. |
 | 프로필 추가 정보와 고정글은 누가 바꿀 수 있나? | [추가 정보](../src/server/profile_fields.rs) `save`는 계정과 판을 확인한다. [고정글](../src/server/profile_pins.rs) `set`은 소유자·공개 범위를 확인한다. [featured](../src/server/federation/featured.rs) `refresh`·`change`가 원격 목록과 서명 활동을 로컬 순서에 반영한다. |
 | 커서 위치의 계정·이모지 추천은 누가 그리나? | [자동완성](../src/ui/composer/autocomplete.rs)의 `use_completion_suggestions`가 계정을 조회하거나 서버 이모지와 Unicode 후보를 합친다. `SuggestionList`는 [커서 배치](../src/ui/composer/caret.rs)의 `use_caret_placement`를 써서 입력·스크롤·크기 변경을 따라간다. 선택하면 해당 토큰만 바뀐다. |
 | 모바일 탐색과 계정 보안은 어디 있나? | [앱 셸](../src/ui/shared.rs)의 `AppShell`이 [모바일 탐색](../src/ui/shared/mobile_navigation.rs)과 사이드바를 구성한다. [로그인 폼](../src/ui/pages.rs)의 `AccountForm`은 [서버의 `login`](../src/server/auth.rs)이 비밀번호를 확인하고 요청한 경우에만 코드를 받는다. [계정 설정](../src/ui/settings.rs)에서 인증 앱을 등록하고 해제한다. |

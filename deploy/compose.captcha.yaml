@@ -1,0 +1,6 @@
+services:
+  app:
+    environment:
+      NYATILAKE_CAPTCHA_WIDGET_ORIGIN: ${NYATILAKE_CAPTCHA_WIDGET_ORIGIN:?Set the dedicated widget origin}
+      NYATILAKE_RECAPTCHA_SECRET:
+      NYATILAKE_HCAPTCHA_SECRET:

@@ -66,8 +66,10 @@ pub(in crate::ui) fn NoteMenu(
     public_id: String,
     source_url: Option<String>,
     remote_author: bool,
+    visibility: Visibility,
     interactive: bool,
     reaction_people: Option<String>,
+    on_folders: Option<EventHandler<()>>,
     on_delete: Option<EventHandler<()>>,
     /// The viewer's own local, non-pure-renote note.
     owned_note: Option<Note>,
@@ -117,7 +119,12 @@ pub(in crate::ui) fn NoteMenu(
     });
 
     let mut feedback = use_signal(|| CopyFeedback::Idle);
-    let origin_url = source_url.clone().or_else(|| (!remote_author).then(|| path.clone()));
+    let (origin_label, origin_url) = if remote_author {
+        (Message::NoteActionViewRemote, source_url.clone())
+    } else {
+        let available = matches!(visibility, Visibility::Public | Visibility::Home);
+        (Message::NoteActionViewPublic, available.then(|| path.clone()))
+    };
     let copy = move |_| {
         let path = path.clone();
         let source = source_url.clone();
@@ -161,11 +168,16 @@ pub(in crate::ui) fn NoteMenu(
                     }
                 },
             }
+            if let Some(manage) = on_folders {
+                NoteMenuItem { label: Message::BookmarkFolders.text(), action: "bookmark-folders",
+                    popup: id.clone(), popup_action: "hide", aria_haspopup: "dialog",
+                    onclick: move |_| manage.call(()), lucide_dioxus::Bookmark {} }
+            }
             NoteMenuItem { label: Message::NoteActionThread.text(), popup: id.clone(), popup_action: "hide", onclick: open, MessageCircle {} }
             if let Some(url) = origin_url {
-                NoteMenuItem { label: Message::NoteActionOrigin.text(), href: url, ExternalLink {} }
-            } else {
-                NoteMenuItem { label: Message::NoteActionOrigin.text(), disabled: true, title: Message::NoteOriginMissing.text(), ExternalLink {} }
+                NoteMenuItem { label: origin_label.text(), href: url, ExternalLink {} }
+            } else if remote_author {
+                NoteMenuItem { label: origin_label.text(), disabled: true, title: Message::NoteOriginMissing.text(), ExternalLink {} }
             }
             if let Some(popup) = reaction_people {
                 NoteMenuItem { label: Message::ReactionPeople.text(), reaction_popup: popup.clone(),

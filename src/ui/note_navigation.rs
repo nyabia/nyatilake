@@ -257,7 +257,12 @@ mod browser {
 
     impl History for NoteHistory {
         fn current_route(&self) -> String {
-            self.inner.current_route()
+            let mut route = self.inner.current_route();
+            // Keep the invite fragment in the browser, outside the router's canonical route.
+            if route.contains('#') && route.split(['?', '#']).next() == Some("/signup") {
+                route.truncate("/signup".len());
+            }
+            route
         }
 
         fn current_prefix(&self) -> Option<String> {
@@ -295,7 +300,7 @@ mod browser {
 
         fn push(&self, path: String) {
             let placement = self.pending.take();
-            let current = self.current_route();
+            let current = self.inner.current_route();
             let to_settings = is_settings(&path);
             if to_settings && is_settings(&current) {
                 if path != current { self.replace(path); }

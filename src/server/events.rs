@@ -5,7 +5,7 @@ use super::{
     schema::{accounts, blocks, follows, mutes, notes, outbox, renote_mutes},
     sql::federation_has_rule,
 };
-use crate::live::LiveEvent;
+use crate::live::{LiveEvent, HEARTBEAT_MILLIS};
 use async_nats::jetstream::{self, consumer::PullConsumer};
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -307,7 +307,9 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
     if change.kind == "bookmark.changed" {
         if change.account_id == account {
             event.bookmarks = true;
-            event.note_ids.push(change.target_id.clone());
+            if !change.target_id.is_empty() {
+                event.note_ids.push(change.target_id.clone());
+            }
         }
         return event;
     }
@@ -715,6 +717,10 @@ async fn consume() -> anyhow::Result<()> {
             }
         }
 
+        if change.visibility == "public" && !change.pure_renote
+            && matches!(change.kind.as_str(), "note.created" | "note.edited") {
+            super::link_cards::published(&change.note_id);
+        }
         publish_change(&events.revision, &events.client, change, &message).await?;
     }
 
@@ -759,7 +765,7 @@ pub async fn subscribe(
             kind: "connected".into(), revision, reset: true, ..Default::default()
         };
 
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
+        let mut heartbeat = tokio::time::interval(Duration::from_millis(u64::from(HEARTBEAT_MILLIS)));
         heartbeat.tick().await;
 
         loop {

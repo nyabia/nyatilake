@@ -1,13 +1,15 @@
 # 확장 패키지: 서버 이벤트와 웹 액션의 경계
 
-- 상태: `suggested` (일부 구현) — v1 설치·승인, `Person` 속성, 아바타 장식과 [`compose-text/v1`·`display-text/v1`](../../plugins/iscat/README.md#텍스트-게스트-abi)은 구현 범위다. 아래의 외부 편집기 액션, 비동기 분석·신고 워커와 RPC는 설계 제안이지 설치 가능한 기능이 아니다.
+- 상태: `suggested` (일부 구현) — v1 설치·승인, `Person` 속성, 아바타 장식, [텍스트 훅](../../plugins/iscat/README.md#텍스트-게스트-abi), 작성창 첨부 액션, 덱 위젯과 아래의 선언형 운영·가입·링크 카드가 구현됐다. 비동기 분석·신고 워커와 범용 RPC는 제안이다.
 - 목표: 이미 지원하는 확장 지점에 패키지를 추가하기 위해 운영자가 NyatiLake를 다시 빌드하거나 각 복제본에 파일을 복사하지 않는다. 호스트에 없는 기능이나 권한까지 패키지가 만들어 낼 수 있다는 뜻은 아니다.
 
 ## 작성자가 알아야 할 것
 
 패키지의 실행 모듈은 서버·웹 모두 한 번 초기화하고 등록한 핸들러를 여러 번 호출할 수 있다. 매니페스트에는 모듈과 기능 그룹을 선언하고, 지원하는 이벤트는 시작 콜백에서 등록한다. `webapp`에 버튼 같은 선언만 있으면 실행 모듈도 콜백도 필요 없다. 확장이 공급하는 JS는 앱·Worker·서버에서 실행하지 않는다. 패키지에 복사한 SDK나 WASM용 JS glue도 예외가 아니다.
 
-한 패키지에 `server`, `webapp` 중 하나 이상을 둔다. 공통 필드는 `manifest_version`, **reverse-DNS `id`**, 표시용 `name`, SemVer `version`, SPDX `license`다. 예: `io.github.nyabia.nyatidraw`. ID는 점으로 구분한 소문자 ASCII DNS 레이블을 사용하고 버전·표시명이 달라져도 유지한다. 도메인 조회나 중앙 등록은 하지 않는다. UUID도 중앙 발급 없이 만들 수 있지만, reverse-DNS 이름은 설치 목록·로그·충돌 오류에서 사람이 프로젝트를 알아보고 구분하기 쉽다. 어느 형식도 발행자 신원을 증명하지 않는다.
+공통 필드는 `manifest_version`, **reverse-DNS `id`**, 표시용 `name`, SemVer `version`, SPDX `license`다. 예: `io.github.nyabia.nyatidraw`. ID는 점으로 구분한 소문자 ASCII DNS 레이블을 사용하고 버전·표시명이 달라져도 유지한다. 도메인 조회나 중앙 등록은 하지 않는다. UUID도 중앙 발급 없이 만들 수 있지만, reverse-DNS 이름은 설치 목록·로그·충돌 오류에서 사람이 프로젝트를 알아보고 구분하기 쉽다. 어느 형식도 발행자 신원을 증명하지 않는다.
+
+실행 모듈이 필요 없는 기능에는 `server`나 `webapp`을 요구하지 않는다. [노드 부하](../../plugins/node-load/README.md)와 [가입 수용량](../../plugins/registration-capacity/README.md)은 `operations`에 호스트가 제공하는 기능을 선언한다. 노드별 수치를 보는 권한과 가입 정책을 바꾸는 권한은 별도로 승인한다. [가입 CAPTCHA](../signup-captcha.md)는 `signup_captcha`로 공급자를 선택할 뿐 검증 주소·스크립트·키를 제공하지 않는다. [사이트별 링크 카드](../../plugins/pixiv-card/README.md)는 `link_preview`로 주소 형식과 표시 이름을 선언한다. 패키지마다 임의 코드나 외부 요청을 허용하지 않아도 이 기능들을 설치하고 끌 수 있다.
 
 **신뢰의 출발점은 관리자가 선택한 패키지**다. 새 설치에서 기존 ID를 덮어쓰지 않고, 기존 ID를 바꾸려면 관리자가 명시적으로 업데이트한다. 동일 ID·버전에 다른 digest를 붙이는 업데이트는 거부한다. digest는 복제본이 승인된 것과 같은 바이트를 받았는지 확인하는 값이지 서명이 아니다. 중앙 레지스트리·도메인 소유권 검사·서명·키 관리는 이번 규격에 두지 않는다.
 

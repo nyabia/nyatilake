@@ -42,7 +42,7 @@ pub(super) async fn info_on(conn: &mut diesel_async::AsyncPgConnection) -> Resul
             site::rule_entries.ne(serde_json::json!([])),
             site::terms.ne(""),
             site::privacy.ne(""),
-            site::registration_open,
+            site::registration_open.and(super::operations::operations_capacity_open()),
             site::initial_setup,
             site::display_timezone,
         ))

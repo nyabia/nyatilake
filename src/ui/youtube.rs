@@ -29,7 +29,7 @@ const VIDEO_HOSTS: [&str; 4] = [
 /// canonical shapes `watch?v=ID`, `youtu.be/ID`, `/shorts/ID` and `/live/ID`
 /// are accepted. Query and fragment parts are dropped because only the
 /// video id is embedded.
-fn youtube_video_id(raw: &str) -> Option<String> {
+pub(crate) fn youtube_video_id(raw: &str) -> Option<String> {
     let link = url::Url::parse(raw).ok()?;
     if link.scheme() != "https"
         || link.port().is_some()

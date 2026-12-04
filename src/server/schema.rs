@@ -236,6 +236,33 @@ diesel::table! {
         saved_id -> Text,
     }
 }
+diesel::table! {
+    bookmark_folders (account_id, id) {
+        account_id -> Text,
+        id -> Text,
+        name -> Text,
+    }
+}
+diesel::table! {
+    bookmark_memberships (account_id, folder_id, note_id) {
+        account_id -> Text,
+        folder_id -> Text,
+        note_id -> Text,
+    }
+}
+diesel::table! {
+    bookmark_undo (account_id) {
+        account_id -> Text,
+        token -> Text,
+        note_id -> Text,
+        saved_id -> Text,
+        folder_ids -> Array<Text>,
+        expires_at -> Timestamptz,
+    }
+}
+diesel::allow_tables_to_appear_in_same_query!(bookmark_memberships, bookmark_folders);
+diesel::allow_tables_to_appear_in_same_query!(bookmark_memberships, bookmarks);
+diesel::allow_tables_to_appear_in_same_query!(bookmark_memberships, notes);
 diesel::joinable!(bookmarks -> notes (note_id));
 diesel::allow_tables_to_appear_in_same_query!(bookmarks, misskey_note_recipients);
 diesel::joinable!(notes -> accounts (author_id));

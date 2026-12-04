@@ -44,6 +44,7 @@ async fn first_web_signup_claims_admin_once() {
         "initial_setup_invalid",
         "test-password-hash".into(),
         Some("missing"),
+        Admission::Bootstrap,
         duration,
     )
     .await;
@@ -62,6 +63,7 @@ async fn first_web_signup_claims_admin_once() {
             "initial_setup_first",
             "hash".into(),
             None,
+            Admission::Bootstrap,
             duration
         ),
         register(
@@ -69,6 +71,7 @@ async fn first_web_signup_claims_admin_once() {
             "initial_setup_second",
             "hash".into(),
             None,
+            Admission::Bootstrap,
             duration
         ),
     );
@@ -95,11 +98,17 @@ async fn first_web_signup_claims_admin_once() {
         .execute(&mut conn)
         .await
         .unwrap();
+    let stale = register(&mut conn, "stale_policy", "hash".into(), None,
+        Admission::Open("stale-policy".into()), duration).await;
+    assert!(matches!(stale, Err(db::TransactionError(ServerFnError::ServerError { code: 409, .. }))));
+
+    let admission = Admission::open_fixture(&mut conn).await;
     let (member, _) = register(
         &mut conn,
         "initial_setup_member",
         "hash".into(),
         None,
+        admission,
         duration,
     )
     .await

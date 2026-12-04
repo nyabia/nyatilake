@@ -1,6 +1,9 @@
+pub(crate) mod bookmark_folders;
 pub(crate) mod extension_admin;
 pub(crate) mod profile_extensions;
+pub(crate) mod operations;
 pub(crate) mod profile_fields;
+pub(crate) mod signup_captcha;
 
 use crate::models::*;
 use dioxus::prelude::*;
@@ -83,17 +86,22 @@ pub async fn current_account() -> Result<Option<Account>, ServerFnError> {
 }
 
 #[post("/api/signup")]
-pub async fn signup(username: String, password: String) -> Result<Account, ServerFnError> {
-    crate::server::auth::signup(username, password, None).await
+pub(crate) async fn signup(
+    username: String,
+    password: String,
+    captcha: Option<signup_captcha::CaptchaProof>,
+) -> Result<Account, ServerFnError> {
+    crate::server::auth::signup(username, password, None, captcha).await
 }
 
 #[post("/api/signup/invitation")]
-pub async fn signup_with_invitation(
+pub(crate) async fn signup_with_invitation(
     username: String,
     password: String,
     token: String,
+    captcha: Option<signup_captcha::CaptchaProof>,
 ) -> Result<Account, ServerFnError> {
-    crate::server::auth::signup(username, password, Some(token)).await
+    crate::server::auth::signup(username, password, Some(token), captcha).await
 }
 
 #[post("/api/signup/invitation/check")]

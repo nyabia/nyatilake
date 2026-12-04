@@ -1,0 +1,4 @@
+{
+  "manifest_version": 1, "id": "io.github.nyabia.node-load", "name": "서버 노드 부하", "version": "1.0.0", "license": "AGPL-3.0-only",
+  "capabilities": ["admin-node-load"], "operations": ["admin.node-load/v1"]
+}

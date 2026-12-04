@@ -42,7 +42,7 @@ async fn document(version: &str) -> Response {
     };
     let site = site::table
         .find(true)
-        .select((site::name, site::registration_open))
+        .select((site::name, site::registration_open.and(crate::server::operations::operations_capacity_open())))
         .first::<(String, bool)>(&mut conn)
         .await;
     let users = accounts::table

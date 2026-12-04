@@ -2,6 +2,7 @@
 import argparse
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import subprocess
@@ -212,6 +213,44 @@ def check_thread_navigation(call, session, origin, timeout):
     return "실패" if missing else "통과", missing
 
 
+def check_invitation(call, session, origin, token, timeout):
+    opener = build_opener(ProxyHandler({}))
+    with opener.open(origin + "/api/site", timeout=timeout) as response:
+        site = json.load(response)
+    if site["initial_setup"] or site["registration_open"]:
+        return ["초기 설정을 완료하고 공개 가입을 닫아야 합니다"]
+
+    missing = []
+    for fragment, available in ((token, True), ("invalid-invite", False)):
+        # Start a new document instead of navigating between fragment entries.
+        call(session + "/url", {"url": origin + "/login"})
+        call(session + "/url", {"url": origin + "/signup#" + fragment})
+        deadline = time.monotonic() + timeout
+        while True:
+            evidence = call(session + "/execute/sync", {"script": """
+                const requests = performance.getEntriesByType('resource')
+                    .map(entry => new URL(entry.name))
+                    .filter(url => url.origin === location.origin);
+                const username = document.querySelector('form.login-card #username');
+                const refused = document.querySelector('.login-card a[href="/login"]');
+                return {
+                    fragment: location.pathname === '/signup' && location.search === ''
+                        && location.hash === '#' + arguments[0],
+                    checked: requests.filter(url => url.pathname === '/api/signup/invitation/check').length,
+                    submitted: requests.some(url => ['/api/signup', '/api/signup/invitation'].includes(url.pathname)),
+                    expectedView: arguments[1] ? !!username : !username && !!refused
+                };
+            """, "args": [fragment, available]})
+            if (evidence["fragment"] and evidence["checked"] == 1
+                    and not evidence["submitted"] and evidence["expectedView"]):
+                break
+            if time.monotonic() >= deadline:
+                missing.append("유효한 초대 링크" if available else "잘못된 초대 링크")
+                break
+            time.sleep(.1)
+    return missing
+
+
 def run(args):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -269,6 +308,13 @@ def run(args):
         status, missing = check_thread_navigation(call, session, args.origin, args.timeout)
         print("공개 답글 → 상위 글  " + " ".join([status, *missing]), flush=True)
         failed |= bool(missing)
+        if args.invite_fragment:
+            try:
+                missing = check_invitation(call, session, args.origin, args.invite_fragment, args.timeout)
+            except (OSError, RuntimeError):
+                missing = ["브라우저에서 초대 링크를 확인할 수 없습니다"]
+            print("공개 가입을 닫은 서버의 초대 링크  " + ("실패 — " + ", ".join(missing) if missing else "통과"), flush=True)
+            failed |= bool(missing)
         return int(failed)
     finally:
         try:
@@ -288,6 +334,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("--timeout은 1초 이상이어야 합니다.")
+    args.invite_fragment = os.environ.get("NYATILAKE_TEST_SIGNUP_INVITE", "")
+    if args.invite_fragment and (len(args.invite_fragment) != 64 or any(
+            char not in "0123456789abcdefABCDEF" for char in args.invite_fragment)):
+        parser.error("NYATILAKE_TEST_SIGNUP_INVITE에는 로컬 시험 초대 링크의 프래그먼트만 지정해 주세요.")
     try:
         sys.exit(run(args))
     except (OSError, RuntimeError) as err:
