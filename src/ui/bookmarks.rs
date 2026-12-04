@@ -9,6 +9,8 @@ use super::{
 };
 use crate::api::bookmark_folders;
 use dioxus::prelude::*;
+use lucide_dioxus::{FolderCog, FolderPlus};
+use std::rc::Rc;
 
 #[component]
 pub(super) fn SavedNotes() -> Element {
@@ -19,35 +21,53 @@ pub(super) fn SavedNotes() -> Element {
 
 #[component]
 fn SavedByOwner(owner: String) -> Element {
-    let mut state = use_context::<AppState>();
+    let state = use_context::<AppState>();
     let mut filter = use_signal(String::new);
+    let mut trigger = use_signal(|| None::<Rc<MountedData>>);
     let load_owner = owner.clone();
     let mut folders = use_resource(move || {
         let _ = (state.bookmark_revision)();
         bookmark_folders::folders(load_owner.clone(), None)
     });
-    let current = filter();
-    let selected = folders.read().as_ref().and_then(|result| result.as_ref().ok())
-        .and_then(|items| items.iter().find(|f| f.id == current).map(|f| f.id.clone()));
+    let result = folders.read();
+    let items = result.as_ref().and_then(|result| result.as_ref().ok());
+    let has_folders = items.is_some_and(|items| !items.is_empty());
+    let current = filter.read();
+    let selected = items
+        .and_then(|items| items.iter().find(|folder| folder.id.as_str() == current.as_str()))
+        .map(|folder| folder.id.clone());
+
     rsx! {
         section { class: "settings-content search-content bookmarks-content",
-            h1 { {Message::Bookmarks.text()} }
-            div { class: "bookmark-folder-toolbar",
-                label { {Message::BookmarkView.text()}
-                    select { onchange: move |event| filter.set(event.value()),
-                        option { value: "", selected: selected.is_none(), {Message::BookmarkAll.text()} }
-                        if let Some(Ok(items)) = folders.read().as_ref() {
-                            for folder in items {
-                                option { key: "{folder.id}", value: "{folder.id}", selected: selected.as_ref() == Some(&folder.id), "{folder.name}" }
+            header { class: "bookmark-heading",
+                h1 { {Message::Bookmarks.text()} }
+                if let Some(items) = items {
+                    div { class: "bookmark-folder-tools",
+                        if has_folders {
+                            label { class: "bookmark-folder-filter",
+                                span { {Message::BookmarkView.text()} }
+                                select { onchange: move |event| filter.set(event.value()),
+                                    option { value: "", selected: selected.is_none(), {Message::BookmarkAll.text()} }
+                                    for folder in items {
+                                        option { key: "{folder.id}", value: "{folder.id}", selected: selected.as_ref() == Some(&folder.id), "{folder.name}" }
+                                    }
+                                }
                             }
+                        }
+                        button { r#type: "button", class: "text-button bookmark-folder-launch",
+                            aria_haspopup: "dialog", onmounted: move |event| trigger.set(Some(event.data())),
+                            onclick: move |_| state.bookmark_actions.open_folders(has_folders, trigger.peek().clone()),
+                            span { aria_hidden: "true",
+                                if has_folders { FolderCog {} } else { FolderPlus {} }
+                            }
+                            {if has_folders { Message::BookmarkFolders } else { Message::BookmarkCreateFolder }.text()}
                         }
                     }
                 }
-                button { class: "button", onclick: move |_| state.bookmark_actions.panel.set(Some(None)), {Message::BookmarkFolders.text()} }
             }
-            if let Some(Err(err)) = folders.read().as_ref() {
+            if let Some(Err(err)) = result.as_ref() {
                 ErrorNotice { message: err.to_string() }
-                button { class: "button", onclick: move |_| folders.restart(), {Message::BookmarksRetry.text()} }
+                button { r#type: "button", class: "button button-small", onclick: move |_| folders.restart(), {Message::BookmarksRetry.text()} }
             }
             SavedPage { key: "{selected:?}", owner: owner.clone(), folder: selected.clone() }
         }

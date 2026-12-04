@@ -1420,21 +1420,148 @@
     color:var(--teal-dark);
     background:var(--teal-soft);
   }
-  .bookmark-folder-toolbar,.bookmark-folder-create,.bookmark-folder-row,.bookmark-badge {
-    display:flex; align-items:center; gap:.65rem; flex-wrap:wrap;
+  .bookmark-heading {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    flex-wrap:wrap;
+    gap:0.25rem 1rem;
+    margin-block-end:0.625rem;
   }
-  .bookmark-folder-toolbar,.bookmark-folder-create { margin-block:.75rem; }
-  .bookmark-folder-toolbar label,.bookmark-folder-create label,.bookmark-folder-row label {
-    display:inline-flex; align-items:center; gap:.5rem; flex-wrap:wrap;
+  .bookmark-folder-tools,.bookmark-folder-filter {
+    display:flex;
+    align-items:center;
+    flex-wrap:wrap;
+    gap:0.25rem 0.5rem;
+    min-inline-size:0;
+    max-inline-size:100%;
   }
-  .bookmark-folder-toolbar select,.bookmark-folder-create input { max-inline-size:100%; min-inline-size:0; }
+  .bookmark-folder-tools { margin-inline-start:auto; justify-content:flex-end; }
+  .bookmark-folder-filter { color:var(--muted); font-size:0.875rem; }
+  .bookmark-folder-filter select {
+    flex:0 1 auto;
+    min-inline-size:0;
+    max-inline-size:min(13rem,100%);
+    min-block-size:max(44px,2.25rem);
+    padding:0.25rem 0.5rem;
+    text-overflow:ellipsis;
+  }
+  .bookmark-folder-launch {
+    min-block-size:max(44px,2.25rem);
+    color:var(--teal-dark);
+    font-size:0.875rem;
+    line-height:1.35;
+  }
+  .bookmark-folder-launch:hover { background:var(--teal-soft); }
+  html:has(.bookmark-folder-dialog:modal) { overflow:hidden; }
   .bookmark-folder-dialog {
-    width:min(30rem,95vw); max-height:85dvh; overflow:auto; padding:1rem;
-    border:1px solid var(--border); border-radius:var(--radius-surface); background:var(--surface); box-shadow:var(--shadow-dialog);
+    --bookmark-dialog-gutter:max(0.75rem,env(safe-area-inset-left),env(safe-area-inset-right));
+    position:fixed;
+    inset:0;
+    inline-size:min(28rem,calc(100% - 2 * var(--bookmark-dialog-gutter)));
+    max-inline-size:none;
+    max-block-size:calc(100dvh - max(2rem,env(safe-area-inset-top) + env(safe-area-inset-bottom)));
+    margin:auto;
+    padding:0;
+    overflow:auto;
+    overscroll-behavior:contain;
+    border:1px solid var(--border);
+    border-radius:var(--radius-surface);
+    background:var(--surface);
+    color:var(--ink);
+    box-shadow:var(--shadow-dialog);
   }
-  .bookmark-folder-row { padding-block:.45rem; border-block-end:1px solid var(--border); overflow-wrap:anywhere; }
-  .bookmark-folder-row > :first-child { flex:1; }
+  .bookmark-folder-dialog::backdrop { background:var(--overlay); }
+  .bookmark-folder-dialog-heading {
+    position:sticky;
+    inset-block-start:0;
+    z-index:1;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:0.5rem;
+    padding:0.375rem 0.875rem 0.375rem 1rem;
+    border-block-end:1px solid var(--border);
+    background:var(--surface);
+  }
+  .bookmark-folder-dialog-heading h2 {
+    font-size:1.125rem;
+    line-height:1.3;
+    overflow-wrap:anywhere;
+  }
+  .bookmark-folder-close {
+    flex:none;
+    inline-size:max(44px,2.25rem);
+    block-size:max(44px,2.25rem);
+  }
+  .bookmark-folder-body {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    gap:0.75rem;
+    padding:0.875rem 1rem 1rem;
+  }
+  .bookmark-folder-body > .text-button { justify-self:start; }
+  .bookmark-folder-hint { color:var(--muted); font-size:0.875rem; }
+  .bookmark-folder-list { list-style:none; margin:0; padding:0; }
+  .bookmark-folder-row { border-block-end:1px solid var(--border); overflow-wrap:anywhere; }
+  .bookmark-folder-row-summary,.bookmark-folder-name,.bookmark-folder-membership,.bookmark-folder-confirm {
+    display:flex;
+    align-items:center;
+    gap:0.5rem;
+    min-inline-size:0;
+  }
+  .bookmark-folder-row-summary,.bookmark-folder-confirm { flex-wrap:wrap; justify-content:space-between; }
+  .bookmark-folder-row-summary { padding-block:0.125rem; }
+  .bookmark-folder-name { flex:1 1 auto; max-inline-size:100%; }
+  .bookmark-folder-name > :first-child { display:flex; color:var(--muted); }
+  .bookmark-folder-membership {
+    min-block-size:max(44px,2.5rem);
+    padding:0.25rem 0.375rem;
+    cursor:pointer;
+  }
+  .bookmark-folder-membership:hover,.bookmark-folder-membership:has(:checked) { background:var(--teal-soft); }
+  .bookmark-folder-membership input {
+    flex:none;
+    inline-size:1em;
+    block-size:1em;
+    margin:0;
+    accent-color:var(--teal);
+  }
+  .bookmark-folder-dialog .text-button { min-block-size:max(44px,2.25rem); }
+  .bookmark-folder-dialog .text-button:not([aria-disabled="true"]):hover { text-decoration:underline; }
+  .bookmark-folder-confirm {
+    margin-block-end:0.5rem;
+    padding:0.5rem;
+    border:1px solid var(--danger-border);
+    border-radius:var(--radius-control);
+    background:var(--danger-bg);
+    font-size:0.875rem;
+  }
+  .bookmark-folder-confirm-action { margin-inline-start:auto; }
+  .bookmark-folder-create {
+    display:flex;
+    align-items:flex-end;
+    flex-wrap:wrap;
+    gap:0.5rem 0.625rem;
+  }
+  .bookmark-folder-create .button,.bookmark-folder-field input {
+    min-block-size:max(44px,2.5rem);
+    padding-block:0.375rem;
+    line-height:1.4;
+  }
+  .bookmark-folder-create .button { margin-inline-start:auto; max-inline-size:100%; }
+  .bookmark-folder-field {
+    display:grid;
+    gap:0.25rem;
+    flex:1 1 10rem;
+    min-inline-size:0;
+    font-size:0.875rem;
+    font-weight:600;
+  }
+  .bookmark-folder-field input { font-size:0.9375rem; font-weight:400; }
+  .bookmark-folder-dialog [aria-disabled="true"] { cursor:default; opacity:0.55; }
   .bookmark-badge {
+    display:flex; align-items:center; gap:.65rem; flex-wrap:wrap;
     position:fixed; z-index:90; inset-inline-end:1rem; inset-block-end:calc(4.75rem + env(safe-area-inset-bottom));
     max-width:calc(100vw - 2rem); padding:.5rem .8rem; border:1px solid var(--border);
     background:var(--surface); box-shadow:var(--shadow-popover); border-radius:var(--radius-surface);
@@ -4109,6 +4236,7 @@ html[data-theme="dark"] .mfm .mfm-mention-domain {
   font-weight: 650;
   margin-block-end: .625rem;
 }
+.bookmarks-content .bookmark-heading h1 { margin-block-end:0; }
 .search-form > label {
   display: block;
   margin-block-end: .3125rem;

@@ -1,13 +1,38 @@
 use super::{AppState, Message};
 use crate::{api::bookmark_folders, models::{BookmarkEdit, Note}};
 use dioxus::prelude::*;
+use std::rc::Rc;
+
+#[derive(Clone, PartialEq)]
+pub(super) enum FolderMode {
+    Create,
+    Manage,
+    File(Rc<Note>),
+}
+
+#[derive(Clone)]
+pub(super) struct FolderPanel {
+    pub mode: FolderMode,
+    pub trigger: Option<Rc<MountedData>>,
+}
+
+impl PartialEq for FolderPanel {
+    fn eq(&self, other: &Self) -> bool {
+        self.mode == other.mode
+            && match (&self.trigger, &other.trigger) {
+                (Some(trigger), Some(other)) => Rc::ptr_eq(trigger, other),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
 
 #[derive(Clone)]
 struct Removed { note: Note, token: String }
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Actions {
-    pub panel: Signal<Option<Option<Note>>>,
+    panel: Signal<Option<FolderPanel>>,
     pub pending: Signal<bool>,
     removed: Signal<Option<Removed>>,
     error: Signal<Option<String>>,
@@ -16,6 +41,19 @@ pub(in crate::ui) struct Actions {
 impl Actions {
     pub(in crate::ui) fn new() -> Self {
         Self { panel: Signal::new(None), pending: Signal::new(false), removed: Signal::new(None), error: Signal::new(None) }
+    }
+
+    pub(super) fn open_folders(mut self, has_folders: bool, trigger: Option<Rc<MountedData>>) {
+        let mode = if has_folders { FolderMode::Manage } else { FolderMode::Create };
+        self.panel.set(Some(FolderPanel { mode, trigger }));
+    }
+
+    pub(in crate::ui) fn file_note(mut self, note: Rc<Note>, trigger: Option<Rc<MountedData>>) {
+        self.panel.set(Some(FolderPanel { mode: FolderMode::File(note), trigger }));
+    }
+
+    pub(super) fn close_folder_panel(mut self) {
+        self.panel.set(None);
     }
 
     pub(in crate::ui) fn clear(mut self) {
@@ -67,8 +105,8 @@ pub(in crate::ui) fn BookmarkOverlays() -> Element {
     let mut actions = state.bookmark_actions;
     let Some(owner) = state.account.read().as_ref().map(|a| a.id.clone()) else { return rsx! {}; };
     rsx! {
-        if let Some(note) = (actions.panel)() {
-            super::panel::FolderDialog { key: "{owner}", owner: owner.clone(), note }
+        if let Some(panel) = (actions.panel)() {
+            super::panel::FolderDialog { key: "{owner}", owner: owner.clone(), panel }
         }
         if let Some(error) = (actions.error)() {
             div { class: "bookmark-badge", role: "alert", "{error}"

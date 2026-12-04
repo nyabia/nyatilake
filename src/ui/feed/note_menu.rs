@@ -69,7 +69,7 @@ pub(in crate::ui) fn NoteMenu(
     visibility: Visibility,
     interactive: bool,
     reaction_people: Option<String>,
-    on_folders: Option<EventHandler<()>>,
+    on_folders: Option<EventHandler<Option<Rc<MountedData>>>>,
     on_delete: Option<EventHandler<()>>,
     /// The viewer's own local, non-pure-renote note.
     owned_note: Option<Note>,
@@ -168,10 +168,10 @@ pub(in crate::ui) fn NoteMenu(
                     }
                 },
             }
-            if let Some(manage) = on_folders {
-                NoteMenuItem { label: Message::BookmarkFolders.text(), action: "bookmark-folders",
+            if let Some(file) = on_folders {
+                NoteMenuItem { label: Message::BookmarkFileNote.text(), action: "bookmark-folders",
                     popup: id.clone(), popup_action: "hide", aria_haspopup: "dialog",
-                    onclick: move |_| manage.call(()), lucide_dioxus::Bookmark {} }
+                    onclick: move |_| file.call(trigger.peek().clone()), lucide_dioxus::FolderInput {} }
             }
             NoteMenuItem { label: Message::NoteActionThread.text(), popup: id.clone(), popup_action: "hide", onclick: open, MessageCircle {} }
             if let Some(url) = origin_url {

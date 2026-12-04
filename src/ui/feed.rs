@@ -274,7 +274,7 @@ fn InteractiveNoteCard(
                     }
                     NoteMenu { note_id: note.id.clone(), public_id: note.public_id.clone(), source_url: note.source_url.clone(), interactive,
                         remote_author: note.author.host.is_some(), visibility: note.visibility,
-                        on_folders: signed_in.then(|| EventHandler::new(move |_| state.bookmark_actions.panel.set(Some(Some(folder_note.clone()))))),
+                        on_folders: signed_in.then(|| EventHandler::new(move |trigger| state.bookmark_actions.file_note(Rc::new(folder_note.clone()), trigger))),
                         reaction_people: people,
                         on_delete: note.is_mine.then(|| EventHandler::new(move |_| deleting.set(true))),
                         owned_note: can_revise.then(|| note.clone()) }
