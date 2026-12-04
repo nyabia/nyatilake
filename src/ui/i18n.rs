@@ -436,7 +436,6 @@ messages! {
     PublishRedraftConflict => "publish-redraft-conflict",
     PublishQueue => "publish-queue",
     PublishEmpty => "publish-empty",
-    PublishFailedNotice => "publish-failed-notice",
     PublishProcessing => "publish-processing",
     PublishRestore => "publish-restore",
     PublishRestoreBusy => "publish-restore-busy",
@@ -765,11 +764,11 @@ pub(super) fn revision_comparison(older: &str) -> String {
     format_message("revision-comparison", Some(&args))
 }
 
-pub(super) fn publish_upload(failed: bool, ordinal: usize, total: usize) -> String {
+pub(super) fn publish_upload(key: &'static str, ordinal: usize, total: usize) -> String {
     let mut args = FluentArgs::new();
     args.set("ordinal", ordinal as i64);
     args.set("total", total as i64);
-    format_message(if failed { "publish-upload-failed" } else { "publish-uploading" }, Some(&args))
+    format_message(key, Some(&args))
 }
 
 pub(super) fn reply_attribution(handle: Option<&str>) -> String {

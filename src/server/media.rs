@@ -238,6 +238,32 @@ pub(super) async fn read_upload_bounded(
     Ok((bytes, permit))
 }
 
+// Tag only the file reader/decoder's errors here. The quota transaction
+// independently uses 413; it cannot be classified from the final status.
+fn file_rejection(mut error: ServerFnError) -> ServerFnError {
+    use crate::media_api::UploadRejection;
+    if let ServerFnError::ServerError { code, details, .. } = &mut error {
+        let reason = match *code {
+            413 => UploadRejection::FileTooLarge,
+            400 | 415 => UploadRejection::UnsupportedMedia,
+            _ => return error,
+        };
+        *details = Some(serde_json::json!(reason));
+    }
+    error
+}
+
+fn check_upload_quota(limit: i64, used: i64, size: i64, preview: Option<i64>) -> Result<(), ServerFnError> {
+    if size + preview.unwrap_or_default() > limit.saturating_sub(used) {
+        return Err(ServerFnError::ServerError {
+            code: 413,
+            message: "계정의 첨부 저장 공간이 부족합니다.".into(),
+            details: Some(serde_json::json!(crate::media_api::UploadRejection::QuotaFull)),
+        });
+    }
+    Ok(())
+}
+
 pub async fn upload(
     file: FileStream,
     high_quality: bool,
@@ -249,7 +275,7 @@ pub async fn upload(
     } else {
         NoteAttachmentQuality::Standard
     };
-    let (bytes, permit) = read_upload(file).await?;
+    let (bytes, permit) = read_upload(file).await.map_err(file_rejection)?;
     let (processed, _permit) =
         tokio::task::spawn_blocking(move || (process_note_attachment(bytes, quality), permit))
             .await
@@ -258,7 +284,7 @@ pub async fn upload(
         viewer,
         preview,
         blurhash,
-    } = processed?;
+    } = processed.map_err(file_rejection)?;
 
     let id = Uuid::new_v4().to_string();
     let key = format!("attachments/{}", download_name(&id, viewer.mime));
@@ -288,7 +314,6 @@ pub async fn upload(
             .map(|(_, h)| h as i32),
         blurhash,
     };
-    let charged = size + preview_size.unwrap_or_default();
 
     // Reserve the metadata before writing bytes so an interrupted upload remains discoverable for cleanup.
     {
@@ -305,13 +330,7 @@ pub async fn upload(
 
                 if let Some(limit) = super::settings::effective_quota(conn, &current).await? {
                     let used = super::settings::used_bytes(conn, &user.id).await?;
-                    if charged > limit.saturating_sub(used) {
-                        return Err(auth::error(
-                            413,
-                            "관리자가 지정한 첨부 용량 한도에 도달했습니다.",
-                        )
-                        .into());
-                    }
+                    check_upload_quota(limit, used, size, preview_size)?;
                 }
 
                 diesel::insert_into(media::table)
@@ -1084,6 +1103,22 @@ pub(super) fn emoji_mime(bytes: &[u8]) -> Result<&'static str, ServerFnError> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn upload_preview_over_quota_has_distinct_wire_reason_from_oversize() {
+        use dioxus::fullstack::{MakeAxumError, ServerFnDecoder};
+        assert!(check_upload_quota(100, 60, 40, None).is_ok());
+        let quota = check_upload_quota(100, 60, 40, Some(1)).unwrap_err();
+        let size = file_rejection(auth::error(413, "파일별 크기 제한"));
+        let decoder = ServerFnDecoder::<Result<Attachment, ServerFnError>>::new();
+        for (error, reason) in [(size, "file_too_large"), (quota, "quota_full")] {
+            let response = (&&&decoder).make_axum_error(Err(error));
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            let bytes = dioxus::server::axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let envelope: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(envelope["data"]["ServerError"]["details"], reason);
+        }
+    }
+
     #[test]
     fn download_names_follow_served_bytes() {
         assert_eq!(download_name("id", "image/webp"), "id.webp");

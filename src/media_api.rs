@@ -7,6 +7,16 @@ use crate::models::{Attachment, SiteInfo};
 use dioxus::fullstack::FileStream;
 use dioxus::prelude::*;
 
+/// Machine-readable `ServerFnError::ServerError.details` for note attachments.
+/// Other media endpoints need not implement this contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UploadRejection {
+    FileTooLarge,
+    QuotaFull,
+    UnsupportedMedia,
+}
+
 #[post("/api/media/upload?high_quality&expected_account_id")]
 pub async fn upload_media(
     high_quality: Option<bool>,

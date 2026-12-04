@@ -11,6 +11,7 @@ pub(in crate::ui) fn TransferStatus(origin: PublicationOrigin, #[props(default)]
     let account = state.account.read();
     let Some(account) = account.as_ref() else { return rsx! {} };
     let jobs = state.publications.read();
+    let uncertain = super::owner_uncertain(&jobs);
     let mut visible = jobs.iter().rev().filter(|job| {
         job.origin == origin && job.snapshot.expected_account_id == account.id
             && (!public_only || job.snapshot.input.visibility == crate::models::Visibility::Public)
@@ -20,11 +21,34 @@ pub(in crate::ui) fn TransferStatus(origin: PublicationOrigin, #[props(default)]
         div { class: "timeline-transfer-status", aria_label: Message::PublishStatus.text(),
             for job in visible {
                 if job.phase.failed() {
-                    p { key: "{job.key}", class: "publish-failure", role: "status", {Message::PublishFailedNotice.text()} }
+                    div { key: "{job.key}", class: "publish-failure", "data-publication-id": "{job.key}",
+                        p { role: "status", {job.phase.text()} }
+                        {recovery_actions(state, job, uncertain, None)}
+                    }
                 } else {
                     PendingNote { key: "{job.key}", id: job.key, account: account.clone() }
                 }
             }
+        }
+    }
+}
+
+type QueueOpener = (&'static str, Signal<Option<Rc<MountedData>>>);
+
+fn recovery_actions(state: AppState, job: &super::Publication, uncertain: bool, queue: Option<QueueOpener>) -> Element {
+    let id = job.key;
+    let restorable = !uncertain && state.can_restore(job);
+    rsx! {
+        if job.phase.retryable() {
+            button { class: "text-button", r#type: "button", onclick: move |_| state.retry_publish(id), {Message::PublishRetry.text()} }
+        }
+        if !uncertain {
+            button { class: "text-button", r#type: "button", disabled: !restorable,
+                "popovertarget": queue.map(|(menu, _)| menu), "popovertargetaction": queue.map(|_| "hide"),
+                onclick: move |_| state.restore_publish(id, queue.and_then(|(_, opener)| opener.peek().clone())),
+                {Message::PublishRestore.text()}
+            }
+            if !restorable { small { {Message::PublishRestoreBusy.text()} } }
         }
     }
 }
@@ -116,21 +140,14 @@ pub(in crate::ui) fn PublicationQueue(menu_trigger: Option<Signal<Option<Rc<Moun
             for job in visible.rev().take(if open() { count } else { 0 }) {
                 {
                     let id = job.key;
-                    let restorable = state.can_restore(job);
                     let input = &job.snapshot.input;
                     let name = input.cw.as_deref().unwrap_or(&input.text);
                     rsx! {
                         div { key: "{id}", class: "publish-queue-item",
                             if !uncertain && !name.is_empty() { strong { class: "publish-queue-excerpt", "{name}" } }
                             span { role: "status", {job.phase.text()} }
-                            if job.phase.retryable() {
-                                button { class: "text-button", r#type: "button", onclick: move |_| state.retry_publish(id), {Message::PublishRetry.text()} }
-                            }
-                            if job.phase.failed() && !uncertain {
-                                button { class: "text-button", r#type: "button", disabled: !restorable,
-                                    "popovertarget": menu, "popovertargetaction": "hide",
-                                    onclick: move |_| state.restore_publish(id, menu_trigger.unwrap_or(opener).peek().clone()), {Message::PublishRestore.text()} }
-                                if !restorable { small { {Message::PublishRestoreBusy.text()} } }
+                            if job.phase.failed() {
+                                {recovery_actions(state, job, uncertain, Some((menu, menu_trigger.unwrap_or(opener))))}
                             }
                         }
                     }

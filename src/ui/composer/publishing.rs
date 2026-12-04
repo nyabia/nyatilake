@@ -1,5 +1,6 @@
 use super::{api, server_status, AppState, CreateNote, PendingFile, PendingSource};
 use crate::{
+    media_api::UploadRejection,
     models::{note_db_id, note_path_id, Note},
     ui::{i18n::{publish_upload, Message}, note_navigation::Column, Route},
 };
@@ -40,12 +41,82 @@ impl Target {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum UploadIssue {
+    Rejected(UploadRejection),
+    AccessDenied,
+    Temporary,
+    Unspecified,
+}
+
+impl UploadIssue {
+    fn message_key(self) -> &'static str {
+        match self {
+            Self::Rejected(UploadRejection::FileTooLarge) => "publish-upload-too-large",
+            Self::Rejected(UploadRejection::QuotaFull) => "publish-upload-quota-full",
+            Self::Rejected(UploadRejection::UnsupportedMedia) => "publish-upload-unsupported",
+            Self::AccessDenied => "publish-upload-denied",
+            Self::Temporary => "publish-upload-temporary",
+            Self::Unspecified => "publish-upload-failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct UploadError {
+    status: u16,
+    rejection: Option<UploadRejection>,
+}
+
+impl UploadError {
+    const NETWORK: Self = Self { status: 0, rejection: None };
+
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    fn from_server(error: ServerFnError) -> Self {
+        match error {
+            ServerFnError::ServerError { code, details, .. } => Self {
+                status: code,
+                rejection: details.and_then(|value| serde_json::from_value(value).ok()),
+            },
+            _ => Self::NETWORK,
+        }
+    }
+
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    fn from_http(status: u16, body: Option<&str>) -> Self {
+        // Dioxus #[post] uses ErrorPayload<ServerFnError>, not the axum
+        // IntoResponse impl on ServerFnError. Skip both diagnostic messages.
+        #[derive(serde::Deserialize)]
+        struct Envelope { code: u16, data: Data }
+        #[derive(serde::Deserialize)]
+        enum Data { ServerError { code: u16, details: UploadRejection } }
+
+        let rejection = body.and_then(|body| serde_json::from_str::<Envelope>(body).ok())
+            .and_then(|Envelope { code, data: Data::ServerError { code: inner, details } }|
+                (code == status && inner == status).then_some(details));
+        Self { status, rejection }
+    }
+
+    fn phase(self, ordinal: usize, total: usize) -> Phase {
+        use UploadRejection::*;
+        let reason = match (self.status, self.rejection) {
+            (401 | 412, _) => return Phase::AccountChanged,
+            (403, _) => UploadIssue::AccessDenied,
+            (413, Some(reason @ (FileTooLarge | QuotaFull))) => UploadIssue::Rejected(reason),
+            (400, Some(UnsupportedMedia)) | (415, _) => UploadIssue::Rejected(UnsupportedMedia),
+            (0 | 408 | 429 | 500..=599, _) => UploadIssue::Temporary,
+            _ => UploadIssue::Unspecified,
+        };
+        Phase::UploadFailed { ordinal, total, reason }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Queued,
     Uploading { ordinal: usize, total: usize, percent: u8 },
     Posting,
-    UploadFailed { ordinal: usize, total: usize },
+    UploadFailed { ordinal: usize, total: usize, reason: UploadIssue },
     PostFailed { stale: bool },
     AccountChanged,
 }
@@ -62,16 +133,18 @@ impl Phase {
     }
 
     fn retryable(self) -> bool {
-        matches!(self, Self::UploadFailed { .. } | Self::PostFailed { stale: false } | Self::AccountChanged)
+        matches!(self, Self::UploadFailed { reason: UploadIssue::Temporary | UploadIssue::Unspecified
+            | UploadIssue::Rejected(UploadRejection::QuotaFull), .. }
+            | Self::PostFailed { stale: false } | Self::AccountChanged)
     }
 
     fn text(self) -> String {
         match self {
             Self::Queued => Message::PublishQueued.text(),
             Self::Uploading { percent: 100, .. } => Message::PublishProcessing.text(),
-            Self::Uploading { ordinal, total, .. } => publish_upload(false, ordinal, total),
+            Self::Uploading { ordinal, total, .. } => publish_upload("publish-uploading", ordinal, total),
             Self::Posting => Message::PublishPosting.text(),
-            Self::UploadFailed { ordinal, total } => publish_upload(true, ordinal, total),
+            Self::UploadFailed { ordinal, total, reason } => publish_upload(reason.message_key(), ordinal, total),
             Self::PostFailed { stale: true } => Message::PublishRedraftConflict.text(),
             Self::PostFailed { stale: false } => Message::PublishPostFailed.text(),
             Self::AccountChanged => Message::PublishAccountChanged.text(),
@@ -285,16 +358,11 @@ impl AppState {
             #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
             let result = crate::media_api::upload_media(
                 upload.high_quality, Some(expected_account_id.clone()), upload.file.into(),
-            ).await.map_err(|err| server_status(&err));
+            ).await.map_err(UploadError::from_server);
             let attachment = match result {
                 Ok(attachment) => attachment,
-                Err(status) => {
-                    let phase = if matches!(status, Some(401 | 412)) {
-                        Phase::AccountChanged
-                    } else {
-                        Phase::UploadFailed { ordinal: upload.index + 1, total: upload.total }
-                    };
-                    self.set_publish_failed(key, phase);
+                Err(error) => {
+                    self.set_publish_failed(key, error.phase(upload.index + 1, upload.total));
                     return;
                 }
             };
@@ -520,7 +588,30 @@ mod tests {
         assert!(upload(1, 30).accepts_progress(upload(1, 100)));
         assert!(!upload(1, 100).accepts_progress(upload(1, 90)));
         assert!(!upload(2, 0).accepts_progress(upload(1, 100)));
-        assert!(!Phase::UploadFailed { ordinal: 1, total: 2 }.accepts_progress(upload(1, 100)));
+        assert!(!UploadError::NETWORK.phase(1, 2).accepts_progress(upload(1, 100)));
+    }
+
+    #[test]
+    fn upload_rejections_require_matching_typed_dioxus_details() {
+        let read = |status, body| UploadError::from_http(status, Some(body)).phase(2, 3);
+        let failed = |reason| Phase::UploadFailed { ordinal: 2, total: 3, reason };
+        let size = r#"{"code":413,"message":"ignored","data":{"ServerError":{"code":413,"message":"ignored","details":"file_too_large"}}}"#;
+        let quota = r#"{"code":413,"message":"ignored","data":{"ServerError":{"code":413,"message":"ignored","details":"quota_full"}}}"#;
+        let unsupported = r#"{"code":400,"data":{"ServerError":{"code":400,"details":"unsupported_media"}}}"#;
+        assert!(read(413, size) == failed(UploadIssue::Rejected(UploadRejection::FileTooLarge)));
+        assert!(read(413, quota) == failed(UploadIssue::Rejected(UploadRejection::QuotaFull)));
+        assert!(read(400, unsupported) == failed(UploadIssue::Rejected(UploadRejection::UnsupportedMedia)));
+        assert!(!read(413, size).retryable());
+        assert!(read(413, quota).retryable()); // After freeing space, keep acknowledged files.
+        for body in ["<html>quota_full</html>", r#"{"error":"quota_full"}"#,
+            r#"{"code":413,"data":{"ServerError":{"code":400,"details":"quota_full"}}}"#] {
+            assert!(read(413, body) == failed(UploadIssue::Unspecified));
+        }
+        assert!(read(400, quota) == failed(UploadIssue::Unspecified));
+        assert!(read(503, quota) == failed(UploadIssue::Temporary));
+        assert!(UploadError::NETWORK.phase(2, 3) == failed(UploadIssue::Temporary));
+        assert!(read(403, quota) == failed(UploadIssue::AccessDenied));
+        for status in [401, 412] { assert!(read(status, quota) == Phase::AccountChanged); }
     }
 
     #[test]
