@@ -548,6 +548,10 @@ messages! {
     LoginOtpSubmit => "login-otp-submit",
     LoginOtpBack => "login-otp-back",
     LoginSubmitting => "login-submitting",
+    LoginThrottled => "login-throttled",
+    LoginInvalid => "login-invalid",
+    LoginOtpInvalid => "login-otp-invalid",
+    LoginUnavailable => "login-unavailable",
     AccountLoginSecurity => "account-login-security",
     AccountLoginMethod => "account-login-method",
     AccountLoginOtp => "account-login-otp",
@@ -720,6 +724,12 @@ messages! {
     SettingsDefaultVisibilitySpecified => "settings-default-visibility-specified",
     SettingsDefaultVisibilitySpecifiedHint => "settings-default-visibility-specified-hint",
     SettingsDefaultVisibilityHint => "settings-default-visibility-hint",
+}
+
+pub(super) fn login_retry(seconds: i64) -> String {
+    let mut args = FluentArgs::new();
+    args.set("seconds", seconds);
+    format_message("login-retry", Some(&args))
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]

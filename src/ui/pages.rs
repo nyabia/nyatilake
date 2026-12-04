@@ -326,7 +326,8 @@ pub fn AccountForm(joining: bool) -> Element {
                             needs_code.set(true);
                         }
                         Err(err) => {
-                            error.set(Some(err.to_string()));
+                            let message = if joining { err.to_string() } else { login_error(&err, challenge) };
+                            error.set(Some(message));
 
                             if let Some(field) = otp_field() {
                                 focus_account_field(field);
@@ -412,6 +413,24 @@ pub fn AccountForm(joining: bool) -> Element {
                 }
             }
         }
+    }
+}
+
+fn login_error(error: &ServerFnError, challenge: bool) -> String {
+    match error {
+        ServerFnError::ServerError { code: 429, details, .. } => {
+            let seconds = details.as_ref()
+                .and_then(|details| details.get("retry_after_seconds"))
+                .and_then(serde_json::Value::as_u64)
+                .filter(|seconds| (1..=60).contains(seconds));
+            match seconds {
+                Some(seconds) => super::i18n::login_retry(seconds as i64),
+                None => Message::LoginThrottled.text(),
+            }
+        }
+        ServerFnError::ServerError { code: 401, .. } if challenge => Message::LoginOtpInvalid.text(),
+        ServerFnError::ServerError { code: 401, .. } => Message::LoginInvalid.text(),
+        _ => Message::LoginUnavailable.text(),
     }
 }
 

@@ -22,6 +22,11 @@ login-otp-label = 2단계 인증 코드
 login-otp-submit = 인증하고 로그인
 login-otp-back = 로그인 정보 다시 입력
 login-submitting = 로그인 중
+login-throttled = 로그인이 잠시 제한됐습니다. 잠시 후 다시 시도해 주세요.
+login-retry = 로그인이 잠시 제한됐습니다. { $seconds }초 후 다시 시도해 주세요.
+login-invalid = 사용자 이름 또는 비밀번호를 확인해 주세요.
+login-otp-invalid = 로그인 정보와 인증 앱의 새 코드를 확인해 주세요.
+login-unavailable = 지금은 로그인할 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요.
 
 account-login-security = 로그인 방법 및 보안
 account-login-method = 사용자 이름과 비밀번호로 로그인합니다.

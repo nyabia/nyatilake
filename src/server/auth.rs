@@ -30,6 +30,9 @@ pub use authenticator::{
     authenticator_enabled, begin_authenticator, disable_authenticator, enable_authenticator,
 };
 
+pub(super) mod login_budget;
+use login_budget::{Key as LoginBudgetKey, Retry as LoginRetry, Stage as LoginStage};
+
 mod password;
 pub use password::change_password;
 use password::{hash_password, validate_new_password};
@@ -296,13 +299,88 @@ pub async fn login(
     require_same_origin()?;
     private_response();
 
-    let username = username.trim().to_ascii_lowercase();
-    if !valid_username(&username) || password.len() > 1024 || password.is_empty() {
+    let username = username.trim();
+    if username.len() > 32 {
         return Err(invalid_login());
     }
-    let permit = password_permit()?;
-    let mut conn = db::connection().await?;
+    let username = username.to_ascii_lowercase();
+    if !valid_username(&username) || !(1..=1024).contains(&password.len()) {
+        return Err(invalid_login());
+    }
+    let permit = password_permit().map_err(|_| login_throttled(1))?;
 
+    // Once a password check has been admitted, settle it even if the client disconnects.
+    // The database lease releases the slot if the node itself is lost.
+    let checked = tokio::spawn(check_login_password(username, password, permit))
+        .await
+        .map_err(db::internal)??;
+    let (user, budget_secret) = match checked {
+        PasswordCheck::Verified(user, secret) => (user, secret),
+        PasswordCheck::Invalid => return Err(invalid_login()),
+        PasswordCheck::Throttled(retry) => return Err(login_throttled(retry.seconds)),
+    };
+
+    let duration = session_duration();
+    let mut conn = db::connection().await?;
+    let result = conn.transaction::<LoginResult, db::TransactionError, _>(async |conn| {
+        finish_login(conn, &user, &budget_secret, code.as_deref(), duration, || {
+            Utc::now().timestamp() as u64
+        }).await
+    }).await.map_err(|err| err.0)?;
+    drop(conn);
+
+    match result {
+        LoginResult::Authenticated(token) => cookie(&token, duration.num_seconds())?,
+        LoginResult::InvalidPassword => return Err(invalid_login()),
+        LoginResult::OtpRequired => {
+            return Err(error(crate::api::LOGIN_OTP_REQUIRED, "인증 앱 코드가 필요합니다."));
+        }
+        LoginResult::InvalidOtp => return Err(invalid_otp()),
+        LoginResult::Throttled(retry) => {
+            notify_login_cooldown(&retry).await;
+            return Err(login_throttled(retry.seconds));
+        }
+    }
+    Ok(user.account(false))
+}
+
+fn login_throttled(seconds: u32) -> ServerFnError {
+    if let Some(context) = FullstackContext::current() {
+        if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+            context.add_response_header(header::RETRY_AFTER, value);
+        }
+    }
+    ServerFnError::ServerError {
+        code: 429,
+        message: "로그인 요청이 잠시 제한됐습니다. 잠시 후 다시 시도해 주세요.".into(),
+        details: Some(serde_json::json!({ "retry_after_seconds": seconds })),
+    }
+}
+
+async fn notify_login_cooldown(retry: &LoginRetry) {
+    if retry.new_cooldown {
+        super::events::signal_login_limited().await;
+    }
+}
+
+enum PasswordCheck {
+    Verified(UserRow, Vec<u8>),
+    Invalid,
+    Throttled(LoginRetry),
+}
+
+async fn check_login_password(
+    username: String,
+    password: String,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<PasswordCheck, ServerFnError> {
+    let mut conn = db::connection().await?;
+    let secret = login_budget::secret(&mut conn).await.map_err(db::internal)?;
+    let key = LoginBudgetKey::new(LoginStage::Password, &secret, &username);
+    let lease = match key.reserve(&mut conn).await.map_err(db::internal)? {
+        Ok(lease) => lease,
+        Err(retry) => return Ok(PasswordCheck::Throttled(retry)),
+    };
     let user = accounts::table
         .filter(accounts::username.eq(&username))
         .filter(accounts::host.is_null())
@@ -313,51 +391,80 @@ pub async fn login(
         .optional()
         .map_err(db::internal)?;
     drop(conn);
-    let stored_hash = user.as_ref().map(|u| u.password_hash.clone());
-
-    let valid = tokio::task::spawn_blocking(move || {
+    let user = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        match stored_hash {
-            Some(hash) => password_matches(&hash, &password),
+        match user {
+            Some(user) => password_matches(&user.password_hash, &password).then_some(user),
             None => {
                 let salt = SaltString::generate(&mut OsRng);
                 let _ = Argon2::default().hash_password(password.as_bytes(), &salt);
-                false
+                None
             }
         }
-    })
-    .await
-    .map_err(db::internal)?;
-
-    let user = user.filter(|_| valid).ok_or_else(invalid_login)?;
+    }).await.map_err(db::internal)?;
     let mut conn = db::connection().await?;
+    let verified = user.is_some();
+    let retry = conn.transaction::<_, diesel::result::Error, _>(async move |conn| {
+        lease.finish(conn, verified).await
+    }).await.map_err(db::internal)?;
+    drop(conn);
+    if let Some(retry) = retry {
+        notify_login_cooldown(&retry).await;
+        return Ok(PasswordCheck::Throttled(retry));
+    }
+    Ok(match user {
+        Some(user) => PasswordCheck::Verified(user, secret),
+        None => PasswordCheck::Invalid,
+    })
+}
 
-    let token = conn.transaction::<String, db::TransactionError, _>(async |conn| {
-        if !lock_active_account(conn, &user).await? {
-            return Err(invalid_login().into());
-        }
+enum LoginResult {
+    Authenticated(String),
+    InvalidPassword,
+    OtpRequired,
+    InvalidOtp,
+    Throttled(LoginRetry),
+}
 
-        let factor = account_authenticators::table
-            .find(&user.id)
-            .select(account_authenticators::secret)
-            .for_update()
-            .first::<String>(conn).await.optional()?;
-        if let Some(factor) = factor {
-            let code = code.as_deref().ok_or_else(|| {
-                error(crate::api::LOGIN_OTP_REQUIRED, "인증 앱 코드가 필요합니다.")
-            })?;
-            let step = authenticator_step(&factor, code, Utc::now().timestamp() as u64)
-                .ok_or_else(invalid_otp)?;
-            let accepted = diesel::update(account_authenticators::table.find(&user.id))
-                .set(account_authenticators::last_step.eq(step))
-                .filter(account_authenticators::last_step.is_null().or(account_authenticators::last_step.lt(step)))
-                .execute(conn).await?;
-            if accepted == 0 { return Err(invalid_otp().into()); }
+async fn finish_login(
+    conn: &mut diesel_async::AsyncPgConnection,
+    user: &UserRow,
+    budget_secret: &[u8],
+    code: Option<&str>,
+    duration: Duration,
+    otp_now: impl FnOnce() -> u64,
+) -> Result<LoginResult, db::TransactionError> {
+    if !lock_active_account(conn, user).await? {
+        return Ok(LoginResult::InvalidPassword);
+    }
+    let factor = account_authenticators::table
+        .find(&user.id)
+        .select((account_authenticators::secret, account_authenticators::last_step))
+        .for_update()
+        .first::<(String, Option<i64>)>(conn)
+        .await
+        .optional()?;
+    if let Some((factor, last_step)) = factor {
+        let Some(code) = code else { return Ok(LoginResult::OtpRequired); };
+        let key = LoginBudgetKey::new(LoginStage::Otp, budget_secret, &user.id);
+        let lease = match key.reserve(conn).await? {
+            Ok(lease) => lease,
+            Err(retry) => return Ok(LoginResult::Throttled(retry)),
+        };
+        let step = authenticator_step(&factor, code, otp_now())
+            .filter(|step| last_step.is_none_or(|last| last < *step));
+        // OTP failures are committed rather than returned as transaction errors. On
+        // success the consumed code, reset, and new session commit together.
+        if let Some(retry) = lease.finish(conn, step.is_some()).await? {
+            return Ok(LoginResult::Throttled(retry));
         }
-        Ok(issue_session(conn, &user.id, session_duration()).await?)
-    }).await.map_err(|err| err.0)?;
-    cookie(&token, session_duration().num_seconds())?;
-    Ok(user.account(false))
+        let Some(step) = step else { return Ok(LoginResult::InvalidOtp); };
+        diesel::update(account_authenticators::table.find(&user.id))
+            .set(account_authenticators::last_step.eq(step))
+            .execute(conn)
+            .await?;
+    }
+    Ok(LoginResult::Authenticated(issue_session(conn, &user.id, duration).await?))
 }
 
 pub async fn logout() -> Result<(), ServerFnError> {

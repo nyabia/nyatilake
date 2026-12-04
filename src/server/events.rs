@@ -169,6 +169,17 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+// Best-effort operations signal after PostgreSQL commits a new cooldown.
+// Treat this empty Core NATS message as an alert, never as budget state.
+pub(super) async fn signal_login_limited() {
+    if let Some(events) = EVENTS.get() {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(50),
+            events.client.publish("nyatilake.auth.login.limited", Bytes::new()),
+        ).await;
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Change {
@@ -505,6 +516,9 @@ pub fn spawn_worker() {
             }
             if super::site_icon::cleanup().await.is_err() {
                 tracing::warn!("Server icon cleanup will retry");
+            }
+            if auth::login_budget::cleanup().await.is_err() {
+                tracing::warn!("Login budget cleanup will retry");
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
