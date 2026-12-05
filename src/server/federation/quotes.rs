@@ -82,6 +82,20 @@ pub(crate) async fn target(
     id: &str,
     author: &str,
 ) -> QueryResult<Option<Target>> {
+    lookup_target(conn, id, author, TargetAccess::LockForDecision).await
+}
+
+enum TargetAccess {
+    LockForDecision,
+    Display,
+}
+
+async fn lookup_target(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    author: &str,
+    access: TargetAccess,
+) -> QueryResult<Option<Target>> {
     #[expect(clippy::disallowed_methods, reason = "Diesel emits FOR SHARE without OF; only the note may be locked, not its author or nullable object join")]
     let target = diesel::sql_query("SELECT n.author_id AS author, a.host IS NULL AS local, n.allow_quotes,
         COALESCE(o.object_uri, $3 || '/notes/' || COALESCE(n.misskey_id,$4)) AS link,
@@ -98,8 +112,11 @@ pub(crate) async fn target(
         WHERE n.id=$1 AND (a.host IS NULL OR (o.object_uri IS NOT NULL AND ap.actor_uri IS NOT NULL))
         AND n.deleted_at IS NULL AND n.visibility IN ('public','home') AND NOT n.pure_renote AND NOT a.is_suspended
         AND NOT federation_has_rule(a.host,'blocked') AND NOT EXISTS (SELECT FROM blocks b WHERE
-            (b.blocker_id=$2 AND b.blocked_id=a.id) OR (b.blocker_id=a.id AND b.blocked_id=$2))
-        FOR SHARE OF n")
+            (b.blocker_id=$2 AND b.blocked_id=a.id) OR (b.blocker_id=a.id AND b.blocked_id=$2))")
+        .sql(match access {
+            TargetAccess::LockForDecision => " FOR SHARE OF n",
+            TargetAccess::Display => "",
+        })
         .bind::<Text,_>(id).bind::<Text,_>(author).bind::<Text,_>(origin()).bind::<Text,_>(crate::models::note_path_id(id))
         .get_result(conn).await.optional()?;
     Ok(target)
@@ -288,7 +305,7 @@ pub(crate) async fn recover_cards(conn: &mut AsyncPgConnection, rows: &mut [Note
         if id == row.id {
             continue;
         }
-        if target(conn, &id, &row.author_id).await?.is_some_and(|target| {
+        if lookup_target(conn, &id, &row.author_id, TargetAccess::Display).await?.is_some_and(|target| {
             target.permits_without_proof(&row.author_id, &snapshot.quoter, &snapshot.object)
         }) {
             row.renote_of = Some(id);

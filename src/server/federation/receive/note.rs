@@ -632,5 +632,16 @@ mod tests {
         let saved = notes::table.find(id).select((notes::renote_of, notes::text))
             .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
         assert_eq!(saved, (None, "with stamp".into()));
+
+        // Finish in the same read-only mode as timeline hydration; all fixture writes roll back.
+        #[expect(clippy::disallowed_methods, reason = "exercise PostgreSQL's read-only transaction mode after setting up the fixture")]
+        diesel_async::SimpleAsyncConnection::batch_execute(&mut conn, "SET TRANSACTION READ ONLY").await.unwrap();
+        let allowed = local_comment().first(&mut conn).await.unwrap();
+        let hidden = old().first(&mut conn).await.unwrap();
+        let cards = crate::server::posts::hydration::hydrate(&mut conn, vec![allowed, hidden], Some("quote_test_reader"))
+            .await.unwrap();
+        assert_eq!(cards[0].renote.as_ref().unwrap().id, local_id);
+        assert!(cards[1].renote.is_none());
+        assert_eq!(local_comment().first::<db::NoteRow>(&mut conn).await.unwrap().renote_of, None);
     }
 }
