@@ -159,7 +159,11 @@ async fn note_urls_keep_object_identity_and_do_not_disclose_inaccessible_redraft
     let create = json(http.get(&legacy_activity, AP, false).await, StatusCode::OK, AP).await;
     assert_eq!(live["id"], format!("{origin}{legacy}"));
     assert_eq!(create["id"], format!("{origin}{legacy_activity}"));
-    assert_eq!(create["object"], live["id"]);
+    assert_eq!(create["type"], "Create");
+    let embedded_note = &create["object"];
+    assert_eq!(embedded_note["type"], "Note");
+    assert_eq!(embedded_note["id"], live["id"]);
+    assert_eq!(embedded_note["source"]["content"], BODY);
 
     diesel::update(notes::table.find(old)).set(notes::deleted_at.eq(Utc::now())).execute(&mut conn).await.unwrap();
     // The private-to-public receipt models a historical/malformed pair that
