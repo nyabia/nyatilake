@@ -7,10 +7,18 @@ use super::{
     image_crop::{CropEditor, CropTarget},
     image_crop_source::{load_owned_image, same_file, stored_image_id},
     note_navigation::{settings_has_app_origin, Column},
-    pages::ColumnIcon,
+    pages::timeline::ColumnIcon,
     search::RemoteProfileLookup, shared::*, AppState, Route,
 };
-use crate::{api, models::*};
+use crate::{
+    api,
+    models::{
+        account::{Account, ProfileImage},
+        feed::FeedKind,
+        note::Visibility,
+        preferences::{Appearance, ColorTheme, DisplayMode, FontSize, UserSettings},
+    },
+};
 use dioxus::{
     core::spawn_forever,
     html::FileData,
@@ -279,7 +287,7 @@ fn ThemeSettings() -> Element {
             saved.set(false);
             error.set(None);
             spawn_forever(async move {
-                match api::update_appearance_settings(input).await {
+                match api::settings::update_appearance_settings(input).await {
                     Ok(updated) => {
                         state.appearance.set(updated);
                         if let Ok(mut saved) = saved.try_write() { *saved = true; }
@@ -357,7 +365,7 @@ fn FontSizeSettings() -> Element {
             saved.set(false);
             error.set(None);
             spawn_forever(async move {
-                match api::update_appearance_settings(input).await {
+                match api::settings::update_appearance_settings(input).await {
                     Ok(updated) => {
                         state.appearance.set(updated);
                         if let Ok(mut saved) = saved.try_write() { *saved = true; }
@@ -429,7 +437,7 @@ fn DisplaySettings() -> Element {
             saved.set(false);
             error.set(None);
             spawn_forever(async move {
-                let result = api::update_display_settings(mode).await;
+                let result = api::settings::update_display_settings(mode).await;
                 saving.set(false);
                 if !state.account.peek().as_ref().is_some_and(|current| current.id == account.id) {
                     return;
@@ -496,7 +504,7 @@ fn MobilePrimaryFeedSettings(account_id: String) -> Element {
             saved.set(false);
             error.set(None);
             spawn_forever(async move {
-                let result = api::update_mobile_primary_feed(selected, Some(account_id)).await;
+                let result = api::settings::update_mobile_primary_feed(selected, Some(account_id)).await;
                 if *state.mobile_primary_feed_epoch.peek() != epoch {
                     return;
                 }
@@ -539,7 +547,7 @@ fn MobilePrimaryFeedSettings(account_id: String) -> Element {
 
 #[component]
 fn LoadedSettings(section: SettingsSection) -> Element {
-    let data = use_resource(api::settings);
+    let data = use_resource(api::settings::settings);
     match data() {
         Some(Ok(settings)) => match section {
             SettingsSection::Privacy => {
@@ -581,7 +589,7 @@ fn DefaultVisibilitySetting(initial: Option<Visibility>) -> Element {
             saved.set(false);
             error.set(None);
             spawn_forever(async move {
-                let result = api::update_default_visibility(choice).await;
+                let result = api::settings::update_default_visibility(choice).await;
                 let same_viewer = (state.viewer_revision)() == viewer_revision
                     && state.account.peek().as_ref().is_some_and(|current| current.id == account.id);
                 match result {
@@ -671,7 +679,7 @@ fn ChangePasswordForm(username: String) -> Element {
                 }
                 busy.set(true);
                 spawn(async move {
-                    match api::change_password(current, new).await {
+                    match api::auth::change_password(current, new).await {
                         Ok(()) => {
                             current_password.set(String::new());
                             new_password.set(String::new());
@@ -720,7 +728,7 @@ fn ChangePasswordForm(username: String) -> Element {
 
 #[component]
 fn SessionSettings(account: Account) -> Element {
-    let data = use_resource(api::settings);
+    let data = use_resource(api::settings::settings);
     rsx! {
         div { class: "settings-card session-card",
             div { h3 { "로그인한 계정" } p { "@{account.username}" } }
@@ -815,7 +823,7 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
                 if !snapshot.is_current(state, slot) {
                     return Ok(None);
                 }
-                api::set_profile_image(slot, id).await.map(Some)
+                api::profile::set_profile_image(slot, id).await.map(Some)
             }
             .await;
 
@@ -988,7 +996,7 @@ fn FollowApprovalSetting(initial_locked: bool) -> Element {
                         busy.set(true);
                         error.set(None);
                         spawn(async move {
-                            match api::set_follow_locked(!locked).await {
+                            match api::relationships::set_follow_locked(!locked).await {
                                 Ok(locked) => {
                                     value.set(locked);
                                     state.follow_locked.set(locked);

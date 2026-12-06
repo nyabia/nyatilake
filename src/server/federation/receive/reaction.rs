@@ -2,7 +2,7 @@ use super::{live, same_origin, FederatedActor};
 use crate::server::{
     emojis,
     federation::{identity, inbox, origin, reference::{Missing, ReferenceKind}},
-    posts,
+    note_access, notifications,
     schema::{federation_reactions, notes, reactions, remote_reaction_emojis as remote},
 };
 use anyhow::{anyhow, ensure, Context};
@@ -72,7 +72,7 @@ pub(super) async fn like(
         },
     };
     let visible = diesel::select(exists(
-        posts::visible_notes(Some(&actor.account_id))
+        note_access::visible_notes(Some(&actor.account_id))
             .filter(notes::id.eq(id.clone()))
             .filter(notes::visibility.ne("specified"))
             .filter(not(notes::pure_renote))
@@ -80,7 +80,7 @@ pub(super) async fn like(
     )).get_result::<bool>(conn).await?;
     ensure!(visible, "note is not visible to actor");
 
-    if let Some(name) = crate::models::local_emoji_name(&emoji) {
+    if let Some(name) = crate::models::emoji::local_emoji_name(&emoji) {
         ensure!(
             emojis::registered(conn, name).await?,
             "unknown local Emoji"
@@ -127,7 +127,7 @@ pub(super) async fn like(
         .select(notes::author_id)
         .first::<String>(conn)
         .await?;
-    posts::notify(
+    notifications::write::notify(
         conn,
         &author,
         &actor.account_id,
@@ -159,7 +159,7 @@ pub(super) fn incoming_reaction(
     let shortcode = value.strip_prefix(':').and_then(|inner| inner.strip_suffix(':'));
     let custom = shortcode.and_then(|inner| {
         let (name, host) = inner.split_once('@').map_or((inner, None), |(name, host)| (name, Some(host)));
-        crate::models::is_emoji_name(name).then_some((name, host))
+        crate::models::emoji::is_emoji_name(name).then_some((name, host))
     });
     if let Some((name, scope)) = custom {
         let scope = scope.map(|scope| {
@@ -179,7 +179,7 @@ pub(super) fn incoming_reaction(
         };
         let label = emoji["name"].as_str().context("missing Emoji name")?;
         ensure!(
-            emoji["type"] == "Emoji" && (label == name || label == value || crate::models::local_emoji_name(label) == Some(name)),
+            emoji["type"] == "Emoji" && (label == name || label == value || crate::models::emoji::local_emoji_name(label) == Some(name)),
             "reaction tag mismatch"
         );
         ensure!(emoji["icon"]["type"] == "Image", "invalid Emoji icon");

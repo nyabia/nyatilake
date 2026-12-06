@@ -1,8 +1,8 @@
 use super::{auth, db, update_fields};
 use crate::{
-    api::profile_extensions::{Change, Editor, Field},
+    contracts::profile_extensions::{Change, Editor, Field},
     extensions::{Manifest, PROFILE},
-    models::Account,
+    models::account::Account,
     server::{extensions::active_manifests, federation::properties::{valid_value, CAT_IRI}},
 };
 use diesel_async::AsyncPgConnection;
@@ -68,7 +68,7 @@ pub(super) async fn patch(
     }
 
     let mut fields = editable_fields(active_manifests(conn).await?);
-    let iri = crate::models::FOLLOW_WELCOME.to_owned();
+    let iri = crate::models::account::FOLLOW_WELCOME.to_owned();
     fields.insert(iri.clone(), Field { iri, kind: crate::extensions::PropertyKind::String, label: String::new() });
     merge(&fields, current, changes).map(Some)
 }
@@ -80,7 +80,7 @@ fn merge(fields: &BTreeMap<String, Field>, current: &Value, changes: &[Change]) 
     let mut proposals = BTreeMap::new();
     for change in changes {
         let field = fields.get(&change.iri).ok_or_else(|| auth::error(400, "활성 프로필 설정이 아닙니다."))?;
-        if change.iri == crate::models::FOLLOW_WELCOME && change.value.as_ref().is_some_and(|v| crate::models::follow_welcome(v).is_none()) {
+        if change.iri == crate::models::account::FOLLOW_WELCOME && change.value.as_ref().is_some_and(|v| crate::models::account::follow_welcome(v).is_none()) {
             return Err(auth::error(400, "팔로우 환영 문구는 1~256자로 입력해 주세요."));
         }
         if change.value.as_ref().is_some_and(|value| !valid_value(field.kind, value)) {

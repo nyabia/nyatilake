@@ -1,0 +1,123 @@
+use super::super::*;
+use super::live::LiveUpdates;
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub(in crate::ui) struct SessionView {
+    pub(in crate::ui) account: Account,
+    pub(in crate::ui) display_mode: DisplayMode,
+    #[serde(default)]
+    pub(in crate::ui) mobile_primary_feed: FeedKind,
+    #[serde(default)]
+    pub(in crate::ui) appearance: Appearance,
+    #[serde(default)]
+    pub(in crate::ui) default_visibility: Option<Visibility>,
+    #[serde(default)]
+    pub(in crate::ui) default_visibility_ready: bool,
+    pub(in crate::ui) max_upload_bytes: u64,
+}
+
+impl SessionView {
+    pub(in crate::ui) async fn initial() -> Result<Option<Self>, ()> {
+        #[cfg(feature = "server")]
+        {
+            let Some(user) = crate::server::auth::current_user().await.map_err(|_| ())? else {
+                return Ok(None);
+            };
+            let preferences = crate::server::settings::preferences_for(&user.id).await;
+            let default_visibility_ready = preferences.is_ok();
+            let preferences = preferences.unwrap_or_default();
+            Ok(Some(Self {
+                account: user.account(false),
+                display_mode: user.display_mode(),
+                mobile_primary_feed: preferences.mobile_primary_feed,
+                appearance: preferences.appearance,
+                default_visibility: preferences.default_visibility,
+                default_visibility_ready,
+                max_upload_bytes: crate::server::config().upload_limit_bytes,
+            }))
+        }
+        #[cfg(not(feature = "server"))]
+        Self::from_api().await
+    }
+
+    #[cfg(any(not(feature = "server"), all(feature = "web", target_arch = "wasm32")))]
+    pub(in crate::ui) async fn from_api() -> Result<Option<Self>, ()> {
+        let Some(account) = crate::api::auth::current_account().await.map_err(|_| ())? else {
+            return Ok(None);
+        };
+        let session = match crate::api::settings::settings().await {
+            Ok(settings) if settings.account.id == account.id => Self {
+                account: settings.account,
+                display_mode: settings.display_mode,
+                mobile_primary_feed: settings.mobile_primary_feed,
+                appearance: settings.appearance,
+                default_visibility: settings.default_visibility,
+                default_visibility_ready: true,
+                max_upload_bytes: settings.max_upload_bytes,
+            },
+            _ => Self {
+                account,
+                display_mode: DisplayMode::Single,
+                mobile_primary_feed: FeedKind::Home,
+                appearance: Appearance::default(),
+                default_visibility: None,
+                default_visibility_ready: false,
+                max_upload_bytes: DEFAULT_UPLOAD_BYTES,
+            },
+        };
+        Ok(Some(session))
+    }
+}
+#[component]
+pub(in crate::ui) fn SessionConnection(recover_session: bool) -> Element {
+    let state = use_context::<AppState>();
+    let mut quote_context = use_signal(|| None::<(String, bool, u64)>);
+    use_effect(move || {
+        let account = (state.account)().map(|account| account.id);
+        let open = (state.composer_open)();
+        let viewer = (state.viewer_revision)();
+        if !(state.interactive)() {
+            return;
+        }
+        let next = account.map(|id| (id, open, viewer));
+        let should_load = next.as_ref().is_some_and(|(id, open, viewer)| {
+            quote_context.peek().as_ref().is_none_or(|(previous_id, previous_open, previous_viewer)| {
+                previous_id != id || previous_viewer != viewer || (*open && !previous_open)
+            })
+        });
+        quote_context.set(next);
+        if should_load {
+            state.refresh_quote_settings();
+        }
+    });
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    use_future(move || async move {
+        if !recover_session {
+            return;
+        }
+        let revision = *state.viewer_revision.peek();
+        let result = SessionView::from_api().await;
+        if revision != *state.viewer_revision.peek() {
+            return;
+        }
+
+        let mut state = state;
+        match result {
+            Ok(Some(session)) => {
+                state.set_account(Some(session.account));
+                state.mode.set(session.display_mode);
+                state.mobile_primary_feed.set(session.mobile_primary_feed);
+                state.appearance.set(session.appearance);
+                state.max_upload_bytes.set(session.max_upload_bytes);
+                if session.default_visibility_ready {
+                    state.set_default_visibility(session.default_visibility);
+                }
+            }
+            Ok(None) => state.set_account(None),
+            Err(()) => state.session_status.set(SessionStatus::Unavailable),
+        }
+    });
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    let _ = recover_session;
+    rsx! { if let Some(account) = (state.account)() { LiveUpdates { key: "{account.id}", account_id: account.id } } }
+}

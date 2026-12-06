@@ -3,8 +3,11 @@ use super::caret::use_caret_placement;
 use super::caret::textarea;
 use crate::{
     api,
-    models::Account,
-    ui::{i18n::Message, shared::{unicode_catalog, Avatar, UnicodeEmoji}},
+    models::account::Account,
+    ui::{
+        i18n::Message,
+        shared::{Avatar, UnicodeEmoji, unicode_catalog},
+    },
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -213,7 +216,7 @@ struct LocalEmoji {
 async fn load_local_catalog() -> Vec<LocalEmoji> {
     let mut index = Vec::new();
     let mut after = None;
-    while let Ok(page) = api::local_emojis(after, None).await {
+    while let Ok(page) = api::emojis::local_emojis(after, None).await {
         index.extend(page.names.into_iter().map(|name| LocalEmoji {
             folded: name.to_ascii_lowercase(),
             name,
@@ -296,7 +299,7 @@ fn emoji_choices(query: &str, local: &[LocalEmoji]) -> Vec<Suggestion> {
 async fn fetch_mentions(token: Completion) -> Menu {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     gloo_timers::future::TimeoutFuture::new(120).await;
-    let choices = api::suggest_mention_accounts(token.query.clone()).await.ok()?
+    let choices = api::search::suggest_mention_accounts(token.query.clone()).await.ok()?
         .into_iter()
         .take(LIMIT)
         .map(|account| Suggestion::Account(Box::new(account)))

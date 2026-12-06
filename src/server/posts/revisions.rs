@@ -1,8 +1,10 @@
-use crate::models::{NoteRevision, NoteRevisions};
+use super::{publication::store_mentions, thread::note_for_url};
+use crate::models::note::{NoteRevision, NoteRevisions};
 use crate::server::{
     auth,
-    db::{self, NoteRow, TransactionError},
+    db::{self, TransactionError}, note_row::NoteRow,
     federation::outgoing,
+    outbox::{emit_event, ensure_outbox_budget},
     schema::{accounts, media, note_mentions, note_polls, note_revisions as rev, notes},
     text_plugin,
 };
@@ -28,7 +30,7 @@ pub(crate) async fn history(
         .repeatable_read()
         .run::<_, TransactionError, _>(async |conn| {
             let viewer = viewer.as_ref().map(|u| u.id.as_str());
-            let note = super::note_for_url(conn, viewer, &id).await?;
+            let note = note_for_url(conn, viewer, &id).await?;
             let mut query = rev::table.filter(rev::note_id.eq(&note.id)).into_boxed();
             if let Some(before) = before {
                 query = query.filter(rev::revision.lt(before));
@@ -142,8 +144,8 @@ pub(in crate::server) async fn replace_locked(
         .returning(notes::version)
         .get_result::<i64>(conn)
         .await?;
-    super::ensure_outbox_budget(conn).await?;
-    super::emit_event(
+    ensure_outbox_budget(conn).await?;
+    emit_event(
         conn,
         "note.edited",
         &old.id,
@@ -268,13 +270,13 @@ pub(super) async fn edit_locked(
     let is_mfm = note.is_mfm || body_changed;
     replace_locked(conn, &note, prior, at, body, cw, is_mfm).await?;
     if body_changed {
-        let mut handles = crate::models::mention_handles(body);
+        let mut handles = crate::models::mentions::mention_handles(body);
         crate::server::direct::normalize_handles(&mut handles);
         if handles.len() > 32 {
             return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다.").into());
         }
         diesel::delete(note_mentions::table.filter(note_mentions::note_id.eq(id))).execute(conn).await?;
-        super::store_mentions(conn, id, user_id, &handles, None).await?;
+        store_mentions(conn, id, user_id, &handles, None).await?;
     }
     outgoing::enqueue_edited(conn, id, at).await?;
     Ok(())

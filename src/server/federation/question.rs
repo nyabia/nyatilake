@@ -1,6 +1,6 @@
 use super::{actor::FederatedActor, identity, receive};
 use crate::server::{
-    polls, posts,
+    outbox, polls,
     schema::{accounts, federation_local_keys, federation_objects, misskey_note_recipients, note_polls, notes},
 };
 use anyhow::{ensure, Context};
@@ -200,7 +200,7 @@ pub(super) async fn update(
         .get_result::<identity::Id>(conn).await.optional()?;
 
     if let Some(row) = changed {
-        posts::ensure_outbox_budget(conn)
+        outbox::ensure_outbox_budget(conn)
             .await
             .map_err(|_| anyhow::anyhow!(super::inbox::Retryable))?;
         polls::changed(conn, &row.id)

@@ -11,7 +11,7 @@ use super::super::{
     sql::federation_has_rule,
 };
 use super::body::accepted_icons;
-use crate::models::{is_emoji_name, visit_emoji_shortcodes, Account, NameEmoji};
+use crate::models::{emoji::{is_emoji_name, visit_emoji_shortcodes}, account::{Account, NameEmoji}};
 use diesel::{
     dsl::{exists, not},
     prelude::*,

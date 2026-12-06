@@ -1,4 +1,5 @@
-use super::{personal_notes, NoteRow, PAGE_SIZE};
+use super::{personal_notes, PAGE_SIZE};
+use crate::server::note_row::NoteRow;
 use crate::server::schema::{follows, misskey_note_recipients, notes};
 use diesel::{
     dsl::exists,

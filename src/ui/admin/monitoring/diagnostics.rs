@@ -1,7 +1,7 @@
 use super::super::Message;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 use dioxus::prelude::*;
-use crate::models::{QueueFailure, QueueFailurePage, QueueSnapshot};
+use crate::models::monitoring::{QueueFailure, QueueFailurePage, QueueSnapshot};
 use crate::ui::i18n::{queue_failure_label, queue_trend_value};
 
 pub(super) const FALLBACK_ID: &str = "queue-diagnostics-fallback";

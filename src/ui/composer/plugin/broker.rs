@@ -356,7 +356,7 @@ async fn prepare_attachment(
     recovery: bool,
 ) -> Result<PendingFile, String> {
     let mut pending = pending_file(actions.draft.files.peek().len(), *state.max_upload_bytes.peek(), file)?;
-    let active = crate::api::attachment_actions().await.map_err(|_| UNAVAILABLE.to_owned())?;
+    let active = crate::api::extensions::attachment_actions().await.map_err(|_| UNAVAILABLE.to_owned())?;
     if !actions.is_current(state, invocation) || !active.contains(&invocation.action) {
         return Err(UNAVAILABLE.into());
     }
@@ -367,7 +367,7 @@ async fn prepare_attachment(
             .await.map_err(|_| "그림을 업로드하지 못했어요. 로그인 상태와 연결을 확인하고 다시 시도해 주세요.".to_owned())?;
         pending.set_uploaded(attachment);
     }
-    let viewer = crate::api::current_account().await.map_err(|_| UNAVAILABLE.to_owned())?;
+    let viewer = crate::api::auth::current_account().await.map_err(|_| UNAVAILABLE.to_owned())?;
     if !viewer.is_some_and(|account| account.id == invocation.account_id) {
         return Err("이 그림을 열었던 계정으로 다시 로그인해 주세요.".into());
     }

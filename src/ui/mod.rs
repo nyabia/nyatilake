@@ -1,4 +1,9 @@
 mod admin;
+mod app {
+    pub(super) mod live;
+    pub(super) mod session;
+}
+use app::session::{SessionConnection, SessionView};
 mod app_profile;
 mod appearance;
 mod areas;
@@ -32,7 +37,13 @@ mod time;
 pub(crate) mod youtube;
 
 use crate::api;
-use crate::models::*;
+use crate::models::{
+    account::Account,
+    compose::RedraftSeed,
+    feed::FeedKind,
+    note::{Note, Visibility},
+    preferences::{Appearance, DisplayMode, UserSettings},
+};
 use areas::*;
 use composer::publishing::PublicationOrigin;
 use dioxus::prelude::*;
@@ -346,7 +357,7 @@ impl AppState {
         let epoch = *self.quote_settings_epoch.peek();
         let viewer = *self.viewer_revision.peek();
         dioxus::core::spawn_forever(async move {
-            let result = api::quote_composer_settings().await;
+            let result = api::notes::quote_composer_settings().await;
             if *self.viewer_revision.peek() != viewer || *self.quote_settings_epoch.peek() != epoch {
                 return;
             }
@@ -371,7 +382,7 @@ impl AppState {
         self.quote_notice_error.set(false);
         let viewer = *self.viewer_revision.peek();
         dioxus::core::spawn_forever(async move {
-            let result = api::dismiss_quote_notice().await;
+            let result = api::notes::dismiss_quote_notice().await;
             if *self.viewer_revision.peek() != viewer {
                 return;
             }
@@ -650,7 +661,7 @@ impl AppState {
     /// (which unmounts it on public/detail layouts) cannot strand it loading.
     fn fetch_redraft(self, original_id: String) {
         dioxus::core::spawn_forever(async move {
-            match crate::api::redraft_seed(original_id.clone()).await {
+            match crate::api::notes::redraft_seed(original_id.clone()).await {
                 Ok(seed) => self.apply_redraft_seed(&original_id, seed),
                 Err(err) => self.fail_redraft_seed(
                     &original_id,
@@ -936,73 +947,6 @@ impl AppState {
 
 const DEFAULT_UPLOAD_BYTES: u64 = 12 * 1024 * 1024;
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-struct SessionView {
-    account: Account,
-    display_mode: DisplayMode,
-    #[serde(default)]
-    mobile_primary_feed: FeedKind,
-    #[serde(default)]
-    appearance: Appearance,
-    #[serde(default)]
-    default_visibility: Option<Visibility>,
-    #[serde(default)]
-    default_visibility_ready: bool,
-    max_upload_bytes: u64,
-}
-
-impl SessionView {
-    async fn initial() -> Result<Option<Self>, ()> {
-        #[cfg(feature = "server")]
-        {
-            let Some(user) = crate::server::auth::current_user().await.map_err(|_| ())? else {
-                return Ok(None);
-            };
-            let preferences = crate::server::settings::preferences_for(&user.id).await;
-            let default_visibility_ready = preferences.is_ok();
-            let preferences = preferences.unwrap_or_default();
-            Ok(Some(Self {
-                account: user.account(false),
-                display_mode: user.display_mode(),
-                mobile_primary_feed: preferences.mobile_primary_feed,
-                appearance: preferences.appearance,
-                default_visibility: preferences.default_visibility,
-                default_visibility_ready,
-                max_upload_bytes: crate::server::config().upload_limit_bytes,
-            }))
-        }
-        #[cfg(not(feature = "server"))]
-        Self::from_api().await
-    }
-
-    #[cfg(any(not(feature = "server"), all(feature = "web", target_arch = "wasm32")))]
-    async fn from_api() -> Result<Option<Self>, ()> {
-        let Some(account) = crate::api::current_account().await.map_err(|_| ())? else {
-            return Ok(None);
-        };
-        let session = match crate::api::settings().await {
-            Ok(settings) if settings.account.id == account.id => Self {
-                account: settings.account,
-                display_mode: settings.display_mode,
-                mobile_primary_feed: settings.mobile_primary_feed,
-                appearance: settings.appearance,
-                default_visibility: settings.default_visibility,
-                default_visibility_ready: true,
-                max_upload_bytes: settings.max_upload_bytes,
-            },
-            _ => Self {
-                account,
-                display_mode: DisplayMode::Single,
-                mobile_primary_feed: FeedKind::Home,
-                appearance: Appearance::default(),
-                default_visibility: None,
-                default_visibility_ready: false,
-                max_upload_bytes: DEFAULT_UPLOAD_BYTES,
-            },
-        };
-        Ok(Some(session))
-    }
-}
 
 #[component]
 pub fn App() -> Element {
@@ -1013,7 +957,7 @@ pub fn App() -> Element {
     let recover_session = snapshot.is_err();
     let session = snapshot.ok().flatten();
 
-    let initial_site = use_server_future(crate::api::site_info)?;
+    let initial_site = use_server_future(crate::api::site::site_info)?;
     use_context_provider(move || Signal::new(initial_site.peek().clone()));
     let initial_avatars = use_server_future(cat_display::initial_avatar_catalog)?;
     use_context_provider(move || cat_display::AvatarCatalog(initial_avatars));
@@ -1131,193 +1075,3 @@ fn SiteTitle() -> Element {
     rsx! { document::Title { "{name}" } }
 }
 
-#[component]
-fn SessionConnection(recover_session: bool) -> Element {
-    let state = use_context::<AppState>();
-    let mut quote_context = use_signal(|| None::<(String, bool, u64)>);
-    use_effect(move || {
-        let account = (state.account)().map(|account| account.id);
-        let open = (state.composer_open)();
-        let viewer = (state.viewer_revision)();
-        if !(state.interactive)() {
-            return;
-        }
-        let next = account.map(|id| (id, open, viewer));
-        let should_load = next.as_ref().is_some_and(|(id, open, viewer)| {
-            quote_context.peek().as_ref().is_none_or(|(previous_id, previous_open, previous_viewer)| {
-                previous_id != id || previous_viewer != viewer || (*open && !previous_open)
-            })
-        });
-        quote_context.set(next);
-        if should_load {
-            state.refresh_quote_settings();
-        }
-    });
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    use_future(move || async move {
-        if !recover_session {
-            return;
-        }
-        let revision = *state.viewer_revision.peek();
-        let result = SessionView::from_api().await;
-        if revision != *state.viewer_revision.peek() {
-            return;
-        }
-
-        let mut state = state;
-        match result {
-            Ok(Some(session)) => {
-                state.set_account(Some(session.account));
-                state.mode.set(session.display_mode);
-                state.mobile_primary_feed.set(session.mobile_primary_feed);
-                state.appearance.set(session.appearance);
-                state.max_upload_bytes.set(session.max_upload_bytes);
-                if session.default_visibility_ready {
-                    state.set_default_visibility(session.default_visibility);
-                }
-            }
-            Ok(None) => state.set_account(None),
-            Err(()) => state.session_status.set(SessionStatus::Unavailable),
-        }
-    });
-    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    let _ = recover_session;
-    rsx! { if let Some(account) = (state.account)() { LiveUpdates { key: "{account.id}", account_id: account.id } } }
-}
-
-pub(super) const LIVE_RECONNECTING: &str = "다시 연결 중";
-
-#[component]
-fn LiveUpdates(account_id: String) -> Element {
-    let state = use_context::<AppState>();
-
-    use_future(move || {
-        let account_id = account_id.clone();
-        async move {
-            #[cfg(all(feature = "web", target_arch = "wasm32"))]
-            watch_live_updates(state, account_id).await;
-            #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-            let _ = (state, account_id);
-        }
-    });
-    rsx! {}
-}
-
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-async fn watch_live_updates(mut state: AppState, account_id: String) {
-    use crate::live::until_network_changes;
-
-    state.live.set("연결 중".into());
-    let mut attempts = 0_u32;
-    while state.account.peek().as_ref().is_some_and(|account| account.id == account_id) {
-        let connection = receive_live_updates(state, &account_id, &mut attempts);
-        if let Some(std::ops::ControlFlow::Break(())) = until_network_changes(connection).await {
-            return;
-        }
-
-        state.live.set(LIVE_RECONNECTING.into());
-        attempts = attempts.saturating_add(1);
-        let delay = (1_000_u32.saturating_mul(2_u32.pow(attempts.min(4)))).min(20_000);
-        let _ = until_network_changes(gloo_timers::future::TimeoutFuture::new(delay)).await;
-    }
-}
-
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-async fn receive_live_updates(
-    mut state: AppState,
-    account_id: &str,
-    attempts: &mut u32,
-) -> std::ops::ControlFlow<()> {
-    use std::ops::ControlFlow::{Break, Continue};
-
-    let viewer_revision = *state.viewer_revision.peek();
-    let mut events = match crate::live::stream_updates().await {
-        Ok(events) => events,
-        Err(error) if state.expire_session(viewer_revision, &error) => return Break(()),
-        Err(_) => return Continue(()),
-    };
-
-    let mut revision = None;
-    while let Some(Ok(event)) = crate::live::receive_update(&mut events).await {
-        if viewer_revision != *state.viewer_revision.peek() {
-            break;
-        }
-        if event.kind == "connected" {
-            state.live.set("실시간 연결됨".into());
-            *attempts = 0;
-        }
-        if !event.changed_since(&mut revision) {
-            continue;
-        }
-
-        if event.extensions || event.reset {
-            cat_display::invalidate();
-            state.extension_revision += 1;
-        }
-        if event.reset {
-            state.changed_notes.write().clear();
-            state.incoming += 1;
-        }
-        if event.follow_requests {
-            state.follow_requests_incoming += 1;
-        }
-        if event.profile_pins {
-            state.profile_pins_revision += 1;
-        }
-        if event.home {
-            state.home_incoming += 1;
-        }
-        if event.local {
-            state.local_incoming += 1;
-        }
-        if event.global {
-            state.global_incoming += 1;
-        }
-        if event.notifications || event.reset {
-            state.notifications_incoming += 1;
-        }
-        if event.bookmarks || event.reset || !event.deleted_ids.is_empty() {
-            state.bookmark_revision += 1;
-        }
-
-        for id in event.deleted_ids {
-            state.changed_notes.write().remove(&id);
-            if state.deleted_notes.peek().len() >= 200 {
-                state.deleted_notes.write().clear();
-            }
-            state.deleted_notes.write().insert(id);
-        }
-
-        let ids: Vec<_> = event
-            .note_ids
-            .into_iter()
-            .filter(|id| state.visible_notes.peek().contains_key(id))
-            .take(200)
-            .collect();
-        if !ids.is_empty() {
-            match api::lookup_notes(ids).await {
-                Ok(notes) if viewer_revision == *state.viewer_revision.peek() => {
-                    for note in notes {
-                        state.note_changed(note);
-                    }
-                }
-                // Reconnect performs a full synchronization after a failed targeted read.
-                _ => break,
-            }
-        }
-
-        if event.account || event.reset {
-            let settings_epochs = state.settings_epochs();
-            match api::settings().await {
-                Ok(settings) if settings.account.id == account_id
-                    && viewer_revision == *state.viewer_revision.peek() =>
-                {
-                    state.apply_settings(settings, settings_epochs);
-                }
-                Err(error) if state.expire_session(viewer_revision, &error) => return Break(()),
-                _ => break,
-            }
-        }
-    }
-    Continue(())
-}

@@ -1,5 +1,5 @@
 use crate::{
-    models::{ProfileField, ProfileFieldInput, ProfileFieldPart, PROFILE_FIELD_LENGTH, PROFILE_FIELD_LIMIT},
+    models::profile_fields::{ProfileField, ProfileFieldInput, ProfileFieldPart, PROFILE_FIELD_LENGTH, PROFILE_FIELD_LIMIT},
     server::profile_fields::{push_part, safe_href, visit_plain_parts},
 };
 use ego_tree::NodeRef;

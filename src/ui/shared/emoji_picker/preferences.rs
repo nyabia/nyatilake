@@ -60,7 +60,7 @@ fn load_values(key: &str) -> Vec<String> {
     if let Some(raw) = storage().and_then(|storage| storage.get_item(key).ok().flatten()) {
         let mut values = serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
         values.retain(|value| {
-            crate::models::local_emoji_name(value).is_some() || nyatilake_mfm::is_display_emoji(value)
+            crate::models::emoji::local_emoji_name(value).is_some() || nyatilake_mfm::is_display_emoji(value)
         });
         return values;
     }

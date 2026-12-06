@@ -1,5 +1,5 @@
 use super::{mention_acct, HtmlBlock, HtmlBody, HtmlInline, MAX_LINK_BYTES};
-use crate::models::{is_emoji_name, mention_parts, plain_label};
+use crate::models::{emoji::is_emoji_name, mentions::{mention_parts, plain_label}};
 use nyatilake_mfm::{is_safe_url, is_valid_acct, Document, Node};
 use std::collections::{BTreeMap, HashSet};
 

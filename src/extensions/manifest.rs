@@ -45,7 +45,7 @@ pub(crate) struct AdminPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<crate::api::extension_admin::AdminTabIcon>,
+    pub icon: Option<crate::contracts::extension_admin::AdminTabIcon>,
     #[serde(default)]
     pub assets: Vec<String>,
 }

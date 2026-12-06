@@ -1,12 +1,14 @@
+pub mod follows;
+
 use super::{
-    auth, db, posts,
+    accounts::UserRow, auth, db, notifications, outbox,
     schema::{
         account_follow_policies, accounts, blocks, federation_actors,
-        federation_follows as requests_table, follows, mutes,
+        federation_follows as requests_table, follows as follow_rows, mutes,
     },
     sql::federation_has_rule,
 };
-use crate::models::{FollowRequest, FollowRequestPage, Relationship};
+use crate::models::relationships::{FollowRequest, FollowRequestPage, Relationship};
 use diesel::{dsl::exists, prelude::*};
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
@@ -33,7 +35,7 @@ pub async fn relationship(
     target: &str,
 ) -> Result<Relationship, ServerFnError> {
     let (following, blocked, blocked_by, muted, follow_pending) = diesel::select((
-        exists(follows::table.find((current, target))),
+        exists(follow_rows::table.find((current, target))),
         exists(blocks::table.find((current, target))),
         exists(blocks::table.find((target, current))),
         exists(mutes::table.find((current, target))),
@@ -78,7 +80,7 @@ pub async fn set_as(
     target: String,
     blocked: Option<bool>,
     muted: Option<bool>,
-    current: db::UserRow,
+    current: UserRow,
 ) -> Result<Relationship, ServerFnError> {
     auth::ensure_local_actor(&current)?;
     if target == current.id || target.len() > 64 || (blocked.is_none() && muted.is_none()) {
@@ -87,8 +89,8 @@ pub async fn set_as(
     let mut conn = db::connection().await?;
 
     (*conn).transaction::<(), db::TransactionError, _>(async |conn| {
-        posts::lock_relationship(conn, &current.id, &target).await?;
-        posts::ensure_outbox_budget(conn).await?;
+        follows::lock_relationship(conn, &current.id, &target).await?;
+        outbox::ensure_outbox_budget(conn).await?;
 
         if let Some(blocked) = blocked {
             if blocked {
@@ -99,9 +101,9 @@ pub async fn set_as(
                 diesel::insert_into(blocks::table)
                     .values((blocks::blocker_id.eq(&current.id), blocks::blocked_id.eq(&target)))
                     .on_conflict_do_nothing().execute(conn).await.map_err(db::internal)?;
-                diesel::delete(follows::table.filter(
-                    follows::follower_id.eq(&current.id).and(follows::followee_id.eq(&target))
-                        .or(follows::follower_id.eq(&target).and(follows::followee_id.eq(&current.id))),
+                diesel::delete(follow_rows::table.filter(
+                    follow_rows::follower_id.eq(&current.id).and(follow_rows::followee_id.eq(&target))
+                        .or(follow_rows::follower_id.eq(&target).and(follow_rows::followee_id.eq(&current.id))),
                 )).execute(conn).await.map_err(db::internal)?;
                 diesel::delete(requests_table::table.filter(
                     requests_table::follower_id.eq(&current.id).and(requests_table::followee_id.eq(&target))
@@ -110,7 +112,7 @@ pub async fn set_as(
             } else {
                 diesel::delete(blocks::table.find((&current.id, &target))).execute(conn).await.map_err(db::internal)?;
             }
-            posts::emit_event(conn, "relationship.changed", &target, 1,
+            outbox::emit_event(conn, "relationship.changed", &target, 1,
                 serde_json::json!({"account_id":target,"target_id":current.id})).await?;
         }
 
@@ -125,7 +127,7 @@ pub async fn set_as(
         }
         // A block removes old subscriptions. Unblocking never recreates them.
 
-        posts::emit_event(conn, "relationship.changed", &current.id, 1,
+        outbox::emit_event(conn, "relationship.changed", &current.id, 1,
             serde_json::json!({"account_id":current.id,"target_id":target})).await?;
         Ok(())
     }).await.map_err(|e| e.0)?;
@@ -140,7 +142,7 @@ pub async fn set_locked(locked: bool) -> Result<bool, ServerFnError> {
     let mut conn = db::connection().await?;
     (*conn).transaction::<_, db::TransactionError, _>(async |conn| {
         accounts::table.find(&user.id).for_update().select(accounts::id).first::<String>(conn).await.map_err(db::internal)?;
-        posts::ensure_outbox_budget(conn).await?;
+        outbox::ensure_outbox_budget(conn).await?;
         diesel::insert_into(account_follow_policies::table)
             .values((
                 account_follow_policies::account_id.eq(&user.id),
@@ -151,7 +153,7 @@ pub async fn set_locked(locked: bool) -> Result<bool, ServerFnError> {
             .do_update()
             .set(account_follow_policies::approval_required.eq(diesel::upsert::excluded(account_follow_policies::approval_required)))
             .execute(conn).await.map_err(db::internal)?;
-        posts::emit_event(conn,"settings.updated",&user.id,1,serde_json::json!({"account_id":user.id})).await?;
+        outbox::emit_event(conn,"settings.updated",&user.id,1,serde_json::json!({"account_id":user.id})).await?;
         Ok(locked)
     }).await.map_err(|e| e.0)
 }
@@ -179,14 +181,14 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
         .limit(31)
         .select((
             requests_table::request_id,
-            db::UserRow::as_select(),
+            UserRow::as_select(),
             exists(
-                follows::table
-                    .filter(follows::follower_id.eq(&user.id))
-                    .filter(follows::followee_id.eq(accounts::id)),
+                follow_rows::table
+                    .filter(follow_rows::follower_id.eq(&user.id))
+                    .filter(follow_rows::followee_id.eq(accounts::id)),
             ),
         ))
-        .load::<(String, db::UserRow, bool)>(&mut conn)
+        .load::<(String, UserRow, bool)>(&mut conn)
         .await
         .map_err(db::internal)?;
 
@@ -250,7 +252,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
             else {
                 return Ok(());
             };
-            posts::lock_relationship(conn, &user.id, &follower).await?;
+            follows::lock_relationship(conn, &user.id, &follower).await?;
 
             let Some(with_replies) = request()
                 .for_update()
@@ -262,7 +264,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
             else {
                 return Ok(());
             };
-            posts::ensure_outbox_budget(conn).await?;
+            outbox::ensure_outbox_budget(conn).await?;
 
             let remote = accounts::table
                 .find(&follower)
@@ -278,7 +280,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
             if approve
                 && (remote.1
                     || remote.2
-                    || posts::relationship_blocked(conn, &user.id, &follower).await?)
+                    || follows::relationship_blocked(conn, &user.id, &follower).await?)
             {
                 return Err(auth::error(403, "이 요청을 승인할 수 없습니다.").into());
             }
@@ -286,18 +288,18 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
                 .await?;
 
             if approve {
-                diesel::insert_into(follows::table)
+                diesel::insert_into(follow_rows::table)
                     .values((
-                        follows::follower_id.eq(&follower),
-                        follows::followee_id.eq(&user.id),
-                        follows::with_replies.eq(with_replies),
+                        follow_rows::follower_id.eq(&follower),
+                        follow_rows::followee_id.eq(&user.id),
+                        follow_rows::with_replies.eq(with_replies),
                     ))
                     .on_conflict_do_nothing()
                     .execute(conn)
                     .await
                     .map_err(db::internal)?;
-                posts::notify(conn, &user.id, &follower, "follow", None, "").await?;
-                if remote.0.is_none() { posts::welcome_follower(conn, &follower, &user.id).await?; }
+                notifications::write::notify(conn, &user.id, &follower, "follow", None, "").await?;
+                if remote.0.is_none() { notifications::write::welcome_follower(conn, &follower, &user.id).await?; }
             }
 
             if approve && remote.0.is_some() {
@@ -318,7 +320,7 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
             } else {
                 "follow.request"
             };
-            posts::emit_event(
+            outbox::emit_event(
                 conn,
                 kind,
                 &user.id,

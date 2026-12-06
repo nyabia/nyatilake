@@ -1,5 +1,5 @@
 use super::{cache::List, pages::EmojiPages, Message, PickerPreferences};
-use crate::models::{local_emoji_name, EmojiPickerGroup};
+use crate::models::emoji::{EmojiPickerGroup, local_emoji_name};
 use crate::ui::shared::{emoji::UnicodeEmoji, grouped_unicode, unicode_matches, Twemoji};
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronDown, ChevronLeft, ChevronRight};

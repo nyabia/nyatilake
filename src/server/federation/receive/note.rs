@@ -5,7 +5,7 @@ use crate::server::{
         inbox, note_content, question, quotes,
         reference::{self, Missing, ReferenceKind},
     },
-    posts,
+    note_access, notifications,
     schema::{federation_objects, note_mentions, notes},
 };
 use anyhow::{anyhow, ensure, Context};
@@ -239,7 +239,7 @@ pub(in crate::server::federation) async fn create_note(
     let quoted = quoted.as_deref();
     let quote_author = if let Some(target) = quoted {
         let author = notes::table.find(target).select(notes::author_id).first::<String>(conn).await?;
-        posts::can_view_note_with(conn, Some(&author), &id)
+        note_access::can_view_note_with(conn, Some(&author), &id)
             .await
             .map_err(|_| anyhow!(inbox::Retryable))?
             .then_some(author)
@@ -261,12 +261,12 @@ async fn finish_delivery(
     mentions: Vec<String>,
 ) -> anyhow::Result<()> {
     if let Some(author) = quote_author {
-        posts::notify(conn, author, actor_id, "quote", Some(id), "")
+        notifications::write::notify(conn, author, actor_id, "quote", Some(id), "")
             .await
             .map_err(|_| anyhow!(inbox::Retryable))?;
     }
     if let Some(author) = reply_author.filter(|author| Some(*author) != quote_author) {
-        posts::notify(conn, author, actor_id, "reply", Some(id), "")
+        notifications::write::notify(conn, author, actor_id, "reply", Some(id), "")
             .await
             .map_err(|_| anyhow!(inbox::Retryable))?;
     }
@@ -282,7 +282,7 @@ async fn finish_delivery(
             .execute(conn)
             .await?;
         if quote_author != Some(mention.as_str()) && reply_author != Some(mention.as_str()) {
-            posts::notify(
+            notifications::write::notify(
                 conn,
                 &mention,
                 actor_id,
@@ -309,6 +309,7 @@ mod tests {
     use crate::server::{
         db,
         federation::identity,
+        note_row::NoteRow,
         schema::{accounts, blocks, federation_actors, follows, outbox, remote_attachments},
     };
     use clap::Parser;
@@ -494,7 +495,7 @@ mod tests {
         });
         create_note(&mut conn, &quoter, &retained, &retained, without_target).await.unwrap();
         let retained_id = identity::resolve_note(&mut conn, retained_uri).await.unwrap().unwrap();
-        let old = || notes::table.find(&retained_id).select(crate::server::db::NoteRow::as_select());
+        let old = || notes::table.find(&retained_id).select(NoteRow::as_select());
         let old_row = old().first(&mut conn).await.unwrap();
         assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
             .await.unwrap()[0].renote.is_none());
@@ -508,7 +509,7 @@ mod tests {
         let restored = crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
             .await.unwrap().pop().unwrap().renote.unwrap();
         assert_eq!(restored.id, original_id);
-        assert_eq!(old().first::<db::NoteRow>(&mut conn).await.unwrap().renote_of, None);
+        assert_eq!(old().first::<NoteRow>(&mut conn).await.unwrap().renote_of, None);
         let edge_block = blocks::table.filter(
             blocks::blocker_id.eq(&author.account_id).and(blocks::blocked_id.eq(&quoter.account_id)));
         diesel::insert_into(blocks::table).values((
@@ -539,8 +540,8 @@ mod tests {
         create_note(&mut conn, &quoter, &local_quote, &local_quote, discover).await.unwrap();
         let local_quote_id = identity::resolve_note(&mut conn, local_quote["id"].as_str().unwrap())
             .await.unwrap().unwrap();
-        let local_comment = || notes::table.find(&local_quote_id).select(db::NoteRow::as_select());
-        let old_local = local_comment().first::<db::NoteRow>(&mut conn).await.unwrap();
+        let local_comment = || notes::table.find(&local_quote_id).select(NoteRow::as_select());
+        let old_local = local_comment().first::<NoteRow>(&mut conn).await.unwrap();
         assert_eq!(old_local.renote_of, None);
         assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_local], Some("quote_test_reader"))
             .await.unwrap()[0].renote.is_none());
@@ -550,7 +551,7 @@ mod tests {
         let rendered = crate::server::posts::hydration::hydrate(&mut conn, vec![old_local], Some("quote_test_reader"))
             .await.unwrap().pop().unwrap();
         assert_eq!(rendered.renote.unwrap().id, local_id);
-        assert_eq!(local_comment().first::<db::NoteRow>(&mut conn).await.unwrap().renote_of, None);
+        assert_eq!(local_comment().first::<NoteRow>(&mut conn).await.unwrap().renote_of, None);
 
         let plain_uri = "https://quoter.example/notes/plain";
         let plain = json!({"id":plain_uri,"type":"Note","attributedTo":quoter.uri,"content":original_uri,"to":[public]});
@@ -642,6 +643,6 @@ mod tests {
             .await.unwrap();
         assert_eq!(cards[0].renote.as_ref().unwrap().id, local_id);
         assert!(cards[1].renote.is_none());
-        assert_eq!(local_comment().first::<db::NoteRow>(&mut conn).await.unwrap().renote_of, None);
+        assert_eq!(local_comment().first::<NoteRow>(&mut conn).await.unwrap().renote_of, None);
     }
 }

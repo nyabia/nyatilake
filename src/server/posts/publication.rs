@@ -1,14 +1,18 @@
-use super::{
-    can_view_note_with, emit_event, ensure_outbox_budget, hydrate, lock_renote_pair, notify, redraft, retract_share_notice,
-    store_mentions, validate_note, visibility_name, visible_row,
-};
+use super::{hydration::hydrate, redraft, renotes::lock_renote_pair};
 use crate::{
-    models::{mention_handles, reply_text_handles, CreateNote, Note, QuoteComposerSettings, Visibility},
+    models::{
+        compose::{CreateNote, QuoteComposerSettings},
+        mentions::{mention_handles, reply_text_handles},
+        note::{Note, Visibility},
+    },
     server::{
         auth,
-        db::{self, MediaRow, NoteRow, TransactionError, UserRow},
+        db::{self, TransactionError}, media::row::MediaRow, note_row::NoteRow, accounts::UserRow,
         direct, federation, note_history, polls, profile_images,
-        schema::{accounts, media, notes, reactions},
+        note_access::{can_view_note_with, visibility_name, visible_row},
+        notifications::write::{notify, retract_share_notice},
+        outbox::{emit_event, ensure_outbox_budget}, relationships::follows::relationship_blocked,
+        schema::{accounts, media, note_mentions, notes, reactions},
         text_plugin,
     },
 };
@@ -17,6 +21,7 @@ use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 use serde_json::json;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 pub async fn create_as(input: CreateNote, user: UserRow) -> Result<Note, ServerFnError> {
@@ -420,4 +425,133 @@ pub(super) async fn delete_locked(
     )
     .await?;
     Ok(())
+}
+
+pub(super) fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
+    if input.recipient_handles.len() > 32
+        || input.visibility != Visibility::Specified && !input.recipient_handles.is_empty()
+        || input.reply_recipient_handles.as_ref().is_some_and(|handles| {
+            handles.len() > 32 || input.reply_to.is_none() || !input.recipient_handles.is_empty()
+        })
+    {
+        return Err(auth::error(400, "수신자와 공개 범위를 확인해 주세요."));
+    }
+    if input.text.chars().count() > 5000
+        || input.cw.as_ref().is_some_and(|cw| cw.chars().count() > 200)
+    {
+        return Err(auth::error(
+            400,
+            "본문은 5000자, 내용 경고는 200자까지 작성할 수 있습니다.",
+        ));
+    }
+
+    if let Some(poll) = &input.poll {
+        polls::validate(poll)?;
+    }
+    if input.text.trim().is_empty() && input.attachment_ids.is_empty() && input.poll.is_none() {
+        return Err(auth::error(400, "본문 또는 첨부 파일을 넣어 주세요."));
+    }
+    if input.attachment_ids.len() > 4
+        || input.attachment_ids.iter().collect::<HashSet<_>>().len() != input.attachment_ids.len()
+    {
+        return Err(auth::error(400, "첨부는 중복 없이 4개까지 가능합니다."));
+    }
+
+    let sensitive = &input.sensitive_attachment_ids;
+    if sensitive.len() > input.attachment_ids.len()
+        || sensitive.iter().collect::<HashSet<_>>().len() != sensitive.len()
+        || sensitive
+            .iter()
+            .any(|id| !input.attachment_ids.contains(id))
+    {
+        return Err(auth::error(
+            400,
+            "민감 표시할 파일은 이 글의 첨부에서 중복 없이 선택해 주세요.",
+        ));
+    }
+
+    if input.attachment_alts.len() > 4
+        || input
+            .attachment_alts
+            .iter()
+            .any(|(id, alt)| !input.attachment_ids.contains(id) || alt.chars().count() > 1500)
+    {
+        return Err(auth::error(
+            400,
+            "첨부한 파일의 대체 텍스트는 1500자까지 작성할 수 있습니다.",
+        ));
+    }
+    if input.request_id.is_empty() || input.request_id.len() > 128 {
+        return Err(auth::error(400, "작성 요청 식별자가 올바르지 않습니다."));
+    }
+    Ok(())
+}
+
+pub(super) async fn store_mentions(
+    conn: &mut AsyncPgConnection,
+    note_id: &str,
+    author_id: &str,
+    handles: &[String],
+    notify_except: Option<(Option<&str>, &[String])>,
+) -> Result<(), ServerFnError> {
+    let usernames: Vec<_> = handles
+        .iter()
+        .map(|s| s.split('@').next().unwrap_or_default())
+        .collect();
+    let users = accounts::table
+        .filter(accounts::username.eq_any(usernames))
+        .filter(accounts::is_suspended.eq(false))
+        .select(UserRow::as_select())
+        .load::<UserRow>(conn)
+        .await
+        .map_err(db::internal)?;
+
+    for user in users {
+        if !handles.contains(&user.account(false).handle().to_ascii_lowercase())
+            || relationship_blocked(conn, author_id, &user.id).await?
+            || !can_view_note_with(conn, Some(&user.id), note_id).await?
+        {
+            continue;
+        }
+        diesel::insert_into(note_mentions::table)
+            .values((
+                note_mentions::note_id.eq(note_id),
+                note_mentions::account_id.eq(&user.id),
+            ))
+            .on_conflict_do_nothing()
+            .execute(conn)
+            .await
+            .map_err(db::internal)?;
+        if notify_except.is_some_and(|(primary, direct)| primary != Some(user.id.as_str()) && !direct.contains(&user.id)) {
+            notify(conn, &user.id, author_id, "mention", Some(note_id), "").await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_contract_requires_content_and_unique_bounded_attachments() {
+        let mut note = CreateNote {
+            recipient_handles: Vec::new(),
+            request_id: "test".into(),
+            ..Default::default()
+        };
+        assert!(validate_note(&note).is_err());
+        note.text = "안녕 $[tada 고양이]".into();
+        assert!(validate_note(&note).is_ok());
+        note.attachment_ids = vec!["first".into(), "second".into()];
+        note.sensitive_attachment_ids = vec!["first".into()];
+        assert!(validate_note(&note).is_ok());
+        note.sensitive_attachment_ids.push("first".into());
+        assert!(validate_note(&note).is_err());
+        note.sensitive_attachment_ids = vec!["other".into()];
+        assert!(validate_note(&note).is_err());
+        note.sensitive_attachment_ids.clear();
+        note.attachment_ids = vec!["same".into(), "same".into()];
+        assert!(validate_note(&note).is_err());
+    }
 }

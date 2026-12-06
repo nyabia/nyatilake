@@ -1,6 +1,6 @@
 use super::{commit_api_error, ErrorNotice, Loading, Message, Route};
 use crate::ui::i18n::{admin_invitation_label, admin_invitation_uses, admin_member_joined};
-use crate::{api, models::CreatedSignupInvitation};
+use crate::{api, models::membership::CreatedSignupInvitation};
 use dioxus::prelude::*;
 
 #[component]
@@ -34,7 +34,7 @@ pub(super) fn Members() -> Element {
     let cursors = use_signal(Vec::<String>::new);
     let mut page = use_resource(move || {
         let after = cursors.read().last().cloned();
-        async move { api::admin_members(after).await }
+        async move { api::membership::admin_members(after).await }
     });
     let loading = page.pending();
     rsx! {
@@ -84,7 +84,7 @@ pub(super) fn Invitations() -> Element {
     let mut cursors = use_signal(Vec::<String>::new);
     let mut page = use_resource(move || {
         let before = cursors.read().last().cloned();
-        async move { api::admin_invitations(before).await }
+        async move { api::membership::admin_invitations(before).await }
     });
     let mut limit = use_signal(|| "1".to_owned());
     let mut busy = use_signal(|| false);
@@ -105,7 +105,7 @@ pub(super) fn Invitations() -> Element {
             busy.set(true);
             error.set(None);
             spawn(async move {
-                match api::create_signup_invitation(max_uses).await {
+                match api::membership::create_signup_invitation(max_uses).await {
                     Ok(created) => {
                         link.set(Some(created));
                         clipboard_result.set(None);
@@ -171,7 +171,7 @@ pub(super) fn Invitations() -> Element {
                                                     error.set(None);
                                                     let id = invite.id.clone();
                                                     spawn(async move {
-                                                        match api::revoke_signup_invitation(id).await {
+                                                        match api::membership::revoke_signup_invitation(id).await {
                                                             Ok(()) => page.restart(),
                                                             Err(err) => error.set(Some(err.to_string())),
                                                         }

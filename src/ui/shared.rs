@@ -1,5 +1,15 @@
 use super::{i18n::Message, AppState, Route};
-use crate::{api, models::*};
+use crate::{
+    api,
+    models::{
+        account::{Account, AvatarSubject},
+        emoji::EmojiOccurrence,
+        note::{LinkCard, Note, NotePoll, PollChoice, RenotePreview, Visibility},
+        note_html::HtmlBody,
+        preferences::DisplayMode,
+        site::SiteInfo,
+    },
+};
 use dioxus::prelude::Link;
 use dioxus::prelude::*;
 use lucide_dioxus::*;
@@ -341,7 +351,7 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
         let id = note_id.clone();
 
         spawn(async move {
-            match api::vote_poll(id, i).await {
+            match api::notes::vote_poll(id, i).await {
                 Ok(note) => state.note_changed(note),
                 Err(e) => error.set(Some(format!("투표하지 못했습니다. {e}"))),
             }
@@ -693,7 +703,7 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
         state.mode.set(mode);
 
         dioxus::core::spawn_forever(async move {
-            let result = api::update_display_settings(mode).await;
+            let result = api::settings::update_display_settings(mode).await;
             mode_busy.set(false);
 
             if !state

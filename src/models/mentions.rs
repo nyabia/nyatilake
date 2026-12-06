@@ -1,7 +1,7 @@
-use super::HtmlInline;
+use super::note_html::HtmlInline;
 use std::collections::BTreeSet;
 #[cfg(feature = "server")]
-use super::{mention_acct, HtmlBlock, HtmlBody};
+use super::note_html::{mention_acct, HtmlBlock, HtmlBody};
 
 pub fn mention_handles(text: &str) -> Vec<String> {
     mfm_handles(text, true)
@@ -263,7 +263,7 @@ pub fn html_mention_logo_hosts(body: &HtmlBody) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::MentionTags;
+    use crate::models::note_html::mentions::MentionTags;
     use serde_json::json;
 
     fn mention_body() -> HtmlBody {

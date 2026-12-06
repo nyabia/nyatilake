@@ -3,7 +3,7 @@ mod tests;
 
 use super::{addressed, audience, note_body, text_from_html, FederatedActor};
 use crate::server::{
-    db::NoteRow,
+    note_row::NoteRow,
     posts::revisions,
     schema::{federation_objects as objects, notes},
 };

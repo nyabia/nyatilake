@@ -1,5 +1,13 @@
 use super::{i18n::Message, shared::*, AppState};
-use crate::{api, mfm_view::MfmPreview, models::*};
+use crate::{
+    api,
+    mfm_view::MfmPreview,
+    models::{
+        compose::{CreateNote, PollDraft},
+        mentions::mention_handles,
+        note::{Attachment, Note, NoteRevision, Visibility},
+    },
+};
 use dioxus::core::current_scope_id;
 mod attachments;
 mod autocomplete;
@@ -689,7 +697,7 @@ pub fn Composer(
         let generation = state.composer_draft.generation;
         let owner_epoch = *generation.peek();
         dioxus::core::spawn_forever(async move {
-            let result = api::delete_redraft_original(original_id.clone(), request_id.clone(), Some(expected_account_id)).await;
+            let result = api::notes::delete_redraft_original(original_id.clone(), request_id.clone(), Some(expected_account_id)).await;
             if *generation.peek() != owner_epoch {
                 return;
             }

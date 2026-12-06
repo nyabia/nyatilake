@@ -25,7 +25,7 @@ pub(super) fn Catalog(q: String) -> Element {
         let q = (!submitted.is_empty()).then(|| submitted.clone());
         let before = cursors.read().last().cloned();
         async move {
-            let page = api::known_remote_emojis(q, before).await?;
+            let page = api::emojis::known_remote_emojis(q, before).await?;
             let rows = page
                 .items
                 .into_iter()

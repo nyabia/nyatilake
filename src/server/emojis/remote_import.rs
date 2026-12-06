@@ -1,6 +1,6 @@
 use super::admin::{clean_license, import_metadata};
 use crate::server::{auth, federation::{attachments::direct_https_url, network::media as network_media}};
-use crate::models::{is_emoji_name, EmojiImport};
+use crate::models::emoji::{is_emoji_name, EmojiImport};
 use dioxus::prelude::ServerFnError;
 use url::{Position, Url};
 

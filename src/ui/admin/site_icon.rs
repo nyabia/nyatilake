@@ -1,8 +1,8 @@
 use super::{ErrorNotice, Message};
 use crate::{
     api, media_api,
-    models::SITE_ICON_UPLOAD_LIMIT,
-    ui::{i18n, preview_url::PreviewUrl, shared::use_site_info, site_icon, AppState},
+    models::site::SITE_ICON_UPLOAD_LIMIT,
+    ui::{AppState, i18n, preview_url::PreviewUrl, shared::use_site_info, site_icon},
 };
 use dioxus::{html::FileData, prelude::*};
 use std::rc::Rc;
@@ -23,7 +23,7 @@ pub(super) fn SiteIconEditor() -> Element {
         spawn(async move {
             let (response, success) = match file {
                 Some(file) => (media_api::upload_site_icon(file.into()).await, Message::AdminIconSaved),
-                None => (api::reset_site_icon().await, Message::AdminIconRestored),
+                None => (api::site::reset_site_icon().await, Message::AdminIconRestored),
             };
             match response {
                 Ok(updated) => {

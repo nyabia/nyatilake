@@ -6,7 +6,7 @@ mod reaction;
 
 pub(super) use note::{create_note, NoteSource};
 use note::{locally_followed, note_body, text_from_html};
-use super::super::posts;
+use super::super::{notifications, outbox};
 use super::{
     actor::FederatedActor,
     db, identity, quote_handshake,
@@ -85,10 +85,10 @@ async fn live(
     id: &str,
     payload: Value,
 ) -> anyhow::Result<()> {
-    posts::ensure_outbox_budget(conn)
+    outbox::ensure_outbox_budget(conn)
         .await
         .map_err(|_| anyhow!(super::inbox::Retryable))?;
-    posts::emit_event(conn, kind, id, 1, payload)
+    outbox::emit_event(conn, kind, id, 1, payload)
         .await
         .map_err(|_| anyhow!(super::inbox::Retryable))?;
     Ok(())
@@ -451,7 +451,7 @@ async fn announce(
         ))
         .execute(conn)
         .await?;
-    posts::notify(conn, &source.author_id, &actor.account_id, "renote", Some(&target), "")
+    notifications::write::notify(conn, &source.author_id, &actor.account_id, "renote", Some(&target), "")
         .await
         .map_err(|_| anyhow!(super::inbox::Retryable))?;
     live(
@@ -503,7 +503,7 @@ async fn delete_note(
         crate::server::profile_pins::note_deleted(conn, &actor.account_id, &id)
             .await.map_err(|_| super::inbox::Retryable)?;
         if let Some(original) = original {
-            posts::retract_share_notice(conn, &id, &actor.account_id, pure, &original)
+            notifications::write::retract_share_notice(conn, &id, &actor.account_id, pure, &original)
                 .await
                 .map_err(|_| anyhow!(super::inbox::Retryable))?;
         }

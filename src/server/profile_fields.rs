@@ -1,5 +1,5 @@
-use super::{auth, db, federation, posts, schema::accounts};
-use crate::models::{
+use super::{auth, db, federation, outbox, schema::accounts};
+use crate::models::profile_fields::{
     ProfileField, ProfileFieldInput, ProfileFieldPart, ProfileFieldsEditor, PROFILE_FIELD_LENGTH,
     PROFILE_FIELD_LIMIT,
 };
@@ -57,13 +57,13 @@ async fn store(
         return Ok(ProfileFieldsEditor { revision, fields });
     }
 
-    posts::ensure_outbox_budget(conn).await?;
+    outbox::ensure_outbox_budget(conn).await?;
     let revision = diesel::update(accounts::table.find(account_id))
         .set((accounts::profile_fields.eq(next), accounts::profile_fields_revision.eq(revision + 1)))
         .returning(accounts::profile_fields_revision)
         .get_result::<i64>(conn).await.map_err(db::internal)?;
     federation::outgoing::enqueue_actor_updated(conn, account_id).await?;
-    posts::emit_event(conn, "settings.updated", account_id, 1, serde_json::json!({"account_id": account_id})).await?;
+    outbox::emit_event(conn, "settings.updated", account_id, 1, serde_json::json!({"account_id": account_id})).await?;
 
     Ok(ProfileFieldsEditor { revision, fields })
 }

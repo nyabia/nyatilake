@@ -1,3 +1,4 @@
+use crate::server::accounts::UserRow;
 use super::*;
 use crate::server::auth::{finish_login, insert_account, LoginResult};
 use crate::server::schema::{account_authenticators, sessions};
@@ -135,7 +136,7 @@ async fn login_budget_expired_leases_and_key_capacity() {
 
 async fn otp_login(
     conn: &mut AsyncPgConnection,
-    user: &db::UserRow,
+    user: &UserRow,
     secret: &[u8],
     otp: Option<&str>,
 ) -> LoginResult {

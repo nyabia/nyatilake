@@ -269,7 +269,7 @@ async fn ballot_create(
         return Ok(false);
     };
     let active: bool = diesel::select(active_delivery!(job)).get_result(conn).await?;
-    Ok(active && crate::server::posts::can_view_note_with(conn, Some(&job.actor_id), &note)
+    Ok(active && crate::server::note_access::can_view_note_with(conn, Some(&job.actor_id), &note)
         .await.map_err(err)?)
 }
 

@@ -1,8 +1,8 @@
 mod fetch;
 mod store;
 
-use super::{config, db, emojis, extensions, federation, posts, schema::{mutes, notes}};
-use crate::models::{HtmlBody, LinkCard, Note, Visibility};
+use super::{config, db, emojis, extensions, federation, note_access, schema::{mutes, notes}};
+use crate::models::{note_html::HtmlBody, note::{LinkCard, Note, Visibility}};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use diesel::{pg::Pg, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -50,7 +50,7 @@ impl Destinations {
         if url.port().is_some() || url.scheme() != "https" || host == self.app.host_str()?.trim_end_matches('.')
             || self.storage.iter().any(|u| u.domain().is_some_and(|d| d.trim_end_matches('.') == host))
             || !psl::suffix(host.as_bytes()).is_some_and(|s| s.is_known())
-            || psl::domain_str(host).is_none() || crate::ui::youtube::youtube_video_id(raw).is_some() { return None; }
+            || psl::domain_str(host).is_none() || crate::youtube_url::youtube_video_id(raw).is_some() { return None; }
         federation::attachments::direct_https_url(raw)
     }
 
@@ -86,7 +86,7 @@ fn first_plain(text: &str, eligible: impl Fn(&str) -> Option<Url>) -> Option<Url
 }
 
 fn guest_notes() -> notes::BoxedQuery<'static, Pg> {
-    posts::visible_notes(None).filter(notes::visibility.eq("public")).filter(notes::cw.is_null())
+    note_access::visible_notes(None).filter(notes::visibility.eq("public")).filter(notes::cw.is_null())
         .filter(notes::reference_only.eq(false)).filter(notes::pure_renote.eq(false))
 }
 

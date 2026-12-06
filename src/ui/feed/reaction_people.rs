@@ -1,8 +1,12 @@
 use crate::{
-    api, mfm_view::EmojiInfo,
-    models::{local_emoji_name, Note, Reaction, ReactionParticipantPage},
+    api,
+    mfm_view::EmojiInfo,
+    models::{
+        emoji::local_emoji_name,
+        note::{Note, Reaction, ReactionParticipantPage},
+    },
     ui::{
-        i18n::{reaction_chip_label, Message},
+        i18n::{Message, reaction_chip_label},
         note_navigation::{local_domain, profile_link},
         shared::{Avatar, DisplayName, ReactionLabel},
     },
@@ -165,7 +169,7 @@ fn PeoplePage(note_id: String, emoji: String) -> Element {
         busy.set(true);
         failed.set(false);
         spawn(async move {
-            match api::reaction_participants(note_id, emoji, before).await {
+            match api::notes::reaction_participants(note_id, emoji, before).await {
                 Ok(next) => {
                     let mut state = page.write();
                     if let Some(current) = state.as_mut() {

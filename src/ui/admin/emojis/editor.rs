@@ -1,5 +1,5 @@
 use super::{catalog::Choice, *};
-use crate::models::EmojiMetadata;
+use crate::models::emoji::EmojiMetadata;
 
 #[derive(Clone, PartialEq)]
 struct Draft {
@@ -46,10 +46,10 @@ impl From<EmojiMetadata> for Draft {
 pub(super) fn SelectedEditor(choice: Choice, on_saved: EventHandler<String>) -> Element {
     let mut loaded = use_resource(use_reactive((&choice,), |(source,)| async move {
         match source.host {
-            Some(host) => api::known_remote_emoji(host, source.name)
+            Some(host) => api::emojis::known_remote_emoji(host, source.name)
                 .await
                 .map(Draft::from),
-            None => api::emoji_metadata(source.name).await.map(Draft::from),
+            None => api::emojis::emoji_metadata(source.name).await.map(Draft::from),
         }
     }));
     let state = loaded.read();
@@ -100,7 +100,7 @@ fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Ele
             spawn(async move {
                 let result = match source.host {
                     Some(host) => {
-                        api::import_known_emoji(
+                        api::emojis::import_known_emoji(
                             host,
                             source.name,
                             EmojiImport {
@@ -116,7 +116,7 @@ fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Ele
                         )
                         .await
                     }
-                    None => api::update_emoji_metadata(source.name, fields).await,
+                    None => api::emojis::update_emoji_metadata(source.name, fields).await,
                 };
                 busy.set(false);
                 match result {
@@ -141,7 +141,7 @@ fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Ele
                     let original = choice.name.clone();
                     error.set(None); busy.set(true);
                     spawn(async move {
-                        match api::remote_emoji_detail(origin, original).await {
+                        match api::emojis::remote_emoji_detail(origin, original).await {
                             Ok(detail) => {
                                 category.set(detail.category.unwrap_or_default()); aliases.set(detail.aliases.join(", "));
                                 allowed_roles.set(detail.allowed_roles.join(", "));

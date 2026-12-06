@@ -2,7 +2,7 @@ use super::{
     auth, db, media, site,
     schema::{site_icon_objects as objects, site_settings as settings},
 };
-use crate::models::{SiteInfo, SITE_ICON_UPLOAD_LIMIT};
+use crate::models::site::{SiteInfo, SITE_ICON_UPLOAD_LIMIT};
 use diesel::{dsl::now, prelude::*};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::{fullstack::FileStream, prelude::ServerFnError};

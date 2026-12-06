@@ -1,5 +1,5 @@
 use super::{auth, db, schema::site_settings as site};
-use crate::models::{
+use crate::models::site::{
     display_site_short_name,
     PolicyKind, ServerRule, ServerRules, SiteInfo, SiteSettings, SiteSettingsGroup,
     DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SOFTWARE_URL, SERVER_RULE_HINT_LIMIT, SERVER_RULE_LIMIT,
@@ -369,7 +369,7 @@ fn validate_software_url(input: &str) -> Result<Option<&str>, ServerFnError> {
 #[cfg(test)]
 mod tests {
     use super::{project_rules, validate_display_timezone, validate_rules, validate_software_url};
-    use crate::models::{ServerRule, ServerRules};
+    use crate::models::site::{ServerRule, ServerRules};
 
     #[test]
     fn server_rules_validate_identity_and_limits() {

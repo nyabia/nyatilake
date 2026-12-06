@@ -1,10 +1,10 @@
-use super::{hydration, publication, revisions, NoteRow};
+use super::{hydration, publication, revisions};
 use crate::{
-    models::{Attachment, CreateNote, Note, PollDraft, RedraftSeed, Visibility},
+    models::{compose::{CreateNote, PollDraft, RedraftSeed}, note::{Attachment, Note, Visibility}},
     server::{
         auth,
-        db::{self, MediaRow, TransactionError},
-        media as storage,
+        db::{self, TransactionError}, media::row::MediaRow,
+        media as storage, note_access::parse_visibility, note_row::NoteRow,
         schema::{accounts, media, misskey_media_files as legacy, misskey_note_attachments as imports, misskey_note_recipients, note_polls, note_redrafts, notes},
     },
 };
@@ -45,7 +45,7 @@ pub(crate) async fn seed(original_id: String) -> Result<RedraftSeed, ServerFnErr
 async fn read_seed(conn: &mut AsyncPgConnection, source: NoteRow) -> Result<RedraftSeed, TransactionError> {
     let revision = current_revision(conn, &source.id).await?;
     let attachments = original_attachments(conn, &source).await?;
-    let visibility = super::parse_visibility(&source.visibility);
+    let visibility = parse_visibility(&source.visibility);
     let recipient_handles = if visibility == Visibility::Specified {
         hydration::recipient_handles(conn, &[&source.id]).await?.remove(&source.id).unwrap_or_default()
     } else {

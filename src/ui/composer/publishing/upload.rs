@@ -1,5 +1,5 @@
 use super::{AppState, Phase, Upload, UploadError};
-use crate::models::Attachment;
+use crate::models::note::Attachment;
 use uuid::Uuid;
 use web_sys::{
     js_sys::{futures::JsFuture, Promise},

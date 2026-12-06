@@ -1,4 +1,4 @@
-use crate::models::{NotePoll, PollChoice};
+use crate::models::note::{NotePoll, PollChoice};
 use chrono::{DateTime, Utc};
 use diesel::{
     prelude::*,

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     extensions::{separate_site, Manifest, PropertyKind, ADMIN_PAGE},
-    server::{auth, config::ExtensionCommand, db, posts},
+    server::{auth, config::ExtensionCommand, db, outbox},
 };
 use anyhow::Context;
 use diesel::prelude::*;
@@ -104,7 +104,7 @@ async fn pin_schema(conn: &mut AsyncPgConnection, manifest: &Manifest) -> Result
 }
 
 async fn changed(conn: &mut AsyncPgConnection, id: &str) -> Result<(), ServerFnError> {
-    posts::emit_event(conn, "extensions.changed", id, 1, json!({})).await
+    outbox::emit_event(conn, "extensions.changed", id, 1, json!({})).await
 }
 
 pub(crate) async fn set_enabled(conn: &mut AsyncPgConnection, id: &str, expected_digest: &str, enabled: bool) -> Result<(), ServerFnError> {

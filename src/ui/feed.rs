@@ -9,7 +9,15 @@ use super::{
 mod note_menu;
 mod reaction_people;
 pub(super) use reaction_people::{reaction_people_id, ReactionPeople};
-use crate::{api, models::*};
+use crate::{
+    api,
+    models::{
+        account::Account,
+        feed::FeedKind,
+        note::{Note, Visibility},
+        notifications::{NotificationBody, NotificationNote, NotificationPage},
+    },
+};
 use dioxus::core::current_scope_id;
 use dioxus::prelude::Link;
 use dioxus::prelude::*;
@@ -120,11 +128,11 @@ fn InteractiveNoteCard(
         error.set(None);
         spawn(async move {
             let result = match action {
-                RenoteAction::Create(scope) => api::renote(
+                RenoteAction::Create(scope) => api::notes::renote(
                     note.id.clone(), scope, uuid::Uuid::new_v4().to_string(), None,
                 ).await.map(Some),
-                RenoteAction::Undo(id) => api::delete_note(id).await.map(|_| None),
-                RenoteAction::Repeat(id) => api::renote(
+                RenoteAction::Undo(id) => api::notes::delete_note(id).await.map(|_| None),
+                RenoteAction::Repeat(id) => api::notes::renote(
                     note.id.clone(), note.visibility, uuid::Uuid::new_v4().to_string(), Some(id),
                 ).await.map(Some),
             };
@@ -154,7 +162,7 @@ fn InteractiveNoteCard(
         error.set(None);
         let id = react_id.clone();
         spawn(async move {
-            match api::set_reaction(id, emoji).await {
+            match api::notes::set_reaction(id, emoji).await {
                 Ok(note) => state.note_changed(note),
                 Err(err) => error.set(Some(err.to_string())),
             }
@@ -296,7 +304,7 @@ fn InteractiveNoteCard(
                     button { class: "text-button", disabled: busy(), onclick: move |_| deleting.set(false), "취소" }
                     button { class: "text-button danger", disabled: busy(), onclick: move |_| {
                         let id = id.clone(); busy.set(true);
-                        spawn(async move { match api::delete_note(id.clone()).await { Ok(()) => { deleted.set(true); state.changed_notes.write().remove(&id); if state.deleted_notes.peek().len() >= 200 { state.deleted_notes.write().clear(); } state.deleted_notes.write().insert(id); state.refresh(); }, Err(err) => error.set(Some(err.to_string())) } busy.set(false); });
+                        spawn(async move { match api::notes::delete_note(id.clone()).await { Ok(()) => { deleted.set(true); state.changed_notes.write().remove(&id); if state.deleted_notes.peek().len() >= 200 { state.deleted_notes.write().clear(); } state.deleted_notes.write().insert(id); state.refresh(); }, Err(err) => error.set(Some(err.to_string())) } busy.set(false); });
                     }, "삭제" }
                 }
             }
@@ -589,7 +597,7 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
             let query_ceiling = if latest { None } else { ceiling.peek().clone() };
             spawn(async move {
                 let mutation_version = *state.note_version.peek();
-                let result = api::feed(kind, before.clone(), query_ceiling).await;
+                let result = api::timeline::feed(kind, before.clone(), query_ceiling).await;
 
                 if *generation.peek() != current_generation || *state.viewer_revision.peek() != viewer {
                     return;
@@ -793,7 +801,7 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
         (state.follow_requests_incoming)();
         async move {
             if active {
-                api::follow_requests(before).await
+                api::relationships::follow_requests(before).await
             } else {
                 std::future::pending().await
             }
@@ -809,7 +817,7 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
         reviewing.set(true);
         review_error.set(None);
         spawn(async move {
-            if let Err(err) = api::respond_follow_request(request_id, approve).await {
+            if let Err(err) = api::relationships::respond_follow_request(request_id, approve).await {
                 review_error.set(Some(err.to_string()));
             }
             requests.restart();
@@ -834,7 +842,7 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
         error.set(None);
         let version = ((state.incoming)(), (state.notifications_incoming)());
         spawn(async move {
-            match api::notifications(before.clone()).await {
+            match api::notifications::notifications(before.clone()).await {
                 Ok(page) => {
                     data.set(Some(page));
                     seen.set(version);
@@ -908,7 +916,7 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
                 }
 
                 if let Some(page) = notification_page.as_ref() {
-                    if page.items.iter().any(|item| !item.read) { button { class: "mark-read", onclick: move |_| { spawn(async move { match api::read_notifications().await { Ok(()) => fetch.call(None), Err(err) => error.set(Some(err.to_string())) } }); }, CheckCheck {} "모두 읽음으로 표시" } }
+                    if page.items.iter().any(|item| !item.read) { button { class: "mark-read", onclick: move |_| { spawn(async move { match api::notifications::read_notifications().await { Ok(()) => fetch.call(None), Err(err) => error.set(Some(err.to_string())) } }); }, CheckCheck {} "모두 읽음으로 표시" } }
                     if page.items.is_empty() && no_requests { EmptyState { kind: "notifications", title: "알림이 없어요", description: "답글, 리노트, 리액션, 새 팔로우가 여기에 표시돼요." } }
                     for item in &page.items {
                         if item.note_id.as_ref().is_none_or(|id| !state.deleted_notes.read().contains(id)) {

@@ -1,6 +1,12 @@
-use super::{emoji_excerpt, text_prefix, ContextNotes};
-use crate::models::{note_path_id, Account, AvatarSubject, HtmlBody, RenotePreview};
-use crate::server::{db::NoteRow, emojis::body::Resolved, note_history::Content, schema::notes};
+use super::{text_prefix, ContextNotes};
+use crate::models::{
+    account::{Account, AvatarSubject},
+    emoji::EmojiOccurrence,
+    note::RenotePreview,
+    note_html::HtmlBody,
+    note_id::note_path_id,
+};
+use crate::server::{note_row::NoteRow, emojis::body::Resolved, note_history::Content, schema::notes};
 use diesel::{dsl::case_when, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -144,5 +150,68 @@ impl Projected {
             }
             preview
         })
+    }
+}
+
+fn emoji_excerpt(
+    document: &nyatilake_mfm::Document,
+    names: &HashSet<String>,
+    limit: usize,
+) -> Option<(String, Vec<EmojiOccurrence>)> {
+    use nyatilake_mfm::TextPart;
+    let mut text = String::new();
+    let mut emojis = Vec::new();
+    let mut remaining = limit;
+
+    nyatilake_mfm::visit_text(document, |part| {
+        if remaining == 0 {
+            return;
+        }
+        match part {
+            TextPart::CustomEmoji(name) => {
+                let token = format!(":{name}:");
+                let length = token.chars().count();
+                if remaining >= length && names.contains(name) {
+                    emojis.push(EmojiOccurrence {
+                        start: text.len(),
+                        name: name.to_owned(),
+                        image_alt: false,
+                    });
+                }
+                text.extend(token.chars().take(remaining));
+                remaining = remaining.saturating_sub(length);
+            }
+            TextPart::Text(part) => {
+                let start = text.len();
+                text.extend(part.chars().take(remaining));
+                remaining -= text[start..].chars().count();
+            }
+        }
+    });
+    (!emojis.is_empty()).then_some((text, emojis))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_excerpt_tracks_emoji_at_utf8_offsets_without_replacing_code() {
+        let parsed = nyatilake_mfm::parse("고양이 `:cat:` **:cat:** :unknown:");
+        let (text, emojis) = emoji_excerpt(&parsed, &HashSet::from(["cat".into()]), 280).unwrap();
+        assert_eq!(text, "고양이 :cat: :cat: :unknown:");
+        assert_eq!(
+            emojis,
+            vec![EmojiOccurrence {
+                start: "고양이 :cat: ".len(),
+                name: "cat".into(),
+                image_alt: false,
+            }]
+        );
+        let parsed = nyatilake_mfm::parse(&format!("{} :cat:", "가".repeat(276)));
+        assert_eq!(
+            emoji_excerpt(&parsed, &HashSet::from(["cat".into()]), 280),
+            None
+        );
     }
 }

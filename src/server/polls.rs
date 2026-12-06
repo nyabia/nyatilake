@@ -1,8 +1,8 @@
 use super::{
-    auth, db, federation::outgoing, posts,
+    auth, db, federation::outgoing, note_access, outbox,
     schema::{note_poll_votes, note_polls, poll_deadlines},
 };
-use crate::models::PollDraft;
+use crate::models::compose::PollDraft;
 use chrono::{DateTime, Utc};
 use diesel::{
     prelude::*,
@@ -86,7 +86,7 @@ pub(super) async fn vote(
     #[expect(clippy::disallowed_methods, reason = "Diesel cannot restrict FOR UPDATE to notes and polls without locking the joined account")]
     let p=diesel::sql_query("SELECT p.choices,p.multiple,p.expires_at,a.host IS NULL local FROM notes n JOIN note_polls p ON p.note_id=n.id JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL FOR UPDATE OF n,p")
         .bind::<Text,_>(id).get_result::<Poll>(conn).await.optional().map_err(db::internal)?.ok_or_else(missing)?;
-    if !posts::can_view_note_with(conn, Some(voter), id).await? {
+    if !note_access::can_view_note_with(conn, Some(voter), id).await? {
         return Err(missing());
     }
 
@@ -140,7 +140,7 @@ pub(super) async fn vote(
     }
 
     let vote_id = uuid::Uuid::now_v7().to_string();
-    posts::ensure_outbox_budget(conn).await?;
+    outbox::ensure_outbox_budget(conn).await?;
     diesel::insert_into(note_poll_votes::table)
         .values((
             note_poll_votes::source_id.eq(&vote_id),
@@ -167,7 +167,7 @@ pub(super) async fn vote(
 }
 
 pub(super) async fn changed(conn: &mut AsyncPgConnection, id: &str) -> Result<(), ServerFnError> {
-    posts::emit_event(conn, "poll.changed", id, 1, json!({"note_id":id})).await
+    outbox::emit_event(conn, "poll.changed", id, 1, json!({"note_id":id})).await
 }
 
 pub(super) async fn expire() -> Result<(), ServerFnError> {
@@ -184,7 +184,7 @@ pub(super) async fn expire() -> Result<(), ServerFnError> {
         let due=diesel::sql_query("SELECT d.note_id id,a.host IS NULL local FROM poll_deadlines d JOIN notes n ON n.id=d.note_id JOIN accounts a ON a.id=n.author_id WHERE d.expires_at<=clock_timestamp() ORDER BY d.expires_at LIMIT 16 FOR UPDATE OF n,d SKIP LOCKED")
             .load::<Due>(conn).await.map_err(db::internal)?;
         for item in due{
-            posts::ensure_outbox_budget(conn).await?;
+            outbox::ensure_outbox_budget(conn).await?;
             changed(conn,&item.id).await?;
             if item.local {outgoing::enqueue_question_update(conn,&item.id).await?;}
             diesel::delete(poll_deadlines::table.find(&item.id)).execute(conn).await.map_err(db::internal)?;
@@ -193,7 +193,7 @@ pub(super) async fn expire() -> Result<(), ServerFnError> {
     }).await.map_err(|e|e.0)
 }
 
-pub(super) fn render(object: &mut serde_json::Value, poll: crate::models::NotePoll) {
+pub(super) fn render(object: &mut serde_json::Value, poll: crate::models::note::NotePoll) {
     object["type"] = json!("Question");
     let choices:Vec<_>=poll.choices.into_iter().map(|c|json!({"type":"Note","name":c.text,"replies":{"type":"Collection","totalItems":c.votes}})).collect();
     object[if poll.multiple { "anyOf" } else { "oneOf" }] = json!(choices);

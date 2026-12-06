@@ -7,7 +7,7 @@ use super::{
     },
     Route,
 };
-use crate::models::{Account, Note};
+use crate::models::{account::Account, note::Note};
 use dioxus::prelude::*;
 use lucide_dioxus::MessageCircle;
 
@@ -86,7 +86,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
 }
 
 #[component]
-fn PublicPoll(note_id: String, remote: bool, poll: crate::models::NotePoll) -> Element {
+fn PublicPoll(note_id: String, remote: bool, poll: crate::models::note::NotePoll) -> Element {
     super::shared::use_visible_note(use_context::<super::AppState>(), note_id.clone());
     rsx! {NotePollView{note_id,remote,poll}}
 }

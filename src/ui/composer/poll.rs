@@ -1,4 +1,4 @@
-use crate::models::PollDraft;
+use crate::models::compose::PollDraft;
 use dioxus::prelude::*;
 use lucide_dioxus::*;
 

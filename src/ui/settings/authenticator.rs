@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 
 #[component]
 pub(super) fn AuthenticatorSettings() -> Element {
-    let mut status = use_resource(api::authenticator_enabled);
+    let mut status = use_resource(api::auth::authenticator_enabled);
     let mut editing = use_signal(|| false);
     let mut restore_focus = use_signal(|| false);
     let mut saved = use_signal(|| false);
@@ -110,15 +110,15 @@ fn Draft(enabled: bool, close: EventHandler<Outcome>) -> Element {
 
                 spawn(async move {
                     let result = match step {
-                        Step::Begin => api::begin_authenticator(password).await.map(Some),
-                        Step::Enable => api::enable_authenticator(code).await.map(|()| None),
-                        Step::Disable => api::disable_authenticator(password, code).await.map(|()| None),
+                        Step::Begin => api::auth::begin_authenticator(password).await.map(Some),
+                        Step::Enable => api::auth::enable_authenticator(code).await.map(|()| None),
+                        Step::Disable => api::auth::disable_authenticator(password, code).await.map(|()| None),
                     };
                     match result {
                         Ok(Some(key)) => { failures.set(0); seed.set(Some(key)); }
                         Ok(None) => close.call(Outcome::Applied),
                         // A mutation may have succeeded even if its response was lost.
-                        Err(_) => match api::authenticator_enabled().await {
+                        Err(_) => match api::auth::authenticator_enabled().await {
                             Ok(active) if active != enabled => close.call(Outcome::Refreshed),
                             _ => failures += 1,
                         },

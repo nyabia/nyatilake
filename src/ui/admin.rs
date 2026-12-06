@@ -9,8 +9,11 @@ use super::{i18n::Message, pages::commit_api_error, route_query, shared::*, AppS
 use crate::{
     api,
     models::{
-        display_site_short_name, AccountMediaQuota, SiteInfo, SiteSettings, SiteSettingsGroup,
-        DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SITE_SHORT_NAME, DEFAULT_SOFTWARE_URL,
+        membership::AccountMediaQuota,
+        site::{
+            DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SITE_SHORT_NAME, DEFAULT_SOFTWARE_URL, SiteInfo,
+            SiteSettings, SiteSettingsGroup, display_site_short_name,
+        },
     },
 };
 use dioxus::prelude::*;
@@ -169,8 +172,8 @@ fn addin_route(id: &str) -> Route {
     Route::Admin { query: AdminQuery { section: AdminSection::Extensions, addin: id.to_owned(), ..Default::default() } }
 }
 
-fn tab_icon(icon: api::extension_admin::AdminTabIcon) -> Element {
-    use api::extension_admin::AdminTabIcon::*;
+fn tab_icon(icon: crate::contracts::extension_admin::AdminTabIcon) -> Element {
+    use crate::contracts::extension_admin::AdminTabIcon::*;
     match icon {
         Package => rsx! { lucide_dioxus::Package {} },
         ListChecks => rsx! { lucide_dioxus::ListChecks {} },
@@ -243,7 +246,7 @@ fn AdminWorkspace(section: AdminSection) -> Element {
 
 #[component]
 fn SiteSettingsForm(section: AdminSection) -> Element {
-    let resource = use_server_future(api::site_settings)?;
+    let resource = use_server_future(api::site::site_settings)?;
     match resource() {
         Some(Ok(settings)) => match section {
             AdminSection::Emojis | AdminSection::Extensions | AdminSection::Members | AdminSection::Invitations | AdminSection::Monitoring => rsx! {},
@@ -395,7 +398,7 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
                 saved.set(false);
                 error.set(None);
                 spawn(async move {
-                    match api::update_site_settings(input, Some(group)).await {
+                    match api::site::update_site_settings(input, Some(group)).await {
                         Ok(settings) => {
                             apply_saved_settings(site, &settings).await;
                             draft.set(settings);
@@ -462,7 +465,7 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
 }
 
 async fn apply_saved_settings(mut site: Signal<Option<Result<SiteInfo, ServerFnError>>>, settings: &SiteSettings) {
-    let fresh = api::site_info().await;
+    let fresh = api::site::site_info().await;
     if !site.peek().as_ref().is_some_and(Result::is_ok) {
         site.set(Some(fresh));
         return;
@@ -526,7 +529,7 @@ fn AccountQuotaForm() -> Element {
             busy.set(true);
             let target = username();
             spawn(async move {
-                message.set(match api::set_media_quota(target.clone(), quota).await {
+                message.set(match api::settings::set_media_quota(target.clone(), quota).await {
                     Ok(()) => format!("@{target}의 첨부 한도를 저장했습니다."),
                     Err(err) => err.to_string(),
                 });

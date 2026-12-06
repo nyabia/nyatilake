@@ -1,3 +1,4 @@
+pub(crate) mod accounts;
 mod attachment_editor;
 pub mod auth;
 pub mod bookmarks;
@@ -13,6 +14,12 @@ pub mod media;
 mod media_restore;
 pub mod membership;
 mod note_history;
+pub(crate) mod note_row;
+pub mod feeds;
+pub mod note_access;
+pub mod notifications;
+pub mod outbox;
+pub mod profiles;
 pub(crate) mod operations;
 mod original_media;
 #[cfg(test)]

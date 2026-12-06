@@ -1,5 +1,5 @@
 use super::{
-    auth, db,
+    accounts::UserRow, auth, db,
     schema::{
         accounts, blocks, federation_actors, federation_local_keys,
         misskey_note_recipients as recipients, notes,
@@ -59,7 +59,7 @@ pub(super) fn normalize_handles(handles: &mut Vec<String>) {
 
 pub(super) async fn resolve_handles(
     handles: &mut [String],
-    sender: &db::UserRow,
+    sender: &UserRow,
 ) -> Result<(), ServerFnError> {
     use super::schema::accounts;
 

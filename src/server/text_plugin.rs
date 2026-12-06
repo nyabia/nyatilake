@@ -2,6 +2,7 @@ mod limits;
 mod protection;
 mod runtime;
 
+use crate::server::accounts::UserRow;
 use super::{auth, db, extensions, schema::accounts};
 use extensions::ComposeDescriptor;
 use diesel::prelude::*;
@@ -72,7 +73,7 @@ impl Execution {
 }
 
 pub(super) async fn prepare(
-    user: &db::UserRow,
+    user: &UserRow,
     source: &mut String,
 ) -> Result<Option<Execution>, ServerFnError> {
     if source.is_empty() {

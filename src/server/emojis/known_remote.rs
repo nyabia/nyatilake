@@ -14,7 +14,7 @@ use super::super::{
     sql::{lower, strpos},
 };
 use dioxus::prelude::ServerFnError;
-use crate::models::{
+use crate::models::emoji::{
     is_emoji_name, EmojiImport, EmojiMetadata, RemoteEmojiItem, RemoteEmojiPage,
 };
 use diesel::{dsl::case_when, prelude::*, sql_types::Int4};

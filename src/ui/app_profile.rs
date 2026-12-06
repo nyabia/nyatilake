@@ -5,7 +5,7 @@ use super::{
     shared::{EmptyState, ErrorNotice, Loading},
     AppState,
 };
-use crate::{api, models::FeedPage};
+use crate::{api, models::feed::FeedPage};
 use dioxus::prelude::*;
 use lucide_dioxus::ArrowDown;
 
@@ -31,7 +31,7 @@ fn AppProfileDetail(username: String) -> Element {
     let mut resource = use_resource(move || {
         let version = version();
         let username = fetch_username.clone();
-        async move { (version, api::profile(username, None).await) }
+        async move { (version, api::profile::profile(username, None).await) }
     });
     let Some((verified, profile)) = resource() else {
         return rsx! { Loading {} };
@@ -80,7 +80,7 @@ fn AppProfileNotes(username: String, initial: FeedPage) -> Element {
                     busy.set(true);
                     error.set(None);
                     spawn(async move {
-                        match api::profile(username, Some(cursor)).await {
+                        match api::profile::profile(username, Some(cursor)).await {
                             Ok(profile) => page.set(profile.notes),
                             Err(err) => error.set(Some(err.to_string())),
                         }

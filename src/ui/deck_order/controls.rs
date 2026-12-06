@@ -1,6 +1,6 @@
 use super::{CellEdit, DeckChange, Direction, WidgetPresentation, Widgets, kind_icon, kind_key, kind_label};
 use crate::{
-    models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
+    models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
     ui::{i18n::Message, shared::popover_open},
 };
 use dioxus::prelude::*;

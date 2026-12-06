@@ -73,7 +73,7 @@ pub(super) fn PublicLayout() -> Element {
         state.composer_origin.set(None);
     });
     let site_info =
-        use_context::<Signal<Option<Result<crate::models::SiteInfo, ServerFnError>>>>();
+        use_context::<Signal<Option<Result<crate::models::site::SiteInfo, ServerFnError>>>>();
     let site = site_info().and_then(Result::ok).unwrap_or_default();
     let route = use_route::<super::Route>();
     let class = match route {
@@ -129,15 +129,15 @@ fn PublicArea(page: PublicPage) -> Element {
 
 fn render_public(page: PublicPage) -> Element {
     match page {
-        PublicPage::Landing => rsx! { pages::Landing {} },
-        PublicPage::Login => rsx! { pages::AccountForm { joining: false } },
-        PublicPage::Signup => rsx! { pages::AccountForm { joining: true } },
+        PublicPage::Landing => rsx! { pages::public::Landing {} },
+        PublicPage::Login => rsx! { pages::auth::AccountForm { joining: false } },
+        PublicPage::Signup => rsx! { pages::auth::AccountForm { joining: true } },
         PublicPage::Rules => rsx! { legal::Rules {} },
         PublicPage::Terms => rsx! { legal::Terms {} },
         PublicPage::Privacy => rsx! { legal::Privacy {} },
-        PublicPage::Note(id) => rsx! { pages::NotePage { id } },
-        PublicPage::Profile(username) => rsx! { pages::ProfilePage { username } },
-        PublicPage::Missing(segments) => rsx! { pages::NotFound { segments } },
+        PublicPage::Note(id) => rsx! { pages::public::NotePage { id } },
+        PublicPage::Profile(username) => rsx! { pages::public::ProfilePage { username } },
+        PublicPage::Missing(segments) => rsx! { pages::public::NotFound { segments } },
     }
 }
 
@@ -258,7 +258,7 @@ fn AppScreen(page: AppPage) -> Element {
 fn AppWorkspace() -> Element {
     let route = use_route::<Route>();
     let state = use_context::<AppState>();
-    let deck = (state.mode)() == crate::models::DisplayMode::Deck;
+    let deck = (state.mode)() == crate::models::preferences::DisplayMode::Deck;
     let placement = current_placement();
     let note_id = match &route {
         Route::AppNote { id } => Some(id.clone()),
@@ -298,7 +298,7 @@ fn AppWorkspace() -> Element {
             }
         }
         if timeline_initialized.get() {
-            pages::Timeline { deck, note_id, placement, shown: show_timeline }
+            pages::timeline::Timeline { deck, note_id, placement, shown: show_timeline }
         }
     }
 }

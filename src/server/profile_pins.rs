@@ -1,10 +1,10 @@
 use super::{
     auth,
-    db::{self, NoteRow, TransactionError},
-    federation, posts,
+    db::{self, TransactionError},
+    federation, feeds, note_access, note_row::NoteRow, outbox, posts,
     schema::{accounts, notes, profile_pins},
 };
-use crate::models::{FeedPage, Note};
+use crate::models::{feed::FeedPage, note::Note};
 use diesel::{dsl::not, prelude::*};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
@@ -43,11 +43,11 @@ pub(super) async fn profile_feed(
 ) -> Result<(Vec<Note>, FeedPage), ServerFnError> {
     let pinned = ordered_ids(conn, owner).await.map_err(db::internal)?;
     let pinned_notes = if before.is_none() { cards(conn, &pinned, viewer).await? } else { Vec::new() };
-    let mut written = posts::visible_notes(viewer).filter(notes::author_id.eq(owner.to_owned()));
+    let mut written = note_access::visible_notes(viewer).filter(notes::author_id.eq(owner.to_owned()));
     if !pinned.is_empty() {
         written = written.filter(notes::id.ne_all(pinned));
     }
-    let page = posts::page(conn, written, before, viewer).await?;
+    let page = feeds::page(conn, written, before, viewer).await?;
     Ok((pinned_notes, page))
 }
 
@@ -59,7 +59,7 @@ async fn cards(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut rows = posts::visible_notes(viewer)
+    let mut rows = note_access::visible_notes(viewer)
         .filter(notes::id.eq_any(ids))
         .filter(eligible())
         .select(NoteRow::as_select())
@@ -155,8 +155,8 @@ pub(super) async fn changed(
     owner: &str,
     note: Option<&str>,
 ) -> Result<(), ServerFnError> {
-    posts::ensure_outbox_budget(conn).await?;
-    posts::emit_event(conn, "profile.pins.changed", owner, 1, serde_json::json!({
+    outbox::ensure_outbox_budget(conn).await?;
+    outbox::emit_event(conn, "profile.pins.changed", owner, 1, serde_json::json!({
         "author_id": owner,
         "target_id": note.unwrap_or_default(),
     })).await

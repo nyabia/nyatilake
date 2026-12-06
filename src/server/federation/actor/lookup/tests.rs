@@ -1,3 +1,4 @@
+use crate::server::accounts::UserRow;
 use super::*;
 use crate::server::schema::{blocks, federation_domain_rules, site_settings};
 use serde_json::json;
@@ -239,7 +240,7 @@ async fn actor_lookup_resolves_and_caches_only_confirmed_split_domain_handles() 
     let user = diesel::insert_into(accounts::table).values((
         accounts::id.eq(&viewer), accounts::username.eq(&viewer),
         accounts::display_name.eq("Lookup reader"), accounts::password_hash.eq("!"),
-    )).returning(db::UserRow::as_returning()).get_result::<db::UserRow>(&mut conn).await.unwrap();
+    )).returning(UserRow::as_returning()).get_result::<UserRow>(&mut conn).await.unwrap();
     drop(conn);
 
     let name_server = Router::new().route("/.well-known/webfinger", get(

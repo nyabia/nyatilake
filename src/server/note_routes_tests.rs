@@ -1,6 +1,7 @@
+use crate::server::note_row::NoteRow;
 use super::{auth, config, db, note_routes, posts, private_responses, CONFIG};
 use super::schema::{accounts, blocks, note_redrafts, note_revisions, notes, outbox, sessions};
-use crate::models::note_path_id;
+use crate::models::note_id::note_path_id;
 use chrono::{Duration, Utc};
 use clap::Parser;
 use diesel::prelude::*;
@@ -113,7 +114,7 @@ async fn note_urls_keep_object_identity_and_do_not_disclose_inaccessible_redraft
 
     let before = json(http.get(&native, AP, false).await, StatusCode::OK, AP).await;
     assert_eq!(before["source"]["content"], BODY);
-    let row = notes::table.find(edited).select(db::NoteRow::as_select()).first(&mut conn).await.unwrap();
+    let row = notes::table.find(edited).select(NoteRow::as_select()).first(&mut conn).await.unwrap();
     conn.transaction(async |conn| posts::revisions::replace_locked(conn, &row, 0, Utc::now(), EDIT, None, false).await)
         .await.unwrap();
     for (path, accept) in [(&native, AP), (&web, LD)] {

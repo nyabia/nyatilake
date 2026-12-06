@@ -1,7 +1,7 @@
 use super::ContextNotes;
-use crate::models::Attachment;
+use crate::models::note::Attachment;
 use crate::server::{
-    db::{self, MediaRow, NoteRow, UserRow},
+    db, media::row::MediaRow, note_row::NoteRow, accounts::UserRow,
     schema::{bookmarks, media, mutes, notes},
 };
 use diesel::prelude::*;

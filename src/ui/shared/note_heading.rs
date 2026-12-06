@@ -1,7 +1,10 @@
 use super::{visibility_label, Avatar, DisplayName, Message};
 use crate::ui::{local_domain, profile_link};
 use crate::{
-    models::{Account, NoteSite, Visibility},
+    models::{
+        account::Account,
+        note::{NoteSite, Visibility},
+    },
     ui::i18n::note_age,
 };
 use chrono::Utc;

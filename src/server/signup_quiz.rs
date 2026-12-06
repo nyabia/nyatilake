@@ -1,5 +1,5 @@
 use super::{auth, db};
-use crate::api::signup_captcha::{CaptchaProof, QuizQuestion};
+use crate::contracts::auth::{CaptchaProof, QuizQuestion};
 use chrono::{DateTime, Duration, Utc};
 use cookie::{Cookie, SameSite};
 use diesel::{

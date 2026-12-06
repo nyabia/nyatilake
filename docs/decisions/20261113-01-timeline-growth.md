@@ -31,5 +31,5 @@ PG keyset 조회, 브라우저의 제한된 페이지 DOM, SSE, 변경 ID 묶음
 홈의 후보 분포에 따라 인덱스를 선택하고 로컬 공개 글에 별도 인덱스를 두었다. 사용자별 최근 ID 캐시는 제안 단계다. [조회 방식 결정](20261121-timeline-indexes.md) · [실측과 조회 방식 비교](../timeline-workload.md)
 
 구조: [타임라인](../architecture.md#timeline).
-코드: [피드 조회](../../src/server/posts.rs), [이벤트 전달](../../src/server/events.rs),
+코드: [피드 조회](../../src/server/feeds.rs), [이벤트 전달](../../src/server/events.rs),
 [앱 피드](../../src/ui/feed.rs).

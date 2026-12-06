@@ -1,7 +1,7 @@
 //! FEP-044f: the quoting server asks; only the original author issues a stamp.
 use super::{actor::FederatedActor, db, identity, inbox::Retryable, origin, outgoing, quotes, receive,
     reference::{self, Missing, ReferenceKind, Resolution}};
-use crate::server::{posts, schema::{accounts, federation_actors as actors, federation_objects as objects,
+use crate::server::{notifications, outbox, schema::{accounts, federation_actors as actors, federation_objects as objects,
     federation_quote_grants as grants, federation_quote_requests as requests, notes}, sql::federation_contact_allowed};
 use anyhow::{ensure, Context};
 use diesel::{dsl::not, prelude::*};
@@ -152,9 +152,9 @@ async fn deny(conn: &mut AsyncPgConnection, quote: &str, original: &str, author:
         .set((notes::renote_of.eq(None::<&str>),notes::version.eq(notes::version+1))).returning(notes::version)
         .get_result::<i64>(conn).await.optional()?;
     if let Some(version) = version {
-        posts::retract_share_notice(conn, quote, author, false, original).await.map_err(|_| Retryable)?;
-        posts::ensure_outbox_budget(conn).await.map_err(|_| Retryable)?;
-        posts::emit_event(conn,"note.updated",quote,version,json!({"note_id":quote})).await.map_err(|_| Retryable)?;
+        notifications::write::retract_share_notice(conn, quote, author, false, original).await.map_err(|_| Retryable)?;
+        outbox::ensure_outbox_budget(conn).await.map_err(|_| Retryable)?;
+        outbox::emit_event(conn,"note.updated",quote,version,json!({"note_id":quote})).await.map_err(|_| Retryable)?;
         outgoing::enqueue_edited(conn, quote, chrono::Utc::now()).await.map_err(|_| Retryable)?;
     }
     Ok(())

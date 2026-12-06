@@ -1,7 +1,7 @@
 mod operations;
 mod signup_captcha;
 use super::{commit_api_error, ErrorNotice, Loading, Message};
-use crate::api::extension_admin::{self, Package};
+use crate::{api::extension_admin, contracts::extension_admin::Package};
 use dioxus::prelude::*;
 
 #[component]

@@ -1,4 +1,5 @@
 //! Explicit account lookup only. Inbox and signed-object validation never use this cache.
+use crate::server::accounts::UserRow;
 use super::{store_person_in, verify_person, Person};
 use crate::server::{
     auth, db,
@@ -146,7 +147,7 @@ impl Drop for Flight {
     }
 }
 
-pub(super) async fn discover(input: &str, user: &db::UserRow) -> Result<db::UserRow, ServerFnError> {
+pub(super) async fn discover(input: &str, user: &UserRow) -> Result<UserRow, ServerFnError> {
     auth::ensure_local_actor(user)?;
     let config = crate::server::config();
     if !config.federation_enabled {
@@ -254,7 +255,7 @@ async fn visible(
     target: &Target,
     actor: &ActorIdentity,
     viewer: &str,
-) -> LookupResult<db::UserRow> {
+) -> LookupResult<UserRow> {
     let allowed = federation_contact_allowed(authority(target.source()), false)
         .and(federation_contact_allowed(authority(&actor.uri), false))
         .and(not(federation_has_rule(accounts::host, "blocked")));
@@ -262,8 +263,8 @@ async fn visible(
         .filter(accounts::host.is_not_null())
         .filter(not(accounts::is_suspended))
         .filter(not(blocked_by_either(viewer)))
-        .select((db::UserRow::as_select(), allowed))
-        .first::<(db::UserRow, bool)>(conn).await.optional().map_err(|_| RETRY)?;
+        .select((UserRow::as_select(), allowed))
+        .first::<(UserRow, bool)>(conn).await.optional().map_err(|_| RETRY)?;
     match row {
         Some((user, true)) => Ok(user),
         Some((_, false)) => Err(DENIED),

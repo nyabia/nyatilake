@@ -1,4 +1,5 @@
-use super::{personal_notes, visible_notes};
+use super::personal_notes;
+use crate::server::note_access::visible_notes;
 use crate::server::{
     schema::{accounts, mutes, notes},
     sql::{federation_contact_allowed, federation_has_rule},
@@ -45,11 +46,11 @@ pub(super) fn timeline(viewer: &str, ceiling: Option<&str>) -> notes::BoxedQuery
 }
 
 // A public reference may be embedded, but never becomes a timeline entry by itself.
-pub(super) fn context_notes(viewer: Option<&str>) -> notes::BoxedQuery<'static, Pg> {
+pub(in crate::server) fn context_notes(viewer: Option<&str>) -> notes::BoxedQuery<'static, Pg> {
     author_context_notes(visible_notes(viewer).filter(public_content()), viewer)
 }
 
-pub(super) fn quote_context_notes(viewer: Option<&str>) -> notes::BoxedQuery<'static, Pg> {
+pub(in crate::server) fn quote_context_notes(viewer: Option<&str>) -> notes::BoxedQuery<'static, Pg> {
     author_context_notes(visible_notes(viewer)
         .filter(notes::visibility.eq_any(["public", "home"]))
         .filter(notes::author_id.eq_any(accounts::table.filter(author_discoverable()).select(accounts::id))), viewer)

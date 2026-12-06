@@ -1,5 +1,5 @@
 use super::*;
-use crate::models::MentionTags;
+use crate::models::note_html::mentions::MentionTags;
 
 fn retained(html: &str) -> HtmlBody {
     let base = url::Url::parse("https://peer.example/notes/1").unwrap();

@@ -1,6 +1,6 @@
 use crate::{
-    models::{ServerRule, SiteSettings, SERVER_RULE_LIMIT},
-    ui::i18n::{admin_rules_guide, server_rule_number, Message},
+    models::site::{SERVER_RULE_LIMIT, ServerRule, SiteSettings},
+    ui::i18n::{Message, admin_rules_guide, server_rule_number},
 };
 use dioxus::prelude::*;
 

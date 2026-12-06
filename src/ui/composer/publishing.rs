@@ -1,8 +1,15 @@
 use super::{api, server_status, AppState, CreateNote, PendingFile, PendingSource};
 use crate::{
     media_api::UploadRejection,
-    models::{note_db_id, note_path_id, Note},
-    ui::{i18n::{publish_upload, Message}, note_navigation::Column, Route},
+    models::{
+        note::Note,
+        note_id::{note_db_id, note_path_id},
+    },
+    ui::{
+        Route,
+        i18n::{Message, publish_upload},
+        note_navigation::Column,
+    },
 };
 use dioxus::{core::Task, html::FileData, prelude::*, router::RouterContext};
 use std::rc::Rc;
@@ -289,7 +296,7 @@ impl AppState {
             // A cookie changed in another tab. Do not redisplay private bytes merely
             // because the stale client-side viewer still matches this draft.
             dioxus::core::spawn_forever(async move {
-                if let Ok(Some(account)) = api::current_account().await {
+                if let Ok(Some(account)) = api::auth::current_account().await {
                     self.start_retry(key, Some(&account.id));
                 }
             });
@@ -383,9 +390,9 @@ impl AppState {
     ) {
         let result = match &target {
             Target::Redraft { id, original_deleted, .. } => {
-                api::publish_redraft(id.clone(), input, *original_deleted, Some(expected_account_id)).await
+                api::notes::publish_redraft(id.clone(), input, *original_deleted, Some(expected_account_id)).await
             }
-            Target::Create { .. } => api::create_note(input, Some(expected_account_id)).await,
+            Target::Create { .. } => api::notes::create_note(input, Some(expected_account_id)).await,
         };
         match result {
             Ok(note) => self.publish_succeeded(key, note, false),
@@ -580,7 +587,10 @@ mod unload {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{Attachment, PollDraft, Visibility};
+    use crate::models::{
+        compose::PollDraft,
+        note::{Attachment, Visibility},
+    };
 
     #[test]
     fn late_upload_events_cannot_overwrite_processing_failure_or_next_file() {

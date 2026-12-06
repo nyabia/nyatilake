@@ -1,5 +1,5 @@
 use super::{operations_capacity_open, statement_timestamp, tables::*};
-use crate::{api::operations::{Limits, Node, Status}, extensions::{Manifest, OperationsPoint}, server::{auth, db, extensions::{self, extension_packages as e, extension_registry}, schema::site_settings as site}};
+use crate::{contracts::operations::{Limits, Node, Status}, extensions::{Manifest, OperationsPoint}, server::{auth, db, extensions::{self, extension_packages as e, extension_registry}, schema::site_settings as site}};
 use chrono::{DateTime, Utc};
 use diesel::{dsl::count, prelude::*};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};

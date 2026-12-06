@@ -7,7 +7,7 @@ use super::{
     shared::{EmptyState, ErrorNotice, Loading},
     AppState,
 };
-use crate::api::bookmark_folders;
+use crate::api::bookmarks;
 use dioxus::prelude::*;
 use lucide_dioxus::{FolderCog, FolderPlus};
 use std::rc::Rc;
@@ -27,7 +27,7 @@ fn SavedByOwner(owner: String) -> Element {
     let load_owner = owner.clone();
     let mut folders = use_resource(move || {
         let _ = (state.bookmark_revision)();
-        bookmark_folders::folders(load_owner.clone(), None)
+        bookmarks::folders(load_owner.clone(), None)
     });
     let result = folders.read();
     let items = result.as_ref().and_then(|result| result.as_ref().ok());
@@ -81,7 +81,7 @@ fn SavedPage(owner: String, folder: Option<String>) -> Element {
     let mut page = use_resource(move || {
         let _revision = (state.bookmark_revision)();
         let before = cursors.read().last().cloned();
-        bookmark_folders::page(owner.clone(), folder.clone(), before)
+        bookmarks::page(owner.clone(), folder.clone(), before)
     });
     let result = page.read();
     rsx! {

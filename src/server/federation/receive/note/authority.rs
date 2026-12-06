@@ -2,7 +2,7 @@ use super::FederatedActor;
 use crate::server::{
     direct,
     federation::{identity, inbox, origin, policy, receive::{addressed, audience}},
-    posts,
+    note_access,
     schema::{accounts, blocks, federation_local_keys, follows, notes},
 };
 use anyhow::{anyhow, ensure};
@@ -191,7 +191,7 @@ pub(super) async fn reply_target(
             .await?;
         ensure!(
             existing_id != Some(id.as_str())
-                && posts::can_view_note_with(conn, Some(&actor.account_id), id)
+                && note_access::can_view_note_with(conn, Some(&actor.account_id), id)
                     .await
                     .map_err(|_| anyhow!(inbox::Retryable))?,
             "reply parent unavailable"

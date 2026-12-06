@@ -1,7 +1,7 @@
 use super::{feed::NoteCard, route_query, shared::*, Route};
 use crate::{
     api,
-    models::{SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT},
+    models::search::{NOTE_SEARCH_URL_LIMIT, SearchKind, SearchResults},
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronRight, Globe};
@@ -45,7 +45,7 @@ pub fn Search(query: SearchQuery) -> Element {
     let kind = query.kind;
     let term = query.q.clone();
     let search = query.q.clone();
-    let settings = use_resource(|| async { api::settings().await });
+    let settings = use_resource(|| async { api::settings::settings().await });
     let mut page = use_signal(SearchResults::default);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -58,7 +58,7 @@ pub fn Search(query: SearchQuery) -> Element {
         error.set(None);
         busy.set(true);
         spawn(async move {
-            match api::search(term, kind, cursor).await {
+            match api::search::search(term, kind, cursor).await {
                 Ok(result) if more => {
                     let mut rows = page.write();
                     rows.accounts.extend(result.accounts);
@@ -135,7 +135,7 @@ pub(super) fn RemoteProfileLookup() -> Element {
             error.set(None);
             let uri = url().trim().to_owned();
             spawn(async move {
-                match api::resolve_remote_actor(uri).await {
+                match api::relationships::resolve_remote_actor(uri).await {
                     Ok(account) => { nav.push(Route::AppProfile { username: account.handle() }); }
                     Err(err) => error.set(Some(err.to_string())),
                 }

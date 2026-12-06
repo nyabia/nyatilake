@@ -1,4 +1,4 @@
-use crate::models::{SiteInfo, DEFAULT_DISPLAY_TIMEZONE};
+use crate::models::site::{DEFAULT_DISPLAY_TIMEZONE, SiteInfo};
 use chrono::DateTime;
 use dioxus::prelude::*;
 

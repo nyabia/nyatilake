@@ -1,5 +1,5 @@
 use super::Route;
-use crate::models::note_path_id;
+use crate::models::note_id::note_path_id;
 use dioxus::prelude::*;
 
 /// This deployment's host[:port], used to recognize `@user@ourhost` as local.
@@ -41,9 +41,9 @@ pub(super) enum Column {
     Global,
 }
 
-impl From<crate::models::FeedKind> for Column {
-    fn from(feed: crate::models::FeedKind) -> Self {
-        use crate::models::FeedKind;
+impl From<crate::models::feed::FeedKind> for Column {
+    fn from(feed: crate::models::feed::FeedKind) -> Self {
+        use crate::models::feed::FeedKind;
         match feed {
             FeedKind::Home => Self::Home,
             FeedKind::Local => Self::Local,

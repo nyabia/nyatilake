@@ -1,7 +1,7 @@
 use super::*;
 use crate::server::{
     db,
-    posts::page_global,
+    feeds::page_global,
     schema::{blocks, federation_domain_rules, federation_suspensions, site_settings},
 };
 use clap::Parser;

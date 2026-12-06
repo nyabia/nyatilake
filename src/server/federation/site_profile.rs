@@ -1,5 +1,5 @@
 use super::{db, network, policy};
-use crate::models::NoteSite;
+use crate::models::note::NoteSite;
 use crate::server::{
     media, remote_cache,
     schema::{federation_site_profiles, site_settings},

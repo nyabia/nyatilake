@@ -1,5 +1,5 @@
 use super::{DeckChange, Viewer};
-use crate::{api, models::SavedDeck, ui::i18n::Message};
+use crate::{api, models::deck::SavedDeck, ui::i18n::Message};
 use dioxus::prelude::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -25,7 +25,7 @@ enum Phase {
 struct Pending {
     change: DeckChange,
     expected: i64,
-    layout: crate::models::DeckLayout,
+    layout: crate::models::deck::DeckLayout,
     conflict: bool,
 }
 
@@ -115,7 +115,7 @@ impl DeckSync {
 
         self.phase.set(Phase::Saving);
         spawn(async move {
-            let result = api::save_deck_layout(viewer.account.to_string(), expected, layout.clone()).await;
+            let result = api::settings::save_deck_layout(viewer.account.to_string(), expected, layout.clone()).await;
             if !viewer.current() {
                 return;
             }
@@ -136,7 +136,7 @@ impl DeckSync {
     }
 
     async fn refresh(mut self, viewer: Viewer, pending: Pending) {
-        let result = api::deck_layout(viewer.account.to_string()).await;
+        let result = api::settings::deck_layout(viewer.account.to_string()).await;
         if !viewer.current() {
             return;
         }
@@ -206,20 +206,20 @@ pub(super) fn SyncNotice(sync: DeckSync, retry: Callback<()>) -> Element {
 }
 
 async fn load(viewer: &Viewer, migrate_legacy: bool) -> Result<SavedDeck, ServerFnError> {
-    let receipt = api::deck_layout(viewer.account.to_string()).await?;
+    let receipt = api::settings::deck_layout(viewer.account.to_string()).await?;
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     if migrate_legacy && receipt.revision == 0 && viewer.current() {
         let Some((storage, key, layout)) = legacy_for(&viewer.account, &receipt.layout) else {
             return Ok(receipt);
         };
 
-        return match api::save_deck_layout(viewer.account.to_string(), 0, layout).await {
+        return match api::settings::save_deck_layout(viewer.account.to_string(), 0, layout).await {
             Ok(saved) => {
                 let _ = storage.remove_item(&key);
                 Ok(saved)
             }
             Err(ServerFnError::ServerError { code: 409, .. }) => {
-                api::deck_layout(viewer.account.to_string()).await
+                api::settings::deck_layout(viewer.account.to_string()).await
             }
             Err(error) => Err(error),
         };
@@ -230,7 +230,7 @@ async fn load(viewer: &Viewer, migrate_legacy: bool) -> Result<SavedDeck, Server
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-fn legacy_for(account: &str, default: &crate::models::DeckLayout) -> Option<(web_sys::Storage, String, crate::models::DeckLayout)> {
+fn legacy_for(account: &str, default: &crate::models::deck::DeckLayout) -> Option<(web_sys::Storage, String, crate::models::deck::DeckLayout)> {
     let storage = web_sys::window()?.local_storage().ok()??;
     let key = format!("nyatilake:deck:{account}");
     let value = storage.get_item(&key).ok()??;
@@ -239,7 +239,7 @@ fn legacy_for(account: &str, default: &crate::models::DeckLayout) -> Option<(web
 }
 
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
-fn legacy_layout(value: &str, mut default: crate::models::DeckLayout) -> Option<crate::models::DeckLayout> {
+fn legacy_layout(value: &str, mut default: crate::models::deck::DeckLayout) -> Option<crate::models::deck::DeckLayout> {
     let mut keys = value.split(',');
     for index in 0..default.stacks.len() {
         let key = keys.next()?;

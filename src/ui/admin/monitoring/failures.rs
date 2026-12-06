@@ -2,7 +2,7 @@ use super::super::{api, commit_api_error, ErrorNotice, Loading, Message};
 use super::diagnostics::{
     copy_text, diagnostics_text, failure_label, select_text, state_label, timestamp, FALLBACK_ID,
 };
-use crate::models::{QueueFailure, QueueFailurePage, QueueSnapshot};
+use crate::models::monitoring::{QueueFailure, QueueFailurePage, QueueSnapshot};
 use dioxus::prelude::*;
 use lucide_dioxus::{ClipboardCopy, RefreshCw};
 
@@ -15,12 +15,12 @@ pub(super) fn QueueFailures(
     let mut cursors = use_signal(Vec::<i64>::new);
     let mut page = use_resource(move || {
         let before = cursors.read().last().copied();
-        async move { api::queue_failures(before).await }
+        async move { api::monitoring::queue_failures(before).await }
     });
     let mut selected = use_signal(|| None::<i64>);
     let mut detail = use_resource(move || async move {
         match selected() {
-            Some(sequence) => Some(api::queue_failure(sequence).await),
+            Some(sequence) => Some(api::monitoring::queue_failure(sequence).await),
             None => None,
         }
     });
@@ -245,7 +245,7 @@ fn QueueFailureDetail(
                                             busy.set(true);
                                             retry_message.set(None);
                                             spawn(async move {
-                                                match api::retry_delivery(sequence, generation).await {
+                                                match api::monitoring::retry_delivery(sequence, generation).await {
                                                     Ok(()) => {
                                                         detail.restart();
                                                         page.restart();

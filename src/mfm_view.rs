@@ -2,8 +2,9 @@
 //! attributes; user input never enters `dangerous_inner_html`.
 use crate::api;
 use crate::models::{
-    inline_label, is_emoji_name, mention_acct, mention_logo_host, mention_parts, plain_label,
-    EmojiOccurrence, HtmlBlock, HtmlBody, HtmlInline,
+    emoji::{EmojiOccurrence, is_emoji_name},
+    mentions::{inline_label, mention_logo_host, mention_parts, plain_label},
+    note_html::{HtmlBlock, HtmlBody, HtmlInline, mention_acct},
 };
 use crate::ui::{
     local_domain, profile_error_message, profile_link, AppState, EmojiText, Route, Twemoji,
@@ -388,7 +389,7 @@ fn RemoteMentionLink(
                 pending.set(true);
                 failure.set(None);
                 spawn(async move {
-                    let result = api::open_mentioned_profile(handle).await;
+                    let result = api::profile::open_mentioned_profile(handle).await;
                     pending.set(false);
                     if router.full_route_string() != origin || *state.viewer_revision.peek() != viewer {
                         return;
@@ -434,7 +435,7 @@ pub fn MfmPreview(text: String) -> Element {
         if request.is_empty() {
             return Vec::new();
         }
-        crate::api::emoji_matches(request).await.unwrap_or_default()
+        crate::api::emojis::emoji_matches(request).await.unwrap_or_default()
     });
     let images = matches().unwrap_or_default();
     let context = RenderContext { images: &images, ..Default::default() };

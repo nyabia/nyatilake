@@ -1,8 +1,8 @@
-use super::super::{auth, config, db, media, posts, remote_cache};
+use super::super::{auth, config, db, media, note_access, remote_cache};
 use super::{
     actor::local_signing_key, attachment_format, instance::InstanceActor, network, signature,
 };
-use crate::models::{valid_media_blurhash, Attachment};
+use crate::models::{media_blurhash::valid_media_blurhash, note::Attachment};
 use crate::server::schema::{federation_actors, notes as note_rows, remote_attachments};
 use diesel::{
     prelude::*,
@@ -163,7 +163,7 @@ async fn readable(id: &str, headers: &HeaderMap) -> Result<(Source, Option<Strin
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    if !posts::can_view_note_with(&mut conn, viewer.as_deref(), &source.note_id)
+    if !note_access::can_view_note_with(&mut conn, viewer.as_deref(), &source.note_id)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     {

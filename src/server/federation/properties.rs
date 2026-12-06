@@ -6,7 +6,7 @@ use crate::{
     extensions::PropertyKind,
     server::{db, extensions::active_manifests},
 };
-use crate::models::{follow_welcome, FOLLOW_WELCOME};
+use crate::models::account::{follow_welcome, FOLLOW_WELCOME};
 use diesel_async::AsyncPgConnection;
 use dioxus::prelude::ServerFnError;
 use serde_json::{json, Map, Value};

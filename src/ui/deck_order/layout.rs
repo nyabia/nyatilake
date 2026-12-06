@@ -1,4 +1,10 @@
-use crate::{models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth}, ui::{i18n::Message, note_navigation::{Column, NotePlacement, Workspace}}};
+use crate::{
+    models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth},
+    ui::{
+        i18n::Message,
+        note_navigation::{Column, NotePlacement, Workspace},
+    },
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Direction { Up, Down, Left, Right }

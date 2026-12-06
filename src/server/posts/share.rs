@@ -1,4 +1,4 @@
-use crate::models::{Account, Note, ShareMetadata, Visibility};
+use crate::models::{account::Account, note::{Note, Visibility}, site::ShareMetadata};
 
 fn short(text: &str, max: usize) -> String {
     text.chars().filter(|c| !c.is_control() || c.is_whitespace()).take(max).collect()
@@ -35,7 +35,7 @@ pub(super) fn note(note: &Note, viewer: Option<&str>) -> Option<ShareMetadata> {
         warning.unwrap_or(&subject.text), image.unwrap_or_else(|| profile_image(&subject.author))))
 }
 
-pub(super) fn profile(user: &Account, viewer: Option<&str>) -> Option<ShareMetadata> {
+pub(in crate::server) fn profile(user: &Account, viewer: Option<&str>) -> Option<ShareMetadata> {
     viewer.is_none().then(|| metadata(format!("{} (@{}) · NyatiLake", user.display_name, user.handle()),
         &user.bio, profile_image(user)))
 }

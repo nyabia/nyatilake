@@ -1,4 +1,4 @@
-use crate::models::{DeckLayout, SavedDeck};
+use crate::models::deck::{DeckLayout, SavedDeck};
 use crate::server::{auth, db, schema::account_decks as decks};
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;

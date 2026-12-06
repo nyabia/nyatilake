@@ -1,5 +1,5 @@
 use super::{AppState, Message};
-use crate::{api::bookmark_folders, models::{BookmarkEdit, Note}};
+use crate::{api::bookmarks, models::{bookmark_folders::BookmarkEdit, note::Note}};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -76,7 +76,7 @@ impl Actions {
         self.pending.set(true);
         self.error.set(None);
         dioxus::core::spawn_forever(async move {
-            let result = bookmark_folders::change(owner, edit).await;
+            let result = bookmarks::change(owner, edit).await;
             if viewer != *state.viewer_revision.peek() { return; }
             self.pending.set(false);
             match result {

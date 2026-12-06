@@ -1,5 +1,8 @@
 use super::Message;
-use crate::api::signup_captcha::{self, CaptchaProof, SignupCaptcha};
+use crate::{
+    api::signup_captcha,
+    contracts::auth::{CaptchaProof, SignupCaptcha},
+};
 use dioxus::prelude::*;
 
 pub(super) type CaptchaPass = Signal<Option<Option<CaptchaProof>>>;
@@ -8,7 +11,7 @@ pub(super) type CaptchaPass = Signal<Option<Option<CaptchaProof>>>;
 struct QuizChallengeState {
     revision: String,
     challenge_id: String,
-    questions: Vec<signup_captcha::QuizQuestion>,
+    questions: Vec<crate::contracts::auth::QuizQuestion>,
     remaining_refreshes: u16,
     consumed: bool,
 }
@@ -71,7 +74,7 @@ fn QuizChallenge(
     mut pass: CaptchaPass,
     revision: String,
     challenge_id: String,
-    questions: Vec<signup_captcha::QuizQuestion>,
+    questions: Vec<crate::contracts::auth::QuizQuestion>,
     remaining_refreshes: u16,
     consumed: bool,
     on_stale: EventHandler<()>,
@@ -386,7 +389,7 @@ fn use_frame_messages(
                 }
                 (Some("solved"), Some(token))
                     if !token.is_empty()
-                        && token.len() <= signup_captcha::MAX_TOKEN_BYTES
+                        && token.len() <= crate::contracts::auth::MAX_TOKEN_BYTES
                         && token.bytes().all(|byte| byte.is_ascii_graphic()) =>
                 {
                     pass.set(Some(Some(CaptchaProof::external(

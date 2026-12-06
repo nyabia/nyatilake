@@ -336,8 +336,8 @@ async fn reactions_reach_reactor_followers_and_undo_only_original_inboxes() {
     // The receiving peer follows the reactor. Relationships between two remote accounts are unknown here.
     diesel::update(notes::table.find("rx_home")).set(notes::visibility.eq("followers"))
         .execute(&mut conn).await.unwrap();
-    assert!(crate::server::posts::can_view_note_with(&mut conn, Some(actor), "rx_home").await.unwrap());
-    assert!(!crate::server::posts::can_view_note_with(&mut conn, Some(fan), "rx_home").await.unwrap());
+    assert!(crate::server::note_access::can_view_note_with(&mut conn, Some(actor), "rx_home").await.unwrap());
+    assert!(!crate::server::note_access::can_view_note_with(&mut conn, Some(fan), "rx_home").await.unwrap());
     enqueue_reaction(&mut conn, "rx_home", actor, Some("👍")).await.unwrap();
     enqueue_reaction(&mut conn, "rx_direct", actor, Some("👍")).await.unwrap();
     let local_id: String = live::table.find(("rx_public", actor)).select(live::activity_uri)

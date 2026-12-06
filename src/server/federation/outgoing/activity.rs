@@ -1,6 +1,6 @@
 use super::{audience::Recipient, blocked_by_either, html_text, identity, internal, origin, NoteChange, OutNote};
 use super::super::{ap_media_url, context, note_content, quotes};
-use crate::models::valid_media_blurhash;
+use crate::models::media_blurhash::valid_media_blurhash;
 use crate::server::{
     auth, emojis, note_history, polls,
     schema::{accounts, media, misskey_note_attachments, misskey_note_recipients, notes},
@@ -113,7 +113,7 @@ pub(super) async fn compose(
         };
         let document = note.is_mfm.then(|| nyatilake_mfm::parse(&note.text));
         let mut object = json!({"id":identity::note_uri(note_id, note.misskey_id.as_deref()),"type":"Note","attributedTo":actor,"published":note.created_at.to_rfc3339(),
-            "url":format!("{}/notes/{}",origin(), note.misskey_id.clone().unwrap_or_else(|| crate::models::note_path_id(note_id))),"to":to,"cc":cc,
+            "url":format!("{}/notes/{}",origin(), note.misskey_id.clone().unwrap_or_else(|| crate::models::note_id::note_path_id(note_id))),"to":to,"cc":cc,
             "@context":context,"summary":note.cw.as_deref().map(html_text),"inReplyTo":reply,"attachment":attachments,"sensitive":sensitive});
         note_content::set(&mut object, &note.text, document.as_ref());
         if note.visibility == "specified" {

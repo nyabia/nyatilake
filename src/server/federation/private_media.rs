@@ -1,6 +1,7 @@
+use crate::server::media::row::MediaRow;
 use super::{identity, origin};
 use crate::server::{
-    db, media, posts,
+    db, media, note_access,
     schema::{
         accounts, blocks, federation_actors, federation_media_grants as grants,
         federation_object_recipients as recipients, follows, misskey_note_recipients, notes,
@@ -199,12 +200,12 @@ async fn read(id: &str, access: &Access, headers: &HeaderMap) -> anyhow::Result<
 
     let row = files::table
         .find(id)
-        .select(db::MediaRow::as_select())
-        .first::<db::MediaRow>(&mut conn)
+        .select(MediaRow::as_select())
+        .first::<MediaRow>(&mut conn)
         .await?;
     let note = row.note_id.as_deref().context("detached media")?;
     ensure!(
-        posts::can_view_note_with(&mut conn, Some(&grant.account_id), note)
+        note_access::can_view_note_with(&mut conn, Some(&grant.account_id), note)
             .await
             .map_err(|_| anyhow::anyhow!("database unavailable"))?,
         "access revoked"

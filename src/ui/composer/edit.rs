@@ -33,7 +33,7 @@ impl EditSession {
 }
 
 async fn lookup_note(id: String, generation: Signal<u64>, viewer: u64) -> Option<Note> {
-    let mut notes = api::lookup_notes(vec![id]).await.ok()?;
+    let mut notes = api::notes::lookup_notes(vec![id]).await.ok()?;
     if *generation.peek() == viewer {
         notes.pop()
     } else {
@@ -101,7 +101,7 @@ impl AppState {
         let generation = self.composer_draft.generation;
         let viewer = *generation.peek();
         dioxus::core::spawn_forever(async move {
-            let result = api::note_revisions(public_id, None).await;
+            let result = api::notes::note_revisions(public_id, None).await;
             if *generation.peek() != viewer {
                 return;
             }
@@ -170,7 +170,7 @@ impl AppState {
         let generation = self.composer_draft.generation;
         let viewer = *generation.peek();
         dioxus::core::spawn_forever(async move {
-            let result = api::edit_note(id.clone(), revision, text, cw, allow_quotes).await;
+            let result = api::notes::edit_note(id.clone(), revision, text, cw, allow_quotes).await;
             if *generation.peek() != viewer {
                 return;
             }

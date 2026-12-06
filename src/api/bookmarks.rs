@@ -1,5 +1,15 @@
-use crate::models::{BookmarkEdit, BookmarkFolder, FeedPage};
+use crate::models::{bookmark_folders::{BookmarkEdit, BookmarkFolder}, feed::FeedPage};
 use dioxus::prelude::*;
+
+#[get("/api/bookmarks?before")]
+pub async fn bookmarks(before: Option<String>) -> Result<FeedPage, ServerFnError> {
+    crate::server::bookmarks::list(before).await
+}
+
+#[post("/api/bookmarks")]
+pub async fn set_bookmark(note_id: String, bookmarked: bool) -> Result<bool, ServerFnError> {
+    crate::server::bookmarks::set(note_id, bookmarked).await
+}
 
 #[get("/api/bookmarks/folders?expected_account_id&note_id")]
 pub async fn folders(expected_account_id: String, note_id: Option<String>) -> Result<Vec<BookmarkFolder>, ServerFnError> {

@@ -1,9 +1,9 @@
 use super::{
-    auth, db, posts,
+    accounts::UserRow, auth, db, feeds, note_access,
     schema::{accounts, blocks, federation_objects, follows, mutes, notes},
     sql::{coalesce_text, federation_has_rule, lower},
 };
-use crate::models::{Account, SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT};
+use crate::models::{account::Account, search::{SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT}};
 use diesel::{
     prelude::*,
     sql_types::{Bool, Text},
@@ -37,7 +37,7 @@ pub async fn find(
     let mut conn = db::connection().await?;
     if kind == SearchKind::Notes {
         let query = matching_notes(&user.id, term, url);
-        let page = posts::page(&mut conn, query, before, Some(&user.id)).await?;
+        let page = feeds::page(&mut conn, query, before, Some(&user.id)).await?;
 
         return Ok(SearchResults {
             notes: page.items,
@@ -71,8 +71,8 @@ pub async fn find(
     let mut rows = query
         .order(accounts::id.desc())
         .limit(21)
-        .select(db::UserRow::as_select())
-        .load::<db::UserRow>(&mut conn)
+        .select(UserRow::as_select())
+        .load::<UserRow>(&mut conn)
         .await
         .map_err(db::internal)?;
 
@@ -117,7 +117,7 @@ fn matching_notes(
     let eligible_author = || notes::author_id.eq(viewer.to_owned())
         .or(notes::author_id.eq_any(followed_authors()));
 
-    let query = posts::visible_notes(Some(viewer))
+    let query = note_access::visible_notes(Some(viewer))
         .filter(notes::author_id.ne_all(muted))
         .filter(notes::visibility.ne("home").or(eligible_author()))
         .filter(
@@ -193,7 +193,7 @@ fn escaped_prefix(handle: &str) -> String {
 async fn with_relationships(
     conn: &mut AsyncPgConnection,
     viewer: &str,
-    rows: &[db::UserRow],
+    rows: &[UserRow],
 ) -> Result<Vec<Account>, ServerFnError> {
     let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
     let following: HashSet<_> = follows::table
@@ -247,7 +247,7 @@ pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnErr
             accounts::id.asc(),
         ))
         .limit(8)
-        .select(db::UserRow::as_select())
+        .select(UserRow::as_select())
         .load(&mut conn)
         .await
         .map_err(db::internal)?;

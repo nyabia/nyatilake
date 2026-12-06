@@ -1,7 +1,12 @@
 mod fields;
 
 use super::{AppState, ErrorNotice, Loading, Message, ProfileImageField, SaveSettings};
-use crate::{api::profile_extensions::{self, Change, Editor, Field}, extensions::PropertyKind, models::ProfileImage};
+use crate::{
+    api::profile_extensions,
+    contracts::profile_extensions::{Change, Editor, Field},
+    extensions::PropertyKind,
+    models::account::ProfileImage,
+};
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -74,13 +79,13 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
                 div { class: "settings-field",
                     label { r#for: "follow-welcome", {Message::FollowWelcomeTitle.text()} }
                     textarea { id: "follow-welcome", rows: "2", maxlength: "256", readonly: busy(), aria_describedby: "follow-welcome-hint",
-                        value: edits.read().get(crate::models::FOLLOW_WELCOME).cloned()
-                            .unwrap_or_else(|| base.read().extension_properties.get(crate::models::FOLLOW_WELCOME).cloned())
+                        value: edits.read().get(crate::models::account::FOLLOW_WELCOME).cloned()
+                            .unwrap_or_else(|| base.read().extension_properties.get(crate::models::account::FOLLOW_WELCOME).cloned())
                             .and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
                         oninput: move |event| {
                             let text = event.value();
                             let next = (!text.trim().is_empty()).then_some(Value::String(text));
-                            edits.write().insert(crate::models::FOLLOW_WELCOME.into(), next);
+                            edits.write().insert(crate::models::account::FOLLOW_WELCOME.into(), next);
                             saved.set(false);
                         }
                     }

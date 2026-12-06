@@ -1,5 +1,5 @@
 use super::{db, identity, origin};
-use crate::server::{posts, schema::{accounts, follows, notes}};
+use crate::server::{posts::thread, schema::{accounts, follows, notes}};
 use crate::server::sql::federation_has_rule;
 use diesel::{dsl::not, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -74,7 +74,7 @@ async fn local_note(conn: &mut AsyncPgConnection, id: &str, web_path: bool) -> R
         .filter(not(accounts::is_suspended))
         .into_boxed();
     let query = if web_path {
-        query.filter(notes::id.eq_any(posts::note_ids_for_path(id)))
+        query.filter(notes::id.eq_any(thread::note_ids_for_path(id)))
     } else {
         query.filter(notes::id.eq(id))
     };
@@ -128,7 +128,7 @@ async fn render_note(conn: &mut AsyncPgConnection, n: &Note) -> Result<Value, St
     let (to, cc) = if n.visibility == "public" { (vec![public.to_owned()], vec![followers]) } else { (vec![followers], vec![public.to_owned()]) };
     let document = n.is_mfm.then(|| nyatilake_mfm::parse(&n.text));
     let mut object = json!({"@context":context,
-        "id":identity::note_uri(id, n.misskey_id.as_deref()),"type":"Note","attributedTo":author,"url":format!("{}/notes/{}",origin(),n.misskey_id.clone().unwrap_or_else(|| crate::models::note_path_id(id))),"published":n.created_at.to_rfc3339(),
+        "id":identity::note_uri(id, n.misskey_id.as_deref()),"type":"Note","attributedTo":author,"url":format!("{}/notes/{}",origin(),n.misskey_id.clone().unwrap_or_else(|| crate::models::note_id::note_path_id(id))),"published":n.created_at.to_rfc3339(),
         "to":to,"cc":cc,"summary":n.cw.as_deref().map(|s|if n.is_mfm { nyatilake_mfm::to_html(&nyatilake_mfm::parse(s)) } else { super::outgoing::html_text(s) }),
         "inReplyTo":reply,"attachment":attachments,"sensitive":sensitive});
     super::note_content::set(&mut object, &n.text, document.as_ref());

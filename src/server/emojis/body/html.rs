@@ -1,4 +1,4 @@
-use crate::models::{is_emoji_name, local_emoji_name, EmojiOccurrence};
+use crate::models::emoji::{is_emoji_name, local_emoji_name, EmojiOccurrence};
 use html2text::render::{PlainDecorator, TaggedLine, TextDecorator};
 
 use crate::server::federation::receive::{NOTE_HTML_BYTE_LIMIT, NOTE_HTML_WIDTH};

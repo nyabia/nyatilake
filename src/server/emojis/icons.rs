@@ -1,6 +1,6 @@
 use super::{storage::{archive, local_asset}, IconQuery};
 use crate::{
-    models::is_emoji_name,
+    models::emoji::is_emoji_name,
     server::{config, db, federation, media, remote_cache, schema::remote_reaction_emojis as remote},
 };
 use diesel::prelude::*;

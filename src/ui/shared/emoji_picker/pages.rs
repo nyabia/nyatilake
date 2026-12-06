@@ -4,7 +4,13 @@ use super::{
     groups::{custom_grid, custom_label, unicode_grid, Choices},
     ErrorNotice, Message,
 };
-use crate::{models::EmojiPage, ui::{shared::{grouped_unicode, unicode_matches}, AppState}};
+use crate::{
+    models::emoji::EmojiPage,
+    ui::{
+        AppState,
+        shared::{grouped_unicode, unicode_matches},
+    },
+};
 use dioxus::prelude::*;
 use std::{collections::BTreeMap, rc::Rc};
 

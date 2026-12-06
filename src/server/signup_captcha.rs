@@ -4,7 +4,7 @@ pub(super) use widget::{isolate_widget_host, validate_origin};
 
 use super::{auth, config, db, extensions::extension_packages as packages};
 use crate::{
-    api::signup_captcha::{
+    contracts::auth::{
         AdminCaptcha, CaptchaProof, CaptchaSelection, ProviderPackage, SignupCaptcha,
     },
     extensions::{CaptchaProvider, Manifest, SIGNUP_CAPTCHA},

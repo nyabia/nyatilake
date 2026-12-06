@@ -529,7 +529,7 @@ mod tests {
             process_note_attachment(png(&gradient(200, 100)), NoteAttachmentQuality::Standard)
                 .unwrap();
         let hash = processed.blurhash.unwrap();
-        assert!(crate::models::valid_media_blurhash(&hash));
+        assert!(crate::models::media_blurhash::valid_media_blurhash(&hash));
         let pixels = blurhash::decode(&hash, 32, 16, 1.0).unwrap();
         let red = |x: usize| i16::from(pixels[(8 * 32 + x) * 4]);
         assert!(red(26) - red(7) > 50);

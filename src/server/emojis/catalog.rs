@@ -1,6 +1,6 @@
 use super::{emoji_alias_matches, CATEGORY_MAX_CHARS};
 use crate::{
-    models::{is_emoji_name, EmojiPage, EmojiPickerGroup},
+    models::emoji::{is_emoji_name, EmojiPage, EmojiPickerGroup},
     server::{
         auth, db,
         schema::{custom_emojis, local_emoji_admin as a, misskey_emoji_assets, misskey_public_emojis},

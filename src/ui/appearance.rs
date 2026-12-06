@@ -1,4 +1,4 @@
-use crate::models::{Appearance, ColorTheme, FontSize};
+use crate::models::preferences::{Appearance, ColorTheme, FontSize};
 
 pub fn theme_value(theme: ColorTheme) -> &'static str {
     match theme {

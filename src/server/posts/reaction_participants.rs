@@ -1,9 +1,12 @@
-use super::{can_view_note_with, guest_profile_visible, visible_notes, PAGE_SIZE};
+use crate::server::{
+    feeds::PAGE_SIZE,
+    note_access::{can_view_note_with, guest_profile_visible, visible_notes},
+};
 use crate::{
-    models::ReactionParticipantPage,
+    models::note::ReactionParticipantPage,
     server::{
         auth,
-        db::{self, UserRow},
+        db, accounts::UserRow,
         emojis, federation,
         schema::{accounts, follows, notes, reactions},
         sql::federation_has_rule,

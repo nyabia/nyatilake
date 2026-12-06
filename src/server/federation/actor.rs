@@ -1,3 +1,4 @@
+use crate::server::accounts::UserRow;
 use super::super::{auth, config};
 use super::super::schema::{
     accounts, blocks, federation_actors, federation_local_keys, federation_site_profiles, site_settings,
@@ -519,7 +520,7 @@ async fn asset_row(
 pub(crate) async fn apply_remote_assets(
     conn: &mut AsyncPgConnection,
     viewer: Option<&str>,
-    account: &mut crate::models::Account,
+    account: &mut crate::models::account::Account,
 ) {
     if account.host.is_none() {
         return;
@@ -546,9 +547,9 @@ pub(crate) async fn apply_remote_assets(
 pub(crate) async fn apply_remote_avatars<'a>(
     conn: &mut AsyncPgConnection,
     viewer: Option<&str>,
-    accounts: impl IntoIterator<Item = &'a mut crate::models::Account>,
+    accounts: impl IntoIterator<Item = &'a mut crate::models::account::Account>,
 ) {
-    let targets: Vec<&mut crate::models::Account> = accounts
+    let targets: Vec<&mut crate::models::account::Account> = accounts
         .into_iter()
         .filter(|account| account.host.is_some())
         .collect();
@@ -744,14 +745,14 @@ pub(super) async fn local_signing_key(account_id: &str) -> anyhow::Result<LocalS
 /// Resolve a remote handle or canonical actor URL for a signed-in local account.
 pub async fn resolve_remote_actor(
     url: String,
-) -> Result<crate::models::Account, dioxus::prelude::ServerFnError> {
+) -> Result<crate::models::account::Account, dioxus::prelude::ServerFnError> {
     let user = super::super::auth::mutation_user().await?;
     resolve_remote_actor_as(url, user).await
 }
 pub async fn resolve_remote_actor_as(
     url: String,
-    user: db::UserRow,
-) -> Result<crate::models::Account, dioxus::prelude::ServerFnError> {
+    user: UserRow,
+) -> Result<crate::models::account::Account, dioxus::prelude::ServerFnError> {
     use super::super::schema::follows;
 
     let row = discover_remote_actor_as(&url, &user).await?;
@@ -769,8 +770,8 @@ pub async fn resolve_remote_actor_as(
 
 pub(in crate::server) async fn discover_remote_actor_as(
     url: &str,
-    user: &db::UserRow,
-) -> Result<db::UserRow, dioxus::prelude::ServerFnError> {
+    user: &UserRow,
+) -> Result<UserRow, dioxus::prelude::ServerFnError> {
     lookup::discover(url, user).await
 }
 

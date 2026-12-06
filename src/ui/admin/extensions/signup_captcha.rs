@@ -1,5 +1,8 @@
 use super::{commit_api_error, ErrorNotice, Loading, Message};
-use crate::api::signup_captcha::{self, AdminCaptcha, CaptchaSelection};
+use crate::{
+    api::signup_captcha,
+    contracts::auth::{AdminCaptcha, CaptchaSelection},
+};
 use dioxus::prelude::*;
 
 #[component]

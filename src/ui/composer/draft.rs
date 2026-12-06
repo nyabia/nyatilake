@@ -1,5 +1,9 @@
 use super::attachments::PendingFile;
-use crate::models::{Account, Note, PollDraft, RedraftSeed, Visibility};
+use crate::models::{
+    account::Account,
+    compose::{PollDraft, RedraftSeed},
+    note::{Note, Visibility},
+};
 use dioxus::prelude::*;
 
 /// An open redraft of one of the viewer's own notes. The original stays
@@ -199,7 +203,7 @@ impl ReplyDraft {
     }
 
     pub(super) fn recipients(&self, text: &str) -> Vec<String> {
-        let mut handles = self.manual_override().unwrap_or_else(|| crate::models::reply_text_handles(text));
+        let mut handles = self.manual_override().unwrap_or_else(|| crate::models::mentions::reply_text_handles(text));
         handles.retain_mut(|handle| {
             let token = self.handle_key(handle);
             if !nyatilake_mfm::is_valid_acct(token) || token.eq_ignore_ascii_case(&self.sender) {
@@ -251,7 +255,7 @@ impl DraftState {
     }
 
     pub(super) fn restore_publication(
-        mut self, input: crate::models::CreateNote, files: Vec<PendingFile>, reply: ReplyDraft, owner: String,
+        mut self, input: crate::models::compose::CreateNote, files: Vec<PendingFile>, reply: ReplyDraft, owner: String,
     ) {
         let visibility = input.visibility;
         let values = DraftValues {
@@ -361,7 +365,7 @@ impl DraftState {
 #[cfg(test)]
 mod tests {
     use super::{DraftValues, ReplyDraft};
-    use crate::models::Visibility;
+    use crate::models::note::Visibility;
 
     #[test]
     fn audience_only_draft_is_kept() {

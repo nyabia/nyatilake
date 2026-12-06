@@ -5,7 +5,7 @@ use super::{
 use crate::{
     api,
     mfm_view::Mfm,
-    models::{Account, ProfileField, Relationship},
+    models::{account::Account, profile_fields::ProfileField, relationships::Relationship},
 };
 use dioxus::prelude::*;
 use lucide_dioxus::WavesHorizontal;
@@ -45,7 +45,7 @@ pub(super) fn ProfileLookupError(
                 let username = username.clone();
                 let route = route.clone();
                 spawn(async move {
-                    let result = api::open_mentioned_profile(username).await;
+                    let result = api::profile::open_mentioned_profile(username).await;
                     busy.set(false);
                     match result {
                         Ok(username) => {
@@ -88,7 +88,7 @@ pub(super) fn ProfileHeader(
         busy.set(true);
         error.set(None);
         spawn(async move {
-            match api::set_relationship(id, blocked, muted).await {
+            match api::relationships::set_relationship(id, blocked, muted).await {
                 Ok(_) => {
                     confirming_block.set(false);
                     state.refresh();
@@ -113,7 +113,7 @@ pub(super) fn ProfileHeader(
                 div { class: "profile-top", Avatar { account: account.clone(), large: true } }
                 h1 { DisplayName { account: account.clone() } } p { class: "profile-username", "@{account.handle()}" }
                 if !account.bio.is_empty() { div { class: "profile-bio", if account.host.is_some() { "{account.bio}" } else { Mfm { text: account.bio, mention_icons } } } }
-                if let Some(welcome) = account.extension_properties.get(crate::models::FOLLOW_WELCOME).and_then(crate::models::follow_welcome) {
+                if let Some(welcome) = account.extension_properties.get(crate::models::account::FOLLOW_WELCOME).and_then(crate::models::account::follow_welcome) {
                     div { class: "profile-welcome", strong { {crate::ui::i18n::Message::FollowWelcomeTitle.text()} } p { "{welcome}" } }
                 }
                 if !profile_fields.is_empty() {
@@ -129,7 +129,7 @@ pub(super) fn ProfileHeader(
                                     move |_| {
                                         let id = id.clone(); busy.set(true); error.set(None);
                                         spawn(async move {
-                                            match api::set_follow(id, !rel.following && !rel.follow_pending).await {
+                                            match api::relationships::set_follow(id, !rel.following && !rel.follow_pending).await {
                                                 Ok(_) => { state.refresh(); on_change.call(()); }
                                                 Err(err) => error.set(Some(err.to_string())),
                                             }

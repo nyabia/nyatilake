@@ -120,7 +120,7 @@ async fn operations_points_follow_approval_disable_and_uninstall() {
         let manifest = json!({"manifest_version":1,"id":id,"version":"1.0.0","name":"operations","license":"MIT",
             "capabilities":["admin-node-load","registration-capacity"],"operations":["registration.capacity/v1","admin.node-load/v1"]});
         let b = Bundle::load(manifest.to_string().as_bytes(), |_| panic!("no guest artifacts")).unwrap();
-        let listed = |items: Vec<crate::api::extension_admin::Package>| items.into_iter().find(|p| p.id == id).map(|p| p.operations);
+        let listed = |items: Vec<crate::contracts::extension_admin::Package>| items.into_iter().find(|p| p.id == id).map(|p| p.operations);
         install(conn, &b, Action::Install { approve: &["admin-node-load".into()] }, &app).await.unwrap();
         assert_eq!(listed(super::super::list_installed(conn).await.unwrap()), Some(vec![OperationsPoint::NodeLoad]));
         assert!(uninstall(conn, &id, "outdated").await.is_err());

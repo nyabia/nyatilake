@@ -2,7 +2,7 @@ use super::{
     actions::{FolderMode, FolderPanel},
     AppState, ErrorNotice, Loading, Message,
 };
-use crate::{api::bookmark_folders, models::{BookmarkEdit, BookmarkFolder}};
+use crate::{api::bookmarks, models::bookmark_folders::{BookmarkEdit, BookmarkFolder}};
 use dioxus::prelude::*;
 use lucide_dioxus::{Folder, X};
 use std::rc::Rc;
@@ -33,7 +33,7 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
         let note = load_note.clone();
         async move {
             match revision {
-                Some(revision) => Some((revision, bookmark_folders::folders(owner, note).await)),
+                Some(revision) => Some((revision, bookmarks::folders(owner, note).await)),
                 None => None,
             }
         }
@@ -61,7 +61,7 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
         busy.set(true);
         error.set(None);
         spawn(async move {
-            let result = bookmark_folders::change(owner, edit).await;
+            let result = bookmarks::change(owner, edit).await;
             if viewer != *state.viewer_revision.peek() { return; }
             match result {
                 Ok(_) => {

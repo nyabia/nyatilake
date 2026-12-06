@@ -1,5 +1,5 @@
 use super::Message;
-use crate::models::valid_media_blurhash;
+use crate::models::media_blurhash::valid_media_blurhash;
 use dioxus::prelude::*;
 use lucide_dioxus::EyeOff;
 

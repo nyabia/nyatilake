@@ -1,5 +1,5 @@
 use super::require_admin;
-use crate::models::{QueueFailure, QueueFailurePage};
+use crate::models::monitoring::{QueueFailure, QueueFailurePage};
 use crate::server::{auth, db, schema::federation_deliveries as f};
 use chrono::{DateTime, TimeDelta, Utc};
 use diesel::{dsl::exists, prelude::*};

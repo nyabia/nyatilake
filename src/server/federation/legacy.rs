@@ -1,5 +1,5 @@
 use super::{db, identity, origin, public};
-use crate::server::{auth, posts, schema::{accounts, notes}};
+use crate::server::{auth, posts::thread, schema::{accounts, notes}};
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use dioxus::server::axum::{
@@ -80,7 +80,7 @@ async fn html_note(id: &str, req: Request, next: Next) -> Result<Response, Statu
     let viewer = auth::current_user_from_headers(&headers)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let target = posts::redraft_destination(id, viewer.as_ref().map(|u| u.id.as_str()))
+    let target = thread::redraft_destination(id, viewer.as_ref().map(|u| u.id.as_str()))
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(match target {

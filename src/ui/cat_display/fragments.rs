@@ -1,4 +1,7 @@
-use crate::models::{EmojiOccurrence, HtmlBlock, HtmlBody, HtmlInline};
+use crate::models::{
+    emoji::EmojiOccurrence,
+    note_html::{HtmlBlock, HtmlBody, HtmlInline},
+};
 use nyatilake_mfm::{Document, Node};
 use unicode_segmentation::UnicodeSegmentation;
 

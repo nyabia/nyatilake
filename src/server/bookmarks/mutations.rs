@@ -1,5 +1,5 @@
 use super::*;
-use crate::server::{db::TransactionError, schema::bookmark_undo as undo};
+use crate::server::{db::TransactionError, outbox, schema::bookmark_undo as undo};
 
 const FOLDER_LIMIT: i64 = 32;
 const MEMBERSHIP_LIMIT: i64 = 8;
@@ -20,8 +20,8 @@ fn folder_name(name: &str) -> Result<&str, ServerFnError> {
 }
 
 async fn changed(conn: &mut AsyncPgConnection, owner: &str, note: &str) -> Result<(), ServerFnError> {
-    posts::ensure_outbox_budget(conn).await?;
-    posts::emit_event(conn, "bookmark.changed", if note.is_empty() { owner } else { note }, 1,
+    outbox::ensure_outbox_budget(conn).await?;
+    outbox::emit_event(conn, "bookmark.changed", if note.is_empty() { owner } else { note }, 1,
         serde_json::json!({"account_id": owner, "target_id": note})).await
 }
 

@@ -15,6 +15,8 @@ use std::process::ExitCode;
 
 use syn::visit::{self, Visit};
 
+mod server_api;
+
 const RUN_LIMIT: usize = 30;
 const RULE: &str = "readable-code-breath-inbetween";
 const MESSAGE: &str = "no breathy code, like, codes without any paragraph struggles human to read. make it readable by forming paragraphs utilizing empty lines to easily readable by human beings.";
@@ -130,7 +132,7 @@ fn breath_runs(lines: &[&str], body_start: usize, body_end: usize, rsx: &[(usize
     found
 }
 
-fn lint_file(path: &Path) -> Vec<usize> {
+fn lint_file(path: &Path, workspace: &Path, server_api: &mut server_api::ServerApi) -> Vec<usize> {
     let Ok(source) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -138,6 +140,7 @@ fn lint_file(path: &Path) -> Vec<usize> {
         println!("{}:1: note: {RULE} — syn이 해석하지 못해 이 파일은 검사하지 않았습니다.", path.display());
         return Vec::new();
     };
+    server_api.inspect(workspace, path, &file);
     let lines: Vec<&str> = source.lines().collect();
     let mut bodies = Bodies {
         ranges: Vec::new(),
@@ -168,14 +171,23 @@ fn main() -> ExitCode {
     }
     files.sort();
 
+    let workspace = std::env::current_dir().expect("lint requires a working directory");
+    let mut server_api = server_api::ServerApi::default();
+
     let mut total = 0usize;
     for path in &files {
-        for index in lint_file(path) {
+        for index in lint_file(path, &workspace, &mut server_api) {
             total += 1;
             println!("{}: {}: warning: {RULE} — {MESSAGE}", path.display(), index + 1);
         }
     }
     println!("nyatilake-lints: {total} warnings ({RULE}, {RUN_LIMIT}줄)");
-    ExitCode::SUCCESS
+    let errors = server_api.report(&workspace);
+    if errors > 0 {
+        eprintln!("nyatilake-lints: {errors} errors");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 

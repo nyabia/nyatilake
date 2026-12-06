@@ -1,18 +1,18 @@
 pub(super) mod note_attachment;
 pub(super) mod revalidate;
+pub(crate) mod row;
 
 use super::{
-    auth,
-    db::{self, MediaRow, UserRow},
-    posts,
+    accounts::UserRow, auth, db, note_access, outbox as event_outbox,
     schema::{
         accounts, media, misskey_media_files, misskey_note_attachments, note_redrafts, notes,
         outbox, remote_attachments, sessions,
     },
     sql::coalesce_text,
 };
-use crate::models::Attachment;
+use crate::models::note::Attachment;
 use note_attachment::{NoteAttachmentQuality, process_note_attachment};
+use row::MediaRow;
 use chrono::{Duration as ChronoDuration, Utc};
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -560,7 +560,7 @@ async fn load(id: String, headers: &HeaderMap) -> Result<(MediaRow, bool, bool),
     let viewer_id = viewer.as_ref().map(|user| user.id.as_str());
     let allowed = match &row.note_id {
         Some(note) => {
-            if posts::can_view_note(viewer_id, note).await? {
+            if note_access::can_view_note(viewer_id, note).await? {
                 true
             } else if viewer_id == Some(row.owner_id.as_str()) {
                 let mut conn = db::connection().await?;
@@ -793,7 +793,7 @@ async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
                 .await
                 .map_err(db::internal)?;
 
-            posts::ensure_outbox_budget(conn).await?;
+            event_outbox::ensure_outbox_budget(conn).await?;
 
             let row = diesel::delete(
                 media::table
@@ -809,7 +809,7 @@ async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
 
             if let Some(row) = row {
                 for key in std::iter::once(row.storage_key.clone()).chain(row.preview_storage_key.clone()) {
-                    posts::emit_event(
+                    event_outbox::emit_event(
                         conn,
                         "media.delete",
                         &row.id,
@@ -907,7 +907,7 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
     for row in removed {
         (*conn)
             .transaction::<(), db::TransactionError, _>(async |conn| {
-                posts::ensure_outbox_budget(conn).await?;
+                event_outbox::ensure_outbox_budget(conn).await?;
                 if diesel::delete(
                     media::table.find(&row.id)
                         .filter(media::note_id.eq(row.note_id.as_deref()))
@@ -919,7 +919,7 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
                     > 0
                 {
                     for key in std::iter::once(row.storage_key.clone()).chain(row.preview_storage_key.clone()) {
-                        posts::emit_event(
+                        event_outbox::emit_event(
                             conn,
                             "media.delete",
                             &row.id,

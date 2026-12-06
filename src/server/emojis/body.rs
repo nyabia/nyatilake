@@ -1,11 +1,14 @@
 mod html;
 
 use super::super::{
-    auth, config, db, federation, posts,
+    auth, config, db, federation, note_access,
     schema::{accounts, federation_actors, federation_objects, notes},
     sql::coalesce_text,
 };
-use crate::models::{is_emoji_name, EmojiOccurrence, HtmlBlock, HtmlBody, MentionTags};
+use crate::models::{
+    emoji::{is_emoji_name, EmojiOccurrence},
+    note_html::{mentions::MentionTags, HtmlBlock, HtmlBody},
+};
 use diesel::{
     dsl::{case_when, not},
     prelude::*,
@@ -123,7 +126,7 @@ fn note_emoji<'a>(tag: &'a Value, actor: &Url, local: &Url) -> Option<(&'a str, 
     }
     let label = tag["name"].as_str()?;
     let name =
-        crate::models::local_emoji_name(label).or_else(|| is_emoji_name(label).then_some(label))?;
+        crate::models::emoji::local_emoji_name(label).or_else(|| is_emoji_name(label).then_some(label))?;
     if let Some(id) = tag.get("id") {
         if tag_url(id)?.origin() != actor.origin() {
             return None;
@@ -188,7 +191,7 @@ pub(in crate::server) async fn by_note(
             if row.is_mfm {
                 for (href, name) in &declared {
                     let Some(label) = name.as_deref().and_then(|name| {
-                        crate::models::mention_acct(name, author_host, &local_host)
+                        crate::models::note_html::mention_acct(name, author_host, &local_host)
                     }) else { continue };
                     let Some(account) = known.get(href) else { continue };
                     let handle = account.as_ref().map(|acct| acct.to_ascii_lowercase());
@@ -376,7 +379,7 @@ async fn gate(
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    if !posts::can_view_note_with(&mut conn, viewer, id)
+    if !note_access::can_view_note_with(&mut conn, viewer, id)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     {

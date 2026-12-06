@@ -2,6 +2,7 @@
 //!
 //! Rows are inserted with typed batch inserts and read with typed selects, then
 //! compared in Rust so the expectations are ordinary values.
+use crate::server::accounts::UserRow;
 use super::fixtures;
 use super::*;
 use diesel::prelude::QueryDsl;
@@ -162,22 +163,22 @@ pub(super) async fn verify_fanout_delivery() {
 
     let sender = crate::server::schema::accounts::table
         .find("sender")
-        .select(db::UserRow::as_select())
-        .first::<db::UserRow>(&mut db::connection().await.unwrap())
+        .select(UserRow::as_select())
+        .first::<UserRow>(&mut db::connection().await.unwrap())
         .await
         .unwrap();
 
     let mut read_times = Vec::new();
     let totals = tokio::time::timeout(Duration::from_secs(180), async {
         loop {
-            use crate::models::FeedKind;
+            use crate::models::feed::FeedKind;
             let feed = if read_times.len().is_multiple_of(2) {
                 FeedKind::Home
             } else {
                 FeedKind::Local
             };
             let read = tokio::time::Instant::now();
-            let page = crate::server::posts::feed_as(feed, None, None, sender.clone())
+            let page = crate::server::feeds::feed_as(feed, None, None, sender.clone())
                 .await
                 .unwrap();
             assert!(!page.items.is_empty());

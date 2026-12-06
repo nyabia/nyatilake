@@ -1,6 +1,8 @@
 use super::super::{commit_api_error, ErrorNotice, Loading, Message, QuerySearchForm};
-use crate::api::federation_peers;
-use crate::models::federation_peers::{valid_prefix, Observation, Outcome, PeerStatus, MAX_AUTHORITY_BYTES};
+use crate::api::monitoring;
+use crate::models::federation_peers::{
+    MAX_AUTHORITY_BYTES, Observation, Outcome, PeerStatus, valid_prefix,
+};
 use crate::ui::time::DetailTime;
 use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
@@ -15,7 +17,7 @@ pub(super) fn Peers() -> Element {
         let after = cursors.read().last().cloned();
         let query = query.read();
         let q = (!query.is_empty()).then(|| query.to_string());
-        async move { federation_peers::page(after, q).await }
+        async move { monitoring::page(after, q).await }
     });
     let loading = matches!(page.state().cloned(), UseResourceState::Pending);
     let page_state = page;

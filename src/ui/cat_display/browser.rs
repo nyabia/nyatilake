@@ -1,5 +1,5 @@
 use super::{active_display, Properties};
-use crate::{extensions::WebDescriptor, models::Account, ui::AppState};
+use crate::{extensions::WebDescriptor, models::account::Account, ui::AppState};
 use dioxus::prelude::*;
 use std::rc::Rc;
 

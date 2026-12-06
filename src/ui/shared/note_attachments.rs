@@ -1,5 +1,5 @@
 use super::{concealed_attachment::AttachmentBlurhash, focus_image_opener, ConcealedAttachment, ImageViewer, Message};
-use crate::models::Attachment;
+use crate::models::note::Attachment;
 use dioxus::prelude::*;
 use lucide_dioxus::{Eye, EyeOff};
 use std::rc::Rc;

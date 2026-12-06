@@ -4,7 +4,7 @@ use super::{
     CATEGORY_MAX_CHARS,
 };
 use crate::{
-    models::{
+    models::emoji::{
         is_emoji_name, EmojiAdminPage, EmojiCategoryCount, EmojiImport, EmojiMetadata,
         EmojiMetadataUpdate, EMOJI_CATEGORY_BATCH_LIMIT,
     },

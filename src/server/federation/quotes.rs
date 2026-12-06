@@ -1,5 +1,5 @@
 use super::{db, identity, origin, reference::{Missing, ReferenceKind, Resolution}};
-use crate::server::{db::NoteRow, schema::{accounts, notes}, sql::federation_has_rule};
+use crate::server::{note_row::NoteRow, schema::{accounts, notes}, sql::federation_has_rule};
 use diesel::{
     dsl::not,
     prelude::*,
@@ -117,7 +117,7 @@ async fn lookup_target(
             TargetAccess::LockForDecision => " FOR SHARE OF n",
             TargetAccess::Display => "",
         })
-        .bind::<Text,_>(id).bind::<Text,_>(author).bind::<Text,_>(origin()).bind::<Text,_>(crate::models::note_path_id(id))
+        .bind::<Text,_>(id).bind::<Text,_>(author).bind::<Text,_>(origin()).bind::<Text,_>(crate::models::note_id::note_path_id(id))
         .get_result(conn).await.optional()?;
     Ok(target)
 }

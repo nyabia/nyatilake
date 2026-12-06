@@ -1,5 +1,5 @@
 use super::{shared::use_site_info, PWA};
-use crate::models::SiteInfo;
+use crate::models::site::SiteInfo;
 use dioxus::prelude::*;
 
 pub(super) const BUILTIN: Asset = asset!("/assets/icon.svg");

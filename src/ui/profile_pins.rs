@@ -1,5 +1,5 @@
 use super::{i18n::Message, public_note::PublicNoteCard};
-use crate::models::Note;
+use crate::models::note::Note;
 use dioxus::prelude::*;
 
 #[component]

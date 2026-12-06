@@ -5,14 +5,20 @@ use super::{
     use_widgets,
 };
 use crate::{
-    models::{DeckCell, DeckKind, DeckLayout, DisplayMode},
+    models::{
+        deck::{DeckCell, DeckKind, DeckLayout},
+        preferences::DisplayMode,
+    },
     ui::{
         Route,
         composer::publishing::{PublicationOrigin, TransferStatus},
         i18n::Message,
         note_navigation::{Column, NotePlacement, current_placement},
-        pages::{ColumnIcon, TimelineFeed, TimelineNote},
-        shared::{ColumnInfo, ColumnInfoKind, Loading, MobileColumn, MobileColumns, popover_open, use_mobile_columns},
+        pages::timeline::{ColumnIcon, TimelineFeed, TimelineNote},
+        shared::{
+            ColumnInfo, ColumnInfoKind, Loading, MobileColumn, MobileColumns, popover_open,
+            use_mobile_columns,
+        },
     },
 };
 use dioxus::prelude::*;

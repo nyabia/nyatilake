@@ -9,6 +9,7 @@
 ## 구현과 검토
 
 - 기존 모듈·라이브러리를 먼저 확인한다. 웹 기능에는 [Dioxus Fullstack 적용 기준](CORE_PRINCIPLES.md#구현과-확장)과 [Dioxus 0.7 문서](https://dioxuslabs.com/learn/0.7/)를, 연합 관련 변경에는 [입력·권한 계약](docs/architecture.md#federation-safety)을 따른다.
+- [Fullstack 경계](docs/architecture.md#화면과-fullstack-경계)에 따라 서버 구현(`src/server`)은 Dioxus 엔드포인트인 `crate::api`를 참조하지 않고, 공유 타입은 기능별 `models`에서 가져온다.
 - 이름·타입·함수 구조로 동작을 읽을 수 있게 한다. 함수·모듈 주석은 프로젝트 전체에서 10% 이내로 유지한다. 코드만으로 표현하기 어려운 제약만 매우 짧게 적으며 공개 API 사용 문서는 예외로 둔다.
 - 반복해서 발생한 실수는 기존 Rust lint와 테스트로 잡을 수 있는지 확인한다. 프로젝트 고유 규칙을 자동으로 판정할 수 있고 기존 검사로 놓칠 때 작은 custom lint를 추가한다.
 - `just lint`의 `readable-code-breath-inbetween` 경고가 보이면 그 블록을 의미 덩어리로 나눠 빈 줄로 응답한다. 주석은 숨 쉼으로 치지 않으며, 3줄이 넘는 rsx 트리는 그 자체로 숨 쉼으로 본다. 경고는 차단하지 않는다.

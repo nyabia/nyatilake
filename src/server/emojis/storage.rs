@@ -1,6 +1,6 @@
 use super::{admin::MetadataInput, catalog::available};
 use crate::{
-    models::is_emoji_name,
+    models::emoji::is_emoji_name,
     server::{
         auth, config, db, media,
         schema::{custom_emojis, emoji_object_cleanup, misskey_emoji_assets, misskey_public_emojis},

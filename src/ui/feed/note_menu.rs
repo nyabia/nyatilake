@@ -1,6 +1,9 @@
 use super::Route;
 use crate::ui::{composer::publishing::use_publication_origin, i18n::Message, note_navigation::use_note_link, AppState};
-use crate::{api, models::{Note, Visibility}};
+use crate::{
+    api,
+    models::note::{Note, Visibility},
+};
 use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
 use lucide_dioxus::{Copy, EllipsisVertical, ExternalLink, MessageCircle, Pencil, PencilLine, Pin, Trash, Users};
@@ -102,7 +105,7 @@ pub(in crate::ui) fn NoteMenu(
                 let note = note.clone();
                 let mut state = state;
                 spawn(async move {
-                    match api::set_profile_pin(note.id.clone(), pinned).await {
+                    match api::profile::set_profile_pin(note.id.clone(), pinned).await {
                         Ok(pinned) => {
                             let mut note = state.changed_notes.peek().get(&note.id).cloned().unwrap_or(note);
                             note.profile_pinned = pinned;

@@ -6,16 +6,12 @@ mod sync;
 
 pub(super) use mobile::{DeckScope, MobileOtherColumns, MobilePrimary, MobileWorkspace, use_global_publication_origin, use_single_column};
 use self::{controls::{Gear, WidgetEditor}, layout::*, mobile::DeckSession, sync::SyncNotice};
-use super::{
-    AppState, Route,
-    composer::publishing::{PublicationOrigin, TransferStatus},
-    deck_widgets::WidgetView,
-    i18n::{Message, deck_cell_label, deck_gear_label},
-    note_navigation::{Column, NotePlacement},
-    pages::{ColumnIcon, TimelineFeed, TimelineNote},
-    shared::{ColumnInfo, ColumnInfoKind, Loading, MobileColumns},
+use {super::AppState, super::Route, super::composer::publishing::PublicationOrigin, super::composer::publishing::TransferStatus, super::deck_widgets::WidgetView, super::i18n::Message, super::i18n::deck_cell_label, super::i18n::deck_gear_label, super::note_navigation::Column, super::note_navigation::NotePlacement, super::pages::timeline::ColumnIcon, super::pages::timeline::TimelineFeed, super::pages::timeline::TimelineNote, super::shared::ColumnInfo, super::shared::ColumnInfoKind, super::shared::Loading, super::shared::MobileColumns};
+use crate::{
+    api,
+    extensions::DeckWidget,
+    models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
 };
-use crate::{api, extensions::DeckWidget, models::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck}};
 use dioxus::prelude::*;
 use lucide_dioxus::{LayoutGrid, Menu, Plus, SquareDashed};
 use std::{borrow::Cow, cell::RefCell, cmp::Reverse, rc::Rc};
@@ -78,7 +74,7 @@ fn use_widgets(viewer: Viewer, shown: bool) -> (Widgets, Callback<()>) {
         started.set(Some(request));
         let viewer = viewer.clone();
         spawn(async move {
-            let widgets = api::deck_widgets().await;
+            let widgets = api::extensions::deck_widgets().await;
             if viewer.current() && (*extensions.peek(), *retry.peek()) == request {
                 let widgets = match widgets {
                     Ok(items) => Widgets::Ready { items: Rc::new(items) },

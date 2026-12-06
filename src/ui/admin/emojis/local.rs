@@ -1,5 +1,5 @@
 use super::{catalog::Choice, editor::SelectedEditor, *};
-use crate::models::{EmojiAdminPage, EmojiMetadata};
+use crate::models::emoji::{EmojiAdminPage, EmojiMetadata};
 use lucide_dioxus::{ArrowLeft, ChevronRight, FaceGrinning};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,11 +35,11 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
         let (q, category, uncategorized) = requested.local_params();
         let after = state.cursors.last().cloned();
         let version = state.version;
-        async move { (version, api::admin_emojis(after, q, category, uncategorized).await) }
+        async move { (version, api::emojis::admin_emojis(after, q, category, uncategorized).await) }
     });
     let mut counts = use_resource(move || {
         counts_version();
-        async move { api::admin_emoji_category_counts().await }
+        async move { api::emojis::admin_emoji_category_counts().await }
     });
 
     let navigate = use_callback(move |action: Navigate| {
@@ -71,7 +71,7 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
         // A route change can unmount the editor before the server commits.
         // The picker still needs invalidation after a successful write.
         dioxus::core::spawn_forever(async move {
-            let result = api::update_emoji_categories(names, category.clone()).await;
+            let result = api::emojis::update_emoji_categories(names, category.clone()).await;
             if result.is_ok() {
                 if let Ok(mut cache) = picker.try_write() {
                     cache.invalidate();
@@ -222,7 +222,7 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
                                             busy.set(true);
                                             error.set(None);
                                             dioxus::core::spawn_forever(async move {
-                                                let result = api::admin_emoji_category_members(q, category, uncategorized).await;
+                                                let result = api::emojis::admin_emoji_category_members(q, category, uncategorized).await;
                                                 if view.try_peek().is_ok_and(|state| state.version == version) {
                                                     match result {
                                                         Ok(names) => {

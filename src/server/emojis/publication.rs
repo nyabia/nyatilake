@@ -1,6 +1,6 @@
 use super::{catalog::available, storage::{archive, native_asset, Archive}, tag, EMOJI_CONTEXT};
 use crate::{
-    models::is_emoji_name,
+    models::emoji::is_emoji_name,
     server::{config, db, media, schema::{custom_emojis, misskey_public_emojis}},
 };
 use diesel::prelude::*;
@@ -139,7 +139,7 @@ fn profile_emoji_names<'a>(
     bio: &'a nyatilake_mfm::Document,
 ) -> Vec<&'a str> {
     let mut names = nyatilake_mfm::custom_emoji_names(bio);
-    crate::models::visit_emoji_shortcodes(display_name, |_, name| {
+    crate::models::emoji::visit_emoji_shortcodes(display_name, |_, name| {
         names.insert(name);
     });
     names

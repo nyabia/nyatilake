@@ -1,3 +1,4 @@
+use crate::server::accounts::UserRow;
 use super::{db, emojis, media, original_media::Original, schema, settings};
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
@@ -24,8 +25,8 @@ async fn activate(
     original: Original,
 ) -> anyhow::Result<&'static str> {
     let profile = match t.kind.as_str() {
-        "avatar" => Some(crate::models::ProfileImage::Avatar),
-        "banner" => Some(crate::models::ProfileImage::Banner),
+        "avatar" => Some(crate::models::account::ProfileImage::Avatar),
+        "banner" => Some(crate::models::account::ProfileImage::Banner),
         _ => None,
     };
 
@@ -102,9 +103,9 @@ async fn activate(
             let owner = t.owner_id.as_ref().ok_or_else(||anyhow::anyhow!("Missing file owner"))?;
 
             let account = schema::accounts::table.find(owner)
-                .for_update().select(db::UserRow::as_select()).first(conn).await?;
+                .for_update().select(UserRow::as_select()).first(conn).await?;
             if let Some(slot)=profile{
-                let active=match slot {crate::models::ProfileImage::Avatar=>&account.avatar_media_id,crate::models::ProfileImage::Banner=>&account.banner_media_id};
+                let active=match slot {crate::models::account::ProfileImage::Avatar=>&account.avatar_media_id,crate::models::account::ProfileImage::Banner=>&account.banner_media_id};
                 if active.is_some() || account.host.is_some() || account.is_suspended || t.sensitive || !original.mime.starts_with("image/") {return Ok("removed");}
             }else{
                 let note=t.note_id.as_ref().ok_or_else(||anyhow::anyhow!("Missing attachment note"))?;

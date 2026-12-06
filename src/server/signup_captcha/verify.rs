@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
-use crate::api::signup_captcha::MAX_TOKEN_BYTES;
+use crate::contracts::auth::MAX_TOKEN_BYTES;
 const MAX_RESPONSE_BYTES: usize = 8192;
 const BURST: Duration = Duration::from_secs(12);
 const REQUEST_COST: Duration = Duration::from_secs(1);

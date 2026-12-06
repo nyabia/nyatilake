@@ -2,7 +2,7 @@ use super::{
     auth, db,
     schema::{accounts, signup_invitations as invites},
 };
-use crate::models::{
+use crate::models::membership::{
     AdminMember, AdminMemberPage, CreatedSignupInvitation, SignupInvitation, SignupInvitationPage,
 };
 use chrono::{DateTime, Utc};

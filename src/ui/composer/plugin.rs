@@ -82,7 +82,7 @@ pub(super) fn use_attachment_actions(
             if !ready {
                 return None;
             }
-            let actions = crate::api::attachment_actions().await.ok()?;
+            let actions = crate::api::extensions::attachment_actions().await.ok()?;
             Some((viewer, extensions, actions))
         }
     });

@@ -1,6 +1,6 @@
 # 웹 API
 
-웹은 같은 origin의 Dioxus server function과 세션 쿠키를 사용한다. 아래 경로는 자체 웹의 현재 인터페이스다. 외부 서버는 [ActivityPub 경로](../README.md#연합-경계)를 사용한다. 전체 파라미터와 응답 타입은 [서버 함수](../src/api.rs)와 [공유 타입](../src/models.rs)에서 확인한다.
+웹은 같은 origin의 Dioxus server function과 세션 쿠키를 사용한다. 아래 경로는 자체 웹의 현재 인터페이스다. 외부 서버는 [ActivityPub 경로](../README.md#연합-경계)를 사용한다. 전체 파라미터는 [기능별 서버 함수](../src/api), 응답의 필드와 직렬화 형식은 [기능별 모델](../src/models)과 [인증·운영·확장 계약](../src/contracts)에서 확인한다.
 
 | 동작 | 경로 | 권한과 결과 |
 |---|---|---|

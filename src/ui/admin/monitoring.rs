@@ -3,7 +3,7 @@ mod failures;
 mod peers;
 
 use super::{api, commit_api_error, ErrorNotice, Loading, Message};
-use crate::models::{ConsumerSnapshot, QueueSnapshot};
+use crate::models::monitoring::{ConsumerSnapshot, QueueSnapshot};
 use crate::ui::time::use_display_timezone;
 use diagnostics::{
     bar_percent, metric_counts, metric_labels, problem_label, timestamp, trend_summary,
@@ -52,7 +52,7 @@ pub(super) fn Monitoring() -> Element {
 
 #[component]
 fn QueueMonitoring() -> Element {
-    let mut snapshot = use_server_future(api::queue_snapshot)?;
+    let mut snapshot = use_server_future(api::monitoring::queue_snapshot)?;
     let mut samples = use_signal(Vec::<Sample>::new);
     let timezone = use_display_timezone();
 

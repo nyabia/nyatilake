@@ -2,12 +2,15 @@ pub(crate) mod deck;
 pub(crate) mod profile;
 
 use super::{
-    auth, db,
+    accounts::UserRow, auth, db,
     schema::{account_appearance, accounts, media, site_settings},
 };
 use crate::models::{
-    Account, AccountMediaQuota, Appearance, ColorTheme, DisplayMode, FeedKind, FontSize,
-    UpdateSettings, UserSettings, Visibility,
+    account::Account,
+    membership::AccountMediaQuota,
+    preferences::{Appearance, ColorTheme, DisplayMode, FontSize, UpdateSettings, UserSettings},
+    feed::FeedKind,
+    note::Visibility,
 };
 use diesel::{prelude::*, OptionalExtension};
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -15,7 +18,7 @@ use dioxus::prelude::ServerFnError;
 
 pub async fn effective_quota(
     conn: &mut diesel_async::AsyncPgConnection,
-    user: &db::UserRow,
+    user: &UserRow,
 ) -> Result<Option<i64>, ServerFnError> {
     if user.media_quota_unlimited || user.media_quota_bytes.is_some() {
         return Ok(user.media_quota_bytes);
@@ -53,7 +56,7 @@ pub async fn used_bytes(
         .map_err(db::internal)
 }
 
-async fn for_user(user: db::UserRow) -> Result<UserSettings, ServerFnError> {
+async fn for_user(user: UserRow) -> Result<UserSettings, ServerFnError> {
     let mut conn = db::connection().await?;
     let quota = effective_quota(&mut conn, &user).await?;
     let used = used_bytes(&mut conn, &user.id).await?;
@@ -85,7 +88,7 @@ pub async fn update(input: UpdateSettings) -> Result<UserSettings, ServerFnError
 
 pub async fn update_as(
     input: UpdateSettings,
-    user: db::UserRow,
+    user: UserRow,
 ) -> Result<UserSettings, ServerFnError> {
     let user = update_fields(
         user,
@@ -147,7 +150,7 @@ async fn store_mobile_primary_feed(
     };
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {
-            super::posts::ensure_outbox_budget(conn).await?;
+            super::outbox::ensure_outbox_budget(conn).await?;
             diesel::insert_into(account_appearance::table)
                 .values((
                     account_appearance::account_id.eq(account_id),
@@ -160,7 +163,7 @@ async fn store_mobile_primary_feed(
                 .await
                 .map_err(db::internal)?;
 
-            super::posts::emit_event(
+            super::outbox::emit_event(
                 conn,
                 "settings.updated",
                 account_id,
@@ -196,7 +199,7 @@ async fn store_default_visibility(
 ) -> Result<(), ServerFnError> {
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {
-            super::posts::ensure_outbox_budget(conn).await?;
+            super::outbox::ensure_outbox_budget(conn).await?;
 
             diesel::insert_into(account_appearance::table)
                 .values((
@@ -213,7 +216,7 @@ async fn store_default_visibility(
                 .await
                 .map_err(db::internal)?;
 
-            super::posts::emit_event(
+            super::outbox::emit_event(
                 conn,
                 "settings.updated",
                 account_id,
@@ -318,7 +321,7 @@ async fn store_appearance(
 ) -> Result<(String, Option<String>, String), ServerFnError> {
     (*conn)
         .transaction::<(String, Option<String>, String), db::TransactionError, _>(async |conn| {
-            super::posts::ensure_outbox_budget(conn).await?;
+            super::outbox::ensure_outbox_budget(conn).await?;
 
             let stored = diesel::insert_into(account_appearance::table)
                 .values((
@@ -343,7 +346,7 @@ async fn store_appearance(
                 .await
                 .map_err(db::internal)?;
 
-            super::posts::emit_event(
+            super::outbox::emit_event(
                 conn,
                 "settings.updated",
                 account_id,
@@ -409,11 +412,11 @@ fn font_size_to_db(value: FontSize) -> &'static str {
 }
 
 async fn update_fields(
-    user: db::UserRow,
+    user: UserRow,
     profile: Option<(&str, &str)>,
     display_mode: Option<DisplayMode>,
     edit: Option<profile::Edit<'_>>,
-) -> Result<db::UserRow, ServerFnError> {
+) -> Result<UserRow, ServerFnError> {
     auth::ensure_local_actor(&user)?;
     let profile = profile.map(|(name, bio)| (name.trim(), bio));
     if profile.is_some_and(|(name, bio)| {
@@ -432,8 +435,8 @@ async fn update_fields(
     });
 
     (*conn)
-        .transaction::<db::UserRow, db::TransactionError, _>(async |conn| {
-            super::posts::ensure_outbox_budget(conn).await?;
+        .transaction::<UserRow, db::TransactionError, _>(async |conn| {
+            super::outbox::ensure_outbox_budget(conn).await?;
 
             let previous_profile = if profile.is_some() {
                 Some(
@@ -462,8 +465,8 @@ async fn update_fields(
                     properties.map(|next| accounts::extension_properties.eq(next)),
                     mode.map(|mode| accounts::display_mode.eq(mode)),
                 ))
-                .returning(db::UserRow::as_returning())
-                .get_result::<db::UserRow>(conn)
+                .returning(UserRow::as_returning())
+                .get_result::<UserRow>(conn)
                 .await
                 .map_err(db::internal)?;
 
@@ -473,7 +476,7 @@ async fn update_fields(
                 super::federation::outgoing::enqueue_actor_updated(conn, &user.id).await?;
             }
 
-            super::posts::emit_event(
+            super::outbox::emit_event(
                 conn,
                 "settings.updated",
                 &user.id,
@@ -528,7 +531,7 @@ pub async fn set_quota(username: String, quota: AccountMediaQuota) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::schema::{account_appearance, accounts, outbox};
+    use crate::server::{media::row::MediaRow, schema::{account_appearance, accounts, outbox}};
     use clap::Parser;
     use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
@@ -551,8 +554,8 @@ mod tests {
                     media::mime_type.eq("image/webp"), media::size_bytes.eq(size),
                     media::preview_storage_key.eq(preview.map(|_| "large_preview")),
                     media::preview_size_bytes.eq(preview)))
-                .returning(db::MediaRow::as_returning())
-                .get_result::<db::MediaRow>(&mut conn).await.unwrap();
+                .returning(MediaRow::as_returning())
+                .get_result::<MediaRow>(&mut conn).await.unwrap();
             assert_eq!(row.attachment().size_bytes, Some(size));
         }
         assert_eq!(used_bytes(&mut conn, owner).await.unwrap(), 171);

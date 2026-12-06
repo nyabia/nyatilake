@@ -1,5 +1,9 @@
 use super::{ErrorNotice, Loading, Message};
-use crate::{api::operations::{self, Limits, Node}, extensions::OperationsPoint};
+use crate::{
+    api::operations,
+    contracts::operations::{Limits, Node},
+    extensions::OperationsPoint,
+};
 use dioxus::prelude::*;
 
 fn explanation(reason: &str) -> Message {

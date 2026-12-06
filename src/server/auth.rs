@@ -1,10 +1,11 @@
 use super::{
-    db::{self, UserRow},
+    accounts::UserRow,
+    db,
     schema::{account_authenticators, accounts, sessions},
 };
 use super::signup_captcha::Admission;
-use crate::api::signup_captcha::CaptchaProof;
-use crate::models::Account;
+use crate::contracts::auth::CaptchaProof;
+use crate::models::account::Account;
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, SaltString},
     Argon2, PasswordHasher, PasswordVerifier,
@@ -333,7 +334,7 @@ pub async fn login(
         LoginResult::Authenticated(token) => cookie(&token, duration.num_seconds())?,
         LoginResult::InvalidPassword => return Err(invalid_login()),
         LoginResult::OtpRequired => {
-            return Err(error(crate::api::LOGIN_OTP_REQUIRED, "인증 앱 코드가 필요합니다."));
+            return Err(error(crate::contracts::auth::LOGIN_OTP_REQUIRED, "인증 앱 코드가 필요합니다."));
         }
         LoginResult::InvalidOtp => return Err(invalid_otp()),
         LoginResult::Throttled(retry) => {

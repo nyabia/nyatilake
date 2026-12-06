@@ -9,12 +9,14 @@
 //! the existing plain-text rendering instead of a typed body.
 
 #[cfg(feature = "server")]
-mod mentions;
+pub(crate) mod mentions;
 mod quote_literals;
 #[cfg(feature = "server")]
 mod quote_excerpt;
 #[cfg(feature = "server")]
-pub use mentions::MentionTags;
+use mentions::MentionTags;
+#[cfg(feature = "server")]
+use super::emoji::{is_emoji_name, local_emoji_name, visit_emoji_shortcodes};
 
 use serde::{Deserialize, Serialize};
 
@@ -301,7 +303,7 @@ impl Projector<'_> {
     fn append_text(&mut self, value: &str, output: &mut Vec<HtmlInline>) -> Option<()> {
         let mut written = 0;
         let mut exhausted = false;
-        crate::models::visit_emoji_shortcodes(value, |start, name| {
+        visit_emoji_shortcodes(value, |start, name| {
             if exhausted || !(self.verified)(name) {
                 return;
             }
@@ -538,8 +540,7 @@ impl Projector<'_> {
         let alt = element.attr("alt").unwrap_or_default().trim();
         let alt = alt.strip_prefix('[').unwrap_or(alt);
         let alt = alt.strip_suffix(']').unwrap_or(alt);
-        let name = crate::models::local_emoji_name(alt)
-            .or_else(|| crate::models::is_emoji_name(alt).then_some(alt))?;
+        let name = local_emoji_name(alt).or_else(|| is_emoji_name(alt).then_some(alt))?;
         if (self.verified)(name) {
             Some(HtmlInline::Emoji {
                 name: name.to_owned(),

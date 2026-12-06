@@ -1,11 +1,11 @@
 use crate::{
     api,
-    models::{EmojiImport, EmojiMetadataUpdate},
+    models::emoji::{EmojiImport, EmojiMetadataUpdate},
     ui::{
+        AppState, Route,
         i18n::{self, Message},
         route_query::search_term,
         shared::{ErrorNotice, QuerySearchForm},
-        AppState, Route,
     },
 };
 use dioxus::prelude::*;
@@ -213,7 +213,7 @@ fn EmojiImportForm() -> Element {
                 allowed_roles: split_list(&allowed_roles()),
             };
             spawn(async move {
-                let imported = api::import_emoji(input).await;
+                let imported = api::emojis::import_emoji(input).await;
                 if imported.is_ok() {
                     catalog.write().invalidate();
                 }
@@ -237,12 +237,12 @@ fn EmojiImportForm() -> Element {
                     license.set(String::new());
                     detail_loaded.set(false);
                 } }
-            button { class: "button", r#type: "button", disabled: busy() || origin.read().trim().is_empty() || !crate::models::is_emoji_name(&name.read()),
+            button { class: "button", r#type: "button", disabled: busy() || origin.read().trim().is_empty() || !crate::models::emoji::is_emoji_name(&name.read()),
                 onclick: move |_| {
                     busy.set(true);
                     result.set(None);
                     spawn(async move {
-                        match api::remote_emoji_detail(origin(), name()).await {
+                        match api::emojis::remote_emoji_detail(origin(), name()).await {
                             Ok(item) => {
                                 if url.read().as_str() != item.url || (!detail_loaded() && license.read().is_empty()) {
                                     license.set(item.license.unwrap_or_default());

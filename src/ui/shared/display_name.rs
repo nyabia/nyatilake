@@ -2,7 +2,10 @@
 //! server accepted for this account. Dioxus escapes every part, so a name is
 //! never HTML, and a missing or broken icon falls back to the shortcode text.
 use super::EmojiText;
-use crate::models::{visit_emoji_shortcodes, Account, NameEmoji};
+use crate::models::{
+    account::{Account, NameEmoji},
+    emoji::visit_emoji_shortcodes,
+};
 use dioxus::prelude::*;
 
 #[component]

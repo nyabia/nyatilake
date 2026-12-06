@@ -984,7 +984,7 @@ pub(super) fn profile_field_row(number: usize) -> String {
 }
 
 pub(super) fn admin_rules_guide() -> String {
-    use crate::models::{
+    use crate::models::site::{
         SERVER_RULE_HINT_LIMIT, SERVER_RULE_LIMIT, SERVER_RULE_TEXT_LIMIT, SERVER_RULE_TOTAL_BYTES,
     };
 

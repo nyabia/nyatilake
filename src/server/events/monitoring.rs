@@ -6,7 +6,7 @@ mod retry;
 pub(crate) use retry::retry;
 
 use super::EVENTS;
-use crate::models::{ConsumerSnapshot, QueueSnapshot};
+use crate::models::monitoring::{ConsumerSnapshot, QueueSnapshot};
 use crate::server::{
     auth, db,
     schema::{federation_deliveries as f, outbox},

@@ -1,6 +1,6 @@
 use super::{activity_id, blocked_by_either, budget, insert_deliveries, internal};
 use crate::{
-    models::local_emoji_name,
+    models::emoji::local_emoji_name,
     server::{
         auth, config, emojis,
         federation::identity,

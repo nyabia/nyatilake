@@ -1,5 +1,5 @@
 use super::{i18n::{server_rule_permalink, Message}, pages::commit_api_error, shared::*, Route};
-use crate::{api, models::PolicyKind};
+use crate::{api, models::site::PolicyKind};
 use dioxus::prelude::*;
 
 #[component]
@@ -42,7 +42,7 @@ pub fn Privacy() -> Element {
 
 #[component]
 pub fn Rules() -> Element {
-    let resource = use_server_future(api::server_rules)?;
+    let resource = use_server_future(api::site::server_rules)?;
     let Some(result) = resource() else {
         return rsx! { Loading {} };
     };
@@ -80,7 +80,7 @@ pub fn Rules() -> Element {
 #[component]
 fn PolicyPage(kind: PolicyKind) -> Element {
     let resource = use_server_future(use_reactive((&kind,), move |(kind,)| async move {
-        api::policy(kind).await
+        api::site::policy(kind).await
     }))?;
     let Some(result) = resource() else {
         return rsx! { Loading {} };

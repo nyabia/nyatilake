@@ -1,8 +1,8 @@
 use super::{
-    auth, db, media, posts,
+    accounts::UserRow, auth, db, media, outbox,
     schema::{accounts, blocks, media as files, misskey_profile_assets, site_settings},
 };
-use crate::models::{Account, ProfileImage};
+use crate::models::account::{Account, ProfileImage};
 use diesel::{
     dsl::{exists, not},
     pg::Pg,
@@ -90,7 +90,7 @@ pub(crate) async fn set(
             let account = accounts::table
                 .find(&actor.id)
                 .for_update()
-                .select(db::UserRow::as_select())
+                .select(UserRow::as_select())
                 .first(conn)
                 .await
                 .map_err(db::internal)?;
@@ -149,9 +149,9 @@ pub(crate) async fn set(
                 super::federation::outgoing::enqueue_actor_updated(conn, &actor.id).await?;
             }
 
-            posts::ensure_outbox_budget(conn).await?;
+            outbox::ensure_outbox_budget(conn).await?;
 
-            posts::emit_event(
+            outbox::emit_event(
                 conn,
                 "settings.updated",
                 &actor.id,
@@ -162,7 +162,7 @@ pub(crate) async fn set(
 
             Ok(accounts::table
                 .find(&actor.id)
-                .select(db::UserRow::as_select())
+                .select(UserRow::as_select())
                 .first(conn)
                 .await
                 .map_err(db::internal)?

@@ -1,7 +1,7 @@
 use super::{live, FederatedActor};
 use crate::server::{
     federation::{identity, inbox, origin, outgoing, policy},
-    posts,
+    notifications, relationships,
     schema::{accounts, blocks, federation_follows, federation_local_keys, federation_receipts, follows},
 };
 use anyhow::{anyhow, ensure, Context};
@@ -143,7 +143,7 @@ pub(super) async fn follow(
         .execute(conn)
         .await?;
     if inserted > 0 {
-        posts::notify(conn, &target, &actor.account_id, "follow", None, "")
+        notifications::write::notify(conn, &target, &actor.account_id, "follow", None, "")
             .await
             .map_err(|_| anyhow!(inbox::Retryable))?;
     }
@@ -208,7 +208,7 @@ pub(super) async fn accept(
         .do_nothing()
         .execute(conn)
         .await?;
-    posts::welcome_follower(conn, &follower_id, &actor.account_id)
+    notifications::write::welcome_follower(conn, &follower_id, &actor.account_id)
         .await.map_err(|_| anyhow!(inbox::Retryable))?;
     live(
         conn,
@@ -245,7 +245,7 @@ pub(super) async fn reject(
         .first::<bool>(conn)
         .await?;
     ensure!(local, "request must originate locally");
-    posts::lock_relationship(conn, &follower, &actor.account_id)
+    relationships::follows::lock_relationship(conn, &follower, &actor.account_id)
         .await
         .map_err(|_| anyhow!(inbox::Retryable))?;
     if diesel::delete(filter()).execute(conn).await? == 0 {

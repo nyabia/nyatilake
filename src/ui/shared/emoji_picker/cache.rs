@@ -1,5 +1,5 @@
 use super::groups::Section;
-use crate::{api, models::EmojiPage};
+use crate::{api, models::emoji::EmojiPage};
 use dioxus::prelude::*;
 use std::{collections::HashMap, rc::Rc};
 
@@ -102,7 +102,7 @@ pub(super) fn load_groups(mut cache: Signal<EmojiCatalogCache>, refresh: bool) {
         data.request
     };
     dioxus::core::spawn_forever(async move {
-        let result = api::local_emoji_groups().await.map(|groups| groups.into_iter().map(Section::custom).collect());
+        let result = api::emojis::local_emoji_groups().await.map(|groups| groups.into_iter().map(Section::custom).collect());
         if let Some(entry) = cache.write().groups.as_mut().filter(|entry| entry.request == request) {
             entry.finish(result);
         }
@@ -128,8 +128,8 @@ pub(super) fn load_page(mut cache: Signal<EmojiCatalogCache>, key: PageKey, refr
     };
     dioxus::core::spawn_forever(async move {
         let result = match &key.list {
-            List::Search(query) => api::local_emojis(key.after.clone(), Some(query.clone())).await,
-            List::Category(category) => api::local_emoji_group(category.clone(), key.after.clone()).await,
+            List::Search(query) => api::emojis::local_emojis(key.after.clone(), Some(query.clone())).await,
+            List::Category(category) => api::emojis::local_emoji_group(category.clone(), key.after.clone()).await,
         };
         if let Some(entry) = cache.write().pages.get_mut(&key).filter(|entry| entry.request == request) {
             entry.finish(result);

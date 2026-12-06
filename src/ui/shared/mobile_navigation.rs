@@ -1,10 +1,11 @@
 use super::{Brand, ErrorNotice, Message};
 use crate::{
     api,
-    models::DisplayMode,
+    models::preferences::DisplayMode,
     ui::{
         AppState, Route, SettingsSection,
-        deck_order::{MobileOtherColumns, MobilePrimary, use_global_publication_origin}, note_navigation::Column,
+        deck_order::{MobileOtherColumns, MobilePrimary, use_global_publication_origin},
+        note_navigation::Column,
     },
 };
 use dioxus::prelude::*;
@@ -86,7 +87,7 @@ pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
                 MobileOtherColumns {}
                 NotificationsLink { active: active == "notifications" }
                 ComposeLauncher {}
-                if state.live.read().as_str() == crate::ui::LIVE_RECONNECTING {
+                if state.live.read().as_str() == crate::ui::app::live::LIVE_RECONNECTING {
                     p { class: "mobile-live-reconnect", role: "status",
                         Activity {} {Message::MobileLiveReconnect.text()}
                     }
@@ -274,7 +275,7 @@ pub(in crate::ui) fn LogoutButton(#[props(default)] navigation: bool, #[props(de
                 busy.set(true);
                 error.set(None);
                 dioxus::core::spawn_forever(async move {
-                    match api::logout().await {
+                    match api::auth::logout().await {
                         Ok(()) => state.set_account(None),
                         Err(err) => {
                             if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }

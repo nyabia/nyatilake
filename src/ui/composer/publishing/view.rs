@@ -1,5 +1,11 @@
 use super::{AppState, Message, PendingSource, Phase, PublicationOrigin};
-use crate::{models::Account, ui::{composer::{FilePreview, PendingFile}, shared::{visibility_label, Avatar, ContentWarning, DisplayName, VisibilityIcon}}};
+use crate::{
+    models::account::Account,
+    ui::{
+        composer::{FilePreview, PendingFile},
+        shared::{Avatar, ContentWarning, DisplayName, VisibilityIcon, visibility_label},
+    },
+};
 use dioxus::prelude::*;
 use lucide_dioxus::{File, ListChecks};
 use std::rc::Rc;
@@ -14,7 +20,7 @@ pub(in crate::ui) fn TransferStatus(origin: PublicationOrigin, #[props(default)]
     let uncertain = super::owner_uncertain(&jobs);
     let mut visible = jobs.iter().rev().filter(|job| {
         job.origin == origin && job.snapshot.expected_account_id == account.id
-            && (!public_only || job.snapshot.input.visibility == crate::models::Visibility::Public)
+            && (!public_only || job.snapshot.input.visibility == crate::models::note::Visibility::Public)
     }).peekable();
     if visible.peek().is_none() { return rsx! {} }
     rsx! {

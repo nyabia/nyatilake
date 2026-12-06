@@ -1,6 +1,11 @@
-use super::{db, emojis, visible_notes};
+use crate::server::{db, emojis, note_access::visible_notes};
 use crate::{
-    models::{is_emoji_name, note_path_id, HtmlBlock, NotificationBody, NotificationNote},
+    models::{
+        emoji::is_emoji_name,
+        note_html::HtmlBlock,
+        note_id::note_path_id,
+        notifications::{NotificationBody, NotificationNote},
+    },
     server::schema::{accounts, notes},
 };
 use diesel::prelude::*;
@@ -124,7 +129,7 @@ fn plain_or_html_body(mut text: String, source: Option<emojis::body::Resolved>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{HtmlBody, HtmlInline};
+    use crate::models::note_html::{HtmlBody, HtmlInline};
 
     fn subject(text: &str, is_mfm: bool, cw: Option<&str>) -> Subject {
         Subject {

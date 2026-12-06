@@ -1,5 +1,5 @@
 use crate::{
-    models::Attachment,
+    models::note::Attachment,
     ui::{i18n, image_crop_source::stored_image_id, preview_url::PreviewUrl, shared::bytes_label},
 };
 use dioxus::{html::FileData, prelude::*};

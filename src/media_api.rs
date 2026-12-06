@@ -3,7 +3,7 @@
     reason = "Dioxus generates sibling handlers with one argument per emoji upload query field plus the file stream"
 )]
 
-use crate::models::{Attachment, SiteInfo};
+use crate::models::{note::Attachment, site::SiteInfo};
 use dioxus::fullstack::FileStream;
 use dioxus::prelude::*;
 

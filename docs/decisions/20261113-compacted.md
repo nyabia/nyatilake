@@ -19,7 +19,7 @@ KV에 전체 타임라인이나 범용 Redis 자료구조를 흉내 내지 않�
 영속 작업은 상태 반영 뒤 ACK하고 중복·재시도에 대응한다. 외부 HTTP 전송의 exactly-once는 보장하지 않는다.
 작업·버퍼·재시도에 상한을 두며 DB outbox의 주기적 인계는 브라우저 폴링과 구분한다.
 
-코드: [게시 트랜잭션](../../src/server/posts.rs), [이벤트](../../src/server/events.rs),
+코드: [게시 트랜잭션](../../src/server/posts/publication.rs), [이벤트](../../src/server/events.rs),
 [연합 전달](../../src/server/federation/delivery/mod.rs), [브라우저 갱신](../../src/live.rs).
 
 <a id="20261113-c03"></a>
@@ -45,7 +45,7 @@ HTTP·서명·암호·JSON 처리는 기존 라이브러리를 재사용한다.
 전체 JSON-LD나 모든 AP 활동을 지원하는 구현은 아니며 미지원 범위를 명시한다.
 
 코드: [inbox](../../src/server/federation/inbox.rs), [수신](../../src/server/federation/receive.rs),
-[외부 연결](../../src/server/federation/network.rs), [공통 열람](../../src/server/posts.rs).
+[외부 연결](../../src/server/federation/network.rs), [공통 열람](../../src/server/note_access.rs).
 수정된 취약점에서 가져온 조건은 [연합 안전 계약](../architecture.md#federation-safety)에 연결한다.
 
 <a id="20261113-c05"></a>
@@ -84,5 +84,5 @@ HTTP·서명·암호·JSON 처리는 기존 라이브러리를 재사용한다.
 Play·Pages는 이식 대상에서 제외했다. 첨부 제품 경계의 후속 선택은 [교체 결정](20261119-in-place-replacement.md)에 있다.
 큰 UX 변경은 화면·흐름 mock으로 사용자와 검토한다.
 
-코드: [화면](../../src/ui/pages.rs), [작성 모달](../../src/ui/composer.rs),
+코드: [화면](../../src/ui/pages/timeline.rs), [작성 모달](../../src/ui/composer.rs),
 [정책](../../src/ui/legal.rs), [관리](../../src/ui/admin.rs).

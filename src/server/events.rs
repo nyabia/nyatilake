@@ -694,7 +694,7 @@ async fn consume() -> anyhow::Result<()> {
 
                 change.global_candidate = change.kind == "note.created"
                     && change.visibility == "public"
-                    && super::posts::global::event_candidate(&mut conn, &change.note_id).await?;
+                    && super::feeds::global::event_candidate(&mut conn, &change.note_id).await?;
 
                 if let Some(parent) = &reply_to {
                     let metadata = notes::table

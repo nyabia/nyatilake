@@ -1,15 +1,18 @@
 mod batches;
 mod previews;
 
-use super::{
-    emoji_excerpt, parse_visibility, reaction_icon_route, remote_reaction_icons, visible_notes,
-    visible_to,
+use super::reactions::{reaction_icon_route, remote_reaction_icons};
+use crate::models::{
+    emoji::{is_emoji_name, local_emoji_name},
+    mentions::{html_mention_logo_hosts, mfm_mention_logo_hosts, reply_html_handles, reply_mfm_handles},
+    note::{Note, Reaction},
+    note_id::note_path_id,
 };
-use crate::models::*;
 use crate::server::{
     auth,
-    db::{self, NoteRow, UserRow},
-    emojis, federation, note_history,
+    db, note_row::NoteRow, accounts::UserRow,
+    emojis, federation, feeds::global, note_history,
+    note_access::{parse_visibility, visible_notes, visible_to},
     schema::{
         accounts, blocks, follows, misskey_note_recipients as recipients, note_mentions, notes,
         note_revisions,
@@ -105,12 +108,12 @@ pub(in crate::server) async fn hydrate(
     hydrate_with_context(conn, rows, viewer, visible_notes, visible_notes).await
 }
 
-pub(super) async fn hydrate_global(
+pub(in crate::server) async fn hydrate_global(
     conn: &mut AsyncPgConnection,
     rows: Vec<NoteRow>,
     viewer: Option<&str>,
 ) -> Result<Vec<Note>, ServerFnError> {
-    hydrate_with_context(conn, rows, viewer, super::global::context_notes, super::global::quote_context_notes).await
+    hydrate_with_context(conn, rows, viewer, global::context_notes, global::quote_context_notes).await
 }
 
 async fn hydrate_with_context(

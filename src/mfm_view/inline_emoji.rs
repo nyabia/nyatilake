@@ -1,4 +1,4 @@
-use crate::{models::is_emoji_name, ui::local_domain};
+use crate::{models::emoji::is_emoji_name, ui::local_domain};
 use dioxus::{core::current_scope_id, prelude::*};
 
 #[component]

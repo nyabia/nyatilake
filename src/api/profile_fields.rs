@@ -1,4 +1,4 @@
-use crate::models::{ProfileFieldInput, ProfileFieldsEditor};
+use crate::models::profile_fields::{ProfileFieldInput, ProfileFieldsEditor};
 use dioxus::prelude::*;
 
 #[post("/api/settings/profile/fields")]

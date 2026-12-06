@@ -6,7 +6,10 @@ use super::{
     shared::{ErrorNotice, Loading, NativeDisclosure},
     AppState, Route,
 };
-use crate::{api, models::{NoteRevision, NoteRevisions}};
+use crate::{
+    api,
+    models::note::{NoteRevision, NoteRevisions},
+};
 use dioxus::prelude::*;
 use lucide_dioxus::{RotateCcwClock, X};
 use std::rc::Rc;
@@ -306,7 +309,7 @@ fn RevisionHistory(id: String, before: Option<i32>, modal: Option<ModalActions>)
     let fetch_id = id.clone();
     let page = use_server_future(move || {
         (state.revision)();
-        api::note_revisions(fetch_id.clone(), before)
+        api::notes::note_revisions(fetch_id.clone(), before)
     })?;
     let response = page.read();
     let Some(result) = response.as_ref() else {

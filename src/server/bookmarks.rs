@@ -4,11 +4,10 @@ mod tests;
 
 use super::{
     auth,
-    db::{self, NoteRow},
-    posts,
+    db, feeds, note_row::NoteRow, posts,
     schema::{bookmark_folders as folders, bookmark_memberships as members, bookmarks, notes},
 };
-use crate::models::{BookmarkEdit, BookmarkFolder, FeedPage};
+use crate::models::{bookmark_folders::{BookmarkEdit, BookmarkFolder}, feed::FeedPage};
 use diesel::{dsl::exists, prelude::*};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
@@ -40,7 +39,7 @@ async fn list_owned(owner: String, folder_id: Option<String>, before: Option<Str
     let mut query = bookmarks::table
         .inner_join(notes::table)
         .filter(bookmarks::account_id.eq(&owner))
-        .filter(bookmarks::note_id.eq_any(posts::personal_notes(&owner).select(notes::id)))
+        .filter(bookmarks::note_id.eq_any(feeds::personal_notes(&owner).select(notes::id)))
         .into_boxed();
     if let Some(id) = &folder_id {
         require_folder(&mut conn, &owner, id).await?;
@@ -54,13 +53,13 @@ async fn list_owned(owner: String, folder_id: Option<String>, before: Option<Str
 
     let mut rows = query
         .order(bookmarks::saved_id.desc())
-        .limit(posts::PAGE_SIZE + 1)
+        .limit(feeds::PAGE_SIZE + 1)
         .select((bookmarks::saved_id, NoteRow::as_select()))
         .load::<(String, NoteRow)>(&mut conn)
         .await
         .map_err(db::internal)?;
-    let has_more = rows.len() > posts::PAGE_SIZE as usize;
-    rows.truncate(posts::PAGE_SIZE as usize);
+    let has_more = rows.len() > feeds::PAGE_SIZE as usize;
+    rows.truncate(feeds::PAGE_SIZE as usize);
     let next_cursor = has_more.then(|| rows.last().unwrap().0.clone());
     let notes = rows.into_iter().map(|(_, note)| note).collect();
     Ok(FeedPage {
@@ -78,7 +77,7 @@ async fn require_folder(conn: &mut AsyncPgConnection, owner: &str, folder: &str)
 }
 
 async fn require_note(conn: &mut AsyncPgConnection, owner: &str, note: &str) -> Result<(), ServerFnError> {
-    if !diesel::select(exists(posts::personal_notes(owner).filter(notes::id.eq(note))))
+    if !diesel::select(exists(feeds::personal_notes(owner).filter(notes::id.eq(note))))
         .get_result::<bool>(conn).await.map_err(db::internal)? {
         return Err(auth::error(404, "이 글을 찾을 수 없거나 볼 수 없습니다."));
     }

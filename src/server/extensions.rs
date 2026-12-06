@@ -3,7 +3,7 @@ mod mutations;
 
 use super::{auth, db};
 use crate::{
-    api::extension_admin::{AdminPage, AdminSettings, Package},
+    contracts::extension_admin::{AdminPage, AdminSettings, Package},
     extensions::{separate_site, AttachmentAction, CaptchaProvider, DeckWidget, Manifest, PropertyCondition, WebDescriptor, ADMIN_PAGE, COMPOSER, DECK_WIDGET, PRESENTATION, PROFILE},
 };
 use diesel::prelude::*;
