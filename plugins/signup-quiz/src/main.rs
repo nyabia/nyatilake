@@ -536,5 +536,9 @@ fn App() -> Element {
 }
 
 fn main() {
-    dioxus::launch(App);
+    // The host owns the versioned iframe URL; this editor has no browser routes.
+    let history = std::rc::Rc::new(dioxus::history::MemoryHistory::default());
+    dioxus::LaunchBuilder::web()
+        .with_cfg(dioxus::web::Config::new().history(history))
+        .launch(App);
 }
