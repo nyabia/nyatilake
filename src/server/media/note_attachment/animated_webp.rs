@@ -166,7 +166,35 @@ mod tests {
                 process_note_attachment(fixture(loops), NoteAttachmentQuality::Standard).unwrap();
             assert_eq!(result.viewer.mime, "image/webp");
             assert_eq!(result.viewer.dimensions, Some((2, 2)));
-            assert_eq!(result.preview.unwrap().mime, "image/webp");
+            // A small, already sanitized animation is its own timeline preview.
+            assert!(result.preview.is_none());
+            // Force the separate preview path without a large input fixture.
+            let frame = super::super::first_frame(&result.viewer.bytes, ImageFormat::WebP).unwrap();
+            let limited = super::super::animation(
+                &result.viewer.bytes,
+                ImageFormat::WebP,
+                &super::super::viewer_limits(NoteAttachmentQuality::Standard, 1024 * 1024),
+                1,
+                4096,
+            )
+            .unwrap();
+            let preview = limited.preview.unwrap();
+            assert_eq!(preview.dimensions, Some((1, 1)));
+            let small = image::codecs::webp::WebPDecoder::new(Cursor::new(&preview.bytes)).unwrap();
+            let preview_loops = match small.loop_count() {
+                image::metadata::LoopCount::Infinite => 0,
+                image::metadata::LoopCount::Finite(n) => n.get(),
+            };
+            assert_eq!(preview_loops, u32::from(loops));
+            let small = small.into_frames().collect_frames().unwrap();
+            assert_eq!(small.len(), 2);
+            assert_eq!(small[0].delay().numer_denom_ms(), (120, 1));
+            assert_eq!(small[1].delay().numer_denom_ms(), (270, 1));
+            assert_eq!(
+                small[0].buffer().get_pixel(0, 0),
+                frame.to_rgba8().get_pixel(0, 0)
+            );
+            assert_ne!(small[0].buffer(), small[1].buffer());
             assert!(!result.viewer.bytes.windows(4).any(|part| part == b"JUNK"));
             let decoder =
                 image::codecs::webp::WebPDecoder::new(Cursor::new(&result.viewer.bytes)).unwrap();

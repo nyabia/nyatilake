@@ -231,10 +231,8 @@ fn animation(
     preview_edge: u32,
     preview_bytes: usize,
 ) -> Result<ProcessedNoteAttachment, ServerFnError> {
-    // Static preview first: the first frame at the shared preview spec.
+    // Keep the first frame for the blurhash and bounded still fallback.
     let frame = first_frame(bytes, format)?;
-    let (preview_data, preview_w, preview_h) =
-        encode_capped(&frame, preview_edge, u64::MAX, preview_bytes, Some(PREVIEW_QUALITY))?;
 
     // Re-encode animation without metadata, retrying within the byte budget.
     let upload = if format == ImageFormat::WebP {
@@ -274,17 +272,58 @@ fn animation(
         })?
     };
 
+    // NyatiDraw uploads animated WebP. If its sanitized viewer already fits
+    // the timeline budget, use it directly instead of storing a still copy.
+    let preview = if format == ImageFormat::WebP
+        && upload.bytes.len() <= preview_bytes
+        && upload
+            .dimensions
+            .is_some_and(|(w, h)| w.max(h) <= preview_edge)
+    {
+        None
+    } else {
+        let animated = if format == ImageFormat::WebP {
+            let (w, h) = upload.dimensions.ok_or_else(invalid)?;
+            let preview_limits = ViewerLimits {
+                edge: preview_edge.min(w.max(h)),
+                pixels: limits.pixels,
+                bytes: preview_bytes,
+                lossy_quality: None,
+            };
+            // Only the sanitized viewer is decoded here. Keep a usable viewer
+            // even if the animation cannot fit the bounded preview budget.
+            animated_webp::sanitize(&upload.bytes, &preview_limits).ok()
+        } else {
+            None
+        };
+        Some(if let Some(rendered) = animated {
+            AttachmentRendition {
+                bytes: rendered.bytes,
+                mime: rendered.mime,
+                dimensions: rendered.dimensions,
+            }
+        } else {
+            let (bytes, w, h) = encode_capped(
+                &frame,
+                preview_edge,
+                u64::MAX,
+                preview_bytes,
+                Some(PREVIEW_QUALITY),
+            )?;
+            AttachmentRendition {
+                bytes,
+                mime: "image/webp",
+                dimensions: Some((w, h)),
+            }
+        })
+    };
     Ok(ProcessedNoteAttachment {
         viewer: AttachmentRendition {
             bytes: upload.bytes,
             mime: upload.mime,
             dimensions: upload.dimensions,
         },
-        preview: Some(AttachmentRendition {
-            bytes: preview_data,
-            mime: "image/webp",
-            dimensions: Some((preview_w, preview_h)),
-        }),
+        preview,
         blurhash: encode_blurhash(&frame),
     })
 }
