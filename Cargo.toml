@@ -67,6 +67,7 @@ async-trait = { version = "0.1", optional = true }
 ipnet = { version = "2", optional = true }
 fluent-bundle = "0.16"
 unicode-segmentation = "1.12"
+unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2", optional = true }

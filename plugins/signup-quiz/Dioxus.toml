@@ -1,2 +1,4 @@
 [application]
 name = "signup-quiz"
+tailwind_input = "tailwind.css"
+tailwind_output = "assets/tailwind.css"

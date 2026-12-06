@@ -13,6 +13,17 @@ signup-captcha-prompt = 아래 확인을 완료해 주세요.
 signup-captcha-solved = 가입 확인을 완료했어요.
 signup-captcha-expired = 가입 확인 시간이 지났어요. 다시 확인해 주세요.
 signup-quiz-prompt = 아래 문제에 답해 가입을 확인해 주세요.
+signup-quiz-answer-label = 답변
+signup-quiz-answer-placeholder = 답을 입력해 주세요.
+signup-quiz-text-hint = 짧은 답변을 입력해 주세요.
+signup-quiz-choices-hint = 하나를 선택해 주세요.
+signup-quiz-remaining = 새 문제를 받을 수 있는 횟수: { $count }회
+signup-quiz-remaining-none = 새 문제를 받을 수 있는 횟수: 0회
+signup-quiz-consumed = 현재 가입 확인은 이미 사용되었습니다. 새 문제를 받아 주세요.
+signup-quiz-invalidated = 현재 가입 확인이 무효화되었습니다. 새 문제를 받아 주세요.
+signup-quiz-redraw = 새 문제 받기
+signup-quiz-redrawing = 새 문제를 불러오는 중입니다.
+signup-quiz-redraw-failed = 새 문제를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.
 open-registration = 누구나 이 서버에 계정 만들기 허용
 
 login = 로그인

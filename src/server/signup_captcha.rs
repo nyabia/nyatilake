@@ -223,14 +223,14 @@ pub(crate) async fn public_config() -> Result<SignupCaptcha, ServerFnError> {
         Policy::Off(_) => Ok(SignupCaptcha::Off),
         Policy::Unavailable => Ok(SignupCaptcha::Unavailable),
         Policy::Required(active) if active.provider == CaptchaProvider::LocalQuiz => {
-            let challenge = super::signup_quiz::issue(&mut conn, &active.revision)
-                .await
-                .map_err(|error| error.0)
-                .map_err(|_| unavailable())?;
+            drop(conn);
+            let challenge = super::signup_quiz::resume_or_issue(&active.revision).await?;
             Ok(SignupCaptcha::LocalQuiz {
                 revision: challenge.revision,
                 challenge_id: challenge.id,
                 questions: challenge.questions,
+                remaining_refreshes: challenge.remaining_refreshes,
+                consumed: challenge.consumed,
             })
         }
         Policy::Required(active) => Ok(SignupCaptcha::Required {
@@ -244,6 +244,24 @@ pub(crate) async fn public_config() -> Result<SignupCaptcha, ServerFnError> {
                 .ascii_serialization(),
         }),
     }
+}
+
+pub(crate) async fn redraw_quiz(challenge_id: String) -> Result<SignupCaptcha, ServerFnError> {
+    let mut conn = db::connection().await?;
+    let active = match policy(&mut conn, false).await? {
+        Policy::Required(active) if active.provider == CaptchaProvider::LocalQuiz => active,
+        Policy::Unavailable => return Err(unavailable()),
+        _ => return Err(changed()),
+    };
+    drop(conn);
+    let challenge = super::signup_quiz::redraw(&challenge_id, &active.revision).await?;
+    Ok(SignupCaptcha::LocalQuiz {
+        revision: challenge.revision,
+        challenge_id: challenge.id,
+        questions: challenge.questions,
+        remaining_refreshes: challenge.remaining_refreshes,
+        consumed: challenge.consumed,
+    })
 }
 
 pub(crate) async fn admin_config() -> Result<AdminCaptcha, ServerFnError> {

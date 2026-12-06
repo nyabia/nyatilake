@@ -12,6 +12,7 @@ dioxus = { version = "=0.7.10", default-features = false, features = ["minimal",
 gloo-net = { version = "0.6", features = ["http"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+lucide-dioxus = { version = "=3.63.0", features = ["arrows", "files", "notifications", "text"] }
 web-sys = { version = "0.3", features = ["Location", "Window"] }
 
 [profile.release]

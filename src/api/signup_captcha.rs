@@ -15,6 +15,8 @@ pub(crate) enum SignupCaptcha {
         revision: String,
         challenge_id: String,
         questions: Vec<QuizQuestion>,
+        remaining_refreshes: u16,
+        consumed: bool,
     },
     Unavailable,
 }
@@ -33,7 +35,7 @@ pub(crate) struct CaptchaProof {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub challenge_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<Vec<u16>>,
+    pub answers: Option<Vec<String>>,
 }
 
 impl CaptchaProof {
@@ -46,12 +48,21 @@ impl CaptchaProof {
         }
     }
 
-    pub(crate) fn quiz(revision: String, challenge_id: String, answers: Vec<u16>) -> Self {
+    pub(crate) fn quiz<T: ToString>(
+        revision: String,
+        challenge_id: String,
+        answers: Vec<T>,
+    ) -> Self {
         Self {
             revision,
             token: None,
             challenge_id: Some(challenge_id),
-            answers: Some(answers),
+            answers: Some(
+                answers
+                    .into_iter()
+                    .map(|answer| answer.to_string())
+                    .collect(),
+            ),
         }
     }
 }
@@ -84,6 +95,14 @@ pub(crate) struct AdminCaptcha {
 #[get("/api/signup/captcha")]
 pub(crate) async fn signup_captcha() -> Result<SignupCaptcha, ServerFnError> {
     crate::server::signup_captcha::public_config().await
+}
+
+#[post("/api/signup/captcha/redraw")]
+pub(crate) async fn redraw_signup_quiz(
+    challenge_id: String,
+) -> Result<SignupCaptcha, ServerFnError> {
+    crate::server::auth::require_same_origin()?;
+    crate::server::signup_captcha::redraw_quiz(challenge_id).await
 }
 
 #[get("/api/admin/extensions/signup-captcha")]

@@ -562,6 +562,16 @@ messages! {
     SignupCaptchaUnavailable => "signup-captcha-unavailable",
     SignupCaptchaRetry => "signup-captcha-retry",
     SignupQuizPrompt => "signup-quiz-prompt",
+    SignupQuizAnswerLabel => "signup-quiz-answer-label",
+    SignupQuizAnswerPlaceholder => "signup-quiz-answer-placeholder",
+    SignupQuizTextHint => "signup-quiz-text-hint",
+    SignupQuizChoicesHint => "signup-quiz-choices-hint",
+    SignupQuizRemainingNone => "signup-quiz-remaining-none",
+    SignupQuizConsumed => "signup-quiz-consumed",
+    SignupQuizInvalidated => "signup-quiz-invalidated",
+    SignupQuizRedraw => "signup-quiz-redraw",
+    SignupQuizRedrawing => "signup-quiz-redrawing",
+    SignupQuizRedrawFailed => "signup-quiz-redraw-failed",
     #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
     SignupCaptchaPrompt => "signup-captcha-prompt",
     #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
@@ -752,6 +762,12 @@ messages! {
     SettingsDefaultVisibilitySpecified => "settings-default-visibility-specified",
     SettingsDefaultVisibilitySpecifiedHint => "settings-default-visibility-specified-hint",
     SettingsDefaultVisibilityHint => "settings-default-visibility-hint",
+}
+
+pub(super) fn signup_quiz_remaining(count: u16) -> String {
+    let mut args = FluentArgs::new();
+    args.set("count", i64::from(count));
+    format_message("signup-quiz-remaining", Some(&args))
 }
 
 pub(super) fn login_retry(seconds: i64) -> String {
