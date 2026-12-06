@@ -278,7 +278,7 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
 
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
-async fn reactions_fan_out_public_home_and_undo_only_original_inboxes() {
+async fn reactions_reach_reactor_followers_and_undo_only_original_inboxes() {
     use crate::server::schema::{federation_local_reactions as live, federation_objects};
     use federation_deliveries as sent;
 
@@ -314,13 +314,13 @@ async fn reactions_fan_out_public_home_and_undo_only_original_inboxes() {
                 federation_actors::public_key.eq("unused"), federation_actors::raw_json.eq(json!({})),
             )))
         .execute(&mut conn).await.unwrap();
-    diesel::insert_into(follows::table).values((
-        follows::follower_id.eq(fan), follows::followee_id.eq(actor),
-    )).execute(&mut conn).await.unwrap();
+    diesel::insert_into(follows::table).values([(fan, actor), (actor, author)].map(|(from, to)| (
+        follows::follower_id.eq(from), follows::followee_id.eq(to),
+    ))).execute(&mut conn).await.unwrap();
     diesel::insert_into(notes::table)
         .values([
             ("rx_public", writer, "public", true), ("rx_home", author, "home", false),
-            ("rx_private", writer, "followers", true),
+            ("rx_direct", writer, "specified", true),
         ].map(|(id, author, scope, local)| (
             notes::id.eq(id), notes::author_id.eq(author), notes::audience_id.eq(author),
             notes::visibility.eq(scope), notes::text.eq("note"), notes::request_id.eq(id), notes::local_author.eq(local),
@@ -332,8 +332,14 @@ async fn reactions_fan_out_public_home_and_undo_only_original_inboxes() {
     )).execute(&mut conn).await.unwrap();
 
     enqueue_reaction(&mut conn, "rx_public", actor, Some("👍")).await.unwrap();
+    assert_eq!(reaction_destinations(&mut conn, "rx_home", actor, Some(fan_inbox)).await.unwrap(), [fan_inbox]);
+    // The receiving peer follows the reactor. Relationships between two remote accounts are unknown here.
+    diesel::update(notes::table.find("rx_home")).set(notes::visibility.eq("followers"))
+        .execute(&mut conn).await.unwrap();
+    assert!(crate::server::posts::can_view_note_with(&mut conn, Some(actor), "rx_home").await.unwrap());
+    assert!(!crate::server::posts::can_view_note_with(&mut conn, Some(fan), "rx_home").await.unwrap());
     enqueue_reaction(&mut conn, "rx_home", actor, Some("👍")).await.unwrap();
-    enqueue_reaction(&mut conn, "rx_private", actor, Some("👍")).await.unwrap();
+    enqueue_reaction(&mut conn, "rx_direct", actor, Some("👍")).await.unwrap();
     let local_id: String = live::table.find(("rx_public", actor)).select(live::activity_uri)
         .first(&mut conn).await.unwrap();
     let remote_id: String = live::table.find(("rx_home", actor)).select(live::activity_uri)
@@ -348,12 +354,14 @@ async fn reactions_fan_out_public_home_and_undo_only_original_inboxes() {
     remote_inboxes.sort_unstable();
     assert_eq!(remote_inboxes, [fan_inbox, author_inbox]);
     assert!(original.iter().all(|(_, payload)| payload["type"] == "Like" && payload["_misskey_reaction"] == "👍"));
-    assert!(reaction_destinations(&mut conn, "rx_private", actor, Some(fan_inbox)).await.unwrap().is_empty());
-    diesel::insert_into(follows::table).values((
-        follows::follower_id.eq(fan), follows::followee_id.eq(writer),
-    )).execute(&mut conn).await.unwrap();
-    assert_eq!(reaction_destinations(&mut conn, "rx_private", actor, Some(fan_inbox)).await.unwrap(), [fan_inbox]);
+    assert_eq!(reaction_destinations(&mut conn, "rx_home", actor, Some(fan_inbox)).await.unwrap(), [fan_inbox]);
+    assert!(reaction_destinations(&mut conn, "rx_home", actor, Some(new_inbox)).await.unwrap().is_empty());
+    assert!(reaction_destinations(&mut conn, "rx_direct", actor, Some(fan_inbox)).await.unwrap().is_empty());
 
+    diesel::insert_into(blocks::table).values((blocks::blocker_id.eq(author), blocks::blocked_id.eq(fan)))
+        .execute(&mut conn).await.unwrap();
+    assert!(reaction_destinations(&mut conn, "rx_home", actor, Some(fan_inbox)).await.unwrap().is_empty());
+    diesel::delete(blocks::table.find((author, fan))).execute(&mut conn).await.unwrap();
     assert!(record_reaction_attempt(&mut conn, "rx_public", actor, &local_id, fan_inbox).await.unwrap());
     for inbox in [fan_inbox, author_inbox] {
         assert!(record_reaction_attempt(&mut conn, "rx_home", actor, &remote_id, inbox).await.unwrap());
@@ -365,6 +373,7 @@ async fn reactions_fan_out_public_home_and_undo_only_original_inboxes() {
         follows::follower_id.eq(new_fan), follows::followee_id.eq(actor),
     )).execute(&mut conn).await.unwrap();
     assert!(reaction_destinations(&mut conn, "rx_public", actor, Some(fan_inbox)).await.unwrap().is_empty());
+    assert!(reaction_destinations(&mut conn, "rx_home", actor, Some(fan_inbox)).await.unwrap().is_empty());
     enqueue_reaction(&mut conn, "rx_public", actor, Some("🎉")).await.unwrap();
     enqueue_reaction(&mut conn, "rx_home", actor, None).await.unwrap();
     let rows = sent::table.filter(sent::actor_id.eq(actor)).filter(sent::activity_uri.ne(&remote_id))

@@ -6,8 +6,7 @@ use crate::{
         federation::identity,
         schema::{
             accounts, custom_emojis, federation_actors, federation_deliveries as deliveries,
-            federation_local_reactions as local, federation_objects, follows,
-            misskey_note_recipients as recipients, notes,
+            federation_local_reactions as local, federation_objects, follows, notes,
         },
         sql::{federation_contact_allowed, federation_has_rule},
     },
@@ -41,8 +40,7 @@ pub(in crate::server::federation) async fn record_reaction_attempt(
     Ok(changed != 0)
 }
 
-/// Send directly to a remote author, and to the reactor's remote followers
-/// only where they may read the original. Never address a shared inbox.
+/// The Like has its own audience; delivery does not grant access to the note.
 pub(in crate::server::federation) async fn reaction_destinations(
     conn: &mut AsyncPgConnection,
     note_id: &str,
@@ -54,16 +52,17 @@ pub(in crate::server::federation) async fn reaction_destinations(
         .filter(notes::id.eq(note_id))
         .filter(notes::deleted_at.is_null())
         .filter(not(notes::pure_renote))
+        .filter(notes::visibility.eq_any(["public", "home", "followers"]))
         .filter(not(accounts::is_suspended))
         .filter(not(federation_has_rule(accounts::host, "blocked")))
         .filter(accounts::host.is_null().or(exists(federation_objects::table
             .filter(federation_objects::note_id.eq(note_id))
             .select(federation_objects::note_id))))
-        .select((notes::author_id, notes::audience_id, notes::visibility))
-        .first::<(String, String, String)>(conn)
+        .select(notes::author_id)
+        .first::<String>(conn)
         .await
         .optional()?;
-    let Some((author, audience, visibility)) = note else { return Ok(Vec::new()) };
+    let Some(author) = note else { return Ok(Vec::new()) };
     let follows_reactor = exists(follows::table.filter(
         follows::follower_id.eq(accounts::id).and(follows::followee_id.eq(actor_id)),
     ));
@@ -74,22 +73,8 @@ pub(in crate::server::federation) async fn reaction_destinations(
         .filter(federation_contact_allowed(accounts::host, true))
         .filter(not(blocked_by_either(actor_id)))
         .filter(not(blocked_by_either(&author)))
+        .filter(accounts::id.eq(&author).or(follows_reactor))
         .into_boxed();
-    destinations = match visibility.as_str() {
-        "public" | "home" => destinations.filter(accounts::id.eq(&author).or(follows_reactor)),
-        "followers" => {
-            let can_read = accounts::id.eq(&audience)
-                .or(exists(follows::table.filter(
-                    follows::follower_id.eq(accounts::id).and(follows::followee_id.eq(&audience)),
-                )))
-                .or(exists(recipients::table.filter(
-                    recipients::note_id.eq(note_id).and(recipients::account_id.eq(accounts::id)),
-                )));
-            destinations.filter(accounts::id.eq(&author).or(follows_reactor.and(can_read)))
-        }
-        // The reaction mutation is read-only for direct notes.
-        _ => return Ok(Vec::new()),
-    };
     if let Some(inbox) = inbox {
         destinations = destinations.filter(federation_actors::inbox_uri.eq(inbox));
     }

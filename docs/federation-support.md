@@ -21,7 +21,7 @@
 
 참조 경로는 별도다. 답글의 부모나 Announce의 원문을 처음 받을 때 [reference.rs](../src/server/federation/reference.rs)에서 원래 주소를 조회한다. `Note`·`Question`이고 object ID가 조회 URL과 같으며 작성자 출처가 일치해야 한다. 답글 부모 조회는 `Public`이 `to`에 있는 글만, Announce 원문 조회는 `Public`이 `cc`에 있는 홈 글까지 받는다. 참조만으로 원글을 독립 타임라인 항목으로 올리지 않는다.
 
-발신 [리액션](../src/server/federation/outgoing/reactions.rs)은 원격 원저자와 반응한 사람의 원격 팔로워 중 원문을 열람할 수 있는 계정의 개별 inbox로 보낸다. `record_reaction_attempt`가 발송 시도한 inbox를 기록한다. 이후 팔로우 관계가 바뀌더라도 `Undo`는 새 팔로워에게 보내지 않는다.
+발신 [리액션](../src/server/federation/outgoing/reactions.rs)은 공개·홈·팔로워 한정 글에서 원격 원저자와 반응한 사람의 원격 팔로워에게 개별 inbox로 보낸다. 팔로워 한정 글도 원문 본문이나 첨부 대신 원문 주소와 리액션을 전달하며, 수신자의 원문 열람 권한은 바뀌지 않는다. 지정 공개 글에는 리액션을 보내지 않는다. `record_reaction_attempt`가 발송 시도한 inbox를 기록한다. 이후 팔로우 관계가 바뀌더라도 `Undo`는 새 팔로워에게 보내지 않는다.
 
 ### 내가 누른 반응과 수정이 상대에게 보이는가?
 
