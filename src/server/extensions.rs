@@ -80,6 +80,7 @@ diesel::table! {
     extension_admin_settings (package_id) {
         package_id -> Text,
         revision -> BigInt,
+        schema_version -> Integer,
         value -> Jsonb,
     }
 }
@@ -450,9 +451,9 @@ pub(crate) async fn get_admin_settings(
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
         let _manifest = authorized_admin_page(conn, id, digest).await?;
         let stored = extension_admin_settings::table.find(id)
-            .select((extension_admin_settings::revision, extension_admin_settings::value))
-            .first::<(i64, Value)>(conn).await.optional()?;
-        Ok(stored.map_or(AdminSettings { revision: 0, value: Value::Null }, |(revision, value)| AdminSettings { revision, value }))
+            .select((extension_admin_settings::revision, extension_admin_settings::schema_version, extension_admin_settings::value))
+            .first::<(i64, i32, Value)>(conn).await.optional()?;
+        Ok(stored.map_or(AdminSettings { revision: 0, schema_version: 1, value: Value::Null }, |(revision, schema_version, value)| AdminSettings { revision, schema_version, value }))
     }).await.map_err(|error| error.0)
 }
 pub(crate) async fn update_admin_settings(
@@ -460,8 +461,12 @@ pub(crate) async fn update_admin_settings(
     id: &str,
     digest: &str,
     revision: i64,
+    schema_version: i32,
     value: Value,
 ) -> Result<AdminSettings, ServerFnError> {
+    if schema_version < 1 {
+        return Err(auth::error(400, "설정 형식 버전은 양수여야 합니다."));
+    }
     if revision < 0 {
         return Err(auth::error(400, "설정 판 번호가 올바르지 않습니다."));
     }
@@ -483,18 +488,21 @@ pub(crate) async fn update_admin_settings(
         if current == i64::MAX {
             return Err(auth::error(409, "설정 판 번호가 더 이상 증가할 수 없습니다.").into());
         }
+        if manifest.signup_captcha == Some(CaptchaProvider::LocalQuiz) && schema_version != 1 {
+            return Err(auth::error(400, "지원하지 않는 퀴즈 설정 형식입니다.").into());
+        }
         validate_admin_settings_variant(&manifest, &value)?;
         let next = current + 1;
         if stored.is_some() {
             diesel::update(extension_admin_settings::table.find(id))
-                .set((extension_admin_settings::revision.eq(next), extension_admin_settings::value.eq(&value)))
+                .set((extension_admin_settings::revision.eq(next), extension_admin_settings::schema_version.eq(schema_version), extension_admin_settings::value.eq(&value)))
                 .execute(conn).await?;
         } else {
             diesel::insert_into(extension_admin_settings::table)
-                .values((extension_admin_settings::package_id.eq(id), extension_admin_settings::revision.eq(next), extension_admin_settings::value.eq(&value)))
+                .values((extension_admin_settings::package_id.eq(id), extension_admin_settings::revision.eq(next), extension_admin_settings::schema_version.eq(schema_version), extension_admin_settings::value.eq(&value)))
                 .execute(conn).await?;
         }
-        Ok(AdminSettings { revision: next, value })
+        Ok(AdminSettings { revision: next, schema_version, value })
     }).await.map_err(|error| error.0)
 }
 

@@ -10,6 +10,7 @@ pub struct AdminPage {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminSettings {
+    pub schema_version: i32,
     pub revision: i64,
     pub value: Value,
 }
@@ -64,6 +65,7 @@ pub async fn update_settings(
     id: String,
     digest: String,
     revision: i64,
+    schema_version: Option<i32>,
     value: Value,
 ) -> Result<AdminSettings, ServerFnError> {
     use crate::server::{auth, db, extensions};
@@ -71,5 +73,5 @@ pub async fn update_settings(
         return Err(auth::error(403, "관리자만 이용할 수 있습니다."));
     }
     let mut conn = db::connection().await?;
-    extensions::update_admin_settings(&mut conn, &id, &digest, revision, value).await
+    extensions::update_admin_settings(&mut conn, &id, &digest, revision, schema_version.unwrap_or(1), value).await
 }

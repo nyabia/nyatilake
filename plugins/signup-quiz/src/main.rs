@@ -26,6 +26,7 @@ struct SettingsResponse {
 
 #[derive(Serialize)]
 struct SettingsInput {
+    schema_version: i32,
     revision: i64,
     value: QuizSettings,
 }
@@ -124,7 +125,7 @@ fn App() -> Element {
                 button { class: "primary", disabled: loading(), onclick: move |_| {
                     let value = settings();
                     let digest = digest();
-                    let input = SettingsInput { revision: revision(), value };
+                    let input = SettingsInput { revision: revision(), schema_version: 1, value };
                     spawn(async move {
                         status.set("저장하는 중…".into());
                         match save_settings(&digest, &input).await {

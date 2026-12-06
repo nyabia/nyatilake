@@ -8,6 +8,7 @@ CREATE TABLE extension_admin_assets (
 
 CREATE TABLE extension_admin_settings (
     package_id TEXT PRIMARY KEY REFERENCES extension_packages(id) ON DELETE CASCADE,
+    schema_version INTEGER NOT NULL CHECK (schema_version > 0),
     revision BIGINT NOT NULL CHECK (revision >= 0),
     value JSONB NOT NULL
 );

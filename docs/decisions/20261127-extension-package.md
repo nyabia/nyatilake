@@ -42,7 +42,7 @@
 
 `admin_page`는 패키지 상대 경로의 HTML 진입점과 HTML/CSS/JS/WASM 자산 목록만 선언한다. 설치 시 진입점은 자산 목록에 암묵적으로 포함되고 모든 파일을 바이트로 저장해 설치 digest에 반영한다. 외부 URL, 심볼릭 링크·경로 탈출, 임의 확장자와 서비스 워커 파일은 거부한다. `/admin/addins/{id}/{digest}/{path}`는 현재 설치 digest가 일치하고 패키지가 승인·활성 상태이며 요청자가 관리자일 때만 저장된 파일을 같은 origin에서 `private, no-store`와 제한된 CSP로 제공한다. 서버는 `Service-Worker` 요청과 서비스 워커 경로를 거부하며, 패키지 HTML은 앱의 일반 로그인 API와 같은 브라우저 출처를 공유하므로 관리자는 신뢰하는 코드만 승인해야 한다.
 
-설정은 `/api/admin/addins/{id}/settings?digest=...`의 관리자 전용 GET/POST다. GET은 행이 없으면 `{revision: 0, value: null}`을 반환한다. POST는 `{revision, value}`를 받아 현재 판과 일치할 때만 다음 판으로 커밋하는 CAS이며, stale 판은 충돌로 거부한다. 설정은 `(package_id, revision, value)`로 보존하고 패키지 제거 시 함께 삭제한다. 패키지별 의미 검사는 이 공통 CAS 뒤의 호스트 검증 지점에서 수행한다.
+설정은 `/api/admin/addins/{id}/settings?digest=...`의 관리자 전용 GET/POST다. GET은 행이 없으면 `{revision: 0, schema_version: 1, value: null}`을 반환한다. POST는 `{revision, schema_version, value}`를 받아 현재 판과 일치할 때만 다음 판으로 커밋하는 CAS이며, stale 판은 충돌로 거부한다. 설정은 `(package_id, revision, schema_version, value)`로 보존하고 패키지 제거 시 함께 삭제한다. 패키지별 의미 검사는 이 공통 CAS 뒤의 호스트 검증 지점에서 수행한다.
 
 `attachment-editor/v1`은 외부 웹페이지를 앱에 로드하는 범용 API가 아니라 **사용자가 승인한 편집기로부터 정지 이미지 한 개를 현재 초안에 받는 계약**이다. 작성창과 편집기가 지원하는 경우에만 무손실 WebP를 요청하고, 그 외에는 기존 PNG 계약을 쓴다. 자동 연동 후보는 호스트가 소유한 대화상자 안의 격리된 프레임이다. 편집기는 승인된 별도 HTTPS **사이트**에서만 허용한다. 앱의 경로·형제 서브도메인·앱 origin을 통한 역프록시는 허용하지 않는다. 외부 JS는 편집기 자신의 문맥에서만 실행한다. 앱은 세션·초안·기존 첨부를 넘기지 않고, 화면에 목적지를 표시한다. 그곳에서 사용자가 그리는 내용은 그 사이트가 볼 수 있다.
 
@@ -151,7 +151,7 @@ AP 문서의 인라인 `@context`가 `nyatilake`를 `https://example.org/nyatila
 
 ## 참고 사례와 채택 기준
 
-- [WebExtensions 권한](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/permissions)과 [호스트 권한](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/host_permissions): 능력과 목적지는 보이게 하되, 콘텐츠 스크립트와 와일드카드는 도입하지 않는다. [Chrome MV3](https://developer.chrome.com/docs/extensions/develop/migrate/improve-security)보다 좁게 번들된 확장 JS도 금지한다.
+- [WebExtensions 권한](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/permissions)과 [호스트 권한](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/host_permissions): 능력과 목적지는 보이게 하되, 콘텐츠 스크립트와 와일드카드는 도입하지 않는다. 일반 사용자용 훅은 번들 JS도 허용하지 않으며, 신뢰한 관리자 페이지에만 별도 승인을 적용한다.
 - [Mattermost 매니페스트](https://docs.mattermost.com/developers/integrate/plugins/manifest-reference): 선택적인 `server`·`webapp`을 한 배포 단위로 둔다. OS별 실행 파일 대신 WASM을 쓴다.
 - [PeerTube 확장 지점](https://docs.joinpeertube.org/contribute/plugins#hooks): 값을 바꾸는 훅과 사건을 관찰하는 훅을 구별하고 필요한 화면에서만 로드한다. 서버 JS·임의 라우터를 허용하는 모델은 채택하지 않는다.
 
