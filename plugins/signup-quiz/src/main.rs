@@ -293,6 +293,7 @@ fn App() -> Element {
     let mut revision = use_signal(|| 0_i64);
     let mut settings = use_signal(default_settings);
     let mut status = use_signal(|| "불러오는 중…".to_owned());
+    let mut status_error = use_signal(|| false);
     let mut loading = use_signal(|| true);
     let mut saving = use_signal(|| false);
 
@@ -307,7 +308,10 @@ fn App() -> Element {
                     }
                     status.set("저장된 설정을 불러왔습니다.".into());
                 }
-                Err(error) => status.set(format!("설정을 불러오지 못했습니다: {error}")),
+                Err(error) => {
+                    status_error.set(true);
+                    status.set(format!("설정을 불러오지 못했습니다: {error}"));
+                }
             }
             loading.set(false);
         });
@@ -317,12 +321,12 @@ fn App() -> Element {
     let question_count = snapshot.questions.len();
     let disabled = loading() || saving();
     rsx! {
-        main { class: "mx-auto min-h-screen max-w-4xl bg-slate-50 px-4 py-6 text-slate-900 sm:px-6 lg:px-8 dark:bg-slate-950 dark:text-slate-100",
-            header { class: "mb-6 flex items-start gap-3",
-                div { class: "mt-1 rounded-xl bg-teal-100 p-2 text-teal-800 dark:bg-teal-950 dark:text-teal-200", aria_hidden: "true", ListChecks {} }
+        main { class: "quiz-editor",
+            header { class: "quiz-header mb-6 flex items-start gap-3",
+                div { class: "quiz-icon mt-1 rounded-xl p-2", aria_hidden: "true", ListChecks {} }
                 div {
                     h1 { class: "text-2xl font-semibold tracking-tight", "가입 퀴즈 설정" }
-                    p { class: "mt-2 max-w-3xl text-sm leading-6 text-slate-600 dark:text-slate-300",
+                    p { class: "mt-2 text-sm leading-6 quiz-muted",
                         "짧은 답변과 여러 별칭을 기본으로 사용합니다. 선택지를 추가하면 가입자에게 선택형 문제로 표시됩니다."
                     }
                 }
@@ -332,6 +336,7 @@ fn App() -> Element {
                 if disabled { return; }
                 let value = normalize_settings(settings());
                 if let Err(error) = validate_settings(&value) {
+                    status_error.set(true);
                     status.set(error);
                     return;
                 }
@@ -339,6 +344,7 @@ fn App() -> Element {
                 let digest = digest();
                 let input = SettingsInput { revision: revision(), schema_version: 1, value };
                 saving.set(true);
+                status_error.set(false);
                 status.set("저장하는 중…".into());
                 spawn(async move {
                     match save_settings(&digest, &input).await {
@@ -346,12 +352,15 @@ fn App() -> Element {
                             revision.set(response.revision);
                             status.set("저장했습니다.".into());
                         }
-                        Err(error) => status.set(format!("저장하지 못했습니다: {error}")),
+                        Err(error) => {
+                            status_error.set(true);
+                            status.set(format!("저장하지 못했습니다: {error}"));
+                        }
                     }
                     saving.set(false);
                 });
             },
-                section { class: "rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800 dark:bg-slate-900",
+                section { class: "quiz-panel p-4 sm:p-5",
                     div { class: "grid gap-4 sm:grid-cols-2",
                         label { class: "block text-sm font-medium", r#for: "question-count",
                             "세트에서 출제할 문제 수"
@@ -379,20 +388,32 @@ fn App() -> Element {
                         }
                     }
                 }
-                p { class: "min-h-6 text-sm", role: "status", aria_live: "polite",
+                p { class: if status_error() { "quiz-status quiz-error" } else { "quiz-status" }, role: "status", aria_live: "polite",
                     if status().starts_with("저장했습니다") || status().starts_with("저장된") {
                         Check { class: "mr-1 inline-block h-4 w-4 align-[-.2em] text-emerald-600" }
-                    } else if status().contains("못") || status().contains("오류") || status().contains("입력") || status().contains("많") || status().contains("개") {
+                    } else if status_error() {
                         CircleAlert { class: "mr-1 inline-block h-4 w-4 align-[-.2em] text-amber-600" }
                     }
                     "{status()}"
                 }
+                div { class: "quiz-actions",
+                    button {
+                        r#type: "button", disabled: disabled || question_count >= MAX_QUESTIONS,
+                        onclick: move |_| settings.write().questions.push(new_question()),
+                        Plus {} "문제 추가"
+                    }
+                    button {
+                        class: "quiz-primary", r#type: "submit", disabled,
+                        if saving() { "저장하는 중…" } else { Save {} "설정 저장" }
+                    }
+                }
+                div { class: "quiz-grid",
                 for (question_index, question) in snapshot.questions.iter().enumerate() {
-                    section { key: "question-{question_index}", class: "rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800 dark:bg-slate-900",
+                    section { key: "question-{question_index}", class: "quiz-panel quiz-question p-4 sm:p-5",
                         header { class: "mb-4 flex items-center justify-between gap-3",
                             h2 { class: "text-lg font-semibold", "문제 {question_index + 1}" }
                             button {
-                                class: "inline-flex min-h-11 items-center gap-2 rounded-lg border border-rose-200 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950",
+                                class: "quiz-danger",
                                 r#type: "button", disabled: disabled || question_count <= 1,
                                 aria_label: "문제 {question_index + 1} 삭제", title: "문제 삭제",
                                 onclick: move |_| if settings.read().questions.len() > 1 {
@@ -453,11 +474,15 @@ fn App() -> Element {
                                     select {
                                         id: "correct-choice-{question_index}", class: "mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base shadow-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-200 dark:border-slate-700 dark:bg-slate-950",
                                         required: true, disabled,
-                                        value: "{question.accepted_answers.first().cloned().unwrap_or_default()}",
                                         onchange: move |event| settings.write().questions[question_index].accepted_answers = vec![event.value()],
-                                        option { value: "", disabled: true, "정답을 선택하세요" }
-                                        for (choice_index, choice) in question.choices.iter().enumerate() {
-                                            option { value: "{choice_index}", "{choice_index + 1}. {choice}" }
+                                        {
+                                            let selected = question.accepted_answers.first().and_then(|answer| answer.parse::<usize>().ok());
+                                            rsx! {
+                                                option { value: "", disabled: true, selected: selected.is_none(), "정답을 선택하세요" }
+                                                for (choice_index, choice) in question.choices.iter().enumerate() {
+                                                    option { value: "{choice_index}", selected: selected == Some(choice_index), "{choice_index + 1}. {choice}" }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -517,15 +542,15 @@ fn App() -> Element {
                         }
                     }
                 }
-                div { class: "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between",
+                }
+                div { class: "quiz-actions",
                     button {
-                        class: "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800",
                         r#type: "button", disabled: disabled || question_count >= MAX_QUESTIONS,
                         onclick: move |_| settings.write().questions.push(new_question()),
                         Plus {} "문제 추가"
                     }
                     button {
-                        class: "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-teal-700 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50",
+                        class: "quiz-primary",
                         r#type: "submit", disabled,
                         if saving() { "저장하는 중…" } else { Save {} "설정 저장" }
                     }

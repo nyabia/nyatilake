@@ -199,7 +199,7 @@ fn AdminWorkspace(section: AdminSection) -> Element {
     let selected = tabs.clone().find(|(item, _)| item.id == id);
     let title = selected.map_or_else(|| section.title(), |(_, p)| p.label.clone());
     rsx! {
-        div { class: "settings-grid",
+        div { class: if selected.is_some() { "settings-grid admin-addin-workspace" } else { "settings-grid" },
             SettingsNavigation { title: Message::AdminHeading.text(),
                 div { class: "settings-nav-return",
                     SettingsNavigationLink { to: Route::Timeline {}, label: "앱으로 돌아가기", ArrowLeft {} }
@@ -216,11 +216,16 @@ fn AdminWorkspace(section: AdminSection) -> Element {
                 }
             }
             section { class: "settings-panel", aria_label: "{title}",
-                if !id.is_empty() {
-                    if let Some((item, page)) = selected {
-                        iframe { key: "{item.id}:{item.digest}", class: "admin-addin-frame", title: page.label.clone(),
-                            src: "/admin/addins/{item.id}/{item.digest}/{page.entry}" }
-                    } else if catalog.is_none() {
+                if let Some((item, page)) = selected {
+                    {
+                        let scope = format!("/admin/addins/{}/{}/", item.id, item.digest);
+                        rsx! {
+                            AdminAddinFrame { key: "{item.id}:{item.digest}", title: page.label.clone(),
+                                src: format!("{scope}{}", page.entry), scope }
+                        }
+                    }
+                } else if !id.is_empty() {
+                    if catalog.is_none() {
                         Loading {}
                     } else if let Some(Err(err)) = catalog.as_ref() {
                         ErrorNotice { message: err.to_string() }
@@ -239,6 +244,27 @@ fn AdminWorkspace(section: AdminSection) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn AdminAddinFrame(title: String, src: String, scope: String) -> Element {
+    const FRAME_ID: &str = "admin-addin-frame";
+    let mut theme = use_signal(|| None::<document::Eval>);
+    use_drop(move || {
+        if let Some(eval) = *theme.peek() {
+            let _ = eval.send(());
+        }
+    });
+
+    rsx! {
+        iframe { id: FRAME_ID, class: "admin-addin-frame", title, src,
+            onmounted: move |_| {
+                let eval = document::eval(include_str!("admin/addin_theme.js"));
+                let _ = eval.send((FRAME_ID, &scope));
+                theme.set(Some(eval));
             }
         }
     }

@@ -2,10 +2,11 @@ mod verify;
 mod widget;
 pub(super) use widget::{isolate_widget_host, validate_origin};
 
-use super::{auth, config, db, extensions::extension_packages as packages};
+use super::{auth, config, db, extensions::extension_packages as packages, signup_quiz};
 use crate::{
     contracts::auth::{
         AdminCaptcha, CaptchaProof, CaptchaSelection, ProviderPackage, SignupCaptcha,
+        SIGNUP_CAPTCHA_ERROR,
     },
     extensions::{CaptchaProvider, Manifest, SIGNUP_CAPTCHA},
 };
@@ -15,16 +16,24 @@ use dioxus::prelude::ServerFnError;
 use serde_json::Value;
 use uuid::Uuid;
 
-const CAPTCHA_UNAVAILABLE: &str = "가입 확인을 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.";
-const CAPTCHA_CHANGED: &str = "가입 확인 설정이 변경되었습니다. 새 확인을 완료해 주세요.";
-const CAPTCHA_REQUIRED: &str = "가입 확인을 완료한 뒤 다시 시도해 주세요.";
+pub(super) fn captcha_error(code: u16, message: &str) -> ServerFnError {
+    ServerFnError::ServerError {
+        code,
+        message: message.to_owned(),
+        details: Some(serde_json::json!({ (SIGNUP_CAPTCHA_ERROR): true })),
+    }
+}
 
 fn unavailable() -> ServerFnError {
-    auth::error(503, CAPTCHA_UNAVAILABLE)
+    captcha_error(503, "가입 확인을 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.")
 }
 
 pub(super) fn changed() -> ServerFnError {
-    auth::error(409, CAPTCHA_CHANGED)
+    captcha_error(409, "가입 확인 설정이 변경되었습니다. 새 확인을 완료해 주세요.")
+}
+
+pub(super) fn required() -> ServerFnError {
+    captcha_error(403, "가입 확인을 완료한 뒤 다시 시도해 주세요.")
 }
 
 diesel::table! {
@@ -200,7 +209,7 @@ async fn policy(conn: &mut AsyncPgConnection, lock: bool) -> Result<Policy, Serv
     let base_revision = format!("{}-{}", settings.revision, package.generation);
     let revision = if provider == CaptchaProvider::LocalQuiz {
         let base_revision = format!("{base_revision}-{}", package.digest);
-        let Some(admin_revision) = super::signup_quiz::configuration_revision(conn)
+        let Some(admin_revision) = signup_quiz::configuration_revision(conn)
             .await
             .map_err(|error| error.0)?
         else {
@@ -224,7 +233,7 @@ pub(crate) async fn public_config() -> Result<SignupCaptcha, ServerFnError> {
         Policy::Unavailable => Ok(SignupCaptcha::Unavailable),
         Policy::Required(active) if active.provider == CaptchaProvider::LocalQuiz => {
             drop(conn);
-            let challenge = super::signup_quiz::resume_or_issue(&active.revision).await?;
+            let challenge = signup_quiz::resume_or_issue(&active.revision).await?;
             Ok(SignupCaptcha::LocalQuiz {
                 revision: challenge.revision,
                 challenge_id: challenge.id,
@@ -246,15 +255,23 @@ pub(crate) async fn public_config() -> Result<SignupCaptcha, ServerFnError> {
     }
 }
 
+async fn local_quiz_policy(
+    conn: &mut AsyncPgConnection,
+    lock: bool,
+) -> Result<Active, ServerFnError> {
+    match policy(conn, lock).await? {
+        Policy::Required(active) if active.provider == CaptchaProvider::LocalQuiz => Ok(active),
+        Policy::Unavailable => Err(unavailable()),
+        _ => Err(changed()),
+    }
+}
+
 pub(crate) async fn redraw_quiz(challenge_id: String) -> Result<SignupCaptcha, ServerFnError> {
-    let mut conn = db::connection().await?;
-    let active = match policy(&mut conn, false).await? {
-        Policy::Required(active) if active.provider == CaptchaProvider::LocalQuiz => active,
-        Policy::Unavailable => return Err(unavailable()),
-        _ => return Err(changed()),
+    let active = {
+        let mut conn = db::connection().await?;
+        local_quiz_policy(&mut conn, false).await?
     };
-    drop(conn);
-    let challenge = super::signup_quiz::redraw(&challenge_id, &active.revision).await?;
+    let challenge = signup_quiz::redraw(&challenge_id, &active.revision).await?;
     Ok(SignupCaptcha::LocalQuiz {
         revision: challenge.revision,
         challenge_id: challenge.id,
@@ -262,6 +279,25 @@ pub(crate) async fn redraw_quiz(challenge_id: String) -> Result<SignupCaptcha, S
         remaining_refreshes: challenge.remaining_refreshes,
         consumed: challenge.consumed,
     })
+}
+
+pub(crate) async fn verify_quiz(
+    revision: &str,
+    challenge_id: &str,
+    answers: &[String],
+) -> Result<CaptchaProof, ServerFnError> {
+    let session = signup_quiz::verification_session(challenge_id)?;
+    let mut conn = db::connection().await?;
+    let proof = conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        let active = local_quiz_policy(conn, true).await?;
+        if active.revision != revision {
+            return Err(changed().into());
+        }
+        signup_quiz::verify_on(conn, revision, challenge_id, answers, &session).await
+    })
+    .await
+    .map_err(|error| error.0)?;
+    proof.ok_or_else(|| captcha_error(403, "답이 맞지 않습니다. 새 문제를 받아 다시 시도해 주세요."))
 }
 
 pub(crate) async fn admin_config() -> Result<AdminCaptcha, ServerFnError> {
@@ -387,39 +423,34 @@ pub(super) enum Admission {
     Bootstrap,
     Open(String),
     Verified(String),
+    LocalQuiz(String, signup_quiz::Continuation),
 }
 
 impl Admission {
     pub(super) async fn prepare(proof: Option<CaptchaProof>) -> Result<Self, ServerFnError> {
-        let policy = {
-            let mut conn = db::connection().await?;
-            policy(&mut conn, false).await?
-        };
-        match policy {
+        let mut conn = db::connection().await?;
+        match policy(&mut conn, false).await? {
             Policy::Off(revision) if proof.is_none() => Ok(Self::Open(revision)),
             Policy::Off(_) => Err(changed()),
             Policy::Unavailable => Err(unavailable()),
             Policy::Required(active) => {
-                let proof = proof.ok_or_else(|| auth::error(403, CAPTCHA_REQUIRED))?;
+                let proof = proof.ok_or_else(required)?;
                 if active.revision != proof.revision {
                     return Err(changed());
                 }
                 if active.provider == CaptchaProvider::LocalQuiz {
-                    super::signup_quiz::consume(&proof, &active.revision).await?;
-                } else {
-                    let secret = secret(active.provider).ok_or_else(unavailable)?;
-                    let hostname = config()
-                        .captcha_widget_origin
-                        .as_ref()
-                        .and_then(url::Url::host_str)
-                        .ok_or_else(unavailable)?;
-                    let token = proof
-                        .token
-                        .as_deref()
-                        .ok_or_else(|| auth::error(403, CAPTCHA_REQUIRED))?;
-                    verify::verify(active.provider, secret, &active.site_key, hostname, token)
-                        .await?;
+                    let continuation = signup_quiz::Continuation::prepare(&mut conn, proof).await?;
+                    return Ok(Self::LocalQuiz(active.revision, continuation));
                 }
+                drop(conn);
+                let secret = secret(active.provider).ok_or_else(unavailable)?;
+                let hostname = config()
+                    .captcha_widget_origin
+                    .as_ref()
+                    .and_then(url::Url::host_str)
+                    .ok_or_else(unavailable)?;
+                let token = proof.token.as_deref().ok_or_else(required)?;
+                verify::verify(active.provider, secret, &active.site_key, hostname, token).await?;
                 Ok(Self::Verified(active.revision))
             }
         }
@@ -428,7 +459,16 @@ impl Admission {
     pub(super) async fn confirm(self, conn: &mut AsyncPgConnection) -> Result<(), ServerFnError> {
         match (self, policy(conn, true).await?) {
             (Self::Open(before), Policy::Off(after)) if before == after => Ok(()),
-            (Self::Verified(before), Policy::Required(after)) if before == after.revision => Ok(()),
+            (Self::LocalQuiz(before, continuation), Policy::Required(after))
+                if after.provider == CaptchaProvider::LocalQuiz && before == after.revision =>
+            {
+                continuation.confirm(conn, &after.revision).await
+            }
+            (Self::Verified(before), Policy::Required(after))
+                if after.provider != CaptchaProvider::LocalQuiz && before == after.revision =>
+            {
+                Ok(())
+            }
             (_, Policy::Unavailable) => Err(unavailable()),
             _ => Err(changed()),
         }

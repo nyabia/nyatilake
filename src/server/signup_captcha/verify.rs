@@ -1,4 +1,4 @@
-use super::{auth, unavailable, CaptchaProvider, CAPTCHA_REQUIRED};
+use super::{captcha_error, required, unavailable, CaptchaProvider};
 use chrono::{DateTime, Duration as Age, Utc};
 use dioxus::prelude::ServerFnError;
 use serde::Deserialize;
@@ -53,14 +53,10 @@ impl Budget {
 }
 
 fn too_busy() -> ServerFnError {
-    auth::error(
+    captcha_error(
         429,
         "가입 확인 요청이 많습니다. 잠시 후 다시 시도해 주세요.",
     )
-}
-
-fn rejected() -> ServerFnError {
-    auth::error(403, CAPTCHA_REQUIRED)
 }
 
 fn client() -> Result<&'static reqwest::Client, ServerFnError> {
@@ -105,7 +101,7 @@ pub(super) async fn verify(
         || token.len() > MAX_TOKEN_BYTES
         || !token.bytes().all(|byte| byte.is_ascii_graphic())
     {
-        return Err(rejected());
+        return Err(required());
     }
     let _permit = IN_FLIGHT.try_acquire().map_err(|_| too_busy())?;
     if !ATTEMPTS
@@ -145,7 +141,7 @@ pub(super) async fn verify(
     if answer.accepted(provider, hostname, Utc::now()) {
         Ok(())
     } else {
-        Err(rejected())
+        Err(required())
     }
 }
 

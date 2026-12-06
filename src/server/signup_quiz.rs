@@ -1,4 +1,7 @@
-use super::{auth, db};
+use super::{
+    auth, db,
+    signup_captcha::{captcha_error, changed, required},
+};
 use crate::contracts::auth::{CaptchaProof, QuizQuestion};
 use chrono::{DateTime, Duration, Utc};
 use cookie::{Cookie, SameSite};
@@ -25,6 +28,7 @@ use std::{
     sync::{LazyLock, Mutex},
     time::{Duration as StdDuration, Instant},
 };
+use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
@@ -106,6 +110,7 @@ diesel::table! {
         consumed_at -> Nullable<Timestamptz>,
         replaced_at -> Nullable<Timestamptz>,
         remaining_refreshes -> Integer,
+        continuation_hash -> Nullable<Bytea>,
     }
 }
 
@@ -298,7 +303,7 @@ fn rate_key() -> String {
 fn take_rate_budget(key: &str) -> Result<(), ServerFnError> {
     let now = Instant::now();
     let mut budgets = RATE_LIMITS.lock().map_err(|_| {
-        auth::error(
+        captcha_error(
             503,
             "가입 확인을 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
         )
@@ -315,7 +320,7 @@ fn take_rate_budget(key: &str) -> Result<(), ServerFnError> {
     {
         Ok(())
     } else {
-        Err(auth::error(
+        Err(captcha_error(
             429,
             "가입 확인 요청이 많습니다. 잠시 후 다시 시도해 주세요.",
         ))
@@ -521,22 +526,25 @@ async fn redraw_on(
         .await
         .optional()?;
     let Some(row) = row else {
-        return Err(auth::error(403, "가입 확인을 완료한 뒤 다시 시도해 주세요.").into());
+        return Err(required().into());
     };
     if row.session_hash != session
         || row.policy_revision != revision
         || row.expires_at <= Utc::now()
         || row.replaced_at.is_some()
     {
-        return Err(auth::error(403, "가입 확인을 완료한 뒤 다시 시도해 주세요.").into());
+        return Err(required().into());
     }
     let remaining = remaining_refreshes(row.remaining_refreshes)?;
     if remaining == 0 {
-        return Err(auth::error(429, "새 가입 확인 문제를 더 받을 수 없습니다.").into());
+        return Err(captcha_error(429, "새 가입 확인 문제를 더 받을 수 없습니다.").into());
     }
     take_rate_budget(rate_key).map_err(db::TransactionError)?;
     diesel::update(signup_quiz_challenges::table.find(challenge_id))
-        .set(signup_quiz_challenges::replaced_at.eq(Utc::now()))
+        .set((
+            signup_quiz_challenges::replaced_at.eq(Utc::now()),
+            signup_quiz_challenges::continuation_hash.eq(None::<Vec<u8>>),
+        ))
         .execute(conn)
         .await?;
     insert_challenge(conn, revision, session, remaining - 1).await
@@ -546,14 +554,7 @@ pub(crate) async fn redraw(
     challenge_id: &str,
     revision: &str,
 ) -> Result<IssuedChallenge, ServerFnError> {
-    if challenge_id.len() != 32 || !challenge_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(auth::error(
-            403,
-            "가입 확인을 완료한 뒤 다시 시도해 주세요.",
-        ));
-    }
-    let session = session_hash_from_request(false)?
-        .ok_or_else(|| auth::error(403, "가입 확인을 완료한 뒤 다시 시도해 주세요."))?;
+    let session = challenge_session(challenge_id)?;
     let key = rate_key();
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
@@ -588,96 +589,143 @@ fn answers_match(
             })
 }
 
-async fn consume_on(
-    conn: &mut AsyncPgConnection,
-    id: &str,
-    answers: &[String],
-    expected_revision: &str,
-    session: &str,
-) -> Result<Result<(), ServerFnError>, db::TransactionError> {
-    conn.transaction::<_, db::TransactionError, _>(async |conn| {
-        let row = signup_quiz_challenges::table
-            .find(id)
-            .select(StoredChallenge::as_select())
-            .for_update()
-            .first::<StoredChallenge>(conn)
-            .await
-            .optional()?;
-        let Some(row) = row else {
-            return Err(auth::error(403, "가입 확인을 완료한 뒤 다시 시도해 주세요.").into());
-        };
-        if row.session_hash != session
-            || row.consumed_at.is_some()
-            || row.replaced_at.is_some()
-            || row.expires_at <= Utc::now()
-        {
-            return Err(auth::error(403, "가입 확인을 완료한 뒤 다시 시도해 주세요.").into());
-        }
-        diesel::update(signup_quiz_challenges::table.find(id))
-            .set(signup_quiz_challenges::consumed_at.eq(Utc::now()))
-            .execute(conn)
-            .await?;
-        if row.policy_revision != expected_revision {
-            return Ok(Err(super::signup_captcha::changed()));
-        }
-        let expected: Vec<Vec<String>> =
-            serde_json::from_value(row.answers).map_err(db::internal)?;
-        let questions: Vec<QuizQuestion> =
-            serde_json::from_value(row.questions).map_err(db::internal)?;
-        if answers_match(answers, &expected, &questions) {
-            Ok(Ok(()))
-        } else {
-            Ok(Err(auth::error(
-                403,
-                "답이 맞지 않습니다. 새 문제를 받아 다시 시도해 주세요.",
-            )))
-        }
-    })
-    .await
+fn quiz_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-pub(crate) async fn consume(
-    proof: &CaptchaProof,
-    expected_revision: &str,
-) -> Result<(), ServerFnError> {
-    if proof.revision != expected_revision {
-        return Err(super::signup_captcha::changed());
+fn challenge_session(challenge_id: &str) -> Result<String, ServerFnError> {
+    if !quiz_id(challenge_id) {
+        return Err(required());
     }
-    let Some(id) = proof
-        .challenge_id
-        .as_deref()
-        .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    else {
-        return Err(auth::error(
-            403,
-            "가입 확인을 완료한 뒤 다시 시도해 주세요.",
-        ));
-    };
-    let Some(answers) = proof.answers.as_deref() else {
-        return Err(auth::error(
-            403,
-            "가입 확인을 완료한 뒤 다시 시도해 주세요.",
-        ));
-    };
-    if answers.len() > 20
-        || answers
-            .iter()
-            .any(|answer| normalize_text(answer, MAX_ANSWER_CHARS).is_none())
-    {
-        return Err(auth::error(
-            403,
-            "가입 확인을 완료한 뒤 다시 시도해 주세요.",
-        ));
-    }
-    let session = session_hash_from_request(false)?
-        .ok_or_else(|| auth::error(403, "가입 확인을 완료한 뒤 다시 시도해 주세요."))?;
-    let key = rate_key();
-    take_rate_budget(&key)?;
-    let mut conn = db::connection().await?;
-    let result = consume_on(&mut conn, id, answers, expected_revision, &session)
+    session_hash_from_request(false)?.ok_or_else(required)
+}
+
+pub(super) fn verification_session(challenge_id: &str) -> Result<String, ServerFnError> {
+    let session = challenge_session(challenge_id)?;
+    take_rate_budget(&rate_key())?;
+    Ok(session)
+}
+
+fn continuation_hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+pub(super) async fn verify_on(
+    conn: &mut AsyncPgConnection,
+    revision: &str,
+    id: &str,
+    answers: &[String],
+    session: &str,
+) -> Result<Option<CaptchaProof>, db::TransactionError> {
+    let row = signup_quiz_challenges::table
+        .find(id)
+        .filter(signup_quiz_challenges::session_hash.eq(session))
+        .select(StoredChallenge::as_select())
+        .for_update()
+        .first::<StoredChallenge>(conn)
         .await
-        .map_err(|error| error.0)?;
-    result
+        .optional()?
+        .ok_or_else(required)?;
+    let now = Utc::now();
+    if row.consumed_at.is_some() || row.replaced_at.is_some() || row.expires_at <= now {
+        return Err(required().into());
+    }
+    if row.policy_revision != revision {
+        return Err(changed().into());
+    }
+
+    let expected: Vec<Vec<String>> = serde_json::from_value(row.answers).map_err(db::internal)?;
+    let questions: Vec<QuizQuestion> = serde_json::from_value(row.questions).map_err(db::internal)?;
+    // A failed answer still spends this challenge; only a match gets a continuation.
+    let token = answers_match(answers, &expected, &questions)
+        .then(|| Uuid::new_v4().simple().to_string());
+    let hash = token.as_deref().map(continuation_hash);
+    diesel::update(signup_quiz_challenges::table.find(id))
+        .set((
+            signup_quiz_challenges::consumed_at.eq(now),
+            signup_quiz_challenges::continuation_hash.eq(hash.as_ref().map(|hash| hash.as_slice())),
+        ))
+        .execute(conn)
+        .await?;
+    Ok(token.map(|token| CaptchaProof {
+        revision: revision.to_owned(),
+        token: Some(token),
+        challenge_id: Some(id.to_owned()),
+    }))
+}
+
+pub(super) struct Continuation {
+    challenge_id: String,
+    session_hash: String,
+    token_hash: [u8; 32],
+}
+
+impl Continuation {
+    pub(super) async fn prepare(
+        conn: &mut AsyncPgConnection,
+        proof: CaptchaProof,
+    ) -> Result<Self, ServerFnError> {
+        let id = proof.challenge_id.ok_or_else(required)?;
+        let session = challenge_session(&id)?;
+        let token = proof
+            .token
+            .as_deref()
+            .filter(|token| quiz_id(token))
+            .ok_or_else(required)?;
+        let continuation = Self {
+            challenge_id: id,
+            session_hash: session,
+            token_hash: continuation_hash(token),
+        };
+        continuation.check(conn, &proof.revision, false).await?;
+        Ok(continuation)
+    }
+
+    async fn check(
+        &self,
+        conn: &mut AsyncPgConnection,
+        revision: &str,
+        lock: bool,
+    ) -> Result<(), ServerFnError> {
+        use signup_quiz_challenges as challenges;
+        let query = challenges::table
+            .find(&self.challenge_id)
+            .filter(challenges::policy_revision.eq(revision))
+            .filter(challenges::session_hash.eq(&self.session_hash))
+            .filter(challenges::replaced_at.is_null())
+            .select((challenges::continuation_hash, challenges::expires_at));
+        let row = if lock {
+            query
+                .for_update()
+                .first::<(Option<Vec<u8>>, DateTime<Utc>)>(conn)
+                .await
+        } else {
+            query.first::<(Option<Vec<u8>>, DateTime<Utc>)>(conn).await
+        };
+        match row.optional().map_err(db::internal)? {
+            Some((Some(hash), expires_at))
+                if expires_at > Utc::now()
+                    && bool::from(self.token_hash.as_slice().ct_eq(hash.as_slice())) =>
+            {
+                Ok(())
+            }
+            _ => Err(required()),
+        }
+    }
+
+    pub(super) async fn confirm(
+        self,
+        conn: &mut AsyncPgConnection,
+        revision: &str,
+    ) -> Result<(), ServerFnError> {
+        self.check(conn, revision, true).await?;
+        diesel::update(signup_quiz_challenges::table.find(self.challenge_id))
+            .set(signup_quiz_challenges::continuation_hash.eq(None::<Vec<u8>>))
+            .execute(conn)
+            .await
+            .map_err(db::internal)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

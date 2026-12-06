@@ -52,19 +52,6 @@ fn legacy_choice_settings_become_decimal_answer_strings() {
 }
 
 #[test]
-fn quiz_proof_serializes_answer_indices_as_strings() {
-    let proof = CaptchaProof::quiz(
-        "revision".into(),
-        "challenge".into(),
-        vec!["0".to_owned(), "answer".to_owned()],
-    );
-    assert_eq!(
-        serde_json::to_value(proof).unwrap()["answers"],
-        json!(["0", "answer"])
-    );
-}
-
-#[test]
 fn rejects_a_count_larger_than_the_bank() {
     let settings = json!({
         "count": 2,
@@ -217,44 +204,26 @@ async fn postgres_challenges_resume_replace_burn_and_expire_atomically() {
     assert_eq!(current.remaining_refreshes, 1);
 
     let mut check = AsyncPgConnection::establish(&url).await.unwrap();
-    assert!(consume_on(
+    assert!(verify_for_test(&mut check, policy_revision, &initial.id, "café", &session)
+        .await
+        .is_err());
+    assert!(verify_for_test(
         &mut check,
-        &initial.id,
-        &["café".to_owned()],
         policy_revision,
-        &session,
-    )
-    .await
-    .is_err());
-    assert!(consume_on(
-        &mut check,
         &current.id,
-        &["café".to_owned()],
-        policy_revision,
+        "café",
         &other_session,
     )
     .await
     .is_err());
 
-    let wrong = consume_on(
-        &mut check,
-        &current.id,
-        &["wrong".to_owned()],
-        policy_revision,
-        &session,
-    )
-    .await
-    .unwrap();
-    assert!(wrong.is_err());
-    assert!(consume_on(
-        &mut check,
-        &current.id,
-        &["café".to_owned()],
-        policy_revision,
-        &session,
-    )
-    .await
-    .is_err());
+    let wrong = verify_for_test(&mut check, policy_revision, &current.id, "wrong", &session)
+        .await
+        .unwrap();
+    assert!(wrong.is_none());
+    assert!(verify_for_test(&mut check, policy_revision, &current.id, "café", &session)
+        .await
+        .is_err());
 
     let replacement = redraw_on(
         &mut check,
@@ -280,58 +249,65 @@ async fn postgres_challenges_resume_replace_burn_and_expire_atomically() {
         other => panic!("expected 429, got {other:?}"),
     }
 
-    let success = consume_on(
-        &mut check,
-        &replacement.id,
-        &[" cafe\u{301} ".to_owned()],
-        policy_revision,
-        &session,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(success, ());
-    assert!(consume_on(
-        &mut check,
-        &replacement.id,
-        &["café".to_owned()],
-        policy_revision,
-        &session,
-    )
-    .await
-    .is_err());
-
-    let policy_old = insert_challenge(&mut check, "old-revision", &session, 0)
+    let proof =
+        verify_for_test(&mut check, policy_revision, &replacement.id, " cafe\u{301} ", &session)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(verify_for_test(&mut check, policy_revision, &replacement.id, "café", &session)
         .await
+        .is_err());
+
+    let continuation = continuation_for_test(&proof, &session);
+    assert!(continuation.check(&mut check, policy_revision, false).await.is_ok());
+    assert!(continuation.check(&mut check, "new-revision", false).await.is_err());
+    assert!(continuation_for_test(&proof, &other_session)
+        .check(&mut check, policy_revision, false)
+        .await
+        .is_err());
+    let mut wrong_challenge = continuation_for_test(&proof, &session);
+    wrong_challenge.challenge_id = current.id;
+    assert!(wrong_challenge.check(&mut check, policy_revision, false).await.is_err());
+
+    let mut competing = AsyncPgConnection::establish(&url).await.unwrap();
+    let (left, right) = tokio::join!(
+        confirm_for_test(&mut check, policy_revision, continuation),
+        confirm_for_test(&mut competing, policy_revision, continuation_for_test(&proof, &session)),
+    );
+    assert_ne!(left.is_ok(), right.is_ok());
+    assert!(continuation_for_test(&proof, &session)
+        .check(&mut check, policy_revision, false)
+        .await
+        .is_err());
+
+    let redrawable = insert_challenge(&mut check, policy_revision, &session, 1).await.unwrap();
+    let proof = verify_for_test(&mut check, policy_revision, &redrawable.id, "café", &session)
+        .await
+        .unwrap()
         .unwrap();
-    let policy_changed = consume_on(
-        &mut check,
-        &policy_old.id,
-        &["café".to_owned()],
-        "new-revision",
-        &session,
-    )
+    let continuation = continuation_for_test(&proof, &session);
+    check.transaction::<_, db::TransactionError, _>(async |conn| {
+        redraw_on(conn, policy_revision, &redrawable.id, &session, "quiz-rate-proved").await
+    })
     .await
     .unwrap();
-    assert!(policy_changed.is_err());
+    assert!(confirm_for_test(&mut check, policy_revision, continuation).await.is_err());
 
     let expired = insert_challenge(&mut check, policy_revision, &session, 0)
         .await
         .unwrap();
+    let proof = verify_for_test(&mut check, policy_revision, &expired.id, "café", &session)
+        .await
+        .unwrap()
+        .unwrap();
+    let continuation = continuation_for_test(&proof, &session);
+    continuation.check(&mut check, policy_revision, false).await.unwrap();
     diesel::update(signup_quiz_challenges::table.find(&expired.id))
         .set(signup_quiz_challenges::expires_at.eq(Utc::now() - Duration::seconds(1)))
         .execute(&mut check)
         .await
         .unwrap();
-    assert!(consume_on(
-        &mut check,
-        &expired.id,
-        &["café".to_owned()],
-        policy_revision,
-        &session,
-    )
-    .await
-    .is_err());
+    assert!(confirm_for_test(&mut check, policy_revision, continuation).await.is_err());
 
     diesel::delete(
         signup_quiz_challenges::table.filter(signup_quiz_challenges::session_hash.eq(&session)),
@@ -339,6 +315,35 @@ async fn postgres_challenges_resume_replace_burn_and_expire_atomically() {
     .execute(&mut check)
     .await
     .unwrap();
+}
+
+async fn verify_for_test(
+    conn: &mut AsyncPgConnection,
+    revision: &str,
+    id: &str,
+    answer: &str,
+    session: &str,
+) -> Result<Option<CaptchaProof>, db::TransactionError> {
+    let answers = [answer.to_owned()];
+    conn.transaction(async |conn| verify_on(conn, revision, id, &answers, session).await)
+        .await
+}
+
+fn continuation_for_test(proof: &CaptchaProof, session: &str) -> Continuation {
+    Continuation {
+        challenge_id: proof.challenge_id.clone().unwrap(),
+        session_hash: session.to_owned(),
+        token_hash: continuation_hash(proof.token.as_deref().unwrap()),
+    }
+}
+
+async fn confirm_for_test(
+    conn: &mut AsyncPgConnection,
+    revision: &str,
+    continuation: Continuation,
+) -> Result<(), db::TransactionError> {
+    conn.transaction(async |conn| Ok(continuation.confirm(conn, revision).await?))
+        .await
 }
 
 async fn current_for_test(
@@ -354,7 +359,7 @@ async fn current_for_test(
 
 #[tokio::test]
 #[ignore = "requires a fresh, isolated NYATILAKE_TEST_DATABASE_URL ending in _test"]
-async fn http_quiz_cookie_resume_wrong_answer_and_explicit_redraw() {
+async fn http_quiz_first_step_and_one_use_signup_continuation() {
     use crate::server::{config::Config, private_responses, CONFIG};
     use clap::Parser;
     use dioxus::server::{
@@ -384,6 +389,13 @@ async fn http_quiz_cookie_resume_wrong_answer_and_explicit_redraw() {
     .execute(&mut conn)
     .await
     .unwrap();
+    diesel::sql_query(
+        "INSERT INTO accounts (id, username, display_name, password_hash, is_admin) VALUES \
+         ('quiz-existing', 'quiz_existing', 'quiz_existing', 'unused', false)",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
     drop(conn);
     let app = Router::new()
         .serve_api_application(ServeConfig::new(), crate::ui::App)
@@ -408,15 +420,45 @@ async fn http_quiz_cookie_resume_wrong_answer_and_explicit_redraw() {
         get().send().await.unwrap().json::<Value>().await.unwrap(),
         first
     );
-    let payload = |q: &Value, answer: &str| json!({"username":"quiz_fixture","password":"local-fixture","captcha":{"revision":q["revision"],"challenge_id":q["challenge_id"],"answers":[answer]}});
-    let submit = |value: Value| {
+    let answers = |q: &Value, answer: &str| {
+        json!({"revision":q["revision"],"challenge_id":q["challenge_id"],"answers":[answer]})
+    };
+    let verify = |cookie: &str, q: &Value, answer: &str| {
+        http.post(format!("{endpoint}/verify"))
+            .header("cookie", cookie)
+            .json(&answers(q, answer))
+    };
+    let submit = |cookie: &str, username: &str, proof: &Value| {
         http.post(format!("{base}/api/signup"))
             .header("origin", &base)
             .header("cookie", cookie)
-            .json(&value)
+            .json(&json!({"username":username,"password":"local-fixture","captcha":proof}))
     };
+    let legacy = answers(quiz, "fixture-answer");
     assert_eq!(
-        submit(payload(quiz, "wrong"))
+        submit(cookie, "quiz_fixture", &legacy)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        verify(cookie, quiz, "fixture-answer").send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        verify(cookie, quiz, "wrong")
+            .header("origin", &base)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        verify(cookie, quiz, "fixture-answer")
+            .header("origin", &base)
             .send()
             .await
             .unwrap()
@@ -450,23 +492,79 @@ async fn http_quiz_cookie_resume_wrong_answer_and_explicit_redraw() {
             .status(),
         StatusCode::TOO_MANY_REQUESTS
     );
+    let accepted = verify(cookie, next, "fixture-answer")
+        .header("origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(accepted.headers()["cache-control"], "private, no-store");
+    let proof = accepted.json::<Value>().await.unwrap();
+    assert!(proof.get("answers").is_none());
+
+    let stolen_cookie = format!("{SESSION_COOKIE}={}", Uuid::new_v4().simple());
+    let stolen = submit(&stolen_cookie, "quiz_fixture", &proof)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stolen.status(), StatusCode::FORBIDDEN);
+    assert!(has_captcha_error(stolen).await);
+
+    let mut forged = proof.clone();
+    forged["token"] = json!("00000000000000000000000000000000");
+    let rejected = submit(cookie, "quiz_forged", &forged).send().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+    assert!(has_captcha_error(rejected).await);
+
+    let duplicate = submit(cookie, "quiz_existing", &proof).send().await.unwrap();
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    assert!(!has_captcha_error(duplicate).await);
     assert_eq!(
-        submit(payload(next, "fixture-answer"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        submit(cookie, "quiz_fixture", &proof).send().await.unwrap().status(),
         StatusCode::OK
     );
     assert_eq!(
-        submit(payload(next, "fixture-answer"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        submit(cookie, "quiz_replayed", &proof).send().await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
+
+    let fresh = http.get(&endpoint).send().await.unwrap();
+    let fresh_cookie = fresh.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let fresh = fresh.json::<Value>().await.unwrap();
+    let fresh_proof = verify(&fresh_cookie, &fresh["LocalQuiz"], "fixture-answer")
+        .header("origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fresh_proof.status(), StatusCode::OK);
+    let fresh_proof = fresh_proof.json::<Value>().await.unwrap();
+    let mut conn = db::connection().await.unwrap();
+    diesel::sql_query(
+        "UPDATE extension_admin_settings SET revision=revision+1 WHERE package_id=$1",
+    )
+        .bind::<Text, _>(PACKAGE_ID)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    drop(conn);
+    let changed = submit(&fresh_cookie, "quiz_changed", &fresh_proof).send().await.unwrap();
+    assert_eq!(changed.status(), StatusCode::CONFLICT);
+    assert!(has_captcha_error(changed).await);
     server.abort();
+}
+
+async fn has_captcha_error(response: reqwest::Response) -> bool {
+    use crate::contracts::auth::SIGNUP_CAPTCHA_ERROR;
+
+    response.json::<Value>().await.unwrap()["data"]["ServerError"]["details"][SIGNUP_CAPTCHA_ERROR]
+        .as_bool()
+        .unwrap_or(false)
 }
 
 fn isolated_url() -> String {

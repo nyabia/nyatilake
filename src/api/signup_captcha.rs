@@ -1,4 +1,4 @@
-use crate::contracts::auth::{AdminCaptcha, CaptchaSelection, SignupCaptcha};
+use crate::contracts::auth::{AdminCaptcha, CaptchaProof, CaptchaSelection, SignupCaptcha};
 use dioxus::prelude::*;
 
 #[get("/api/signup/captcha")]
@@ -12,6 +12,16 @@ pub(crate) async fn redraw_signup_quiz(
 ) -> Result<SignupCaptcha, ServerFnError> {
     crate::server::auth::require_same_origin()?;
     crate::server::signup_captcha::redraw_quiz(challenge_id).await
+}
+
+#[post("/api/signup/captcha/verify")]
+pub(crate) async fn verify_signup_quiz(
+    revision: String,
+    challenge_id: String,
+    answers: Vec<String>,
+) -> Result<CaptchaProof, ServerFnError> {
+    crate::server::auth::require_same_origin()?;
+    crate::server::signup_captcha::verify_quiz(&revision, &challenge_id, &answers).await
 }
 
 #[get("/api/admin/extensions/signup-captcha")]

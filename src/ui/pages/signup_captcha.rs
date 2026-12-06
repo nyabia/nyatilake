@@ -1,220 +1,290 @@
-use super::Message;
+use super::{
+    auth::{AccountCredentials, SignupRulesLink},
+    ErrorNotice, Message,
+};
 use crate::{
     api::signup_captcha,
-    contracts::auth::{CaptchaProof, SignupCaptcha},
+    contracts::auth::{CaptchaProof, QuizQuestion, SignupCaptcha, SIGNUP_CAPTCHA_ERROR},
+    models::account::Account,
 };
 use dioxus::prelude::*;
 
-pub(super) type CaptchaPass = Signal<Option<Option<CaptchaProof>>>;
+pub(super) type CaptchaPass = Signal<Option<CaptchaProof>>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct QuizChallengeState {
-    revision: String,
-    challenge_id: String,
-    questions: Vec<crate::contracts::auth::QuizQuestion>,
-    remaining_refreshes: u16,
-    consumed: bool,
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+fn restored_quiz_pass(json: &str, config: &SignupCaptcha, now_ms: u64) -> Option<CaptchaProof> {
+    let SignupCaptcha::LocalQuiz { revision, challenge_id, consumed: true, .. } = config else {
+        return None;
+    };
+    let (saved_at, proof): (u64, CaptchaProof) = serde_json::from_str(json).ok()?;
+    (now_ms.checked_sub(saved_at)? < 15 * 60 * 1000
+        && proof.revision == *revision
+        && proof.challenge_id.as_ref() == Some(challenge_id)
+        && proof.token.as_deref().is_some_and(|token| !token.is_empty()))
+        .then_some(proof)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum QuizPhase {
-    Active,
-    Consumed,
-    Invalidated,
-    Redrawing,
-    Failed,
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+mod tab_quiz {
+    use super::{restored_quiz_pass, CaptchaProof, SignupCaptcha};
+    const KEY: &str = "nyatilake.signup.quiz-pass";
+
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.session_storage().ok().flatten()
+    }
+
+    fn now_ms() -> u64 {
+        web_sys::js_sys::Date::now() as u64
+    }
+
+    pub(super) fn save(proof: &CaptchaProof) {
+        let Some(storage) = storage() else { return };
+        if let Ok(json) = serde_json::to_string(&(now_ms(), proof)) {
+            let _ = storage.set_item(KEY, &json);
+        }
+    }
+
+    pub(super) fn restore(config: &SignupCaptcha) -> Option<CaptchaProof> {
+        let storage = storage()?;
+        let json = storage.get_item(KEY).ok()??;
+        let proof = restored_quiz_pass(&json, config, now_ms());
+        if proof.is_none() {
+            let _ = storage.remove_item(KEY);
+        }
+        proof
+    }
+
+    pub(super) fn clear() {
+        if let Some(storage) = storage() {
+            let _ = storage.remove_item(KEY);
+        }
+    }
+}
+
+pub(super) fn forget_quiz_pass() {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    tab_quiz::clear();
 }
 
 #[component]
-pub(super) fn SignupChallenge(mut pass: CaptchaPass) -> Element {
-    let mut settings = use_server_future(signup_captcha::signup_captcha)?;
-    use_effect(move || {
-        let allowed = matches!(&*settings.read(), Some(Ok(SignupCaptcha::Off)));
-        pass.set(allowed.then_some(None));
-    });
-
-    match settings() {
-        Some(Ok(SignupCaptcha::Off)) => rsx! {},
-        Some(Ok(SignupCaptcha::Required {
-            provider,
-            origin,
-            revision,
-        })) => rsx! {
-            ChallengeFrame { key: "{revision}", pass, origin, revision, provider: provider.name() }
-        },
-        Some(Ok(SignupCaptcha::LocalQuiz {
-            revision,
-            challenge_id,
-            questions,
-            remaining_refreshes,
-            consumed,
-        })) => rsx! {
-            QuizChallenge {
-                key: "{challenge_id}", pass, revision, challenge_id, questions,
-                on_stale: move |_| settings.restart(),
-                remaining_refreshes, consumed,
+pub(super) fn SignupChallenge(token: Option<String>, has_rules: bool, on_account: EventHandler<Account>) -> Element {
+    let mut attempt = use_signal(|| 0_u64);
+    let error = use_signal(|| None::<String>);
+    rsx! {
+        for (generation, invitation) in [(attempt(), token)] {
+            SignupPolicy {
+                key: "{generation}", token: invitation, has_rules, error, on_account,
+                on_reload: move |_| attempt += 1,
             }
-        },
-        Some(_) => rsx! {
-            div { class: "login-captcha",
-                p { class: "section-description", role: "alert", {Message::SignupCaptchaUnavailable.text()} }
-                button { r#type: "button", class: "button button-secondary", onclick: move |_| settings.restart(),
-                    {Message::SignupCaptchaRetry.text()}
-                }
-            }
-        },
-        None => {
-            rsx! { p { class: "section-description", role: "status", {Message::SignupCaptchaLoading.text()} } }
         }
     }
 }
 
 #[component]
-fn QuizChallenge(
-    mut pass: CaptchaPass,
-    revision: String,
-    challenge_id: String,
-    questions: Vec<crate::contracts::auth::QuizQuestion>,
-    remaining_refreshes: u16,
-    consumed: bool,
-    on_stale: EventHandler<()>,
+fn SignupPolicy(
+    token: Option<String>,
+    has_rules: bool,
+    mut error: Signal<Option<String>>,
+    on_account: EventHandler<Account>,
+    on_reload: EventHandler<()>,
 ) -> Element {
-    let initial_state = QuizChallengeState {
-        revision,
-        challenge_id,
-        questions,
-        remaining_refreshes,
-        consumed,
-    };
-    let mut challenge = use_signal(|| initial_state);
-    let mut answers = use_signal(|| vec![String::new(); challenge.peek().questions.len()]);
-    let mut phase = use_signal(|| {
-        if consumed {
-            QuizPhase::Consumed
-        } else {
-            QuizPhase::Active
+    let settings = use_server_future(signup_captcha::signup_captcha)?;
+    let mut replacement = use_signal(|| None::<SignupCaptcha>);
+    let mut pass: CaptchaPass = use_signal(|| None);
+    let mut frame_attempt = use_signal(|| 0_u64);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    use_effect(move || {
+        let fetched = settings.read();
+        let redraw = replacement.read();
+        if let Some(config) = redraw.as_ref().or_else(|| fetched.as_ref()?.as_ref().ok()) {
+            if let Some(proof) = tab_quiz::restore(config) {
+                pass.set(Some(proof));
+            }
         }
     });
-    let mut error = use_signal(|| None::<String>);
-    let redraw = move |_| {
-        if *phase.peek() == QuizPhase::Redrawing || challenge.peek().remaining_refreshes == 0 {
+    let fetched = settings.read();
+    let redraw = replacement.read();
+    let config = redraw.as_ref().or_else(|| fetched.as_ref()?.as_ref().ok());
+    let (quiz_verified, external, widget) = match config {
+        Some(SignupCaptcha::Off) => (false, false, rsx! {}),
+        Some(SignupCaptcha::Required { provider, origin, revision }) => (false, true, rsx! {
+            for generation in [frame_attempt()] {
+                ChallengeFrame {
+                    key: "{generation}", pass, origin: origin.clone(), revision: revision.clone(),
+                    provider: provider.name(),
+                }
+            }
+        }),
+        Some(SignupCaptcha::LocalQuiz { revision, challenge_id, questions, remaining_refreshes, consumed }) => {
+            if pass.read().is_none() {
+                return rsx! {
+                    section { class: "login-card",
+                        h1 { {Message::Signup.text()} }
+                        for id in [challenge_id] {
+                            QuizChallenge {
+                                key: "{id}", pass, error, revision: revision.clone(),
+                                challenge_id: id.clone(), questions: questions.clone(),
+                                remaining_refreshes: *remaining_refreshes, consumed: *consumed,
+                                on_redraw: move |next| replacement.set(Some(next)), on_reload,
+                            }
+                        }
+                        if has_rules { SignupRulesLink {} }
+                    }
+                };
+            }
+            (true, false, rsx! {})
+        }
+        _ => {
+            return rsx! {
+                section { class: "login-card",
+                    h1 { {Message::Signup.text()} }
+                    if fetched.is_none() {
+                        p { class: "section-description", role: "status", {Message::SignupCaptchaLoading.text()} }
+                    } else {
+                        ErrorNotice { message: error().unwrap_or_else(|| Message::SignupCaptchaUnavailable.text()) }
+                        button { r#type: "button", class: "button button-secondary", onclick: move |_| {
+                            error.set(None);
+                            on_reload.call(());
+                        }, {Message::SignupCaptchaRetry.text()} }
+                    }
+                    if has_rules { SignupRulesLink {} }
+                }
+            };
+        }
+    };
+    rsx! {
+        AccountCredentials {
+            action: Message::Signup, token, has_rules, error, on_account, quiz_verified,
+            captcha_pass: (quiz_verified || external).then_some(pass),
+            on_failure: move |err: ServerFnError| {
+                if matches!(&err, ServerFnError::ServerError { details: Some(details), .. }
+                    if details.get(SIGNUP_CAPTCHA_ERROR).and_then(serde_json::Value::as_bool) == Some(true))
+                {
+                    if matches!(&err, ServerFnError::ServerError { code: 403 | 409, .. }) {
+                        forget_quiz_pass();
+                    }
+                    pass.set(None);
+                    on_reload.call(());
+                } else if external {
+                    pass.set(None);
+                    frame_attempt += 1;
+                }
+            },
+            {widget}
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuizRequest {
+    Verify,
+    Redraw,
+}
+
+#[component]
+fn QuizChallenge(
+    mut pass: CaptchaPass,
+    mut error: Signal<Option<String>>,
+    revision: String,
+    challenge_id: String,
+    questions: Vec<QuizQuestion>,
+    remaining_refreshes: u16,
+    consumed: bool,
+    on_redraw: EventHandler<SignupCaptcha>,
+    on_reload: EventHandler<()>,
+) -> Element {
+    let mut pending = use_signal(|| None::<QuizRequest>);
+    let request = pending();
+    let inactive = consumed || request.is_some();
+    let count = questions.len();
+    let verify_id = challenge_id.clone();
+    let verify = move |event: FormEvent| {
+        event.prevent_default();
+        if consumed || count == 0 || pending.peek().is_some() {
             return;
         }
-        pass.set(None);
+        let mut answers = vec![String::new(); count];
+        for (name, value) in event.values() {
+            if let Some(slot) = name.strip_prefix("quiz-answer-")
+                .and_then(|name| name.parse::<usize>().ok())
+                .and_then(|index| answers.get_mut(index))
+            {
+                if let dioxus::html::FormValue::Text(answer) = value {
+                    *slot = answer;
+                }
+            }
+        }
+        if answers.iter().any(|answer| answer.trim().is_empty()) {
+            error.set(Some(Message::SignupQuizIncomplete.text()));
+            return;
+        }
+        pending.set(Some(QuizRequest::Verify));
         error.set(None);
-        let current = challenge.peek().clone();
-        phase.set(QuizPhase::Redrawing);
-        let challenge_id = current.challenge_id;
+        let revision = revision.clone();
+        let id = verify_id.clone();
         spawn(async move {
-            match signup_captcha::redraw_signup_quiz(challenge_id).await {
-                Ok(SignupCaptcha::LocalQuiz {
-                    revision,
-                    challenge_id,
-                    questions,
-                    remaining_refreshes,
-                    consumed,
-                }) => {
-                    let count = questions.len();
-                    challenge.set(QuizChallengeState {
-                        revision,
-                        challenge_id,
-                        questions,
-                        remaining_refreshes,
-                        consumed,
-                    });
-                    answers.set(vec![String::new(); count]);
-                    phase.set(if consumed {
-                        QuizPhase::Consumed
-                    } else {
-                        QuizPhase::Active
-                    });
+            match signup_captcha::verify_signup_quiz(revision, id, answers).await {
+                Ok(proof) => {
+                    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                    tab_quiz::save(&proof);
+                    pass.set(Some(proof));
                 }
-                Ok(_) => {
-                    error.set(Some(Message::SignupQuizRedrawFailed.text()));
-                    phase.set(QuizPhase::Invalidated);
-                    on_stale.call(());
-                }
-                Err(ServerFnError::ServerError {
-                    code: 403 | 409, ..
-                }) => {
-                    on_stale.call(());
-                }
-                Err(_) => {
-                    error.set(Some(Message::SignupQuizRedrawFailed.text()));
-                    phase.set(QuizPhase::Failed);
-                }
+                Err(err) => quiz_failed(err, Message::SignupQuizVerifyFailed, pending, error, on_reload),
             }
         });
     };
-
-    use_effect(move || {
-        let current = challenge();
-        let values = answers();
-        if phase() == QuizPhase::Active
-            && values.len() == current.questions.len()
-            && values.iter().all(|answer| !answer.trim().is_empty())
-        {
-            pass.set(Some(Some(CaptchaProof::quiz(
-                current.revision,
-                current.challenge_id,
-                values,
-            ))));
-        } else {
-            pass.set(None);
+    let redraw = move |_| {
+        if remaining_refreshes == 0 || pending.peek().is_some() {
+            return;
         }
-    });
-
-    let current = challenge();
-    let current_phase = phase();
-    let can_redraw = current.remaining_refreshes > 0 && current_phase != QuizPhase::Redrawing;
-    let status_message = match current_phase {
-        QuizPhase::Active => Message::SignupQuizPrompt.text(),
-        QuizPhase::Consumed => Message::SignupQuizConsumed.text(),
-        QuizPhase::Invalidated => Message::SignupQuizInvalidated.text(),
-        QuizPhase::Redrawing => Message::SignupQuizRedrawing.text(),
-        QuizPhase::Failed => error().unwrap_or_else(|| Message::SignupQuizRedrawFailed.text()),
+        pending.set(Some(QuizRequest::Redraw));
+        error.set(None);
+        let id = challenge_id.clone();
+        spawn(async move {
+            match signup_captcha::redraw_signup_quiz(id).await {
+                Ok(next @ SignupCaptcha::LocalQuiz { .. }) => on_redraw.call(next),
+                Ok(_) => on_reload.call(()),
+                Err(err) => quiz_failed(err, Message::SignupQuizRedrawFailed, pending, error, on_reload),
+            }
+        });
+    };
+    let status = match request {
+        Some(QuizRequest::Redraw) => Message::SignupQuizRedrawing,
+        Some(QuizRequest::Verify) => Message::SignupQuizVerifying,
+        None if consumed && remaining_refreshes == 0 => Message::SignupQuizExhausted,
+        None if consumed => Message::SignupQuizConsumed,
+        None => Message::SignupQuizPrompt,
     };
     rsx! {
-        div { class: "login-captcha signup-quiz space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800 dark:bg-slate-900",
-            div { class: "flex flex-wrap items-center justify-between gap-3",
-                p { class: "text-sm leading-6 text-slate-700 dark:text-slate-200", role: "status", aria_live: "polite", "{status_message}" }
-                p { class: "text-sm font-medium text-slate-600 dark:text-slate-300", aria_label: if current.remaining_refreshes == 0 { Message::SignupQuizRemainingNone.text() } else { crate::ui::i18n::signup_quiz_remaining(current.remaining_refreshes) },
-                    if current.remaining_refreshes == 0 {
-                        {Message::SignupQuizRemainingNone.text()}
-                    } else {
-                        {crate::ui::i18n::signup_quiz_remaining(current.remaining_refreshes)}
-                    }
-                }
+        form { class: "signup-quiz", method: "post", onsubmit: verify, aria_busy: request.is_some(),
+            h2 { class: "signup-step", {Message::SignupQuizStep.text()} }
+            div { class: "signup-quiz-meta",
+                p { class: "section-description", role: "status", {status.text()} }
+                p { class: "signup-quiz-remaining", {crate::ui::i18n::signup_quiz_remaining(remaining_refreshes)} }
             }
-            if let Some(message) = error() {
-                p { class: "rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800 dark:bg-rose-950 dark:text-rose-200", role: "alert", "{message}" }
-            }
-            for (question_index, question) in current.questions.iter().enumerate() {
-                fieldset { key: "{current.challenge_id}-{question_index}", class: "space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700", disabled: current_phase != QuizPhase::Active,
-                    legend { class: "max-w-full px-1 text-base font-semibold leading-6", "{question_index + 1}. {question.prompt}" }
+            if let Some(message) = error() { ErrorNotice { message } }
+            for (index, question) in questions.iter().enumerate() {
+                fieldset { class: "signup-quiz-question", disabled: inactive,
+                    legend { "{index + 1}. {question.prompt}" }
                     if question.choices.is_empty() {
-                        label { class: "block text-sm font-medium", r#for: "quiz-answer-{current.challenge_id}-{question_index}",
-                            {Message::SignupQuizAnswerLabel.text()}
+                        div { class: "login-field",
+                            label { r#for: "quiz-answer-{index}", {Message::SignupQuizAnswerLabel.text()} }
                             input {
-                                id: "quiz-answer-{current.challenge_id}-{question_index}",
-                                class: "mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base shadow-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-200 dark:border-slate-700 dark:bg-slate-950",
-                                r#type: "text", required: true, maxlength: 200, autocomplete: "off", spellcheck: false,
+                                id: "quiz-answer-{index}", name: "quiz-answer-{index}", r#type: "text",
+                                required: true, maxlength: 200, autocomplete: "off", spellcheck: false,
                                 placeholder: Message::SignupQuizAnswerPlaceholder.text(),
-                                value: "{answers.read().get(question_index).cloned().unwrap_or_default()}",
-                                oninput: move |event| answers.write()[question_index] = event.value(),
+                                onmounted: move |event| focus_first(event, index == 0 && !consumed),
                             }
                         }
-                        p { class: "text-xs text-slate-500 dark:text-slate-400", {Message::SignupQuizTextHint.text()} }
                     } else {
-                        p { class: "text-sm text-slate-600 dark:text-slate-300", {Message::SignupQuizChoicesHint.text()} }
-                        div { class: "grid gap-2", role: "radiogroup", aria_label: "문제 {question_index + 1} 선택지",
+                        p { class: "section-description", {Message::SignupQuizChoicesHint.text()} }
+                        div { class: "signup-quiz-choices",
                             for (choice_index, choice) in question.choices.iter().enumerate() {
-                                label { class: "flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-slate-200 px-3 py-2 text-sm hover:bg-slate-50 has-[:checked]:border-teal-600 has-[:checked]:bg-teal-50 dark:border-slate-700 dark:hover:bg-slate-800 dark:has-[:checked]:border-teal-400 dark:has-[:checked]:bg-teal-950",
+                                label { class: "signup-quiz-choice",
                                     input {
-                                        r#type: "radio", name: "quiz-{current.challenge_id}-{question_index}",
+                                        r#type: "radio", name: "quiz-answer-{index}",
                                         value: "{choice_index}", required: true,
-                                        checked: answers.read().get(question_index).is_some_and(|answer| answer == &choice_index.to_string()),
-                                        onchange: move |_| answers.write()[question_index] = choice_index.to_string(),
+                                        onmounted: move |event| focus_first(event, index == 0 && choice_index == 0 && !consumed),
                                     }
                                     span { "{choice}" }
                                 }
@@ -223,17 +293,51 @@ fn QuizChallenge(
                     }
                 }
             }
-            div { class: "flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between",
-                if can_redraw {
-                    button { r#type: "button", class: "inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800",
-                        onclick: redraw,
-                        span { class: "mr-2", aria_hidden: "true", lucide_dioxus::RefreshCw {} }
-                        {Message::SignupQuizRedraw.text()}
+            div { class: "signup-quiz-actions",
+                if !consumed {
+                    button { r#type: "submit", class: "button button-primary", disabled: inactive || count == 0,
+                        {Message::SignupQuizContinue.text()} lucide_dioxus::ArrowRight {}
                     }
                 }
-
+                if remaining_refreshes > 0 {
+                    button { r#type: "button", class: "button button-secondary", disabled: request.is_some(),
+                        onclick: redraw, onmounted: move |event| focus_first(event, consumed),
+                        lucide_dioxus::RefreshCw {} {Message::SignupQuizRedraw.text()}
+                    }
+                } else if consumed {
+                    button { r#type: "button", class: "button button-secondary", onclick: move |_| {
+                        error.set(None);
+                        on_reload.call(());
+                    }, onmounted: move |event| focus_first(event, true), {Message::SignupCaptchaRetry.text()} }
+                }
             }
         }
+    }
+}
+
+fn focus_first(event: MountedEvent, first: bool) {
+    if first {
+        spawn(async move { let _ = event.set_focus(true).await; });
+    }
+}
+
+fn quiz_failed(
+    err: ServerFnError,
+    fallback: Message,
+    mut pending: Signal<Option<QuizRequest>>,
+    mut error: Signal<Option<String>>,
+    on_reload: EventHandler<()>,
+) {
+    let throttled = matches!(&err, ServerFnError::ServerError { code: 429, .. });
+    error.set(Some(match err {
+        ServerFnError::ServerError { message, .. } => message,
+        _ => fallback.text(),
+    }));
+    if throttled {
+        pending.set(None);
+    } else {
+        // A lost response may already have consumed or replaced this challenge.
+        on_reload.call(());
     }
 }
 
@@ -392,10 +496,10 @@ fn use_frame_messages(
                         && token.len() <= crate::contracts::auth::MAX_TOKEN_BYTES
                         && token.bytes().all(|byte| byte.is_ascii_graphic()) =>
                 {
-                    pass.set(Some(Some(CaptchaProof::external(
+                    pass.set(Some(CaptchaProof::external(
                         revision.clone(),
                         token.to_owned(),
-                    ))));
+                    )));
                     state.set(FrameState::Solved);
                 }
                 (Some("expired"), Some("")) => {
@@ -418,4 +522,25 @@ fn use_frame_messages(
             *listener.borrow_mut() = Some(handler);
         }
     });
+}
+
+#[cfg(test)]
+#[test]
+fn reload_restores_only_a_recent_proof_for_the_same_consumed_round() {
+    let round = |revision: &str, id: &str, consumed| SignupCaptcha::LocalQuiz {
+        revision: revision.into(), challenge_id: id.into(), questions: vec![],
+        remaining_refreshes: 0, consumed,
+    };
+    let proof = CaptchaProof {
+        revision: "policy-a".into(), challenge_id: Some("round-a".into()),
+        token: Some("server-continuation".into()),
+    };
+    let saved = serde_json::to_string(&(100, &proof)).unwrap();
+    let solved = round("policy-a", "round-a", true);
+    assert_eq!(restored_quiz_pass(&saved, &solved, 101), Some(proof));
+    assert!(restored_quiz_pass("", &solved, 101).is_none());
+    assert!(restored_quiz_pass(&saved, &solved, 900_100).is_none());
+    assert!(restored_quiz_pass(&saved, &round("policy-a", "round-a", false), 101).is_none());
+    assert!(restored_quiz_pass(&saved, &round("policy-b", "round-a", true), 101).is_none());
+    assert!(restored_quiz_pass(&saved, &round("policy-a", "round-b", true), 101).is_none());
 }

@@ -86,17 +86,33 @@ pub fn AccountForm(joining: bool) -> Element {
     };
 
     let initial_setup = site.initial_setup;
-    let mut captcha_pass: signup_captcha::CaptchaPass = use_signal(|| None);
-    let mut captcha_attempt = use_signal(|| 0_u64);
 
     let state = use_context::<AppState>();
     let signed_in = (state.account)().is_some();
     let nav = navigator();
-    let mut needs_code = use_signal(|| false);
-    let mut username_field = use_signal(|| None::<Rc<MountedData>>);
-    let mut otp_field = use_signal(|| None::<Rc<MountedData>>);
-    let mut busy = use_signal(|| false);
-    let mut error = use_signal(|| None::<String>);
+    let error = use_signal(|| None::<String>);
+    let on_account = use_callback(move |account: crate::models::account::Account| {
+        signup_captcha::forget_quiz_pass();
+        if let Some(Ok(site)) = info.write().as_mut() {
+            site.initial_setup = false;
+        }
+        let account_id = account.id.clone();
+        state.set_account(Some(account));
+        let viewer_revision = *state.viewer_revision.peek();
+        let settings_epochs = state.settings_epochs();
+        spawn(async move {
+            if let Ok(settings) = api::settings::settings().await {
+                if settings.account.id == account_id && viewer_revision == *state.viewer_revision.peek() {
+                    state.apply_settings(settings, settings_epochs);
+                }
+            }
+            if joining {
+                nav.replace(Route::Timeline {});
+            } else {
+                nav.push(Route::Timeline {});
+            }
+        });
+    });
     let invitation = use_signup_invitation(joining);
 
     let invitation = invitation.read();
@@ -112,14 +128,14 @@ pub fn AccountForm(joining: bool) -> Element {
 
     if joining && signed_in {
         return rsx! {
-            main { class: "login-main", section { class: "login-card",
+            main { class: "login-main signup-main", section { class: "login-card",
                 h1 { "{site_name}" }
                 Link { to: Route::Timeline {}, class: "button button-primary", {Message::OpenApp.text()} }
             } }
         };
     }
     if joining && (loading_site || ((state.interactive)() && invitation.is_none())) {
-        return rsx! { main { class: "login-main", section { class: "login-card", aria_busy: true, h1 { "{heading}" } } } };
+        return rsx! { main { class: "login-main signup-main", section { class: "login-card", aria_busy: true, h1 { "{heading}" } } } };
     }
     if joining
         && (invitation.as_ref().is_some_and(Result::is_err)
@@ -135,21 +151,66 @@ pub fn AccountForm(joining: bool) -> Element {
                 Message::SignupClosed
             });
         return rsx! {
-            main { class: "login-main", section { class: "login-card",
+            main { class: "login-main signup-main", section { class: "login-card",
                 h1 { "{heading}" }
                 p { {message.text()} }
                 Link { to: Route::Login {}, class: "public-home-link", {Message::Login.text()} }
             } }
         };
     }
+    let has_rules = joining && !initial_setup && site.has_rules;
+    if checking_captcha {
+        return rsx! {
+            main { class: "login-main signup-main",
+                signup_captcha::SignupChallenge { token, has_rules, on_account }
+            }
+        };
+    }
+    let signup_link = (!joining && !signed_in && (initial_setup || site.registration_open))
+        .then_some(if initial_setup { Message::InitialSetup } else { Message::Signup });
+    rsx! {
+        main { class: if joining { "login-main signup-main" } else { "login-main" },
+            AccountCredentials { action, error, signup_link, on_account, children: rsx! {} }
+        }
+    }
+}
+
+#[component]
+pub(super) fn SignupRulesLink() -> Element {
+    rsx! {
+        Link { class: "public-home-link", to: Route::Rules {}, new_tab: true,
+            rel: "noopener noreferrer", {Message::SignupRulesLink.text()} }
+    }
+}
+
+#[component]
+pub(super) fn AccountCredentials(
+    action: Message,
+    mut error: Signal<Option<String>>,
+    on_account: EventHandler<crate::models::account::Account>,
+    token: Option<String>,
+    signup_link: Option<Message>,
+    captcha_pass: Option<signup_captcha::CaptchaPass>,
+    #[props(default)] has_rules: bool,
+    #[props(default)] quiz_verified: bool,
+    #[props(default)] on_failure: EventHandler<ServerFnError>,
+    children: Element,
+) -> Element {
+    let joining = action != Message::Login;
+    let bootstrap = action == Message::InitialSetup;
+    let heading = action.text();
+    let mut info = use_site_info();
+    let mut needs_code = use_signal(|| false);
+    let mut username_field = use_signal(|| None::<Rc<MountedData>>);
+    let mut otp_field = use_signal(|| None::<Rc<MountedData>>);
+    let mut busy = use_signal(|| false);
     let challenge = needs_code();
     let submitting = busy();
-    let captcha_blocked = checking_captcha && captcha_pass.read().is_none();
+    let captcha_blocked = captcha_pass.is_some_and(|pass| pass.read().is_none());
     let submit_label = if challenge { Message::LoginOtpSubmit.text() } else { heading.clone() };
 
     rsx! {
-        main { class: "login-main",
-            form { class: "login-card", method: "post",
+        form { class: "login-card login-account-form", method: "post",
             onreset: move |event| {
                 if busy() {
                     event.prevent_default();
@@ -168,9 +229,9 @@ pub fn AccountForm(joining: bool) -> Element {
                 if busy() {
                     return;
                 }
-                let captcha = if checking_captcha {
-                    let Some(proof) = captcha_pass() else { return; };
-                    proof
+                let captcha = if let Some(pass) = captcha_pass {
+                    let Some(proof) = pass() else { return; };
+                    Some(proof)
                 } else {
                     None
                 };
@@ -191,25 +252,8 @@ pub fn AccountForm(joining: bool) -> Element {
                     };
                     match result {
                         Ok(account) => {
-                            if let Some(Ok(site)) = info.write().as_mut() {
-                                site.initial_setup = false;
-                            }
-                            let account_id = account.id.clone();
-                            state.set_account(Some(account));
-                            let viewer_revision = *state.viewer_revision.peek();
-                            let settings_epochs = state.settings_epochs();
-                            if let Ok(settings) = api::settings::settings().await {
-                                if settings.account.id == account_id
-                                    && viewer_revision == *state.viewer_revision.peek()
-                                {
-                                    state.apply_settings(settings, settings_epochs);
-                                }
-                            }
-                            if joining {
-                                nav.replace(Route::Timeline {});
-                            } else {
-                                nav.push(Route::Timeline {});
-                            }
+                            on_account.call(account);
+                            return;
                         }
                         Err(ServerFnError::ServerError { code: crate::contracts::auth::LOGIN_OTP_REQUIRED, .. })
                             if !joining && !challenge =>
@@ -217,15 +261,18 @@ pub fn AccountForm(joining: bool) -> Element {
                             needs_code.set(true);
                         }
                         Err(err) => {
-                            let message = if joining { err.to_string() } else { login_error(&err, challenge) };
+                            let message = match &err {
+                                ServerFnError::ServerError { message, .. } if joining => message.clone(),
+                                _ if joining => Message::SignupFailed.text(),
+                                _ => login_error(&err, challenge),
+                            };
                             error.set(Some(message));
 
                             if let Some(field) = otp_field() {
                                 focus_account_field(field);
                             }
-                            if checking_captcha {
-                                captcha_pass.set(None);
-                                captcha_attempt += 1;
+                            if joining {
+                                on_failure.call(err);
                             }
                             if bootstrap {
                                 if let Ok(site) = api::site::site_info().await {
@@ -240,6 +287,8 @@ pub fn AccountForm(joining: bool) -> Element {
                 h1 { "{heading}" }
                 if bootstrap {
                     p { class: "section-description", {Message::InitialSetupHint.text()} }
+                } else if quiz_verified {
+                    p { class: "signup-step", {Message::SignupCredentialsStep.text()} }
                 }
                 div { class: "login-field",
                     label { r#for: "username", {Message::LoginUsername.text()} }
@@ -247,7 +296,13 @@ pub fn AccountForm(joining: bool) -> Element {
                         id: "username", name: "username", autocomplete: "username", autofocus: true,
                         readonly: submitting || challenge, required: !challenge,
                         tabindex: challenge.then_some("-1"),
-                        onmounted: move |event| username_field.set(Some(event.data())),
+                        onmounted: move |event| {
+                            let field = event.data();
+                            if quiz_verified {
+                                focus_account_field(field.clone());
+                            }
+                            username_field.set(Some(field));
+                        },
                     } }
                 }
                 div { class: (!challenge).then_some("login-field"), hidden: challenge,
@@ -277,9 +332,7 @@ pub fn AccountForm(joining: bool) -> Element {
                         p { id: "login-otp-hint", class: "section-description", {Message::LoginOtpHint.text()} }
                     }
                 }
-                if checking_captcha {
-                    signup_captcha::SignupChallenge { key: "{captcha_attempt}", pass: captcha_pass }
-                }
+                {children}
                 if let Some(message) = error() { ErrorNotice { message } }
                 button { r#type: "submit", class: "button button-primary login-submit", disabled: submitting || captcha_blocked,
                     if submitting {
@@ -293,16 +346,12 @@ pub fn AccountForm(joining: bool) -> Element {
                     button { r#type: "reset", class: "button button-secondary", disabled: submitting,
                         {Message::LoginOtpBack.text()}
                     }
-                } else if !joining && !signed_in && (initial_setup || site.registration_open) {
+                } else if let Some(link) = signup_link {
                     Link { to: Route::Signup {}, class: "public-home-link",
-                        {if initial_setup { Message::InitialSetup } else { Message::Signup }.text()}
+                        {link.text()}
                     }
                 }
-                if joining && !initial_setup && site.has_rules {
-                    Link { class: "public-home-link", to: Route::Rules {}, new_tab: true,
-                        rel: "noopener noreferrer", {Message::SignupRulesLink.text()} }
-                }
-            }
+                if has_rules { SignupRulesLink {} }
         }
     }
 }
