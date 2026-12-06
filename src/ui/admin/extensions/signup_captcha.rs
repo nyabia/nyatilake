@@ -21,18 +21,45 @@ pub(super) fn CaptchaSettings(config: Resource<Result<AdminCaptcha, ServerFnErro
 }
 
 #[component]
-fn CaptchaForm(policy: AdminCaptcha, mut reload: Resource<Result<AdminCaptcha, ServerFnError>>) -> Element {
-    let mut provider_id = use_signal(|| policy.selection.as_ref().map(|selection| selection.package_id.clone()).unwrap_or_default());
-    let mut site_key = use_signal(|| policy.selection.as_ref().map(|selection| selection.site_key.clone()).unwrap_or_default());
+fn CaptchaForm(
+    policy: AdminCaptcha,
+    mut reload: Resource<Result<AdminCaptcha, ServerFnError>>,
+) -> Element {
+    let mut provider_id = use_signal(|| {
+        policy
+            .selection
+            .as_ref()
+            .map(|selection| selection.package_id.clone())
+            .unwrap_or_default()
+    });
+    let mut site_key = use_signal(|| {
+        policy
+            .selection
+            .as_ref()
+            .map(|selection| selection.site_key.clone())
+            .unwrap_or_default()
+    });
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let selected_id = provider_id();
     let selected = policy.packages.iter().find(|item| item.id == selected_id);
-    let missing_current = policy.selection.as_ref().filter(|current| !policy.packages.iter().any(|item| item.id == current.package_id));
-    let selectable = selected.is_some_and(|item| item.enabled && item.secret_ready) && policy.widget_origin.is_some();
-    let next = selected.filter(|_| selectable).map(|item| (item.id.clone(), item.digest.clone()));
+    let missing_current = policy.selection.as_ref().filter(|current| {
+        !policy
+            .packages
+            .iter()
+            .any(|item| item.id == current.package_id)
+    });
+    let local_quiz =
+        selected.is_some_and(|item| item.provider == crate::extensions::CaptchaProvider::LocalQuiz);
+    let selectable = selected.is_some_and(|item| item.enabled && item.secret_ready)
+        && (local_quiz || policy.widget_origin.is_some());
+    let next = selected
+        .filter(|_| selectable)
+        .map(|item| (item.id.clone(), item.digest.clone()));
     let saved = policy.selection.clone();
-    let status = if policy.ready { Message::AdminCaptchaActive } else if policy.selection.is_some() {
+    let status = if policy.ready {
+        Message::AdminCaptchaActive
+    } else if policy.selection.is_some() {
         Message::AdminCaptchaBlocked
     } else {
         Message::AdminCaptchaOff
@@ -42,7 +69,9 @@ fn CaptchaForm(policy: AdminCaptcha, mut reload: Resource<Result<AdminCaptcha, S
 
     rsx! {
         p { role: "status", {status.text()} }
-        if let Some(origin) = &policy.widget_origin {
+        if local_quiz {
+            p { class: "section-description", {Message::AdminCaptchaQuizHint.text()} }
+        } else if let Some(origin) = &policy.widget_origin {
             p { {Message::AdminCaptchaOrigin.text()} " " code { "{origin}" } }
         } else {
             p { class: "section-description", {Message::AdminCaptchaOriginMissing.text()} }
@@ -96,13 +125,15 @@ fn CaptchaForm(policy: AdminCaptcha, mut reload: Resource<Result<AdminCaptcha, S
                 if !item.enabled {
                     p { class: "section-description", {Message::AdminCaptchaPackageUnavailable.text()} }
                 }
-                if !item.secret_ready {
+                if !item.secret_ready && !local_quiz {
                     p { class: "section-description", {Message::AdminCaptchaSecretMissing.text()} }
                 }
-                label { r#for: "signup-captcha-site-key", {Message::AdminCaptchaSiteKey.text()} }
-                input { id: "signup-captcha-site-key", value: site_key(), maxlength: 128, required: true,
-                    disabled: !selectable || busy(), autocomplete: "off", spellcheck: false,
-                    oninput: move |event| site_key.set(event.value()),
+                if !local_quiz {
+                    label { r#for: "signup-captcha-site-key", {Message::AdminCaptchaSiteKey.text()} }
+                    input { id: "signup-captcha-site-key", value: site_key(), maxlength: 128, required: true,
+                        disabled: !selectable || busy(), autocomplete: "off", spellcheck: false,
+                        oninput: move |event| site_key.set(event.value()),
+                    }
                 }
             }
             if let Some(message) = error() { ErrorNotice { message } }

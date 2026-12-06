@@ -36,6 +36,29 @@ fn updates_do_not_approve_previously_declined_capabilities() {
     assert_eq!(approved(&updated.manifest, current, &fresh_provision()).unwrap(), ["presentation"]);
 }
 
+#[test]
+fn admin_page_approval_is_required_on_install_and_update() {
+    let id = "org.example.admin";
+    let manifest = json!({
+        "manifest_version":1,"id":id,"version":"1.0.0","name":"Admin","license":"MIT",
+        "capabilities":["admin-page"],"admin_page":{"entry":"admin/index.html","assets":[]}
+    });
+    let package = Bundle::load(manifest.to_string().as_bytes(), |path| {
+        assert_eq!(path, "admin/index.html");
+        Ok(b"<html></html>".as_slice().into())
+    }).unwrap();
+    assert!(approved(&package.manifest, None, &Action::Install { approve: &[] }).is_err());
+    assert!(approved(&package.manifest, None, &Action::Install { approve: &["profile".into()] }).is_err());
+    assert_eq!(approved(&package.manifest, None, &Action::Install { approve: &["admin-page".into()] }).unwrap(), ["admin-page"]);
+
+    let row = Installed {
+        id: id.into(), digest: "old".into(), manifest: json!({}),
+        approved: vec!["admin-page".into()], enabled: true, generation: 1,
+    };
+    assert!(approved(&package.manifest, Some((&row, &package.manifest)), &update(false, false)).is_err());
+    assert_eq!(approved(&package.manifest, Some((&row, &package.manifest)), &update(true, false)).unwrap(), ["admin-page"]);
+}
+
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
 async fn activation_is_digest_checked_and_never_partially_committed() {

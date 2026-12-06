@@ -57,6 +57,10 @@ fn PackageCard(package: Package, reload: EventHandler<()>) -> Element {
                     div { dt { {Message::PublicProfileFields.text()} } dd { for iri in package.properties { div { "{iri}" } } } }
                 }
             }
+            if let Some(page) = package.admin_page {
+                p { class: "warning", {Message::AdminPageSameOriginWarning.text()} }
+                a { class: "button", href: "/admin/addins/{package.id}/{package.digest}/{page.entry}", {Message::AdminPageOpen.text()} }
+            }
             for point in package.operations {
                 operations::OperationsPanel { id: package.id.clone(), digest: package.digest.clone(), point }
             }

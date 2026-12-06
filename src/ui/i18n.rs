@@ -200,6 +200,8 @@ messages! {
     ExtensionCapabilities => "extension-capabilities",
     ExtensionDisable => "extension-disable",
     ExtensionEnable => "extension-enable",
+    AdminPageOpen => "admin-page-open",
+    AdminPageSameOriginWarning => "admin-page-same-origin-warning",
     AdminCaptchaTitle => "admin-captcha-title",
     AdminCaptchaHint => "admin-captcha-hint",
     AdminCaptchaActive => "admin-captcha-active",
@@ -211,6 +213,7 @@ messages! {
     AdminCaptchaProvider => "admin-captcha-provider",
     AdminCaptchaPackageUnavailable => "admin-captcha-package-unavailable",
     AdminCaptchaSecretMissing => "admin-captcha-secret-missing",
+    AdminCaptchaQuizHint => "admin-captcha-quiz-hint",
     AdminCaptchaSiteKey => "admin-captcha-site-key",
     AdminCaptchaSave => "admin-captcha-save",
     ProfileBasics => "profile-basics",
@@ -558,6 +561,7 @@ messages! {
     SignupCaptchaLoading => "signup-captcha-loading",
     SignupCaptchaUnavailable => "signup-captcha-unavailable",
     SignupCaptchaRetry => "signup-captcha-retry",
+    SignupQuizPrompt => "signup-quiz-prompt",
     #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
     SignupCaptchaPrompt => "signup-captcha-prompt",
     #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]

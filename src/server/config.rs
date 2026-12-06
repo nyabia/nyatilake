@@ -123,7 +123,7 @@ pub enum ExtensionCommand {
     /// Install and activate a directory containing manifest.json.
     Install {
         directory: std::path::PathBuf,
-        /// Approve only the specified groups. Without this flag, approve every requested group.
+        /// Approve the listed groups. admin-page must be explicit: its code can act as the signed-in admin.
         #[arg(long, value_delimiter = ',')]
         approve: Vec<String>,
     },

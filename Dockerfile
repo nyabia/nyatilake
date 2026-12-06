@@ -1,4 +1,4 @@
-FROM ubuntu:26.04 AS build
+FROM ubuntu:26.04 AS toolchain
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -25,6 +25,12 @@ RUN set -eu; \
     rm /tmp/dx.tar.gz
 
 WORKDIR /src
+
+FROM toolchain AS quiz
+COPY plugins/signup-quiz/ ./
+RUN dx build --release --platform web --base-path ./ --cargo-args=--locked && sh package.sh target/dx/signup-quiz/release/web/public /package
+
+FROM toolchain AS build
 COPY . .
 RUN host="$(rustc -vV | sed -n 's/^host: //p')" \
     && dx build --release --platform web \
@@ -46,6 +52,8 @@ COPY plugins/registration-capacity/ ./plugins/registration-capacity/
 COPY plugins/recaptcha/ ./plugins/recaptcha/
 COPY plugins/hcaptcha/ ./plugins/hcaptcha/
 COPY plugins/pixiv-card/ ./plugins/pixiv-card/
+COPY plugins/signup-quiz/manifest.json ./plugins/signup-quiz/manifest.json
+COPY --from=quiz /package/ ./plugins/signup-quiz/admin/
 COPY --from=build /src/target/dx/nyatilake/release/web/server ./server
 COPY --from=build /src/target/dx/nyatilake/release/web/public/ ./public/
 

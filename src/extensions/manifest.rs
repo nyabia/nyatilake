@@ -11,6 +11,7 @@ pub(crate) const PROFILE: &str = "profile";
 pub(crate) const DECK_WIDGET: &str = "deck-widget";
 pub(crate) const LINK_PREVIEW: &str = "link-preview";
 pub(crate) const SIGNUP_CAPTCHA: &str = "signup-captcha";
+pub(crate) const ADMIN_PAGE: &str = "admin-page";
 const ATTACHMENT_POINT: &str = "composer.attachment/v1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +34,16 @@ pub(crate) struct Manifest {
     pub signup_captcha: Option<super::CaptchaProvider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_preview: Option<super::LinkPreviewProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_page: Option<AdminPage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdminPage {
+    pub entry: String,
+    #[serde(default)]
+    pub assets: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,11 +156,11 @@ impl Manifest {
         ensure!(self.version.len() <= 64 && semver::Version::parse(&self.version).is_ok(), "expected a SemVer version");
         ensure!(self.license.len() <= 128 && spdx::Expression::parse(&self.license).is_ok(), "expected an SPDX license expression");
         ensure!(self.server.is_some() || self.webapp.is_some() || !self.operations.is_empty()
-            || self.signup_captcha.is_some() || self.link_preview.is_some(), "expected a supported extension point");
+            || self.signup_captcha.is_some() || self.link_preview.is_some() || self.admin_page.is_some(), "expected a supported extension point");
 
         let mut capabilities = HashSet::new();
         for name in &self.capabilities {
-            ensure!(matches!(name.as_str(), COMPOSER | DECK_WIDGET | PRESENTATION | PROFILE | LINK_PREVIEW | SIGNUP_CAPTCHA)
+            ensure!(matches!(name.as_str(), COMPOSER | DECK_WIDGET | PRESENTATION | PROFILE | LINK_PREVIEW | SIGNUP_CAPTCHA | ADMIN_PAGE)
                 || super::OperationsPoint::ALL.iter().any(|p| p.capability() == name), "unsupported capability {name}");
             ensure!(capabilities.insert(name), "duplicate capability {name}");
         }
@@ -157,6 +168,7 @@ impl Manifest {
         if let Some(provider) = &self.link_preview {
             ensure!(self.grants(LINK_PREVIEW) && provider.valid(), "invalid link preview declaration or capability");
         }
+        self.validate_admin_page()?;
         let mut points = HashSet::new();
         for point in &self.operations {
             ensure!(points.insert(point) && self.grants(point.capability()), "duplicate operations point or missing capability");
@@ -201,6 +213,24 @@ impl Manifest {
             ensure!(!web.avatar_ears || web.when.is_some(), "avatar_ears requires a property condition");
             ensure!(web.when.is_none() || web.module.is_some() || web.avatar_ears, "webapp.when has no presentation to control");
             self.validate_condition(web.when.as_ref())?;
+        }
+        Ok(())
+    }
+
+    fn validate_admin_page(&self) -> anyhow::Result<()> {
+        let Some(page) = &self.admin_page else {
+            ensure!(!self.grants(ADMIN_PAGE), "admin-page capability requires an admin_page declaration");
+            return Ok(());
+        };
+        ensure!(self.grants(ADMIN_PAGE), "admin_page requires the admin-page capability");
+        ensure!(admin_asset_path(&page.entry) && page.entry.ends_with(".html"), "invalid admin page entry");
+        ensure!(page.assets.len() <= 128, "at most 128 admin page assets are supported");
+
+        let mut paths = HashSet::new();
+        ensure!(paths.insert(page.entry.as_str()), "admin page entry is duplicated");
+        for path in &page.assets {
+            ensure!(admin_asset_path(path), "invalid admin page asset path: {path}");
+            ensure!(paths.insert(path.as_str()), "duplicate admin page asset: {path}");
         }
         Ok(())
     }
@@ -253,6 +283,17 @@ fn asset_path(path: &str, suffix: &str) -> bool {
     path.len() <= 200 && path.ends_with(suffix) && path.split('/').all(|part| {
         !part.is_empty() && !part.starts_with('.')
             && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+}
+
+fn admin_asset_path(path: &str) -> bool {
+    (asset_path(path, ".html") || asset_path(path, ".css") || asset_path(path, ".js") || asset_path(path, ".wasm"))
+        && !service_worker_path(path)
+}
+
+fn service_worker_path(path: &str) -> bool {
+    path.split('/').any(|part| {
+        matches!(part.to_ascii_lowercase().as_str(), "sw.js" | "service-worker.js" | "serviceworker.js")
     })
 }
 

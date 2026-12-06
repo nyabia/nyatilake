@@ -1,10 +1,10 @@
 use super::{
-    bundle::Bundle, decode, extension_packages as packages, extension_property_kinds as kinds,
+    bundle::Bundle, decode, extension_admin_assets as admin_assets, extension_packages as packages, extension_property_kinds as kinds,
     extension_property_terms as terms, extension_registry as catalog,
     extension_version_pins as pins, extension_wasm as wasm, Installed,
 };
 use crate::{
-    extensions::{separate_site, Manifest, PropertyKind},
+    extensions::{separate_site, Manifest, PropertyKind, ADMIN_PAGE},
     server::{auth, config::ExtensionCommand, db, posts},
 };
 use anyhow::Context;
@@ -138,17 +138,30 @@ fn approved<'a>(manifest: &'a Manifest, existing: Option<(&Installed, &Manifest)
                     return Err(auth::error(400, format!("capability not requested by the package: {group}")));
                 }
             }
+            if manifest.admin_page.is_some() && !approve.iter().any(|group| group.as_str() == ADMIN_PAGE) {
+                return Err(conflict("admin-page code can act as the signed-in administrator; explicitly approve admin-page for this digest"));
+            }
             Ok(requested.iter().filter(|group| approve.contains(group)).map(String::as_str).collect())
         }
-        Action::Install { .. } => Ok(requested.iter().map(String::as_str).collect()),
+        Action::Install { .. } => {
+            if manifest.admin_page.is_some() {
+                return Err(conflict("admin-page code can act as the signed-in administrator; explicitly approve admin-page for this digest"));
+            }
+            Ok(requested.iter().map(String::as_str).collect())
+        }
         Action::Provision { .. } => Ok(requested.iter()
-            .filter(|group| existing.is_none_or(|(row, _)| row.approved.contains(group)))
+            .filter(|group| group.as_str() != ADMIN_PAGE && existing.is_none_or(|(row, _)| row.approved.contains(group)))
             .map(String::as_str).collect()),
         Action::Update { approve_new, .. } => {
             let (row, previous) = existing.ok_or_else(|| missing(&manifest.id))?;
             let mut active = Vec::new();
             for group in requested {
-                if row.approved.contains(group) {
+                if group.as_str() == ADMIN_PAGE {
+                    if !approve_new {
+                        return Err(conflict("updated admin-page code can act as the signed-in administrator; review this digest before using --approve-new-capabilities"));
+                    }
+                    active.push(group.as_str());
+                } else if row.approved.contains(group) {
                     active.push(group.as_str());
                 } else if !previous.grants(group) {
                     if !approve_new {
@@ -268,6 +281,15 @@ async fn install(
             diesel::update(packages::table.find(id)).set(fields).execute(conn).await?;
         } else {
             diesel::insert_into(packages::table).values((packages::id.eq(id), fields)).execute(conn).await?;
+        }
+        diesel::delete(admin_assets::table.filter(admin_assets::package_id.eq(id))).execute(conn).await?;
+        for asset in &bundle.admin_assets {
+            diesel::insert_into(admin_assets::table).values((
+                admin_assets::package_id.eq(id),
+                admin_assets::path.eq(&asset.path),
+                admin_assets::digest.eq(&asset.digest),
+                admin_assets::bytes.eq(asset.bytes.as_ref()),
+            )).execute(conn).await?;
         }
         changed(conn, id).await?;
         Ok(())

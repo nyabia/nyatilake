@@ -130,4 +130,4 @@ pub(crate) fn separate_site(app: &url::Url, editor: &url::Url) -> bool {
 #[cfg(feature = "server")]
 mod manifest;
 #[cfg(feature = "server")]
-pub(crate) use manifest::{Manifest, COMPOSER, DECK_WIDGET, LINK_PREVIEW, PRESENTATION, PROFILE, SIGNUP_CAPTCHA};
+pub(crate) use manifest::{Manifest, ADMIN_PAGE, COMPOSER, DECK_WIDGET, LINK_PREVIEW, PRESENTATION, PROFILE, SIGNUP_CAPTCHA};

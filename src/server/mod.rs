@@ -28,6 +28,7 @@ pub mod schema;
 pub mod search;
 pub mod settings;
 pub(crate) mod signup_captcha;
+pub(crate) mod signup_quiz;
 pub mod site;
 pub(crate) mod site_icon;
 pub(crate) mod sql;
@@ -89,6 +90,7 @@ pub fn launch() {
         let router = dioxus::server::router(crate::ui::App)
             .route("/launch", get(launch_page))
             .route("/extensions/wasm/{digest}", get(extensions::serve_web))
+            .route("/admin/addins/{id}/{digest}/{*path}", get(extensions::serve_admin_asset))
             .route("/extensions/attachment-editor/{id}/{session}", get(attachment_editor::frame))
             .route("/media/{id}", get(media::serve))
             .route("/media/{id}/download", get(media::serve_download))

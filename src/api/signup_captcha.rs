@@ -2,19 +2,58 @@ use crate::extensions::CaptchaProvider;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
-
 pub(crate) const MAX_TOKEN_BYTES: usize = 8192;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum SignupCaptcha {
     Off,
-    Required { provider: CaptchaProvider, origin: String, revision: String },
+    Required {
+        provider: CaptchaProvider,
+        origin: String,
+        revision: String,
+    },
+    LocalQuiz {
+        revision: String,
+        challenge_id: String,
+        questions: Vec<QuizQuestion>,
+    },
     Unavailable,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct QuizQuestion {
+    pub prompt: String,
+    pub choices: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct CaptchaProof {
     pub revision: String,
-    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<u16>>,
+}
+
+impl CaptchaProof {
+    pub(crate) fn external(revision: String, token: String) -> Self {
+        Self {
+            revision,
+            token: Some(token),
+            challenge_id: None,
+            answers: None,
+        }
+    }
+
+    pub(crate) fn quiz(revision: String, challenge_id: String, answers: Vec<u16>) -> Self {
+        Self {
+            revision,
+            token: None,
+            challenge_id: Some(challenge_id),
+            answers: Some(answers),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

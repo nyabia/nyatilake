@@ -6,17 +6,26 @@ use std::{borrow::Cow, fs::File, io::Read, path::Path};
 
 const MAX_MANIFEST: usize = 64 * 1024;
 const MAX_MODULE: usize = 8 * 1024 * 1024;
+const MAX_ADMIN_ASSET: usize = 8 * 1024 * 1024;
+const MAX_ADMIN_ASSETS_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) struct Bundle {
     pub manifest: Manifest,
     pub digest: String,
     pub artifacts: Vec<Artifact>,
     pub widgets: Vec<InstalledWidget>,
+    pub admin_assets: Vec<AdminAsset>,
     server: Option<usize>,
     web: Option<usize>,
 }
 
 pub(super) struct Artifact {
+    pub digest: String,
+    pub bytes: Cow<'static, [u8]>,
+}
+
+pub(super) struct AdminAsset {
+    pub path: String,
     pub digest: String,
     pub bytes: Cow<'static, [u8]>,
 }
@@ -95,8 +104,24 @@ impl Bundle {
                 widgets.push(InstalledWidget { id: widget.id.clone(), label: widget.label.clone(), module });
             }
         }
+        let mut admin_assets = Vec::new();
+        if let Some(page) = &manifest.admin_page {
+            let mut total = 0usize;
+            let paths = std::iter::once(page.entry.as_str()).chain(page.assets.iter().map(String::as_str));
+            for path in paths {
+                let bytes = resolve(path)?;
+                ensure!(bytes.len() <= MAX_ADMIN_ASSET, "{path} exceeds 8 MiB");
+                total = total.checked_add(bytes.len()).context("admin page assets exceed 32 MiB")?;
+                ensure!(total <= MAX_ADMIN_ASSETS_BYTES, "admin page assets exceed 32 MiB");
+                let digest = checksum(&bytes);
+                hash.update((path.len() as u64).to_be_bytes());
+                hash.update(path.as_bytes());
+                hash.update(digest.as_bytes());
+                admin_assets.push(AdminAsset { path: path.to_owned(), digest, bytes });
+            }
+        }
         let digest = data_encoding::HEXLOWER.encode(&hash.finalize());
-        Ok(Self { manifest, digest, artifacts, widgets, server, web })
+        Ok(Self { manifest, digest, artifacts, widgets, admin_assets, server, web })
     }
 
     pub(super) fn server_digest(&self) -> Option<&str> {
@@ -193,5 +218,25 @@ mod tests {
         let directory = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/deck-clock/examples/static"));
         let non_clock = Bundle::from_dir(directory).unwrap();
         assert_eq!(non_clock.widgets[0].module.period_ms(), None);
+    }
+
+    #[test]
+    fn admin_page_entry_is_stored_and_asset_bytes_are_digest_pinned() {
+        let manifest = br#"{
+            "manifest_version":1,"id":"org.example.admin","name":"Admin","version":"1.0.0","license":"MIT",
+            "capabilities":["admin-page"],
+            "admin_page":{"entry":"admin/index.html","assets":["admin/main.js"]}
+        }"#;
+        let load = |main: &'static [u8]| Bundle::load(manifest, |path| match path {
+            "admin/index.html" => Ok(Cow::Borrowed(b"<html></html>")),
+            "admin/main.js" => Ok(Cow::Borrowed(main)),
+            _ => unreachable!("unexpected admin asset {path}"),
+        }).unwrap();
+        let first = load(b"console.log(1);");
+        let second = load(b"console.log(2);");
+        assert_eq!(first.admin_assets.iter().map(|asset| asset.path.as_str()).collect::<Vec<_>>(),
+            ["admin/index.html", "admin/main.js"]);
+        assert_eq!(first.admin_assets[0].digest, checksum(b"<html></html>"));
+        assert_ne!(first.digest, second.digest);
     }
 }

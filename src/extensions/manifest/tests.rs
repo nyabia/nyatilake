@@ -182,3 +182,27 @@ fn declaration_cannot_repeat_an_iri_or_a_legacy_term() {
     manifest["federation"]["properties"][1] = duplicate;
     assert!(parse(&manifest).is_err());
 }
+
+#[test]
+fn admin_page_requires_capability_and_rejects_service_workers_or_external_paths() {
+    let mut manifest = fixture();
+    manifest["capabilities"] = json!(["profile", "admin-page"]);
+    manifest["admin_page"] = json!({"entry": "admin/index.html", "assets": ["admin/main.js", "admin/main.css"]});
+    assert!(parse(&manifest).is_ok());
+
+    manifest["capabilities"] = json!(["profile"]);
+    assert!(parse(&manifest).is_err());
+    manifest["capabilities"] = json!(["profile", "admin-page"]);
+    for path in ["https://example.test/admin.js", "../admin.js", "admin/sw.js", "admin/service-worker.js", "admin/main.json"] {
+        manifest["admin_page"]["entry"] = json!(path);
+        assert!(parse(&manifest).is_err(), "accepted admin page path {path}");
+    }
+}
+
+#[test]
+fn admin_page_manifest_accepts_entry_and_assets() {
+    let mut manifest = fixture();
+    manifest["capabilities"] = json!(["profile", "admin-page"]);
+    manifest["admin_page"] = json!({"entry": "admin/index.html", "assets": ["admin/main.js"]});
+    assert!(parse(&manifest).is_ok());
+}

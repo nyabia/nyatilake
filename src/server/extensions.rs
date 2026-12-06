@@ -1,16 +1,16 @@
 mod bundle;
 mod mutations;
 
-use super::db;
+use super::{auth, db};
 use crate::{
-    api::extension_admin::Package,
-    extensions::{separate_site, AttachmentAction, DeckWidget, Manifest, PropertyCondition, WebDescriptor, COMPOSER, DECK_WIDGET, PRESENTATION, PROFILE},
+    api::extension_admin::{AdminPage, AdminSettings, Package},
+    extensions::{separate_site, AttachmentAction, CaptchaProvider, DeckWidget, Manifest, PropertyCondition, WebDescriptor, ADMIN_PAGE, COMPOSER, DECK_WIDGET, PRESENTATION, PROFILE},
 };
 use diesel::prelude::*;
-use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::{
     prelude::ServerFnError,
-    server::axum::{extract::Path, http::{header, StatusCode}, response::{IntoResponse, Response}},
+    server::axum::{extract::Path, http::{header::{self, HeaderName}, StatusCode}, response::{IntoResponse, Response}},
 };
 use serde_json::Value;
 
@@ -67,7 +67,24 @@ diesel::table! {
     }
 }
 
-diesel::allow_tables_to_appear_in_same_query!(extension_packages, extension_wasm);
+diesel::table! {
+    extension_admin_assets (package_id, path) {
+        package_id -> Text,
+        path -> Text,
+        digest -> Text,
+        bytes -> Bytea,
+    }
+}
+
+diesel::table! {
+    extension_admin_settings (package_id) {
+        package_id -> Text,
+        revision -> BigInt,
+        value -> Jsonb,
+    }
+}
+
+diesel::allow_tables_to_appear_in_same_query!(extension_packages, extension_wasm, extension_admin_assets, extension_admin_settings);
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = extension_packages)]
@@ -129,6 +146,9 @@ pub(crate) async fn list_installed(conn: &mut AsyncPgConnection) -> Result<Vec<P
         let manifest = decode(row.manifest)?;
         let operations = manifest.operations.iter().copied().filter(|p| row.enabled
             && manifest.grants(p.capability()) && row.approved.iter().any(|g| g == p.capability())).collect();
+        let admin_page = (row.enabled && row.approved.iter().any(|g| g == ADMIN_PAGE))
+            .then(|| manifest.admin_page.as_ref().map(|page| AdminPage { entry: page.entry.clone() }))
+            .flatten();
         let attachment = manifest.webapp.and_then(|web| web.actions.into_iter().next())
             .map(|action| action.into_action(row.id.clone()));
         Ok(Package {
@@ -141,6 +161,7 @@ pub(crate) async fn list_installed(conn: &mut AsyncPgConnection) -> Result<Vec<P
             operations,
             properties: manifest.federation.properties.into_iter().map(|p| p.iri).collect(),
             attachment,
+            admin_page,
         })
     }).collect()
 }
@@ -283,6 +304,198 @@ fn verified(artifact: Option<(String, Vec<u8>)>) -> Result<Option<Vec<u8>>, Serv
         return Err(db::internal("stored extension module digest mismatch"));
     }
     Ok(Some(bytes))
+}
+
+pub(super) async fn serve_admin_asset(
+    Path((id, digest, path)): Path<(String, String, String)>,
+    headers: dioxus::server::axum::http::HeaderMap,
+) -> Response {
+    if headers.contains_key(HeaderName::from_static("service-worker")) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let user = match super::auth::current_user_from_headers(&headers).await {
+        Ok(Some(user)) if user.is_admin => user,
+        Ok(Some(_)) => return StatusCode::FORBIDDEN.into_response(),
+        Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let _ = user;
+    if !valid_digest(&digest) || !valid_admin_asset_path(&path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let asset = async {
+        let mut conn = db::connection().await?;
+        conn.transaction::<_, db::TransactionError, _>(async |conn| {
+            Ok(admin_asset(conn, &id, &digest, &path).await?)
+        }).await.map_err(|err| err.0)
+    }
+    .await;
+    let Some((mime, bytes)) = (match asset {
+        Ok(value) => value,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (HeaderName::from_static("cache-control"), "private, no-store"),
+            (HeaderName::from_static("content-type"), mime),
+            (HeaderName::from_static("x-content-type-options"), "nosniff"),
+            (HeaderName::from_static("referrer-policy"), "no-referrer"),
+            (HeaderName::from_static("content-security-policy"), ADMIN_PAGE_CSP),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+const ADMIN_PAGE_CSP: &str = "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; worker-src 'none'; child-src 'none'; manifest-src 'none'; frame-src 'none'";
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_admin_asset_path(path: &str) -> bool {
+    let extension = path.rsplit('.').next();
+    path.len() <= 200 && !path.is_empty() && !service_worker_path(path)
+        && matches!(extension, Some("html" | "css" | "js" | "wasm"))
+        && path.split('/').all(|part| {
+            !part.is_empty() && !part.starts_with('.')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
+fn service_worker_path(path: &str) -> bool {
+    path.split('/').any(|part| {
+        matches!(part.to_ascii_lowercase().as_str(), "sw.js" | "service-worker.js" | "serviceworker.js")
+    })
+}
+
+fn admin_asset_mime(path: &str) -> Option<&'static str> {
+    match path.rsplit('.').next()? {
+        "html" => Some("text/html; charset=utf-8"),
+        "css" => Some("text/css; charset=utf-8"),
+        "js" => Some("text/javascript; charset=utf-8"),
+        "wasm" => Some("application/wasm"),
+        _ => None,
+    }
+}
+
+async fn admin_asset(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    digest: &str,
+    path: &str,
+) -> Result<Option<(&'static str, Vec<u8>)>, ServerFnError> {
+    lock_catalog(conn).await?;
+    let Some((installed_digest, enabled, approved, manifest)) = extension_packages::table.find(id)
+        .select((extension_packages::digest, extension_packages::enabled, extension_packages::approved, extension_packages::manifest))
+        .first::<(String, bool, Vec<String>, Value)>(conn).await.optional().map_err(db::internal)? else {
+        return Ok(None);
+    };
+    if installed_digest != digest || !enabled || !approved.iter().any(|group| group == ADMIN_PAGE) {
+        return Ok(None);
+    }
+    let manifest = decode(manifest)?;
+    let Some(page) = manifest.admin_page else { return Ok(None); };
+    if page.entry != path && !page.assets.iter().any(|asset| asset == path) {
+        return Ok(None);
+    }
+    let Some(mime) = admin_asset_mime(path) else { return Ok(None); };
+    let Some((stored_digest, bytes)) = extension_admin_assets::table.find((id, path))
+        .select((extension_admin_assets::digest, extension_admin_assets::bytes))
+        .first::<(String, Vec<u8>)>(conn).await.optional().map_err(db::internal)? else {
+        return Ok(None);
+    };
+    if bundle::checksum(&bytes) != stored_digest {
+        return Err(db::internal("stored admin page asset digest mismatch"));
+    }
+    Ok(Some((mime, bytes)))
+}
+
+async fn authorized_admin_page(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    digest: &str,
+) -> Result<Manifest, ServerFnError> {
+    lock_catalog(conn).await?;
+    let Some((installed_digest, enabled, approved, manifest)) = extension_packages::table.find(id)
+        .select((extension_packages::digest, extension_packages::enabled, extension_packages::approved, extension_packages::manifest))
+        .first::<(String, bool, Vec<String>, Value)>(conn).await.optional().map_err(db::internal)? else {
+        return Err(auth::error(404, "관리자 페이지를 찾지 못했습니다."));
+    };
+    let manifest = decode(manifest)?;
+    if installed_digest != digest || !enabled || !approved.iter().any(|group| group == ADMIN_PAGE) || manifest.admin_page.is_none() {
+        return Err(auth::error(404, "관리자 페이지를 찾지 못했습니다."));
+    }
+    Ok(manifest)
+}
+
+const MAX_ADMIN_SETTINGS_BYTES: usize = 64 * 1024;
+
+fn validate_admin_settings_variant(manifest: &Manifest, value: &Value) -> Result<(), ServerFnError> {
+    if manifest.signup_captcha == Some(CaptchaProvider::LocalQuiz) {
+        crate::server::signup_quiz::validate_settings(value)
+            .map_err(|message| auth::error(400, message))?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn get_admin_settings(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    digest: &str,
+) -> Result<AdminSettings, ServerFnError> {
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        let _manifest = authorized_admin_page(conn, id, digest).await?;
+        let stored = extension_admin_settings::table.find(id)
+            .select((extension_admin_settings::revision, extension_admin_settings::value))
+            .first::<(i64, Value)>(conn).await.optional()?;
+        Ok(stored.map_or(AdminSettings { revision: 0, value: Value::Null }, |(revision, value)| AdminSettings { revision, value }))
+    }).await.map_err(|error| error.0)
+}
+pub(crate) async fn update_admin_settings(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    digest: &str,
+    revision: i64,
+    value: Value,
+) -> Result<AdminSettings, ServerFnError> {
+    if revision < 0 {
+        return Err(auth::error(400, "설정 판 번호가 올바르지 않습니다."));
+    }
+    let size = serde_json::to_vec(&value).map_err(db::internal)?.len();
+    if size > MAX_ADMIN_SETTINGS_BYTES {
+        return Err(auth::error(413, "관리자 확장 설정이 너무 큽니다."));
+    }
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        let manifest = authorized_admin_page(conn, id, digest).await?;
+        extension_packages::table.find(id).select(extension_packages::id)
+            .for_update().first::<String>(conn).await?;
+        let stored = extension_admin_settings::table.find(id)
+            .select((extension_admin_settings::revision, extension_admin_settings::value))
+            .for_update().first::<(i64, Value)>(conn).await.optional()?;
+        let current = stored.as_ref().map_or(0, |(revision, _)| *revision);
+        if current != revision {
+            return Err(auth::error(409, "설정이 다른 관리자에 의해 변경되었습니다.").into());
+        }
+        if current == i64::MAX {
+            return Err(auth::error(409, "설정 판 번호가 더 이상 증가할 수 없습니다.").into());
+        }
+        validate_admin_settings_variant(&manifest, &value)?;
+        let next = current + 1;
+        if stored.is_some() {
+            diesel::update(extension_admin_settings::table.find(id))
+                .set((extension_admin_settings::revision.eq(next), extension_admin_settings::value.eq(&value)))
+                .execute(conn).await?;
+        } else {
+            diesel::insert_into(extension_admin_settings::table)
+                .values((extension_admin_settings::package_id.eq(id), extension_admin_settings::revision.eq(next), extension_admin_settings::value.eq(&value)))
+                .execute(conn).await?;
+        }
+        Ok(AdminSettings { revision: next, value })
+    }).await.map_err(|error| error.0)
 }
 
 pub(super) async fn serve_web(Path(digest): Path<String>) -> Response {
