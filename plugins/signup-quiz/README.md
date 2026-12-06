@@ -7,7 +7,7 @@
 - 관리자는 애드온의 `admin-page`에서 문제, 선택지, 정답, 출제 문항 수를 편집합니다.
 - 애드온은 자동 설치되지 않습니다. 승인된 패키지로 설치·활성화한 뒤 가입 확인 설정에서 선택해야 합니다.
 
-릴리스 이미지에서 `./server extensions install plugins/signup-quiz --approve signup-captcha,admin-page`로 설치합니다. **관리 → 확장 기능 → 관리자 페이지 열기**에서 문제 은행을 저장한 뒤 **가입 CAPTCHA**에서 가입 퀴즈를 선택합니다. 별도의 위젯 호스트나 사이트 키는 필요하지 않습니다. `admin-page`는 로그인한 관리자 권한으로 동작하므로 신뢰한 버전만 승인하세요.
+릴리스 이미지에서 `./server extensions install plugins/signup-quiz --approve signup-captcha,admin-page`로 설치합니다. **관리 → 가입 퀴즈** 탭에서 문제 은행을 저장한 뒤 **가입 CAPTCHA**에서 가입 퀴즈를 선택합니다. 별도의 위젯 호스트나 사이트 키는 필요하지 않습니다. `admin-page`는 로그인한 관리자 권한으로 동작하므로 신뢰한 버전만 승인하세요.
 
 Docker 이미지 빌드 시 Dioxus CSR 산출물이 `plugins/signup-quiz/admin/`에 복사되고, manifest의 `admin/index.html` 엔트리로 호스트의 관리자 애드온 페이지에서 제공합니다. 로컬 개발 검사는 다음과 같이 실행할 수 있습니다.
 

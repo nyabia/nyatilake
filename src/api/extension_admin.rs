@@ -3,9 +3,21 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AdminTabIcon {
+    #[default]
+    Package,
+    ListChecks,
+    Settings,
+    Shield,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminPage {
     pub entry: String,
+    pub label: String,
+    pub icon: AdminTabIcon,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

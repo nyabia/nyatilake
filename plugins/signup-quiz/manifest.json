@@ -2,11 +2,13 @@
   "manifest_version": 1,
   "id": "io.github.nyabia.signup-quiz",
   "name": "가입 퀴즈",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "AGPL-3.0-only",
   "capabilities": ["signup-captcha", "admin-page"],
   "signup_captcha": "local-quiz",
   "admin_page": {
+    "label": "가입 퀴즈",
+    "icon": "list-checks",
     "entry": "admin/index.html",
     "assets": ["admin/wasm/signup_quiz.js", "admin/wasm/signup_quiz_bg.wasm"]
   }

@@ -42,6 +42,10 @@ pub(crate) struct Manifest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct AdminPage {
     pub entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<crate::api::extension_admin::AdminTabIcon>,
     #[serde(default)]
     pub assets: Vec<String>,
 }
@@ -223,6 +227,7 @@ impl Manifest {
             return Ok(());
         };
         ensure!(self.grants(ADMIN_PAGE), "admin_page requires the admin-page capability");
+        ensure!(page.label.as_deref().is_none_or(label), "invalid admin tab label");
         ensure!(admin_asset_path(&page.entry) && page.entry.ends_with(".html"), "invalid admin page entry");
         ensure!(page.assets.len() <= 128, "at most 128 admin page assets are supported");
 

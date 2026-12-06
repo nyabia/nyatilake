@@ -107,6 +107,7 @@ impl std::str::FromStr for AdminSection {
 pub struct AdminQuery {
     pub(super) section: AdminSection,
     emoji: emojis::EmojiQuery,
+    addin: String,
 }
 
 impl From<&str> for AdminQuery {
@@ -115,11 +116,16 @@ impl From<&str> for AdminQuery {
         for (key, value) in route_query::pairs(query) {
             if key == "section" {
                 result.section = value.parse().unwrap_or_default();
+            } else if key == "addin" {
+                result.addin = value.into_owned();
             } else {
                 result.emoji.set_field(&key, &value);
             }
         }
 
+        if result.section != AdminSection::Extensions {
+            result.addin.clear();
+        }
         if result.section == AdminSection::Emojis {
             result.emoji.normalize();
         } else {
@@ -132,14 +138,13 @@ impl From<&str> for AdminQuery {
 impl std::fmt::Display for AdminQuery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let [tab, q, group] = self.emoji.fields();
-        route_query::write_pairs(f, [("section", self.section.slug()), ("tab", tab), ("q", q), ("group", group)])
+        route_query::write_pairs(f, [("section", self.section.slug()), ("addin", self.addin.as_str()), ("tab", tab), ("q", q), ("group", group)])
     }
 }
 
 #[component]
 pub fn Admin(section: AdminSection) -> Element {
-    let title = section.title();
-    let admin = Message::AdminHeading.text();
+
     let can_administer = use_context::<AppState>()
         .account
         .read()
@@ -149,35 +154,87 @@ pub fn Admin(section: AdminSection) -> Element {
         document::Meta { name: "robots", content: "noindex" }
         main { class: "admin-content settings-screen",
             if can_administer {
-                div { class: "settings-grid",
-                    SettingsNavigation { title: admin.clone(),
-                        div { class: "settings-nav-return",
-                            SettingsNavigationLink { to: Route::Timeline {}, label: "앱으로 돌아가기", ArrowLeft {} }
-                        }
-                        for item in AdminSection::ALL {
-                            SettingsNavigationLink { key: "{item}",
-                                to: item.route(),
-                                label: item.title(), selected: item == section, {item.icon()}
-                            }
-                        }
-                    }
-                    section { class: "settings-panel", aria_label: "{title}",
-                        SuspenseBoundary { fallback: |_| rsx! { Loading {} },
-                            match section {
-                                AdminSection::Members => rsx! { membership::Members {} },
-                                AdminSection::Invitations => rsx! { membership::Invitations {} },
-                                AdminSection::Monitoring => rsx! { monitoring::Monitoring {} },
-                                AdminSection::Extensions => rsx! { extensions::Extensions {} },
-                                AdminSection::Emojis => rsx! { emojis::EmojiAdmin {} },
-                                _ => rsx! { SiteSettingsForm { key: "{section}", section } },
-                            }
-                        }
-                    }
-                }
+                AdminWorkspace { section }
             } else {
                 div { class: "admin-restricted",
                     Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} "앱으로 돌아가기" }
                     ErrorNotice { message: Message::AdminRestricted.text() }
+                }
+            }
+        }
+    }
+}
+
+fn addin_route(id: &str) -> Route {
+    Route::Admin { query: AdminQuery { section: AdminSection::Extensions, addin: id.to_owned(), ..Default::default() } }
+}
+
+fn tab_icon(icon: api::extension_admin::AdminTabIcon) -> Element {
+    use api::extension_admin::AdminTabIcon::*;
+    match icon {
+        Package => rsx! { lucide_dioxus::Package {} },
+        ListChecks => rsx! { lucide_dioxus::ListChecks {} },
+        Settings => rsx! { Settings2 {} },
+        Shield => rsx! { lucide_dioxus::Shield {} },
+    }
+}
+
+#[component]
+fn AdminWorkspace(section: AdminSection) -> Element {
+    let state = use_context::<AppState>();
+    let packages = use_resource(move || {
+        let _ = (state.extension_revision)();
+        api::extension_admin::list()
+    });
+    let id = match use_route::<Route>() {
+        Route::Admin { query } => query.addin,
+        _ => String::new(),
+    };
+    let catalog = packages.read();
+    let tabs = catalog.as_ref().and_then(|v| v.as_ref().ok()).into_iter().flatten()
+        .filter_map(|item| item.admin_page.as_ref().map(|page| (item, page)));
+    let selected = tabs.clone().find(|(item, _)| item.id == id);
+    let title = selected.map_or_else(|| section.title(), |(_, p)| p.label.clone());
+    rsx! {
+        div { class: "settings-grid",
+            SettingsNavigation { title: Message::AdminHeading.text(),
+                div { class: "settings-nav-return",
+                    SettingsNavigationLink { to: Route::Timeline {}, label: "앱으로 돌아가기", ArrowLeft {} }
+                }
+                for item in AdminSection::ALL {
+                    SettingsNavigationLink { key: "{item}", to: item.route(), label: item.title(),
+                        selected: id.is_empty() && item == section, {item.icon()}
+                    }
+                }
+                for (item, page) in tabs {
+                    SettingsNavigationLink { key: "{item.id}", to: addin_route(&item.id),
+                        label: page.label.clone(), selected: item.id == id, {tab_icon(page.icon)}
+                    }
+                }
+            }
+            section { class: "settings-panel", aria_label: "{title}",
+                if !id.is_empty() {
+                    if let Some((item, page)) = selected {
+                        iframe { key: "{item.id}:{item.digest}", class: "admin-addin-frame", title: page.label.clone(),
+                            src: "/admin/addins/{item.id}/{item.digest}/{page.entry}" }
+                    } else if catalog.is_none() {
+                        Loading {}
+                    } else if let Some(Err(err)) = catalog.as_ref() {
+                        ErrorNotice { message: err.to_string() }
+                    } else {
+                        ErrorNotice { message: "사용할 수 없는 애드인 설정입니다." }
+                    }
+                } else {
+                    SuspenseBoundary { fallback: |_| rsx! { Loading {} },
+                        match section {
+                            AdminSection::Members => rsx! { membership::Members {} },
+                            AdminSection::Invitations => rsx! { membership::Invitations {} },
+                            AdminSection::Monitoring => rsx! { monitoring::Monitoring {} },
+                            AdminSection::Extensions => rsx! { extensions::Extensions { packages } },
+                            AdminSection::Emojis => rsx! { emojis::EmojiAdmin {} },
+                            _ => rsx! { SiteSettingsForm { key: "{section}", section } },
+                        }
+                    }
                 }
             }
         }

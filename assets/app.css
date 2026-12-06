@@ -3888,6 +3888,7 @@
     margin:0;
   }
   .admin-content .settings-nav { min-block-size:100dvh; }
+  .admin-addin-frame { display:block; inline-size:100%; block-size:80dvh; border:0; }
   @media (width <= 47.5em) {
     .admin-content .settings-grid { grid-template-columns:minmax(0,1fr); }
     .admin-content .settings-nav { position:static; min-block-size:0; border-inline-end:none; }

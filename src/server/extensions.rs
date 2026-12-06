@@ -148,7 +148,11 @@ pub(crate) async fn list_installed(conn: &mut AsyncPgConnection) -> Result<Vec<P
         let operations = manifest.operations.iter().copied().filter(|p| row.enabled
             && manifest.grants(p.capability()) && row.approved.iter().any(|g| g == p.capability())).collect();
         let admin_page = (row.enabled && row.approved.iter().any(|g| g == ADMIN_PAGE))
-            .then(|| manifest.admin_page.as_ref().map(|page| AdminPage { entry: page.entry.clone() }))
+            .then(|| manifest.admin_page.as_ref().map(|page| AdminPage {
+                entry: page.entry.clone(),
+                label: page.label.as_ref().unwrap_or(&manifest.name).clone(),
+                icon: page.icon.unwrap_or_default(),
+            }))
             .flatten();
         let attachment = manifest.webapp.and_then(|web| web.actions.into_iter().next())
             .map(|action| action.into_action(row.id.clone()));

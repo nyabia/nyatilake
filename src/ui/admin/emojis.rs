@@ -64,7 +64,7 @@ impl EmojiQuery {
     }
 
     fn route(self) -> Route {
-        Route::Admin { query: super::AdminQuery { section: super::AdminSection::Emojis, emoji: self } }
+        Route::Admin { query: super::AdminQuery { section: super::AdminSection::Emojis, emoji: self, ..Default::default() } }
     }
 
     fn local_params(&self) -> (Option<String>, Option<String>, Option<bool>) {

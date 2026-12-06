@@ -40,7 +40,7 @@
 
 ### 선언형 관리자 페이지와 설정
 
-`admin_page`는 패키지 상대 경로의 HTML 진입점과 HTML/CSS/JS/WASM 자산 목록만 선언한다. 설치 시 진입점은 자산 목록에 암묵적으로 포함되고 모든 파일을 바이트로 저장해 설치 digest에 반영한다. 외부 URL, 심볼릭 링크·경로 탈출, 임의 확장자와 서비스 워커 파일은 거부한다. `/admin/addins/{id}/{digest}/{path}`는 현재 설치 digest가 일치하고 패키지가 승인·활성 상태이며 요청자가 관리자일 때만 저장된 파일을 같은 origin에서 `private, no-store`와 제한된 CSP로 제공한다. 서버는 `Service-Worker` 요청과 서비스 워커 경로를 거부하며, 패키지 HTML은 앱의 일반 로그인 API와 같은 브라우저 출처를 공유하므로 관리자는 신뢰하는 코드만 승인해야 한다.
+`admin_page`는 패키지 상대 경로의 HTML 진입점, 자산 목록, 선택적 설정 탭 이름(`label`)과 아이콘(`icon`: `package`, `list-checks`, `settings`, `shield`)을 선언한다. 이름과 아이콘을 생략한 기존 패키지는 패키지 이름과 `package` 아이콘을 사용한다. 관리 설정에서 이 탭을 선택하면 탐색 메뉴를 유지한 채 본문의 프레임에 애드인 페이지를 연다. 탭 주소는 패키지 ID를 사용하고, 본문은 서버가 승인한 현재 digest로만 연다. 설치 시 진입점은 자산 목록에 암묵적으로 포함되고 모든 파일을 바이트로 저장해 설치 digest에 반영한다. 외부 URL, 심볼릭 링크·경로 탈출, 임의 확장자와 서비스 워커 파일은 거부한다. `/admin/addins/{id}/{digest}/{path}`는 현재 설치 digest가 일치하고 패키지가 승인·활성 상태이며 요청자가 관리자일 때만 저장된 파일을 같은 origin에서 `private, no-store`와 제한된 CSP로 제공한다. 서버는 `Service-Worker` 요청과 서비스 워커 경로를 거부하며, 패키지 HTML은 앱의 일반 로그인 API와 같은 브라우저 출처를 공유하므로 관리자는 신뢰하는 코드만 승인해야 한다.
 
 설정은 `/api/admin/addins/{id}/settings?digest=...`의 관리자 전용 GET/POST다. GET은 행이 없으면 `{revision: 0, schema_version: 1, value: null}`을 반환한다. POST는 `{revision, schema_version, value}`를 받아 현재 판과 일치할 때만 다음 판으로 커밋하는 CAS이며, stale 판은 충돌로 거부한다. 설정은 `(package_id, revision, schema_version, value)`로 보존하고 패키지 제거 시 함께 삭제한다. 패키지별 의미 검사는 이 공통 CAS 뒤의 호스트 검증 지점에서 수행한다.
 
