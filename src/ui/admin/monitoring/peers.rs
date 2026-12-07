@@ -3,7 +3,7 @@ use crate::api::monitoring;
 use crate::models::federation_peers::{
     valid_prefix, Observation, Outcome, PeerStatus, MAX_AUTHORITY_BYTES,
 };
-use crate::ui::time::DetailTime;
+use crate::ui::{shared::NativeDisclosure, time::DetailTime};
 use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
 use lucide_dioxus::RefreshCw;
@@ -118,12 +118,12 @@ fn PeerRow(peer: PeerStatus) -> Element {
         .map(|o| (o.last_result, o.last_attempt_at));
     rsx! {
         li {
-            details { class: "peer-status-row",
-                summary { class: "peer-status-summary",
+            NativeDisclosure { class: "peer-status-row", trigger_class: "peer-status-summary",
+                label: rsx! {
                     strong { class: "peer-status-authority", dir: "ltr", "{peer.authority}" }
                     DirectionSummary { label: Message::PeerOutbound, latest: outbound }
                     DirectionSummary { label: Message::PeerInbound, latest: inbound }
-                }
+                },
                 div { class: "peer-status-details",
                     DirectionDetails { label: Message::PeerOutbound, observation: peer.outbound }
                     DirectionDetails { label: Message::PeerInbound, observation: peer.inbound }

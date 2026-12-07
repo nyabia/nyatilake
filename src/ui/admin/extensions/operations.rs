@@ -3,6 +3,7 @@ use crate::{
     api::operations,
     contracts::operations::{Limits, Node},
     extensions::OperationsPoint,
+    ui::shared::NativeDisclosure,
 };
 use dioxus::prelude::*;
 
@@ -95,7 +96,7 @@ fn NodeDetails(node: Node) -> Element {
         .map(|v| v.to_string())
         .unwrap_or_else(|| "—".into());
     rsx! {
-        details { summary { "{node.role} · " {state.text()} " · {node.id}" }
+        NativeDisclosure { class: "", label: rsx! { "{node.role} · " {state.text()} " · {node.id}" },
             dl { class: "storage-details",
                 div { dt { {Message::OpsSample.text()} } dd { "{seen}" } }
                 div { dt { {Message::OpsPool.text()} } dd { "{node.pool_used}/{node.pool_limit} · {node.pool_waiting}" } }
