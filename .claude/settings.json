@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "just --justfile \"$CLAUDE_PROJECT_DIR/justfile\" agent-hook"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "just --justfile \"$CLAUDE_PROJECT_DIR/justfile\" agent-hook"
+          }
+        ]
+      }
+    ]
+  }
+}

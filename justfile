@@ -27,6 +27,10 @@ db-migrate: db-up
 fmt:
     cargo fmt --all
 
+# Agent hooks pass one JSON event on stdin and receive the result on stdout.
+agent-hook:
+    @python -B scripts/agent_hook_events.py
+
 check:
     cargo check --no-default-features --features server
     cargo check --no-default-features --features web --target wasm32-unknown-unknown
