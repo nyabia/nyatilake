@@ -6,9 +6,11 @@
 
 저장소 루트에서 Bash로 실행한다. 운영할 도메인을 처음부터 `RIVER_PUBLIC_URL`에 지정한다. 이 주소로 만든 계정과 글에는 해당 도메인이 연합 식별자의 일부로 남는다. 새 인스턴스는 빈 DB와 버킷을 사용한다. 기존 인스턴스를 같은 도메인에서 교체할 때에는 [별도의 이관 절차](cutover.md)를 따른다.
 
+0.1.0 릴리스 이미지는 Linux amd64·arm64가 같은 태그를 쓴다. 아래 `docker pull`은 호스트에 맞는 이미지를 선택한다. 소스에서 직접 빌드하려면 첫 두 줄 대신 `image=nyatilake:river-$(git rev-parse --short HEAD)`와 `docker build -t "$image" .`를 실행한다.
+
 ```bash
-image=nyatilake:river-$(git rev-parse --short HEAD)
-docker build -t "$image" .
+image=ghcr.io/nyabia/nyatilake:v0.1.0
+docker pull "$image"
 (
   umask 077
   set -C

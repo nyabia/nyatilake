@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="NyatiLake는 ActivityPub으로 다른 서버와 연결되는 개발 중인 마이크로블로깅 서버입니다.">
+  <meta name="theme-color" content="#26796b">
+  <title>NyatiLake · 이어지는 나의 작은 호수</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="header wrap">
+    <a class="brand" href="#top"><img src="icon.svg" alt="" width="36" height="36"> NyatiLake</a>
+    <nav aria-label="주요 메뉴"><a href="#about">소개</a><a href="#try">시작하기</a><a href="https://github.com/nyabia/nyatilake">GitHub <span aria-hidden="true">↗</span></a></nav>
+  </header>
+  <main id="top">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="dot"></span> 첫 공개 버전 · <a href="https://github.com/nyabia/nyatilake/blob/v0.1.0/docs/changelog/v0.1.0.md">0.1.0 릴리스 노트</a></p>
+        <h1 id="hero-title">각자의 호수에서,<br><em>서로의 이야기로.</em></h1>
+        <p class="lead">NyatiLake(냐티레이크)는 ActivityPub으로 다른 서버와 이어지는 마이크로블로깅 서버입니다. 같은 곳에 가입하지 않아도 친구를 팔로우하고 이야기를 나눌 수 있습니다.</p>
+        <div class="actions"><a class="button primary" href="https://github.com/nyabia/nyatilake">프로젝트 살펴보기 <span aria-hidden="true">↗</span></a><a class="button secondary" href="https://github.com/nyabia/nyatilake/blob/main/docs/trial-instance.md">시험 운영 가이드 <span aria-hidden="true">↗</span></a></div>
+      </div>
+      <div class="lake-art" aria-hidden="true"><div class="sun"></div><div class="hill hill-back"></div><div class="hill hill-front"></div><div class="water"><span></span><span></span><span></span></div><div class="art-label">A LITTLE LAKE<br>IN THE FEDIVERSE</div></div>
+    </section>
+    <section id="about" class="section wrap" aria-labelledby="about-title">
+      <div class="section-heading"><p class="eyebrow">THE IDEA</p><h2 id="about-title">작게 시작해, 넓게 연결됩니다.</h2><p>내 서버의 공간은 내 방식대로. 다른 서버와의 대화는 열린 표준으로 이어집니다.</p></div>
+      <div class="features">
+        <article><span class="feature-number">01 / CONNECT</span><h3>서로 다른 서버, 하나의 대화</h3><p>WebFinger와 ActivityPub으로 계정을 찾고 팔로우하며 글과 답글을 주고받습니다.</p><a href="https://github.com/nyabia/nyatilake/blob/main/docs/federation-support.md">연합 지원 범위 보기 →</a></article>
+        <article><span class="feature-number">02 / SHARE</span><h3>글을 쓰고, 읽고, 반응하기</h3><p>타임라인에서 글을 읽고 답글과 이모지로 반응합니다. 이미지와 투표도 함께 나눌 수 있습니다.</p><a href="https://github.com/nyabia/nyatilake/blob/main/changelog.md">버전별 기능 보기 →</a></article>
+        <article><span class="feature-number">03 / OWN</span><h3>내가 운영하는 공간</h3><p>Rust와 Dioxus로 만든 서버입니다. 혼자 쓰는 곳부터 더 많은 사람이 모이는 곳까지를 바라봅니다.</p><a href="https://github.com/nyabia/nyatilake/blob/main/CORE_PRINCIPLES.md">설계 원칙 보기 →</a></article>
+      </div>
+    </section>
+    <section id="try" class="section try-section"><div class="wrap try-grid"><div><p class="eyebrow">BEFORE YOU BEGIN</p><h2>내 서버에서<br>시작하기 전에</h2></div><div><p>이곳은 프로젝트 소개 페이지입니다. 여기서 가입하거나 글을 쓸 수는 없습니다. NyatiLake 서버를 직접 운영하려면 Linux amd64 또는 arm64 호스트가 필요합니다.</p><p>첫 버전에는 이메일 본인 인증이 없습니다. 중요한 데이터를 옮기기 전에 별도 인스턴스에서 백업을 복구해 보고, 함께 사용할 서버와의 연합 검증 범위를 확인하세요.</p><div class="text-links"><a href="https://github.com/nyabia/nyatilake/blob/main/docs/trial-instance.md">시험 운영 가이드 →</a><a href="https://github.com/nyabia/nyatilake/blob/main/docs/federation-testing.md">연합 검증 범위 →</a><a href="https://github.com/nyabia/nyatilake#%EB%A1%9C%EC%BB%AC%EC%97%90%EC%84%9C-%EC%8B%A4%ED%96%89%ED%95%98%EA%B8%B0">로컬에서 실행하기 →</a></div></div></div></section>
+  </main>
+  <footer class="wrap footer"><div><a class="brand" href="#top"><img src="icon.svg" alt="" width="30" height="30"> NyatiLake</a><p>sftblw가 상상하던 연합우주 SNS 서버</p></div><div class="footer-links"><a href="https://github.com/nyabia/nyatilake">소스 코드</a><a href="https://github.com/nyabia/nyatilake/blob/main/LICENSE">AGPL-3.0-only</a></div></footer>
+</body>
+</html>

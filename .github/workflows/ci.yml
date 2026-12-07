@@ -1,0 +1,41 @@
+name: Project checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install check dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpq-dev pandoc
+          rustup show
+      - name: Check formatting, project rules and documentation
+        run: |
+          cargo fmt --all -- --check
+          cargo run --locked -q -p nyatilake-lints
+          python3 scripts/check-ui-disclosures.py
+          python3 scripts/check_docs.py
+      - name: Check native server and browser Rust targets
+        run: |
+          cargo check --locked --no-default-features --features server
+          cargo check --locked --no-default-features --features web --target wasm32-unknown-unknown
