@@ -1,10 +1,11 @@
-use crate::server::accounts::UserRow;
-use super::super::{auth, config};
 use super::super::schema::{
-    accounts, blocks, federation_actors, federation_local_keys, federation_site_profiles, site_settings,
+    accounts, blocks, federation_actors, federation_local_keys, federation_site_profiles,
+    site_settings,
 };
 use super::super::sql::federation_has_rule;
+use super::super::{auth, config};
 use super::{db, identity, instance, network, policy, public_key};
+use crate::server::accounts::UserRow;
 use anyhow::{anyhow, ensure};
 use diesel::{
     dsl::{case_when, exists, jsonb_typeof, not},
@@ -96,7 +97,9 @@ async fn find_remote_with(
         .filter(federation_actors::actor_uri.eq(uri.as_str()))
         .filter(accounts::host.is_not_null())
         .select(RemoteRow::as_select())
-        .first(conn).await.optional()?;
+        .first(conn)
+        .await
+        .optional()?;
     row.map(TryInto::try_into).transpose()
 }
 
@@ -184,7 +187,10 @@ pub(crate) async fn store_person_in(
     let existing = federation_actors::table
         .inner_join(accounts::table.on(accounts::id.eq(federation_actors::account_id)))
         .filter(federation_actors::actor_uri.eq(&uri))
-        .select((federation_actors::account_id, accounts::extension_properties))
+        .select((
+            federation_actors::account_id,
+            accounts::extension_properties,
+        ))
         .for_update()
         .first::<(String, serde_json::Value)>(conn)
         .await
@@ -466,8 +472,13 @@ async fn asset_rows(
     let viewer = viewer.into_sql::<Nullable<Text>>();
     let blocked = blocks::table
         .filter(
-            blocks::blocker_id.nullable().eq(viewer).and(blocks::blocked_id.eq(accounts::id))
-                .or(blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.nullable().eq(viewer))),
+            blocks::blocker_id
+                .nullable()
+                .eq(viewer)
+                .and(blocks::blocked_id.eq(accounts::id))
+                .or(blocks::blocker_id
+                    .eq(accounts::id)
+                    .and(blocks::blocked_id.nullable().eq(viewer))),
         )
         .select(blocks::blocker_id);
     let details = with_details.into_sql::<Bool>();
@@ -486,7 +497,8 @@ async fn asset_rows(
             raw.retrieve_as_object("icon").nullable(),
             case_when(details, raw.retrieve_as_object("image")),
             case_when(
-                details.and(accounts::bio.eq(""))
+                details
+                    .and(accounts::bio.eq(""))
                     .and(jsonb_typeof(raw.retrieve_as_object("summary")).eq("string")),
                 raw.retrieve_as_text("summary"),
             ),

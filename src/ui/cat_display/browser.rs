@@ -3,8 +3,14 @@ use crate::{extensions::WebDescriptor, models::account::Account, ui::AppState};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-const CLIENT: Asset = asset!("/assets/extension-client.js", AssetOptions::js().with_module(true).with_minify(false));
-const WORKER: Asset = asset!("/assets/extension-worker.js", AssetOptions::js().with_minify(false));
+const CLIENT: Asset = asset!(
+    "/assets/extension-client.js",
+    AssetOptions::js().with_module(true).with_minify(false)
+);
+const WORKER: Asset = asset!(
+    "/assets/extension-worker.js",
+    AssetOptions::js().with_minify(false)
+);
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Session {
@@ -39,10 +45,12 @@ impl Session {
         if !*self.needed.peek() {
             return;
         }
-        let eval = document::eval(r#"
+        let eval = document::eval(
+            r#"
             const [client, next] = await dioxus.recv();
             (await import(client)).reset(next);
-        "#);
+        "#,
+        );
         let _ = eval.send((CLIENT.to_string(), next));
     }
 
@@ -51,7 +59,11 @@ impl Session {
         self.refresh.set(next);
     }
 
-    pub(in crate::ui) fn watch(mut self, interactive: Signal<bool>, account: Signal<Option<Account>>) {
+    pub(in crate::ui) fn watch(
+        mut self,
+        interactive: Signal<bool>,
+        account: Signal<Option<Account>>,
+    ) {
         use_resource(move || {
             let ready = interactive() && (self.needed)();
             let refresh = (self.refresh)();
@@ -60,8 +72,12 @@ impl Session {
                     return;
                 }
                 let entries = active_display().await.unwrap_or_default();
-                if *self.refresh.peek() != refresh { return; }
-                if !*self.catalog_read.peek() { self.catalog_read.set(true); }
+                if *self.refresh.peek() != refresh {
+                    return;
+                }
+                if !*self.catalog_read.peek() {
+                    self.catalog_read.set(true);
+                }
                 if *self.entries.peek() == entries {
                     return;
                 }
@@ -75,7 +91,8 @@ impl Session {
             if !interactive() || !(self.needed)() {
                 return;
             }
-            let mut eval = document::eval(r#"
+            let mut eval = document::eval(
+                r#"
                 let last = 0;
                 const notify = (focus) => {
                     const now = performance.now();
@@ -93,7 +110,8 @@ impl Session {
                     window.removeEventListener('focus', focus);
                     document.removeEventListener('visibilitychange', focus);
                 }
-            "#);
+            "#,
+            );
             spawn(async move {
                 while let Ok(on_focus) = eval.recv::<bool>().await {
                     if on_focus || account.peek().is_none() {
@@ -123,11 +141,16 @@ pub(in crate::ui) fn use_ears(props: &Properties) -> bool {
     let session = use_context::<AppState>().display;
     let eligible = !props.is_empty();
     session.demand(eligible);
-    eligible && if (session.catalog_read)() {
-        session.entries.read().iter().any(|entry| entry.decorates_avatar(props))
-    } else {
-        super::initial_ears(props)
-    }
+    eligible
+        && if (session.catalog_read)() {
+            session
+                .entries
+                .read()
+                .iter()
+                .any(|entry| entry.decorates_avatar(props))
+        } else {
+            super::initial_ears(props)
+        }
 }
 
 #[derive(PartialEq)]
@@ -147,31 +170,38 @@ pub(in crate::ui) fn use_text(
 ) -> Option<Vec<String>> {
     let session = use_context::<AppState>().display;
     session.demand(!note_id.is_empty());
-    let request = (!note_id.is_empty()).then_some(note_id).and_then(|note_id| {
-        let entries = session.entries.read();
-        let mut matching = entries.iter().filter(|entry| entry.presents_note(remote, props));
-        let entry = matching.next()?;
-        if matching.next().is_some() {
-            return None;
-        }
-        let fragments = fragments();
-        if fragments.is_empty()
-            || fragments.len() > 2048
-            || fragments.iter().map(|s| s.len() + 4).sum::<usize>() > 65536
-        {
-            return None;
-        }
-        Some(Rc::new(Request {
-            epoch: (session.epoch)(),
-            digest: entry.digest.clone(),
-            url: entry.module_url.as_ref()?.clone(),
-            note_id: note_id.to_owned(),
-            fragments,
-        }))
-    });
-    let output = use_resource(use_reactive(&request, move |request: Option<Rc<Request>>| async move {
-        let request = request?;
-        let mut eval = document::eval(r#"
+    let request = (!note_id.is_empty())
+        .then_some(note_id)
+        .and_then(|note_id| {
+            let entries = session.entries.read();
+            let mut matching = entries
+                .iter()
+                .filter(|entry| entry.presents_note(remote, props));
+            let entry = matching.next()?;
+            if matching.next().is_some() {
+                return None;
+            }
+            let fragments = fragments();
+            if fragments.is_empty()
+                || fragments.len() > 2048
+                || fragments.iter().map(|s| s.len() + 4).sum::<usize>() > 65536
+            {
+                return None;
+            }
+            Some(Rc::new(Request {
+                epoch: (session.epoch)(),
+                digest: entry.digest.clone(),
+                url: entry.module_url.as_ref()?.clone(),
+                note_id: note_id.to_owned(),
+                fragments,
+            }))
+        });
+    let output = use_resource(use_reactive(
+        &request,
+        move |request: Option<Rc<Request>>| async move {
+            let request = request?;
+            let mut eval = document::eval(
+                r#"
             const [client, worker, scope, digest, url, texts] = await dioxus.recv();
             try {
                 const runtime = await import(client);
@@ -179,14 +209,24 @@ pub(in crate::ui) fn use_text(
             } catch {
                 dioxus.send([]);
             }
-        "#);
-        eval.send((CLIENT.to_string(), WORKER.to_string(), request.epoch, &request.digest, &request.url, &request.fragments)).ok()?;
-        let output: Vec<String> = eval.recv().await.ok()?;
-        if output.len() != request.fragments.len() || *session.epoch.peek() != request.epoch {
-            return None;
-        }
-        Some((request, output))
-    }));
+        "#,
+            );
+            eval.send((
+                CLIENT.to_string(),
+                WORKER.to_string(),
+                request.epoch,
+                &request.digest,
+                &request.url,
+                &request.fragments,
+            ))
+            .ok()?;
+            let output: Vec<String> = eval.recv().await.ok()?;
+            if output.len() != request.fragments.len() || *session.epoch.peek() != request.epoch {
+                return None;
+            }
+            Some((request, output))
+        },
+    ));
     let output = output.read();
     let (completed, text) = output.as_ref()?.as_ref()?;
     (request.as_ref()? == completed).then(|| text.clone())

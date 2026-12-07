@@ -1,12 +1,19 @@
 use super::{live, same_origin, FederatedActor};
 use crate::server::{
     emojis,
-    federation::{identity, inbox, origin, reference::{Missing, ReferenceKind}},
+    federation::{
+        identity, inbox, origin,
+        reference::{Missing, ReferenceKind},
+    },
     note_access, notifications,
     schema::{federation_reactions, notes, reactions, remote_reaction_emojis as remote},
 };
 use anyhow::{anyhow, ensure, Context};
-use diesel::{dsl::{exists, not}, prelude::*, sql_types::{Nullable, Text}};
+use diesel::{
+    dsl::{exists, not},
+    prelude::*,
+    sql_types::{Nullable, Text},
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::{json, Value};
 use url::Url;
@@ -22,15 +29,20 @@ pub(super) async fn undo(
         Some(uri) => identity::resolve_note(conn, uri).await?,
         None => None,
     };
-    let Some(note) = revoke(conn, &actor.account_id, undone, imported_note.as_deref()).await? else {
+    let Some(note) = revoke(conn, &actor.account_id, undone, imported_note.as_deref()).await?
+    else {
         return Ok(false);
     };
     diesel::delete(reactions::table.find((&note, &actor.account_id)))
         .execute(conn)
         .await?;
-    live(conn, "reaction.changed", &note,
+    live(
+        conn,
+        "reaction.changed",
+        &note,
         json!({"note_id":note,"actor_id":actor.account_id}),
-    ).await?;
+    )
+    .await?;
     Ok(true)
 }
 
@@ -47,12 +59,19 @@ async fn revoke(
     let note = note.into_sql::<Nullable<Text>>();
     let same_note = r::note_id.nullable().eq(note);
     let exact = r::activity_uri.eq(undone).and(note.is_null().or(same_note));
-    let legacy = r::activity_uri.is_null().and(same_note).and(not(exists(known_activity)));
-    diesel::delete(r::table.filter(r::actor_id.eq(actor_id)).filter(exact.or(legacy)))
-        .returning(r::note_id)
-        .get_result(conn)
-        .await
-        .optional()
+    let legacy = r::activity_uri
+        .is_null()
+        .and(same_note)
+        .and(not(exists(known_activity)));
+    diesel::delete(
+        r::table
+            .filter(r::actor_id.eq(actor_id))
+            .filter(exact.or(legacy)),
+    )
+    .returning(r::note_id)
+    .get_result(conn)
+    .await
+    .optional()
 }
 
 pub(super) async fn like(
@@ -77,14 +96,13 @@ pub(super) async fn like(
             .filter(notes::visibility.ne("specified"))
             .filter(not(notes::pure_renote))
             .select(notes::id),
-    )).get_result::<bool>(conn).await?;
+    ))
+    .get_result::<bool>(conn)
+    .await?;
     ensure!(visible, "note is not visible to actor");
 
     if let Some(name) = crate::models::emoji::local_emoji_name(&emoji) {
-        ensure!(
-            emojis::registered(conn, name).await?,
-            "unknown local Emoji"
-        );
+        ensure!(emojis::registered(conn, name).await?, "unknown local Emoji");
     }
     if let Some(url) = icon {
         diesel::insert_into(remote::table)
@@ -116,7 +134,10 @@ pub(super) async fn like(
             federation_reactions::actor_id.eq(&actor.account_id),
             federation_reactions::activity_uri.eq(activity_id),
         ))
-        .on_conflict((federation_reactions::note_id, federation_reactions::actor_id))
+        .on_conflict((
+            federation_reactions::note_id,
+            federation_reactions::actor_id,
+        ))
         .do_update()
         .set(federation_reactions::activity_uri.eq(activity_id))
         .execute(conn)
@@ -151,26 +172,40 @@ pub(super) fn incoming_reaction(
     actor: &Url,
     local_origin: &str,
 ) -> anyhow::Result<(String, Option<Url>)> {
-    let value = ["_misskey_reaction", "content", "name"].into_iter()
+    let value = ["_misskey_reaction", "content", "name"]
+        .into_iter()
         .find_map(|key| activity.get(key).and_then(Value::as_str));
-    let Some(value) = value else { return Ok(("❤️".into(), None)) };
+    let Some(value) = value else {
+        return Ok(("❤️".into(), None));
+    };
     ensure!(!value.is_empty() && value.len() <= 512, "invalid reaction");
 
-    let shortcode = value.strip_prefix(':').and_then(|inner| inner.strip_suffix(':'));
+    let shortcode = value
+        .strip_prefix(':')
+        .and_then(|inner| inner.strip_suffix(':'));
     let custom = shortcode.and_then(|inner| {
-        let (name, host) = inner.split_once('@').map_or((inner, None), |(name, host)| (name, Some(host)));
+        let (name, host) = inner
+            .split_once('@')
+            .map_or((inner, None), |(name, host)| (name, Some(host)));
         crate::models::emoji::is_emoji_name(name).then_some((name, host))
     });
     if let Some((name, scope)) = custom {
-        let scope = scope.map(|scope| {
-            let uri = Url::parse(&format!("https://{scope}"))?;
-            let authority = &uri[url::Position::BeforeHost..url::Position::AfterPort];
-            ensure!(authority.eq_ignore_ascii_case(scope), "invalid reaction Emoji authority");
-            Ok::<_, anyhow::Error>(authority.to_owned())
-        }).transpose()?;
+        let scope = scope
+            .map(|scope| {
+                let uri = Url::parse(&format!("https://{scope}"))?;
+                let authority = &uri[url::Position::BeforeHost..url::Position::AfterPort];
+                ensure!(
+                    authority.eq_ignore_ascii_case(scope),
+                    "invalid reaction Emoji authority"
+                );
+                Ok::<_, anyhow::Error>(authority.to_owned())
+            })
+            .transpose()?;
         let emoji = match activity.get("tag") {
             None | Some(Value::Null) => {
-                let authority = scope.as_deref().unwrap_or(&actor[url::Position::BeforeHost..url::Position::AfterPort]);
+                let authority = scope
+                    .as_deref()
+                    .unwrap_or(&actor[url::Position::BeforeHost..url::Position::AfterPort]);
                 return Ok((format!(":{name}@{authority}:"), None));
             }
             Some(Value::Array(tags)) if tags.len() == 1 => &tags[0],
@@ -179,7 +214,10 @@ pub(super) fn incoming_reaction(
         };
         let label = emoji["name"].as_str().context("missing Emoji name")?;
         ensure!(
-            emoji["type"] == "Emoji" && (label == name || label == value || crate::models::emoji::local_emoji_name(label) == Some(name)),
+            emoji["type"] == "Emoji"
+                && (label == name
+                    || label == value
+                    || crate::models::emoji::local_emoji_name(label) == Some(name)),
             "reaction tag mismatch"
         );
         ensure!(emoji["icon"]["type"] == "Image", "invalid Emoji icon");
@@ -211,14 +249,24 @@ pub(super) fn incoming_reaction(
             );
             if id.as_str() == format!("{local_origin}/emojis/{name}") {
                 let authority = &id[url::Position::BeforeHost..url::Position::AfterPort];
-                ensure!(scope.as_deref().is_none_or(|scope| scope.eq_ignore_ascii_case(authority)), "reaction Emoji authority mismatch");
+                ensure!(
+                    scope
+                        .as_deref()
+                        .is_none_or(|scope| scope.eq_ignore_ascii_case(authority)),
+                    "reaction Emoji authority mismatch"
+                );
                 return Ok((format!(":{name}:"), None));
             }
         }
 
         let issuer = identity.as_ref().unwrap_or(actor);
         let authority = &issuer[url::Position::BeforeHost..url::Position::AfterPort];
-        ensure!(scope.as_deref().is_none_or(|scope| scope.eq_ignore_ascii_case(authority)), "reaction Emoji authority mismatch");
+        ensure!(
+            scope
+                .as_deref()
+                .is_none_or(|scope| scope.eq_ignore_ascii_case(authority)),
+            "reaction Emoji authority mismatch"
+        );
         let trusted_icon = same_origin(issuer, actor).then_some(icon);
         return Ok((format!(":{name}@{authority}:"), trusted_icon));
     }
@@ -244,24 +292,28 @@ mod tests {
         let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
         diesel::insert_into(accounts::table)
-            .values(["undo_actor", "undo_peer"].map(|id| (
-                accounts::id.eq(id),
-                accounts::username.eq(id),
-                accounts::display_name.eq(id),
-                accounts::password_hash.eq("!"),
-            )))
+            .values(["undo_actor", "undo_peer"].map(|id| {
+                (
+                    accounts::id.eq(id),
+                    accounts::username.eq(id),
+                    accounts::display_name.eq(id),
+                    accounts::password_hash.eq("!"),
+                )
+            }))
             .execute(&mut conn)
             .await
             .unwrap();
         diesel::insert_into(notes::table)
-            .values(["undo_old", "undo_exact"].map(|id| (
-                notes::id.eq(id),
-                notes::author_id.eq("undo_peer"),
-                notes::audience_id.eq("undo_peer"),
-                notes::text.eq(""),
-                notes::request_id.eq(id),
-                notes::visibility.eq("public"),
-            )))
+            .values(["undo_old", "undo_exact"].map(|id| {
+                (
+                    notes::id.eq(id),
+                    notes::author_id.eq("undo_peer"),
+                    notes::audience_id.eq("undo_peer"),
+                    notes::text.eq(""),
+                    notes::request_id.eq(id),
+                    notes::visibility.eq("public"),
+                )
+            }))
             .execute(&mut conn)
             .await
             .unwrap();
@@ -269,8 +321,16 @@ mod tests {
         let uri = "https://peer.test/events/current";
         diesel::insert_into(r::table)
             .values([
-                (r::note_id.eq("undo_old"), r::actor_id.eq("undo_actor"), r::activity_uri.eq(None::<&str>)),
-                (r::note_id.eq("undo_exact"), r::actor_id.eq("undo_actor"), r::activity_uri.eq(Some(uri))),
+                (
+                    r::note_id.eq("undo_old"),
+                    r::actor_id.eq("undo_actor"),
+                    r::activity_uri.eq(None::<&str>),
+                ),
+                (
+                    r::note_id.eq("undo_exact"),
+                    r::actor_id.eq("undo_actor"),
+                    r::activity_uri.eq(Some(uri)),
+                ),
             ])
             .execute(&mut conn)
             .await
@@ -280,9 +340,20 @@ mod tests {
             ("undo_peer", uri, None, None),
             ("undo_actor", uri, None, Some("undo_exact")),
             ("undo_actor", "https://peer.test/events/old", None, None),
-            ("undo_actor", "https://peer.test/events/old", Some("undo_old"), Some("undo_old")),
+            (
+                "undo_actor",
+                "https://peer.test/events/old",
+                Some("undo_old"),
+                Some("undo_old"),
+            ),
         ] {
-            assert_eq!(revoke(&mut conn, actor, activity, embedded_note).await.unwrap().as_deref(), expected);
+            assert_eq!(
+                revoke(&mut conn, actor, activity, embedded_note)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                expected
+            );
         }
     }
 }

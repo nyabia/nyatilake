@@ -1,11 +1,15 @@
 use crate::{
-    models::site::{SERVER_RULE_LIMIT, ServerRule, SiteSettings},
-    ui::i18n::{Message, admin_rules_guide, server_rule_number},
+    models::site::{ServerRule, SiteSettings, SERVER_RULE_LIMIT},
+    ui::i18n::{admin_rules_guide, server_rule_number, Message},
 };
 use dioxus::prelude::*;
 
 #[component]
-pub(super) fn RulesEditor(draft: Signal<SiteSettings>, busy: bool, on_change: EventHandler<()>) -> Element {
+pub(super) fn RulesEditor(
+    draft: Signal<SiteSettings>,
+    busy: bool,
+    on_change: EventHandler<()>,
+) -> Element {
     let settings = draft.read();
     let entries = settings.rule_entries.as_deref().unwrap_or_default();
     let count = entries.len();

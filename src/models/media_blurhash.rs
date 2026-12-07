@@ -1,21 +1,31 @@
-const BASE83: &[u8; 83] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
+const BASE83: &[u8; 83] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
 
 fn digits(bytes: &[u8]) -> Option<u32> {
     bytes.iter().try_fold(0, |n, b| {
-        BASE83.iter().position(|digit| digit == b).map(|d| n * 83 + d as u32)
+        BASE83
+            .iter()
+            .position(|digit| digit == b)
+            .map(|d| n * 83 + d as u32)
     })
 }
 
 pub(crate) fn valid_media_blurhash(hash: &str) -> bool {
     let bytes = hash.as_bytes();
-    if !(6..=166).contains(&bytes.len()) { return false; }
-    let Some(size @ 0..=80) = digits(&bytes[..1]) else { return false };
+    if !(6..=166).contains(&bytes.len()) {
+        return false;
+    }
+    let Some(size @ 0..=80) = digits(&bytes[..1]) else {
+        return false;
+    };
     let components = (size % 9 + 1) * (size / 9 + 1);
 
     bytes.len() == 4 + 2 * components as usize
         && digits(&bytes[1..2]).is_some()
         && digits(&bytes[2..6]).is_some_and(|rgb| rgb <= 0xff_ffff)
-        && bytes[6..].chunks_exact(2).all(|pair| digits(pair).is_some_and(|ac| ac < 19u32.pow(3)))
+        && bytes[6..]
+            .chunks_exact(2)
+            .all(|pair| digits(pair).is_some_and(|ac| ac < 19u32.pow(3)))
 }
 
 #[cfg(test)]

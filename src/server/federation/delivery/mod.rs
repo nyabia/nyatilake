@@ -1,6 +1,10 @@
 //! PostgreSQL durable handoff/results with dedicated JetStream execution.
 //! Tokens and execution leases recover crashes without retaining DB locks over HTTP.
-use super::{actor, db, network, peer::{self, Outcome}, signature};
+use super::{
+    actor, db, network,
+    peer::{self, Outcome},
+    signature,
+};
 use crate::server::schema::federation_deliveries;
 use anyhow::{anyhow, Context};
 use async_nats::jetstream::{self, consumer::PullConsumer};
@@ -179,10 +183,22 @@ async fn dispatch_ready(js: &jetstream::Context) -> anyhow::Result<usize> {
         .filter(ready.field(d::delivered_at).is_null())
         .filter(ready.field(d::failed_at).is_null())
         .filter(ready.field(d::next_attempt_at).le(now))
-        .filter(ready.field(d::leased_until).is_null().or(ready.field(d::leased_until).lt(now)))
-        .filter(ready.field(d::dispatch_until).is_null().or(ready.field(d::dispatch_until).lt(now)))
+        .filter(
+            ready
+                .field(d::leased_until)
+                .is_null()
+                .or(ready.field(d::leased_until).lt(now)),
+        )
+        .filter(
+            ready
+                .field(d::dispatch_until)
+                .is_null()
+                .or(ready.field(d::dispatch_until).lt(now)),
+        )
         .filter(peer::federation_peer_ready(ready.field(d::inbox_uri)))
-        .filter(peer::federation_peer_publish_room(ready.field(d::inbox_uri)))
+        .filter(peer::federation_peer_publish_room(
+            ready.field(d::inbox_uri),
+        ))
         .filter(not(exists(
             prior
                 .filter(prior.field(d::actor_id).eq(ready.field(d::actor_id)))
@@ -244,7 +260,11 @@ async fn cleanup() -> anyhow::Result<()> {
     let receipt = diesel::alias!(r as expired_receipt);
     let receipts = receipt
         .select(receipt.field(r::activity_uri))
-        .filter(receipt.field(r::received_at).lt(now.into_sql::<Timestamptz>() - 30.days()))
+        .filter(
+            receipt
+                .field(r::received_at)
+                .lt(now.into_sql::<Timestamptz>() - 30.days()),
+        )
         .order(receipt.field(r::received_at))
         .limit(256)
         .for_update()
@@ -254,10 +274,18 @@ async fn cleanup() -> anyhow::Result<()> {
         .await?;
 
     let delivery = diesel::alias!(d as expired_delivery);
-    let terminal = terminal_at(delivery.field(d::delivered_at), delivery.field(d::failed_at));
+    let terminal = terminal_at(
+        delivery.field(d::delivered_at),
+        delivery.field(d::failed_at),
+    );
     let deliveries = delivery
         .select(delivery.field(d::id))
-        .filter(delivery.field(d::delivered_at).is_not_null().or(delivery.field(d::failed_at).is_not_null()))
+        .filter(
+            delivery
+                .field(d::delivered_at)
+                .is_not_null()
+                .or(delivery.field(d::failed_at).is_not_null()),
+        )
         .filter(terminal.lt((now.into_sql::<Timestamptz>() - 7.days()).nullable()))
         .order((terminal, delivery.field(d::id)))
         .limit(256)
@@ -267,7 +295,9 @@ async fn cleanup() -> anyhow::Result<()> {
         .execute(&mut conn)
         .await?;
     actor::expire_lookup_handles(&mut conn).await?;
-    diesel::select(peer::federation_peer_prune()).get_result::<i64>(&mut conn).await?;
+    diesel::select(peer::federation_peer_prune())
+        .get_result::<i64>(&mut conn)
+        .await?;
     Ok(())
 }
 
@@ -331,9 +361,16 @@ async fn claim(dispatch: &Dispatch) -> anyhow::Result<Option<Job>> {
     let mut conn = db::connection().await.map_err(err)?;
     // Imported rows can retain a non-canonical URL spelling (e.g. Unicode or IPv6).
     // Never trust a peer label from the broker or spend an attempt on a spelling alias.
-    let stored = d::table.find(&dispatch.id).filter(d::dispatch_generation.eq(dispatch.generation))
-        .select(d::inbox_uri).first::<String>(&mut conn).await.optional()?;
-    let Some(stored) = stored else { return Ok(None) };
+    let stored = d::table
+        .find(&dispatch.id)
+        .filter(d::dispatch_generation.eq(dispatch.generation))
+        .select(d::inbox_uri)
+        .first::<String>(&mut conn)
+        .await
+        .optional()?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
     let parsed = Url::parse(&stored).ok();
     let normalized = parsed.as_ref().map(Url::as_str).unwrap_or(stored.as_str());
     // Generation fences expired publish attempts; execution lease and the
@@ -370,15 +407,25 @@ async fn claim(dispatch: &Dispatch) -> anyhow::Result<Option<Job>> {
     if job.is_none() {
         // A token may already be in JetStream when another job starts the cooldown.
         // Return the publish lease without incrementing attempts or waiting out 120s.
-        diesel::update(d::table.filter(d::id.eq(&dispatch.id))
-            .filter(d::dispatch_generation.eq(dispatch.generation))
-            .filter(d::dispatch_until.is_not_null())
-            .filter(d::leased_until.is_null().or(d::leased_until.lt(now)))
-            .filter(d::delivered_at.is_null()).filter(d::failed_at.is_null()))
-            .set((d::dispatch_until.eq(None::<chrono::DateTime<chrono::Utc>>),
-                d::next_attempt_at.eq(case_when((stored != normalized).into_sql::<Bool>(),
-                    peer::federation_peer_deferred_until(normalized, d::next_attempt_at)).otherwise(d::next_attempt_at))))
-            .execute(&mut conn).await?;
+        diesel::update(
+            d::table
+                .filter(d::id.eq(&dispatch.id))
+                .filter(d::dispatch_generation.eq(dispatch.generation))
+                .filter(d::dispatch_until.is_not_null())
+                .filter(d::leased_until.is_null().or(d::leased_until.lt(now)))
+                .filter(d::delivered_at.is_null())
+                .filter(d::failed_at.is_null()),
+        )
+        .set((
+            d::dispatch_until.eq(None::<chrono::DateTime<chrono::Utc>>),
+            d::next_attempt_at.eq(case_when(
+                (stored != normalized).into_sql::<Bool>(),
+                peer::federation_peer_deferred_until(normalized, d::next_attempt_at),
+            )
+            .otherwise(d::next_attempt_at)),
+        ))
+        .execute(&mut conn)
+        .await?;
     }
     Ok(job)
 }
@@ -391,37 +438,70 @@ async fn execute(
         return finish_cancelled(job).await;
     }
     let result = deliver(client, job).await.unwrap_or(Attempt {
-        peer: None, outcome: Outcome::Temporary, status: None, retry_seconds: 0,
+        peer: None,
+        outcome: Outcome::Temporary,
+        status: None,
+        retry_seconds: 0,
     });
     let success = result.outcome == Outcome::Success;
     // Do not follow redirects; retain the existing per-job retry budget for non-4xx replies.
-    let retry_job = result.outcome == Outcome::Temporary || result.status.is_some_and(|s| !s.is_client_error());
+    let retry_job =
+        result.outcome == Outcome::Temporary || result.status.is_some_and(|s| !s.is_client_error());
     let final_failure = !success && (!retry_job || job.attempt_count >= 16);
-    let error = (!success).then(|| result.status.map(|s| format!("HTTP {}", s.as_u16()))
-        .unwrap_or_else(|| "delivery unavailable".to_owned()));
+    let error = (!success).then(|| {
+        result
+            .status
+            .map(|s| format!("HTTP {}", s.as_u16()))
+            .unwrap_or_else(|| "delivery unavailable".to_owned())
+    });
     let delay = (1_i64 << job.attempt_count.clamp(1, 11)).max(i64::from(result.retry_seconds));
     use federation_deliveries as d;
     let mut conn = db::connection().await.map_err(err)?;
-    (*conn).transaction::<_, anyhow::Error, _>(async |conn| {
-        let changed = diesel::update(d::table.filter(d::id.eq(&job.id))
-            .filter(d::attempt_count.eq(job.attempt_count)).filter(d::dispatch_generation.eq(job.generation))
-            .filter(d::delivered_at.is_null()).filter(d::failed_at.is_null()))
+    (*conn)
+        .transaction::<_, anyhow::Error, _>(async |conn| {
+            let changed = diesel::update(
+                d::table
+                    .filter(d::id.eq(&job.id))
+                    .filter(d::attempt_count.eq(job.attempt_count))
+                    .filter(d::dispatch_generation.eq(job.generation))
+                    .filter(d::delivered_at.is_null())
+                    .filter(d::failed_at.is_null()),
+            )
             .set((
-                d::delivered_at.eq(case_when(success.into_sql::<Bool>(), now.into_sql::<Timestamptz>())),
-                d::failed_at.eq(case_when(final_failure.into_sql::<Bool>(), now.into_sql::<Timestamptz>())),
+                d::delivered_at.eq(case_when(
+                    success.into_sql::<Bool>(),
+                    now.into_sql::<Timestamptz>(),
+                )),
+                d::failed_at.eq(case_when(
+                    final_failure.into_sql::<Bool>(),
+                    now.into_sql::<Timestamptz>(),
+                )),
                 d::leased_until.eq(None::<chrono::DateTime<chrono::Utc>>),
                 d::dispatch_until.eq(None::<chrono::DateTime<chrono::Utc>>),
-                d::next_attempt_at.eq(case_when((success || final_failure).into_sql::<Bool>(), d::next_attempt_at)
-                    .otherwise(now.into_sql::<Timestamptz>() + delay.seconds())),
+                d::next_attempt_at.eq(case_when(
+                    (success || final_failure).into_sql::<Bool>(),
+                    d::next_attempt_at,
+                )
+                .otherwise(now.into_sql::<Timestamptz>() + delay.seconds())),
                 d::last_error.eq(error.as_deref()),
-            )).execute(conn).await?;
-        if changed == 1 {
-            if let Some(peer) = &result.peer {
-                peer::sent(conn, peer, result.outcome, result.status, result.retry_seconds).await?;
+            ))
+            .execute(conn)
+            .await?;
+            if changed == 1 {
+                if let Some(peer) = &result.peer {
+                    peer::sent(
+                        conn,
+                        peer,
+                        result.outcome,
+                        result.status,
+                        result.retry_seconds,
+                    )
+                    .await?;
+                }
             }
-        }
-        Ok(())
-    }).await
+            Ok(())
+        })
+        .await
 }
 
 struct Attempt {
@@ -431,12 +511,19 @@ struct Attempt {
     retry_seconds: i32,
 }
 
-fn retry_after(value: Option<&reqwest::header::HeaderValue>, received_at: chrono::DateTime<chrono::Utc>) -> i32 {
-    let Some(s) = value.and_then(|v| v.to_str().ok()).map(str::trim) else { return 0 };
+fn retry_after(
+    value: Option<&reqwest::header::HeaderValue>,
+    received_at: chrono::DateTime<chrono::Utc>,
+) -> i32 {
+    let Some(s) = value.and_then(|v| v.to_str().ok()).map(str::trim) else {
+        return 0;
+    };
     if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) {
         return s.parse::<u64>().unwrap_or(u64::MAX).min(3600) as i32;
     }
-    chrono::DateTime::parse_from_rfc2822(s).map(|d| (d.to_utc() - received_at).num_seconds().clamp(0, 3600) as i32).unwrap_or(0)
+    chrono::DateTime::parse_from_rfc2822(s)
+        .map(|d| (d.to_utc() - received_at).num_seconds().clamp(0, 3600) as i32)
+        .unwrap_or(0)
 }
 
 async fn deliver(
@@ -446,7 +533,10 @@ async fn deliver(
     let key = actor::local_signing_key(&job.actor_id).await?;
     let inbox: Url = job.inbox_uri.parse()?;
     let authority = peer::Authority::from_url(&inbox).context("invalid destination authority")?;
-    anyhow::ensure!(Some(&authority) != peer::Authority::from_url(&Url::parse(&super::origin())?).as_ref(), "destination is local");
+    anyhow::ensure!(
+        Some(&authority) != peer::Authority::from_url(&Url::parse(&super::origin())?).as_ref(),
+        "destination is local"
+    );
     let uri: Uri = inbox.as_str().parse()?;
     let mut activity = job.activity.clone();
     super::private_media::address(&mut activity, &job.actor_id, &job.inbox_uri).await?;
@@ -467,14 +557,32 @@ async fn deliver(
             let status = response.status();
             let outcome = Outcome::from_status(status);
             let retry_seconds = if outcome == Outcome::Temporary {
-                retry_after(response.headers().get(reqwest::header::RETRY_AFTER), chrono::Utc::now())
-            } else { 0 };
-            Ok(Attempt { peer: Some(authority), outcome, status: Some(status), retry_seconds })
+                retry_after(
+                    response.headers().get(reqwest::header::RETRY_AFTER),
+                    chrono::Utc::now(),
+                )
+            } else {
+                0
+            };
+            Ok(Attempt {
+                peer: Some(authority),
+                outcome,
+                status: Some(status),
+                retry_seconds,
+            })
         }
-        Err(e) if super::fetch::destination_denied(&e) =>
-            Ok(Attempt { peer: None, outcome: Outcome::Rejected, status: None, retry_seconds: 0 }),
-        Err(reqwest_middleware::Error::Reqwest(e)) if !e.is_builder() =>
-            Ok(Attempt { peer: Some(authority), outcome: Outcome::Temporary, status: None, retry_seconds: 0 }),
+        Err(e) if super::fetch::destination_denied(&e) => Ok(Attempt {
+            peer: None,
+            outcome: Outcome::Rejected,
+            status: None,
+            retry_seconds: 0,
+        }),
+        Err(reqwest_middleware::Error::Reqwest(e)) if !e.is_builder() => Ok(Attempt {
+            peer: Some(authority),
+            outcome: Outcome::Temporary,
+            status: None,
+            retry_seconds: 0,
+        }),
         Err(_) => anyhow::bail!("delivery preparation unavailable"),
     }
 }

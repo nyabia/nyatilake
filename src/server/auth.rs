@@ -1,9 +1,9 @@
+use super::signup_captcha::Admission;
 use super::{
     accounts::UserRow,
     db,
     schema::{account_authenticators, accounts, sessions},
 };
-use super::signup_captcha::Admission;
 use crate::contracts::auth::CaptchaProof;
 use crate::models::account::Account;
 use argon2::{
@@ -119,14 +119,21 @@ async fn user_from_session_hash(session_hash: &str) -> Result<Option<UserRow>, S
         .filter(sessions::expires_at.gt(Utc::now()))
         .filter(accounts::host.is_null())
         .filter(accounts::is_suspended.eq(false))
-        .select((UserRow::as_select(), super::operations::operations_activity_due(accounts::id)))
+        .select((
+            UserRow::as_select(),
+            super::operations::operations_activity_due(accounts::id),
+        ))
         .first::<(UserRow, bool)>(&mut conn)
         .await
         .optional()
         .map_err(db::internal)?;
-    let Some((user, due)) = result else { return Ok(None); };
+    let Some((user, due)) = result else {
+        return Ok(None);
+    };
     if due {
-        super::operations::touch(&mut conn, &user.id).await.map_err(db::internal)?;
+        super::operations::touch(&mut conn, &user.id)
+            .await
+            .map_err(db::internal)?;
     }
     Ok(Some(user))
 }
@@ -140,9 +147,7 @@ pub async fn current_user() -> Result<Option<UserRow>, ServerFnError> {
 }
 
 pub async fn require_user() -> Result<UserRow, ServerFnError> {
-    current_user()
-        .await?
-        .ok_or_else(login_required)
+    current_user().await?.ok_or_else(login_required)
 }
 
 pub async fn mutation_user() -> Result<UserRow, ServerFnError> {
@@ -150,15 +155,23 @@ pub async fn mutation_user() -> Result<UserRow, ServerFnError> {
     require_user().await
 }
 
-pub(in crate::server) async fn mutation_user_for(expected_account_id: Option<&str>) -> Result<UserRow, ServerFnError> {
+pub(in crate::server) async fn mutation_user_for(
+    expected_account_id: Option<&str>,
+) -> Result<UserRow, ServerFnError> {
     let user = mutation_user().await?;
     require_expected_account(&user.id, expected_account_id)?;
     Ok(user)
 }
 
-pub(super) fn require_expected_account(account_id: &str, expected_account_id: Option<&str>) -> Result<(), ServerFnError> {
+pub(super) fn require_expected_account(
+    account_id: &str,
+    expected_account_id: Option<&str>,
+) -> Result<(), ServerFnError> {
     if expected_account_id.is_some_and(|expected| expected != account_id) {
-        return Err(error(412, "이 작업을 시작한 계정으로 다시 로그인해 주세요."));
+        return Err(error(
+            412,
+            "이 작업을 시작한 계정으로 다시 로그인해 주세요.",
+        ));
     }
     Ok(())
 }
@@ -323,18 +336,30 @@ pub async fn login(
 
     let duration = session_duration();
     let mut conn = db::connection().await?;
-    let result = conn.transaction::<LoginResult, db::TransactionError, _>(async |conn| {
-        finish_login(conn, &user, &budget_secret, code.as_deref(), duration, || {
-            Utc::now().timestamp() as u64
-        }).await
-    }).await.map_err(|err| err.0)?;
+    let result = conn
+        .transaction::<LoginResult, db::TransactionError, _>(async |conn| {
+            finish_login(
+                conn,
+                &user,
+                &budget_secret,
+                code.as_deref(),
+                duration,
+                || Utc::now().timestamp() as u64,
+            )
+            .await
+        })
+        .await
+        .map_err(|err| err.0)?;
     drop(conn);
 
     match result {
         LoginResult::Authenticated(token) => cookie(&token, duration.num_seconds())?,
         LoginResult::InvalidPassword => return Err(invalid_login()),
         LoginResult::OtpRequired => {
-            return Err(error(crate::contracts::auth::LOGIN_OTP_REQUIRED, "인증 앱 코드가 필요합니다."));
+            return Err(error(
+                crate::contracts::auth::LOGIN_OTP_REQUIRED,
+                "인증 앱 코드가 필요합니다.",
+            ));
         }
         LoginResult::InvalidOtp => return Err(invalid_otp()),
         LoginResult::Throttled(retry) => {
@@ -376,7 +401,9 @@ async fn check_login_password(
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<PasswordCheck, ServerFnError> {
     let mut conn = db::connection().await?;
-    let secret = login_budget::secret(&mut conn).await.map_err(db::internal)?;
+    let secret = login_budget::secret(&mut conn)
+        .await
+        .map_err(db::internal)?;
     let key = LoginBudgetKey::new(LoginStage::Password, &secret, &username);
     let lease = match key.reserve(&mut conn).await.map_err(db::internal)? {
         Ok(lease) => lease,
@@ -402,12 +429,17 @@ async fn check_login_password(
                 None
             }
         }
-    }).await.map_err(db::internal)?;
+    })
+    .await
+    .map_err(db::internal)?;
     let mut conn = db::connection().await?;
     let verified = user.is_some();
-    let retry = conn.transaction::<_, diesel::result::Error, _>(async move |conn| {
-        lease.finish(conn, verified).await
-    }).await.map_err(db::internal)?;
+    let retry = conn
+        .transaction::<_, diesel::result::Error, _>(async move |conn| {
+            lease.finish(conn, verified).await
+        })
+        .await
+        .map_err(db::internal)?;
     drop(conn);
     if let Some(retry) = retry {
         notify_login_cooldown(&retry).await;
@@ -440,13 +472,18 @@ async fn finish_login(
     }
     let factor = account_authenticators::table
         .find(&user.id)
-        .select((account_authenticators::secret, account_authenticators::last_step))
+        .select((
+            account_authenticators::secret,
+            account_authenticators::last_step,
+        ))
         .for_update()
         .first::<(String, Option<i64>)>(conn)
         .await
         .optional()?;
     if let Some((factor, last_step)) = factor {
-        let Some(code) = code else { return Ok(LoginResult::OtpRequired); };
+        let Some(code) = code else {
+            return Ok(LoginResult::OtpRequired);
+        };
         let key = LoginBudgetKey::new(LoginStage::Otp, budget_secret, &user.id);
         let lease = match key.reserve(conn).await? {
             Ok(lease) => lease,
@@ -459,13 +496,17 @@ async fn finish_login(
         if let Some(retry) = lease.finish(conn, step.is_some()).await? {
             return Ok(LoginResult::Throttled(retry));
         }
-        let Some(step) = step else { return Ok(LoginResult::InvalidOtp); };
+        let Some(step) = step else {
+            return Ok(LoginResult::InvalidOtp);
+        };
         diesel::update(account_authenticators::table.find(&user.id))
             .set(account_authenticators::last_step.eq(step))
             .execute(conn)
             .await?;
     }
-    Ok(LoginResult::Authenticated(issue_session(conn, &user.id, duration).await?))
+    Ok(LoginResult::Authenticated(
+        issue_session(conn, &user.id, duration).await?,
+    ))
 }
 
 pub async fn logout() -> Result<(), ServerFnError> {
@@ -594,9 +635,15 @@ pub(crate) async fn signup(
             }
             false
         } else {
-            let (initial, open) = site::table.find(true)
-                .select((site::initial_setup, site::registration_open.and(super::operations::operations_capacity_open())))
-                .first::<(bool, bool)>(&mut conn).await.map_err(db::internal)?;
+            let (initial, open) = site::table
+                .find(true)
+                .select((
+                    site::initial_setup,
+                    site::registration_open.and(super::operations::operations_capacity_open()),
+                ))
+                .first::<(bool, bool)>(&mut conn)
+                .await
+                .map_err(db::internal)?;
             if !initial && !open {
                 return Err(registration_closed());
             }
@@ -604,7 +651,11 @@ pub(crate) async fn signup(
         }
     };
     let username = signup_username(&username, &password)?;
-    let admission = if bootstrap { Admission::Bootstrap } else { Admission::prepare(captcha).await? };
+    let admission = if bootstrap {
+        Admission::Bootstrap
+    } else {
+        Admission::prepare(captcha).await?
+    };
     let hash = hash_new_password(password).await?;
     let mut conn = db::connection().await?;
 
@@ -667,7 +718,10 @@ mod mutation_owner_tests {
     #[test]
     fn stale_tab_cannot_use_a_different_authenticated_account() {
         let rejection = require_expected_account("new-session", Some("original-owner"));
-        assert!(matches!(rejection, Err(ServerFnError::ServerError { code: 412, .. })));
+        assert!(matches!(
+            rejection,
+            Err(ServerFnError::ServerError { code: 412, .. })
+        ));
         assert!(require_expected_account("original-owner", Some("original-owner")).is_ok());
         assert!(require_expected_account("original-owner", None).is_ok());
     }
@@ -706,9 +760,22 @@ mod invitation_tests {
             .await
             .unwrap();
 
-        let stale = register(&mut conn, &first, "test-password-hash".into(), Some(&hash),
-            Admission::Open("stale-policy".into()), duration).await;
-        assert!(matches!(stale, Err(db::TransactionError(ServerFnError::ServerError { code: 409, .. }))));
+        let stale = register(
+            &mut conn,
+            &first,
+            "test-password-hash".into(),
+            Some(&hash),
+            Admission::Open("stale-policy".into()),
+            duration,
+        )
+        .await;
+        assert!(matches!(
+            stale,
+            Err(db::TransactionError(ServerFnError::ServerError {
+                code: 409,
+                ..
+            }))
+        ));
         assert!(membership::available(&mut conn, &hash).await.unwrap());
 
         let admission = Admission::open_fixture(&mut conn).await;

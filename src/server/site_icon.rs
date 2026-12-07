@@ -1,16 +1,17 @@
 use super::{
-    auth, db, media, site,
+    auth, db, media,
     schema::{site_icon_objects as objects, site_settings as settings},
+    site,
 };
 use crate::models::site::{SiteInfo, SITE_ICON_UPLOAD_LIMIT};
 use diesel::{dsl::now, prelude::*};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
-use dioxus::{fullstack::FileStream, prelude::ServerFnError};
 use dioxus::server::axum::{
     extract::Path,
     http::{header, StatusCode},
     response::{IntoResponse, Response},
 };
+use dioxus::{fullstack::FileStream, prelude::ServerFnError};
 use image::{codecs::png::PngEncoder, imageops, ImageEncoder};
 use opendal::Operator;
 use std::time::Duration;
@@ -36,7 +37,10 @@ fn storage_key(version: &str) -> String {
 
 async fn require_admin() -> Result<(), ServerFnError> {
     if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 서버 아이콘을 변경할 수 있습니다."));
+        return Err(auth::error(
+            403,
+            "관리자만 서버 아이콘을 변경할 수 있습니다.",
+        ));
     }
     Ok(())
 }
@@ -139,7 +143,9 @@ async fn publish(
 }
 
 pub(super) async fn serve(Path(version): Path<String>) -> Result<Response, StatusCode> {
-    let mut conn = db::connection().await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut conn = db::connection()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let installed = settings::table
         .find(true)
         .filter(settings::icon_version.eq(&version))
@@ -156,15 +162,21 @@ pub(super) async fn serve(Path(version): Path<String>) -> Result<Response, Statu
         return Ok((StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response());
     }
 
-    let bytes = media::storage().read(&storage_key(&version)).await.map_err(|error| {
-        db::internal(error);
-        StatusCode::SERVICE_UNAVAILABLE
-    })?;
+    let bytes = media::storage()
+        .read(&storage_key(&version))
+        .await
+        .map_err(|error| {
+            db::internal(error);
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
     Ok((
         [
             (header::CONTENT_TYPE, MIME),
             (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox",
+            ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         bytes.to_bytes(),
@@ -188,10 +200,11 @@ async fn cleanup_on(conn: &mut AsyncPgConnection, storage: &Operator) -> Result<
             .limit(8)
             .for_update()
             .skip_locked();
-        let retired: Vec<String> = diesel::delete(objects::table.filter(objects::version.eq_any(due)))
-            .returning(objects::version)
-            .load(conn)
-            .await?;
+        let retired: Vec<String> =
+            diesel::delete(objects::table.filter(objects::version.eq_any(due)))
+                .returning(objects::version)
+                .load(conn)
+                .await?;
 
         for version in retired {
             let key = storage_key(&version);

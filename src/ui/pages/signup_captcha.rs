@@ -13,15 +13,24 @@ pub(super) type CaptchaPass = Signal<Option<CaptchaProof>>;
 
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
 fn restored_quiz_pass(json: &str, config: &SignupCaptcha, now_ms: u64) -> Option<CaptchaProof> {
-    let SignupCaptcha::LocalQuiz { revision, challenge_id, consumed: true, .. } = config else {
+    let SignupCaptcha::LocalQuiz {
+        revision,
+        challenge_id,
+        consumed: true,
+        ..
+    } = config
+    else {
         return None;
     };
     let (saved_at, proof): (u64, CaptchaProof) = serde_json::from_str(json).ok()?;
     (now_ms.checked_sub(saved_at)? < 15 * 60 * 1000
         && proof.revision == *revision
         && proof.challenge_id.as_ref() == Some(challenge_id)
-        && proof.token.as_deref().is_some_and(|token| !token.is_empty()))
-        .then_some(proof)
+        && proof
+            .token
+            .as_deref()
+            .is_some_and(|token| !token.is_empty()))
+    .then_some(proof)
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -67,7 +76,11 @@ pub(super) fn forget_quiz_pass() {
 }
 
 #[component]
-pub(super) fn SignupChallenge(token: Option<String>, has_rules: bool, on_account: EventHandler<Account>) -> Element {
+pub(super) fn SignupChallenge(
+    token: Option<String>,
+    has_rules: bool,
+    on_account: EventHandler<Account>,
+) -> Element {
     let mut attempt = use_signal(|| 0_u64);
     let error = use_signal(|| None::<String>);
     rsx! {
@@ -107,15 +120,29 @@ fn SignupPolicy(
     let config = redraw.as_ref().or_else(|| fetched.as_ref()?.as_ref().ok());
     let (quiz_verified, external, widget) = match config {
         Some(SignupCaptcha::Off) => (false, false, rsx! {}),
-        Some(SignupCaptcha::Required { provider, origin, revision }) => (false, true, rsx! {
-            for generation in [frame_attempt()] {
-                ChallengeFrame {
-                    key: "{generation}", pass, origin: origin.clone(), revision: revision.clone(),
-                    provider: provider.name(),
+        Some(SignupCaptcha::Required {
+            provider,
+            origin,
+            revision,
+        }) => (
+            false,
+            true,
+            rsx! {
+                for generation in [frame_attempt()] {
+                    ChallengeFrame {
+                        key: "{generation}", pass, origin: origin.clone(), revision: revision.clone(),
+                        provider: provider.name(),
+                    }
                 }
-            }
-        }),
-        Some(SignupCaptcha::LocalQuiz { revision, challenge_id, questions, remaining_refreshes, consumed }) => {
+            },
+        ),
+        Some(SignupCaptcha::LocalQuiz {
+            revision,
+            challenge_id,
+            questions,
+            remaining_refreshes,
+            consumed,
+        }) => {
             if pass.read().is_none() {
                 return rsx! {
                     section { class: "login-card",
@@ -205,7 +232,8 @@ fn QuizChallenge(
         }
         let mut answers = vec![String::new(); count];
         for (name, value) in event.values() {
-            if let Some(slot) = name.strip_prefix("quiz-answer-")
+            if let Some(slot) = name
+                .strip_prefix("quiz-answer-")
                 .and_then(|name| name.parse::<usize>().ok())
                 .and_then(|index| answers.get_mut(index))
             {
@@ -229,7 +257,13 @@ fn QuizChallenge(
                     tab_quiz::save(&proof);
                     pass.set(Some(proof));
                 }
-                Err(err) => quiz_failed(err, Message::SignupQuizVerifyFailed, pending, error, on_reload),
+                Err(err) => quiz_failed(
+                    err,
+                    Message::SignupQuizVerifyFailed,
+                    pending,
+                    error,
+                    on_reload,
+                ),
             }
         });
     };
@@ -244,7 +278,13 @@ fn QuizChallenge(
             match signup_captcha::redraw_signup_quiz(id).await {
                 Ok(next @ SignupCaptcha::LocalQuiz { .. }) => on_redraw.call(next),
                 Ok(_) => on_reload.call(()),
-                Err(err) => quiz_failed(err, Message::SignupQuizRedrawFailed, pending, error, on_reload),
+                Err(err) => quiz_failed(
+                    err,
+                    Message::SignupQuizRedrawFailed,
+                    pending,
+                    error,
+                    on_reload,
+                ),
             }
         });
     };
@@ -317,7 +357,9 @@ fn QuizChallenge(
 
 fn focus_first(event: MountedEvent, first: bool) {
     if first {
-        spawn(async move { let _ = event.set_focus(true).await; });
+        spawn(async move {
+            let _ = event.set_focus(true).await;
+        });
     }
 }
 
@@ -528,11 +570,15 @@ fn use_frame_messages(
 #[test]
 fn reload_restores_only_a_recent_proof_for_the_same_consumed_round() {
     let round = |revision: &str, id: &str, consumed| SignupCaptcha::LocalQuiz {
-        revision: revision.into(), challenge_id: id.into(), questions: vec![],
-        remaining_refreshes: 0, consumed,
+        revision: revision.into(),
+        challenge_id: id.into(),
+        questions: vec![],
+        remaining_refreshes: 0,
+        consumed,
     };
     let proof = CaptchaProof {
-        revision: "policy-a".into(), challenge_id: Some("round-a".into()),
+        revision: "policy-a".into(),
+        challenge_id: Some("round-a".into()),
         token: Some("server-continuation".into()),
     };
     let saved = serde_json::to_string(&(100, &proof)).unwrap();

@@ -8,7 +8,9 @@ use super::{
     image_crop_source::{load_owned_image, same_file, stored_image_id},
     note_navigation::{settings_has_app_origin, Column},
     pages::timeline::ColumnIcon,
-    search::RemoteProfileLookup, shared::*, AppState, Route,
+    search::RemoteProfileLookup,
+    shared::*,
+    AppState, Route,
 };
 use crate::{
     api,
@@ -55,7 +57,8 @@ impl SettingsSection {
             Self::Privacy => Message::SettingsSectionPrivacy,
             Self::Storage => Message::SettingsSectionStorage,
             Self::Account => Message::SettingsSectionAccount,
-        }.text()
+        }
+        .text()
     }
 
     fn icon(self) -> Element {
@@ -192,7 +195,9 @@ const MOBILE_SETTINGS_MENU: &str = "settings-mobile-menu";
 #[component]
 fn MobileSettingsSections(section: SettingsSection) -> Element {
     let mut open = use_signal(|| false);
-    use_effect(use_reactive((&section,), move |_| sync_settings_navigation(false, true)));
+    use_effect(use_reactive((&section,), move |_| {
+        sync_settings_navigation(false, true)
+    }));
     let label = Message::SettingsSections.text();
     rsx! {
         div { class: "settings-mobile-navigation",
@@ -215,19 +220,22 @@ fn MobileSettingsSections(section: SettingsSection) -> Element {
 }
 
 fn mount_settings_menu() {
-    let eval = document::eval(r#"
+    let eval = document::eval(
+        r#"
         const menu = document.getElementById(await dioxus.recv());
         menu?.addEventListener('beforetoggle', event => {
             if (event.newState !== 'open') return;
             const edge = menu.closest('.settings-mobile-chrome').getBoundingClientRect().bottom;
             menu.style.setProperty('--settings-menu-edge', `${edge + 4}px`);
         });
-    "#);
+    "#,
+    );
     let _ = eval.send(MOBILE_SETTINGS_MENU);
 }
 
 fn sync_settings_navigation(close_menu: bool, reveal: bool) {
-    let eval = document::eval(r#"
+    let eval = document::eval(
+        r#"
         const [id, close, reveal] = await dioxus.recv();
         if (close) {
             const menu = document.getElementById(id);
@@ -241,7 +249,8 @@ fn sync_settings_navigation(close_menu: bool, reveal: bool) {
         const item = selected.getBoundingClientRect(), frame = strip.getBoundingClientRect();
         const delta = item.left < frame.left ? item.left - frame.left : Math.max(0, item.right - frame.right);
         if (delta) strip.scrollBy({left: delta, behavior: 'instant'});
-    "#);
+    "#,
+    );
     let _ = eval.send((MOBILE_SETTINGS_MENU, close_menu, reveal));
 }
 
@@ -572,11 +581,31 @@ fn DefaultVisibilitySetting(initial: Option<Visibility>) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut value = use_signal(|| initial);
     let choices = [
-        (None, Message::SettingsDefaultVisibilityLast, Message::SettingsDefaultVisibilityLastHint),
-        (Some(Visibility::Public), Message::SettingsDefaultVisibilityPublic, Message::SettingsDefaultVisibilityPublicHint),
-        (Some(Visibility::Home), Message::SettingsDefaultVisibilityHome, Message::SettingsDefaultVisibilityHomeHint),
-        (Some(Visibility::Followers), Message::SettingsDefaultVisibilityFollowers, Message::SettingsDefaultVisibilityFollowersHint),
-        (Some(Visibility::Specified), Message::SettingsDefaultVisibilitySpecified, Message::SettingsDefaultVisibilitySpecifiedHint),
+        (
+            None,
+            Message::SettingsDefaultVisibilityLast,
+            Message::SettingsDefaultVisibilityLastHint,
+        ),
+        (
+            Some(Visibility::Public),
+            Message::SettingsDefaultVisibilityPublic,
+            Message::SettingsDefaultVisibilityPublicHint,
+        ),
+        (
+            Some(Visibility::Home),
+            Message::SettingsDefaultVisibilityHome,
+            Message::SettingsDefaultVisibilityHomeHint,
+        ),
+        (
+            Some(Visibility::Followers),
+            Message::SettingsDefaultVisibilityFollowers,
+            Message::SettingsDefaultVisibilityFollowersHint,
+        ),
+        (
+            Some(Visibility::Specified),
+            Message::SettingsDefaultVisibilitySpecified,
+            Message::SettingsDefaultVisibilitySpecifiedHint,
+        ),
     ];
     rsx! {
         form { class: "settings-card", onsubmit: move |event| {
@@ -757,13 +786,20 @@ struct ProfileImageSnapshot {
 
 impl ProfileImageSnapshot {
     fn capture(viewer: u64, account: &Account, slot: ProfileImage) -> Self {
-        Self { viewer, owner: account.id.clone(), slot, url: profile_image_url(account, slot).map(str::to_owned) }
+        Self {
+            viewer,
+            owner: account.id.clone(),
+            slot,
+            url: profile_image_url(account, slot).map(str::to_owned),
+        }
     }
 
     fn is_current(&self, state: AppState, slot: ProfileImage) -> bool {
-        self.slot == slot && self.viewer == *state.viewer_revision.peek()
+        self.slot == slot
+            && self.viewer == *state.viewer_revision.peek()
             && state.account.peek().as_ref().is_some_and(|account| {
-                account.host.is_none() && account.id == self.owner
+                account.host.is_none()
+                    && account.id == self.owner
                     && profile_image_url(account, self.slot) == self.url.as_deref()
             })
     }
@@ -802,58 +838,68 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
     let image = current.as_ref().and_then(|s| s.url.as_deref());
     let crop_current = image.and_then(stored_image_id).is_some();
 
-    let set = use_callback(move |(snapshot, file): (ProfileImageSnapshot, Option<FileData>)| {
-        if *busy.peek() || !snapshot.is_current(state, slot) {
-            return;
-        }
-        busy.set(true);
-        error.set(None);
-        status.set(false);
-
-        spawn_forever(async move {
-            let result = async {
-                if !snapshot.is_current(state, slot) {
-                    return Ok(None);
-                }
-
-                let id = match file {
-                    Some(file) => Some(crate::media_api::upload_media(None, Some(snapshot.owner.clone()), file.into()).await?.id),
-                    None => None,
-                };
-                if !snapshot.is_current(state, slot) {
-                    return Ok(None);
-                }
-                api::profile::set_profile_image(slot, id).await.map(Some)
+    let set = use_callback(
+        move |(snapshot, file): (ProfileImageSnapshot, Option<FileData>)| {
+            if *busy.peek() || !snapshot.is_current(state, slot) {
+                return;
             }
-            .await;
+            busy.set(true);
+            error.set(None);
+            status.set(false);
 
-            let current = snapshot.is_current(state, slot);
-            match result {
-                Ok(Some(updated)) if current && updated.id == snapshot.owner => {
-                    if let Some(mut account) = (state.account)() {
-                        match slot {
-                            ProfileImage::Avatar => account.avatar_url = updated.avatar_url,
-                            ProfileImage::Banner => account.banner_url = updated.banner_url,
+            spawn_forever(async move {
+                let result = async {
+                    if !snapshot.is_current(state, slot) {
+                        return Ok(None);
+                    }
+
+                    let id = match file {
+                        Some(file) => Some(
+                            crate::media_api::upload_media(
+                                None,
+                                Some(snapshot.owner.clone()),
+                                file.into(),
+                            )
+                            .await?
+                            .id,
+                        ),
+                        None => None,
+                    };
+                    if !snapshot.is_current(state, slot) {
+                        return Ok(None);
+                    }
+                    api::profile::set_profile_image(slot, id).await.map(Some)
+                }
+                .await;
+
+                let current = snapshot.is_current(state, slot);
+                match result {
+                    Ok(Some(updated)) if current && updated.id == snapshot.owner => {
+                        if let Some(mut account) = (state.account)() {
+                            match slot {
+                                ProfileImage::Avatar => account.avatar_url = updated.avatar_url,
+                                ProfileImage::Banner => account.banner_url = updated.banner_url,
+                            }
+                            state.set_account(Some(account));
                         }
-                        state.set_account(Some(account));
+                        if let Ok(mut status) = status.try_write() {
+                            *status = true;
+                        }
                     }
-                    if let Ok(mut status) = status.try_write() {
-                        *status = true;
+                    Err(e) if current => {
+                        if let Ok(mut error) = error.try_write() {
+                            *error = Some(format!("{label}을 변경할 수 없습니다. {e}"));
+                        }
                     }
+                    _ => {}
                 }
-                Err(e) if current => {
-                    if let Ok(mut error) = error.try_write() {
-                        *error = Some(format!("{label}을 변경할 수 없습니다. {e}"));
-                    }
-                }
-                _ => {}
-            }
 
-            if let Ok(mut busy) = busy.try_write() {
-                *busy = false;
-            }
-        });
-    });
+                if let Ok(mut busy) = busy.try_write() {
+                    *busy = false;
+                }
+            });
+        },
+    );
 
     let select = use_callback(move |(snapshot, file): (ProfileImageSnapshot, FileData)| {
         if *busy.peek() || pending.peek().is_some() || !snapshot.is_current(state, slot) {
@@ -861,7 +907,12 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
         }
         input_version += 1;
         error.set(None);
-        pending.set(Some(ProfileCrop { id: uuid::Uuid::new_v4(), snapshot, file, existing: false }));
+        pending.set(Some(ProfileCrop {
+            id: uuid::Uuid::new_v4(),
+            snapshot,
+            file,
+            existing: false,
+        }));
     });
     let open_current = use_callback(move |snapshot: ProfileImageSnapshot| {
         if *busy.peek() || pending.peek().is_some() || !snapshot.is_current(state, slot) {
@@ -870,13 +921,22 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
         busy.set(true);
         error.set(None);
         spawn(async move {
-            let original = load_owned_image(snapshot.url.as_deref().unwrap_or_default(), (state.max_upload_bytes)()).await;
+            let original = load_owned_image(
+                snapshot.url.as_deref().unwrap_or_default(),
+                (state.max_upload_bytes)(),
+            )
+            .await;
             busy.set(false);
             if !snapshot.is_current(state, slot) {
                 return;
             }
             if let Some(file) = original {
-                pending.set(Some(ProfileCrop { id: uuid::Uuid::new_v4(), snapshot, file, existing: true }));
+                pending.set(Some(ProfileCrop {
+                    id: uuid::Uuid::new_v4(),
+                    snapshot,
+                    file,
+                    existing: true,
+                }));
             } else {
                 error.set(Some(Message::CropOriginalFailed.text()));
             }
@@ -885,13 +945,21 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
     use_effect(move || {
         let _ = (state.viewer_revision)();
         let _ = state.account.read();
-        let stale = pending.read().as_ref().is_some_and(|crop| !crop.snapshot.is_current(state, slot));
+        let stale = pending
+            .read()
+            .as_ref()
+            .is_some_and(|crop| !crop.snapshot.is_current(state, slot));
         if stale {
             pending.set(None);
         }
     });
     let apply = use_callback(move |(id, file): (uuid::Uuid, FileData)| {
-        let Some(crop) = pending.peek().as_ref().filter(|crop| crop.id == id).cloned() else {
+        let Some(crop) = pending
+            .peek()
+            .as_ref()
+            .filter(|crop| crop.id == id)
+            .cloned()
+        else {
             return;
         };
         pending.set(None);

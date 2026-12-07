@@ -1,6 +1,10 @@
 use super::{
-    auth, db, accounts::UserRow, note_access::guest_profile_visible, posts::share,
-    schema::accounts, sql::{federation_has_rule, lower},
+    accounts::UserRow,
+    auth, db,
+    note_access::guest_profile_visible,
+    posts::share,
+    schema::accounts,
+    sql::{federation_has_rule, lower},
 };
 use crate::models::{account::ProfileView, mentions::mfm_mention_logo_hosts};
 use diesel::{prelude::*, sql_types::Bool};
@@ -28,7 +32,9 @@ pub async fn open_mentioned_profile(username: String) -> Result<String, ServerFn
     let local_domain = &origin[url::Position::BeforeHost..url::Position::AfterPort];
     let lookup = {
         let mut conn = db::connection().await?;
-        read_profile_user(&mut conn, handle, local_domain, false).await.map_err(db::internal)?
+        read_profile_user(&mut conn, handle, local_domain, false)
+            .await
+            .map_err(db::internal)?
     };
     let (username, host) = match lookup {
         Ok(user) => (user.username, user.host),
@@ -36,7 +42,10 @@ pub async fn open_mentioned_profile(username: String) -> Result<String, ServerFn
             let UserRow { username, host, .. } =
                 super::federation::actor::discover_remote_actor_as(handle, &current).await?;
             // A remote row cannot be routed through our own local handle namespace.
-            if host.as_deref().is_some_and(|host| host.eq_ignore_ascii_case(local_domain)) {
+            if host
+                .as_deref()
+                .is_some_and(|host| host.eq_ignore_ascii_case(local_domain))
+            {
                 return Err(profile_not_found());
             }
             (username, host)
@@ -61,9 +70,14 @@ pub(super) enum ProfileMiss {
 
 fn profile_handle_parts<'a>(handle: &'a str, local_domain: &str) -> (&'a str, Option<&'a str>) {
     let handle = handle.trim_start_matches('@');
-    handle.split_once('@').map_or((handle, None), |(username, host)| {
-        (username, (!host.eq_ignore_ascii_case(local_domain)).then_some(host))
-    })
+    handle
+        .split_once('@')
+        .map_or((handle, None), |(username, host)| {
+            (
+                username,
+                (!host.eq_ignore_ascii_case(local_domain)).then_some(host),
+            )
+        })
 }
 
 pub(super) async fn read_profile_user(
@@ -95,7 +109,9 @@ pub(super) async fn read_profile_user(
                 .await?
                 .into_iter();
             let row = candidates.next();
-            if row.as_ref().is_some_and(|(user, _)| user.username != username)
+            if row
+                .as_ref()
+                .is_some_and(|(user, _)| user.username != username)
                 && candidates.next().is_some()
             {
                 return Ok(Err(ProfileMiss::Unavailable));
@@ -138,7 +154,8 @@ pub async fn profile_as(
     super::emojis::name::apply(&mut conn, std::iter::once(&mut profile_user))
         .await
         .map_err(db::internal)?;
-    let (pinned_notes, notes) = super::profile_pins::profile_feed(&mut conn, &user.id, viewer, before).await?;
+    let (pinned_notes, notes) =
+        super::profile_pins::profile_feed(&mut conn, &user.id, viewer, before).await?;
 
     // A local bio renders MFM, so its mentions get the same decorative logos:
     // one batch of mentioned domains, one cache lookup, no per-mention request.
@@ -160,7 +177,8 @@ pub async fn profile_as(
         BTreeMap::new()
     };
 
-    let profile_fields = super::profile_fields::for_profile(&mut conn, &user.id, user.host.is_none()).await?;
+    let profile_fields =
+        super::profile_fields::for_profile(&mut conn, &user.id, user.host.is_none()).await?;
     Ok(ProfileView {
         share: share::profile(&profile_user, viewer),
         user: profile_user,

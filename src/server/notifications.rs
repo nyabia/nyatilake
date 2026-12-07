@@ -2,12 +2,22 @@ mod previews;
 pub mod write;
 
 use super::{
-    auth, db, note_row::NoteRow, accounts::UserRow, emojis, feeds::PAGE_SIZE, note_access::visible_notes,
-    posts::{hydration::hydrate, reactions::{reaction_icon_route, remote_reaction_icons}},
+    accounts::UserRow,
+    auth, db, emojis,
+    feeds::PAGE_SIZE,
+    note_access::visible_notes,
+    note_row::NoteRow,
+    posts::{
+        hydration::hydrate,
+        reactions::{reaction_icon_route, remote_reaction_icons},
+    },
     schema::{accounts, blocks, mutes, notes, notifications as notices, renote_mutes},
     sql::federation_has_rule,
 };
-use crate::models::{emoji::local_emoji_name, notifications::{Notification, NotificationPage}};
+use crate::models::{
+    emoji::local_emoji_name,
+    notifications::{Notification, NotificationPage},
+};
 use chrono::{DateTime, Utc};
 use diesel::{pg::Pg, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -61,7 +71,10 @@ pub(super) fn visible_notifications(viewer: &str) -> notices::BoxedQuery<'static
             notices::actor_id.eq_any(
                 accounts::table
                     .filter(accounts::is_suspended.eq(false))
-                    .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
+                    .filter(diesel::dsl::not(federation_has_rule(
+                        accounts::host,
+                        "blocked",
+                    )))
                     .select(accounts::id),
             ),
         )
@@ -103,7 +116,9 @@ pub(super) async fn hydrate_notifications(
     let mut compact_ids = Vec::new();
     let mut reply_ids = HashSet::new();
     for row in rows.iter().filter(|row| actors.contains_key(&row.actor_id)) {
-        let Some(id) = row.note_id.as_deref() else { continue };
+        let Some(id) = row.note_id.as_deref() else {
+            continue;
+        };
         if row.kind == "reply" {
             reply_ids.insert(id);
         } else {
@@ -120,7 +135,11 @@ pub(super) async fn hydrate_notifications(
             .load(conn)
             .await
             .map_err(db::internal)?;
-        hydrate(conn, replies, Some(viewer)).await?.into_iter().map(|note| (note.id.clone(), note)).collect()
+        hydrate(conn, replies, Some(viewer))
+            .await?
+            .into_iter()
+            .map(|note| (note.id.clone(), note))
+            .collect()
     };
 
     let reaction_emojis: Vec<&str> = rows
@@ -128,7 +147,11 @@ pub(super) async fn hydrate_notifications(
         .filter(|row| row.kind == "reaction")
         .map(|row| row.detail.as_str())
         .collect();
-    let local_names: Vec<_> = reaction_emojis.iter().copied().filter_map(local_emoji_name).collect();
+    let local_names: Vec<_> = reaction_emojis
+        .iter()
+        .copied()
+        .filter_map(local_emoji_name)
+        .collect();
     let local_icons: HashSet<String> = emojis::matching_names(conn, &local_names)
         .await
         .map_err(db::internal)?
@@ -141,7 +164,11 @@ pub(super) async fn hydrate_notifications(
         .filter_map(|row| {
             let actor = actors.get(&row.actor_id)?;
             if row.note_id.as_ref().is_some_and(|id| {
-                if row.kind == "reply" { !reply_notes.contains_key(id) } else { !notes.contains_key(id) }
+                if row.kind == "reply" {
+                    !reply_notes.contains_key(id)
+                } else {
+                    !notes.contains_key(id)
+                }
             }) {
                 return None;
             }
@@ -150,9 +177,9 @@ pub(super) async fn hydrate_notifications(
                 "follow_welcome" => (None, Some(row.detail)),
                 _ => (None, None),
             };
-            let reaction_icon_url = reaction.as_deref().and_then(|emoji| {
-                reaction_icon_route(emoji, &local_icons, &remote_icons)
-            });
+            let reaction_icon_url = reaction
+                .as_deref()
+                .and_then(|emoji| reaction_icon_route(emoji, &local_icons, &remote_icons));
             Some(Notification {
                 reaction_icon_url,
                 id: row.id,
@@ -166,7 +193,12 @@ pub(super) async fn hydrate_notifications(
             })
         })
         .collect();
-    Ok(NotificationPage { items, notes, reply_notes, next_cursor })
+    Ok(NotificationPage {
+        items,
+        notes,
+        reply_notes,
+        next_cursor,
+    })
 }
 
 pub async fn notifications(before: Option<String>) -> Result<NotificationPage, ServerFnError> {

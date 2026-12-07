@@ -635,10 +635,11 @@ pub(super) async fn verify_on(
     }
 
     let expected: Vec<Vec<String>> = serde_json::from_value(row.answers).map_err(db::internal)?;
-    let questions: Vec<QuizQuestion> = serde_json::from_value(row.questions).map_err(db::internal)?;
+    let questions: Vec<QuizQuestion> =
+        serde_json::from_value(row.questions).map_err(db::internal)?;
     // A failed answer still spends this challenge; only a match gets a continuation.
-    let token = answers_match(answers, &expected, &questions)
-        .then(|| Uuid::new_v4().simple().to_string());
+    let token =
+        answers_match(answers, &expected, &questions).then(|| Uuid::new_v4().simple().to_string());
     let hash = token.as_deref().map(continuation_hash);
     diesel::update(signup_quiz_challenges::table.find(id))
         .set((

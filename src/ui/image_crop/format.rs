@@ -50,13 +50,18 @@ fn jpeg(mut bytes: &[u8]) -> Option<Header> {
             // SOF: skip precision and read height then width.
             0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
                 let size = Size::new(be16(rest.get(5..7)?), be16(rest.get(3..5)?));
-                return Some(Header { size, animated: false });
+                return Some(Header {
+                    size,
+                    animated: false,
+                });
             }
             0xda | 0xd9 => return None,
             0x01 | 0xd0..=0xd7 => bytes = rest,
             _ => {
                 let len = be16(rest.get(..2)?) as usize;
-                if len < 2 { return None; }
+                if len < 2 {
+                    return None;
+                }
                 bytes = rest.get(len..)?;
             }
         }
@@ -70,12 +75,19 @@ fn gif(bytes: &[u8]) -> Option<Header> {
     loop {
         let (&kind, rest) = blocks.split_first()?;
         blocks = match kind {
-            0x3b => return (frames > 0).then_some(Header { size, animated: frames > 1 }),
+            0x3b => {
+                return (frames > 0).then_some(Header {
+                    size,
+                    animated: frames > 1,
+                })
+            }
             0x21 => gif_subblocks(rest.get(1..)?)?,
             0x2c => {
                 let right = le16(rest.get(..2)?) + le16(rest.get(4..6)?);
                 let bottom = le16(rest.get(2..4)?) + le16(rest.get(6..8)?);
-                if right > size.w || bottom > size.h { return None; }
+                if right > size.w || bottom > size.h {
+                    return None;
+                }
                 frames += 1;
                 gif_subblocks(rest.get(10 + gif_colors(*rest.get(8)?)..)?)?
             }
@@ -85,13 +97,19 @@ fn gif(bytes: &[u8]) -> Option<Header> {
 }
 
 fn gif_colors(flags: u8) -> usize {
-    if flags & 0x80 != 0 { 3 * (2 << (flags & 7)) } else { 0 }
+    if flags & 0x80 != 0 {
+        3 * (2 << (flags & 7))
+    } else {
+        0
+    }
 }
 
 fn gif_subblocks(mut bytes: &[u8]) -> Option<&[u8]> {
     loop {
         let (&len, rest) = bytes.split_first()?;
-        if len == 0 { return Some(rest); }
+        if len == 0 {
+            return Some(rest);
+        }
         bytes = rest.get(usize::from(len)..)?;
     }
 }
@@ -108,12 +126,16 @@ fn webp(bytes: &[u8]) -> Option<Header> {
             let bits = u32::from_le_bytes(payload.get(1..5)?.try_into().ok()?);
             Size::new((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
         }
-        b"VP8 " if payload.get(3..6)? == b"\x9d\x01\x2a" => {
-            Size::new(le16(payload.get(6..8)?) & 0x3fff, le16(payload.get(8..10)?) & 0x3fff)
-        }
+        b"VP8 " if payload.get(3..6)? == b"\x9d\x01\x2a" => Size::new(
+            le16(payload.get(6..8)?) & 0x3fff,
+            le16(payload.get(8..10)?) & 0x3fff,
+        ),
         _ => return None,
     };
-    Some(Header { size, animated: false })
+    Some(Header {
+        size,
+        animated: false,
+    })
 }
 
 fn be16(bytes: &[u8]) -> u32 {
@@ -138,7 +160,8 @@ mod tests {
 
     #[test]
     fn png_animation_marker_is_not_confused_with_an_ancillary_payload() {
-        let mut base = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x78\0\0\0\x50\x08\x06\0\0\0HASH".to_vec();
+        let mut base =
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x78\0\0\0\x50\x08\x06\0\0\0HASH".to_vec();
         base.extend_from_slice(b"\0\0\0\x04tEXtacTLHASH");
         let mut still = base.clone();
         still.extend_from_slice(b"\0\0\0\x20IDAT");

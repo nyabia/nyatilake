@@ -12,7 +12,12 @@ use sha2::Sha256;
 extern "SQL" {
     fn login_budget_key_secret() -> Binary;
     fn login_budget_reserve(stage: SmallInt, digest: Binary) -> BigInt;
-    fn login_budget_finish(stage: SmallInt, digest: Binary, lease: BigInt, verified: Bool) -> Integer;
+    fn login_budget_finish(
+        stage: SmallInt,
+        digest: Binary,
+        lease: BigInt,
+        verified: Bool,
+    ) -> Integer;
     fn login_budget_cleanup() -> Integer;
 }
 
@@ -38,7 +43,9 @@ pub(super) struct Retry {
 }
 
 pub(super) async fn secret(conn: &mut AsyncPgConnection) -> QueryResult<Vec<u8>> {
-    diesel::select(login_budget_key_secret()).get_result(conn).await
+    diesel::select(login_budget_key_secret())
+        .get_result(conn)
+        .await
 }
 
 impl Key {
@@ -46,23 +53,42 @@ impl Key {
         let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts any key length");
         mac.update(&[stage as u8]);
         mac.update(subject.as_bytes());
-        Self { stage, digest: mac.finalize().into_bytes().into() }
+        Self {
+            stage,
+            digest: mac.finalize().into_bytes().into(),
+        }
     }
 
-    pub(super) async fn reserve(&self, conn: &mut AsyncPgConnection) -> QueryResult<Result<Lease<'_>, Retry>> {
-        let result: i64 = diesel::select(login_budget_reserve(self.stage as i16, self.digest.as_slice()))
-            .get_result(conn)
-            .await?;
+    pub(super) async fn reserve(
+        &self,
+        conn: &mut AsyncPgConnection,
+    ) -> QueryResult<Result<Lease<'_>, Retry>> {
+        let result: i64 = diesel::select(login_budget_reserve(
+            self.stage as i16,
+            self.digest.as_slice(),
+        ))
+        .get_result(conn)
+        .await?;
         Ok(if result > 0 {
-            Ok(Lease { key: self, id: result })
+            Ok(Lease {
+                key: self,
+                id: result,
+            })
         } else {
-            Err(Retry { seconds: (-result) as u32, new_cooldown: false })
+            Err(Retry {
+                seconds: (-result) as u32,
+                new_cooldown: false,
+            })
         })
     }
 }
 
 impl Lease<'_> {
-    pub(super) async fn finish(self, conn: &mut AsyncPgConnection, verified: bool) -> QueryResult<Option<Retry>> {
+    pub(super) async fn finish(
+        self,
+        conn: &mut AsyncPgConnection,
+        verified: bool,
+    ) -> QueryResult<Option<Retry>> {
         let result: i32 = diesel::select(login_budget_finish(
             self.key.stage as i16,
             self.key.digest.as_slice(),
@@ -71,13 +97,19 @@ impl Lease<'_> {
         ))
         .get_result(conn)
         .await?;
-        Ok((result != 0).then_some(Retry { seconds: result.unsigned_abs(), new_cooldown: result < 0 }))
+        Ok((result != 0).then_some(Retry {
+            seconds: result.unsigned_abs(),
+            new_cooldown: result < 0,
+        }))
     }
 }
 
 pub(in crate::server) async fn cleanup() -> Result<(), ServerFnError> {
     let mut conn = db::connection().await?;
-    diesel::select(login_budget_cleanup()).get_result::<i32>(&mut conn).await.map_err(db::internal)?;
+    diesel::select(login_budget_cleanup())
+        .get_result::<i32>(&mut conn)
+        .await
+        .map_err(db::internal)?;
     Ok(())
 }
 

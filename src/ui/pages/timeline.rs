@@ -1,5 +1,5 @@
-use super::*;
 use super::public::NoteDetail;
+use super::*;
 
 fn use_timeline_shortcuts() {
     let mut listener = use_signal(|| None::<document::Eval>);
@@ -198,15 +198,24 @@ fn SingleTimeline(
     let mut selected = use_single_column();
     let route = use_route::<Route>();
     let detail = note_id.is_some();
-    let target = placement.as_ref().map_or(Column::Home, |place| place.column);
+    let target = placement
+        .as_ref()
+        .map_or(Column::Home, |place| place.column);
     let active = if detail { target } else { selected() };
-    let origin = if detail && placement.as_ref().and_then(NotePlacement::timeline_column).is_none() {
+    let origin = if detail
+        && placement
+            .as_ref()
+            .and_then(NotePlacement::timeline_column)
+            .is_none()
+    {
         PublicationOrigin::Page(route)
     } else {
         PublicationOrigin::Feed(active)
     };
     let shortcuts = shown && !detail && interactive;
-    if !desktop { return VNode::empty(); }
+    if !desktop {
+        return VNode::empty();
+    }
 
     rsx! {
         div { class: "workspace single-mode", hidden: !shown,
@@ -245,7 +254,9 @@ fn SingleTimeline(
 pub(in crate::ui) fn ColumnIcon(column: Column) -> Element {
     match column {
         Column::Home => rsx! { House {} },
-        Column::Local => rsx! { crate::ui::site_icon::LocalSiteIcon { class: "local-column-icon", fallback: rsx! { Server {} } } },
+        Column::Local => {
+            rsx! { crate::ui::site_icon::LocalSiteIcon { class: "local-column-icon", fallback: rsx! { Server {} } } }
+        }
         Column::Social => rsx! { Users {} },
         Column::Global => rsx! { Globe {} },
         Column::Notifications => rsx! { Bell {} },
@@ -260,9 +271,18 @@ pub(in crate::ui) fn TimelineFeed(
     deck_cell: Option<String>,
     #[props(default)] standalone: bool,
 ) -> Element {
-    use_context_provider(|| deck_cell.as_deref()
-        .map_or(PublicationOrigin::Feed(column), |id| PublicationOrigin::DeckCell(id.into())));
-    use_context_provider(|| NotePlacement { column, deck_cell, from: Workspace::Timeline });
+    use_context_provider(|| {
+        deck_cell
+            .as_deref()
+            .map_or(PublicationOrigin::Feed(column), |id| {
+                PublicationOrigin::DeckCell(id.into())
+            })
+    });
+    use_context_provider(|| NotePlacement {
+        column,
+        deck_cell,
+        from: Workspace::Timeline,
+    });
     rsx! {
         div { class: "feed-slot-list", hidden: !shown,
             match column {
@@ -277,7 +297,12 @@ pub(in crate::ui) fn TimelineFeed(
 }
 
 #[component]
-pub(in crate::ui) fn TimelineNote(id: String, column: Column, placement: Option<NotePlacement>, origin: PublicationOrigin) -> Element {
+pub(in crate::ui) fn TimelineNote(
+    id: String,
+    column: Column,
+    placement: Option<NotePlacement>,
+    origin: PublicationOrigin,
+) -> Element {
     let nav = navigator();
     let can_pop = placement.is_some();
     rsx! {
@@ -310,4 +335,3 @@ fn AppNoteDetail(id: String, placement: NotePlacement, origin: PublicationOrigin
     use_context_provider(|| origin);
     rsx! { NoteDetail { id } }
 }
-

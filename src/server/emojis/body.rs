@@ -48,7 +48,8 @@ async fn load(
     let raw = o::raw_json;
     let tags = || raw.retrieve_as_object("tag").nullable();
     let project_content = || {
-        not(n::is_mfm).or((!include_text).into_sql::<Bool>()
+        not(n::is_mfm).or((!include_text)
+            .into_sql::<Bool>()
             .and(n::text.like("%@%"))
             .and(tags().is_not_null()))
     };
@@ -66,7 +67,10 @@ async fn load(
             case_when(include_text.into_sql::<Bool>().or(not(n::is_mfm)), n::text).otherwise(""),
             n::is_mfm,
             case_when(project_content(), raw.retrieve_as_text("content")),
-            case_when(project_content(), coalesce_text(raw.retrieve_as_text("mediaType").nullable(), "text/html")),
+            case_when(
+                project_content(),
+                coalesce_text(raw.retrieve_as_text("mediaType").nullable(), "text/html"),
+            ),
             case_when(not(n::is_mfm), o::object_uri),
             tags(),
         ))
@@ -125,8 +129,8 @@ fn note_emoji<'a>(tag: &'a Value, actor: &Url, local: &Url) -> Option<(&'a str, 
         return None;
     }
     let label = tag["name"].as_str()?;
-    let name =
-        crate::models::emoji::local_emoji_name(label).or_else(|| is_emoji_name(label).then_some(label))?;
+    let name = crate::models::emoji::local_emoji_name(label)
+        .or_else(|| is_emoji_name(label).then_some(label))?;
     if let Some(id) = tag.get("id") {
         if tag_url(id)?.origin() != actor.origin() {
             return None;
@@ -155,16 +159,25 @@ pub(in crate::server) async fn by_note(
     let Ok(local) = Url::parse(&config().public_url) else {
         return Ok(HashMap::new());
     };
-    let rows: Vec<_> = load(conn, ids, false).await?.into_iter().map(|row| {
-        let declared = row.tags.as_ref().map(MentionTags::declared).unwrap_or_default();
-        (row, declared)
-    }).collect();
+    let rows: Vec<_> = load(conn, ids, false)
+        .await?
+        .into_iter()
+        .map(|row| {
+            let declared = row
+                .tags
+                .as_ref()
+                .map(MentionTags::declared)
+                .unwrap_or_default();
+            (row, declared)
+        })
+        .collect();
     let local_host =
         local[url::Position::BeforeHost..url::Position::AfterPort].to_ascii_lowercase();
     let origin = format!("{}://{}", local.scheme(), local.authority());
 
     // One batched known-account lookup for every mention tag on the page.
-    let mut hrefs: Vec<_> = rows.iter()
+    let mut hrefs: Vec<_> = rows
+        .iter()
         .flat_map(|(_, declared)| declared.iter().map(|(href, _)| href.as_str()))
         .collect();
     hrefs.sort_unstable();
@@ -180,30 +193,44 @@ pub(in crate::server) async fn by_note(
                 .filter_map(|(name, url)| url.map(|_| name))
                 .collect();
             let display_html = row.content_type.as_deref().is_some_and(|kind| {
-                kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/html")
+                kind.split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("text/html")
             });
             let actor = Url::parse(&row.actor_uri).ok();
-            let author_host = actor.as_ref().map(|actor| {
-                &actor[url::Position::BeforeHost..url::Position::AfterPort]
-            });
+            let author_host = actor
+                .as_ref()
+                .map(|actor| &actor[url::Position::BeforeHost..url::Position::AfterPort]);
             let mentions = || MentionTags::bind(&declared, &known, author_host, &local_host);
             let mut mfm_mention_aliases = BTreeMap::new();
             if row.is_mfm {
                 for (href, name) in &declared {
                     let Some(label) = name.as_deref().and_then(|name| {
                         crate::models::note_html::mention_acct(name, author_host, &local_host)
-                    }) else { continue };
-                    let Some(account) = known.get(href) else { continue };
+                    }) else {
+                        continue;
+                    };
+                    let Some(account) = known.get(href) else {
+                        continue;
+                    };
                     let handle = account.as_ref().map(|acct| acct.to_ascii_lowercase());
-                    mfm_mention_aliases.entry(label).and_modify(|previous| {
-                        if *previous != handle {
-                            *previous = None;
-                        }
-                    }).or_insert(handle);
+                    mfm_mention_aliases
+                        .entry(label)
+                        .and_modify(|previous| {
+                            if *previous != handle {
+                                *previous = None;
+                            }
+                        })
+                        .or_insert(handle);
                 }
             }
             let mfm_mention_urls = if row.is_mfm && display_html && !declared.is_empty() {
-                row.html.as_deref().map(|source| mentions().mfm_profile_urls(source)).unwrap_or_default()
+                row.html
+                    .as_deref()
+                    .map(|source| mentions().mfm_profile_urls(source))
+                    .unwrap_or_default()
             } else {
                 BTreeMap::new()
             };
@@ -223,7 +250,9 @@ pub(in crate::server) async fn by_note(
                         .object_uri
                         .as_deref()
                         .and_then(|uri| Url::parse(uri).ok())
-                        .and_then(|base| HtmlBody::parse(source, &base, |name| names.contains(name), &mentions()))
+                        .and_then(|base| {
+                            HtmlBody::parse(source, &base, |name| names.contains(name), &mentions())
+                        })
                         .map(|mut body| {
                             if let Some(url) = quote_source {
                                 body.blocks.push(HtmlBlock::Source { url });
@@ -273,7 +302,11 @@ async fn known_accounts_by_uri(
                 .inner_join(accounts::table.on(accounts::id.eq(federation_actors::account_id)))
                 .filter(federation_actors::actor_uri.eq_any(hrefs))
                 .filter(accounts::is_suspended.eq(false))
-                .select((federation_actors::actor_uri, accounts::username, accounts::host))
+                .select((
+                    federation_actors::actor_uri,
+                    accounts::username,
+                    accounts::host,
+                ))
                 .load::<(String, String, Option<String>)>(conn)
                 .await?,
         );
@@ -306,22 +339,28 @@ async fn known_accounts_by_uri(
 
     if !actor_ids.is_empty() {
         rows.extend(
-            accounts::table.filter(accounts::host.is_null())
+            accounts::table
+                .filter(accounts::host.is_null())
                 .filter(accounts::is_suspended.eq(false))
                 .filter(accounts::id.eq_any(&actor_ids))
                 .select((accounts::id, accounts::username))
-                .load::<(String, String)>(conn).await?
-                .into_iter().map(|(id, username)| (format!("{actor_prefix}{id}"), username, None)),
+                .load::<(String, String)>(conn)
+                .await?
+                .into_iter()
+                .map(|(id, username)| (format!("{actor_prefix}{id}"), username, None)),
         );
     }
     if !usernames.is_empty() {
         rows.extend(
-            accounts::table.filter(accounts::host.is_null())
+            accounts::table
+                .filter(accounts::host.is_null())
                 .filter(accounts::is_suspended.eq(false))
                 .filter(accounts::username.eq_any(&usernames))
                 .select(accounts::username)
-                .load::<String>(conn).await?
-                .into_iter().map(|username| (format!("{users_prefix}{username}"), username, None)),
+                .load::<String>(conn)
+                .await?
+                .into_iter()
+                .map(|username| (format!("{users_prefix}{username}"), username, None)),
         );
     }
     Ok(fold_bindings(rows))
@@ -447,13 +486,18 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
         let upload = super::fetch_remote_icon(fetch_url).await?;
         // A public fill publishes: re-run the gate after the slow fetch so
         // a note that turned restricted never lands in the public cohort.
-        if !restricted && !matches!(gate(&fill_id, &fill_name, fill_viewer.as_deref(), &fill_local).await?, Some((_, false))) {
+        if !restricted
+            && !matches!(
+                gate(&fill_id, &fill_name, fill_viewer.as_deref(), &fill_local).await?,
+                Some((_, false))
+            )
+        {
             return Err(StatusCode::NOT_FOUND);
         }
         Ok(upload)
     };
-    let cached = super::super::remote_cache::get_or_fill(&scope, url.as_str(), visibility, fill)
-        .await?;
+    let cached =
+        super::super::remote_cache::get_or_fill(&scope, url.as_str(), visibility, fill).await?;
     // Deliver only on an identical view: same viewer, same visibility
     // class, same source URL.
     let current = gate(id, name, initial.as_deref(), &local).await?;
@@ -473,8 +517,8 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use diesel_async::AsyncConnection;
+    use serde_json::json;
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
@@ -484,19 +528,36 @@ mod tests {
         let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
         diesel::insert_into(accounts::table)
-            .values([("body_author", Some("peer.example")), ("local_author", None)].map(|(id, host)| (
-                accounts::id.eq(id), accounts::username.eq(id), accounts::display_name.eq(id),
-                accounts::password_hash.eq("!"), accounts::host.eq(host),
-            )))
-            .execute(&mut conn).await.unwrap();
+            .values(
+                [
+                    ("body_author", Some("peer.example")),
+                    ("local_author", None),
+                ]
+                .map(|(id, host)| {
+                    (
+                        accounts::id.eq(id),
+                        accounts::username.eq(id),
+                        accounts::display_name.eq(id),
+                        accounts::password_hash.eq("!"),
+                        accounts::host.eq(host),
+                    )
+                }),
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
         diesel::insert_into(federation_actors::table)
-            .values(["body_author", "local_author"].map(|id| (
-                federation_actors::account_id.eq(id),
-                federation_actors::actor_uri.eq(format!("https://peer.example/{id}")),
-                federation_actors::inbox_uri.eq("https://peer.example/inbox"),
-                federation_actors::raw_json.eq(json!({})),
-            )))
-            .execute(&mut conn).await.unwrap();
+            .values(["body_author", "local_author"].map(|id| {
+                (
+                    federation_actors::account_id.eq(id),
+                    federation_actors::actor_uri.eq(format!("https://peer.example/{id}")),
+                    federation_actors::inbox_uri.eq("https://peer.example/inbox"),
+                    federation_actors::raw_json.eq(json!({})),
+                )
+            }))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let fixtures = [
             ("body_html", "body_author", "body_author"),
             ("body_mfm", "body_author", "body_author"),
@@ -510,42 +571,71 @@ mod tests {
             "type": "Mention", "name": mention, "href": "https://mention.example/users/opaque"
         }]);
         diesel::insert_into(notes::table)
-            .values(fixtures.map(|(id, author, _)| (
-                notes::id.eq(id), notes::author_id.eq(author), notes::audience_id.eq(author),
-                notes::text.eq(if id == "body_mfm" { mention } else { "body fallback" }),
-                notes::request_id.eq(id), notes::visibility.eq("public"),
-                notes::is_mfm.eq(id == "body_mfm"),
-            )))
-            .execute(&mut conn).await.unwrap();
+            .values(fixtures.map(|(id, author, _)| {
+                (
+                    notes::id.eq(id),
+                    notes::author_id.eq(author),
+                    notes::audience_id.eq(author),
+                    notes::text.eq(if id == "body_mfm" {
+                        mention
+                    } else {
+                        "body fallback"
+                    }),
+                    notes::request_id.eq(id),
+                    notes::visibility.eq("public"),
+                    notes::is_mfm.eq(id == "body_mfm"),
+                )
+            }))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         diesel::update(notes::table.find("body_deleted"))
-            .set(notes::deleted_at.eq(diesel::dsl::now)).execute(&mut conn).await.unwrap();
+            .set(notes::deleted_at.eq(diesel::dsl::now))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         diesel::insert_into(federation_objects::table)
-            .values(fixtures.map(|(id, _, issuer)| (
-                federation_objects::object_uri.eq(format!("https://peer.example/{id}")),
-                federation_objects::note_id.eq(id), federation_objects::actor_id.eq(issuer),
-                federation_objects::raw_json.eq(if id == "body_mfm" {
-                    json!({"content": mention_html, "tag": &mention_tags})
-                } else {
-                    json!({"content": "<p>body</p>", "tag": []})
-                }),
-            )))
-            .execute(&mut conn).await.unwrap();
+            .values(fixtures.map(|(id, _, issuer)| {
+                (
+                    federation_objects::object_uri.eq(format!("https://peer.example/{id}")),
+                    federation_objects::note_id.eq(id),
+                    federation_objects::actor_id.eq(issuer),
+                    federation_objects::raw_json.eq(if id == "body_mfm" {
+                        json!({"content": mention_html, "tag": &mention_tags})
+                    } else {
+                        json!({"content": "<p>body</p>", "tag": []})
+                    }),
+                )
+            }))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let ids = fixtures.map(|(id, ..)| id);
         let mut rows = load(&mut conn, &ids, false).await.unwrap();
         rows.sort_unstable_by(|first, second| first.id.cmp(&second.id));
-        assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["body_html", "body_mfm"]);
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["body_html", "body_mfm"]
+        );
         let html = &rows[0];
         assert_eq!(html.text, "body fallback");
         assert_eq!(html.html.as_deref(), Some("<p>body</p>"));
         assert_eq!(html.content_type.as_deref(), Some("text/html"));
-        assert_eq!(html.object_uri.as_deref(), Some("https://peer.example/body_html"));
+        assert_eq!(
+            html.object_uri.as_deref(),
+            Some("https://peer.example/body_html")
+        );
         assert_eq!(html.tags, Some(json!([])));
         let mfm = &rows[1];
         assert!(mfm.text.is_empty() && mfm.object_uri.is_none());
         assert_eq!(mfm.html.as_deref(), Some(mention_html));
         assert_eq!(mfm.content_type.as_deref(), Some("text/html"));
         assert_eq!(mfm.tags.as_ref(), Some(&mention_tags));
-        let icon_gate = load(&mut conn, &["body_mfm"], true).await.unwrap().pop().unwrap();
+        let icon_gate = load(&mut conn, &["body_mfm"], true)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
         assert_eq!(icon_gate.text, mention);
         assert!(icon_gate.html.is_none());
     }

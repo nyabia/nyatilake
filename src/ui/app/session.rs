@@ -81,9 +81,11 @@ pub(in crate::ui) fn SessionConnection(recover_session: bool) -> Element {
         }
         let next = account.map(|id| (id, open, viewer));
         let should_load = next.as_ref().is_some_and(|(id, open, viewer)| {
-            quote_context.peek().as_ref().is_none_or(|(previous_id, previous_open, previous_viewer)| {
-                previous_id != id || previous_viewer != viewer || (*open && !previous_open)
-            })
+            quote_context.peek().as_ref().is_none_or(
+                |(previous_id, previous_open, previous_viewer)| {
+                    previous_id != id || previous_viewer != viewer || (*open && !previous_open)
+                },
+            )
         });
         quote_context.set(next);
         if should_load {

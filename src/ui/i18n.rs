@@ -785,7 +785,11 @@ pub(super) fn crop_output_size(width: u32, height: u32, scaled: bool) -> String 
     let mut args = FluentArgs::new();
     args.set("width", i64::from(width));
     args.set("height", i64::from(height));
-    let key = if scaled { "crop-output-scaled" } else { "crop-output-size" };
+    let key = if scaled {
+        "crop-output-scaled"
+    } else {
+        "crop-output-size"
+    };
     format_message(key, Some(&args))
 }
 
@@ -798,7 +802,14 @@ pub(super) fn composer_image_preview(name: &str) -> String {
 pub(super) fn site_icon_size_message(limit: u64, too_large: bool) -> String {
     let mut args = FluentArgs::new();
     args.set("size", super::shared::bytes_label(limit as i64));
-    format_message(if too_large { "admin-icon-too-large" } else { "admin-icon-hint" }, Some(&args))
+    format_message(
+        if too_large {
+            "admin-icon-too-large"
+        } else {
+            "admin-icon-hint"
+        },
+        Some(&args),
+    )
 }
 
 pub(super) fn revision_number(revision: i32) -> String {

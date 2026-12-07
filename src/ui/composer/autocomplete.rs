@@ -1,12 +1,12 @@
-use super::caret::use_caret_placement;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 use super::caret::textarea;
+use super::caret::use_caret_placement;
 use crate::{
     api,
     models::account::Account,
     ui::{
         i18n::Message,
-        shared::{Avatar, UnicodeEmoji, unicode_catalog},
+        shared::{unicode_catalog, Avatar, UnicodeEmoji},
     },
 };
 use dioxus::prelude::*;
@@ -17,7 +17,10 @@ const LIMIT: usize = 5;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
     not(any(test, all(feature = "web", target_arch = "wasm32"))),
-    allow(dead_code, reason = "autocomplete tokens originate in the web textarea")
+    allow(
+        dead_code,
+        reason = "autocomplete tokens originate in the web textarea"
+    )
 )]
 enum CompletionKind {
     Account,
@@ -35,7 +38,10 @@ pub(super) struct Completion {
 pub(super) enum Suggestion {
     Account(Box<Account>),
     Custom(String),
-    Unicode { emoji: &'static str, name: &'static str },
+    Unicode {
+        emoji: &'static str,
+        name: &'static str,
+    },
 }
 
 impl Completion {
@@ -98,9 +104,9 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
     let emoji_start = before.trim_end_matches(emoji_char).len();
 
     let (kind, start, end) = if account_candidate.strip_prefix('@').is_some_and(|handle| {
-            let (user, host) = handle.split_once('@').unwrap_or((handle, ""));
-            user.chars().all(name_char) && mention_host_tail(host).is_empty()
-        }) {
+        let (user, host) = handle.split_once('@').unwrap_or((handle, ""));
+        user.chars().all(name_char) && mention_host_tail(host).is_empty()
+    }) {
         let start = cursor - account_candidate.len();
         let tail = &text[start + 1..];
         let rest_of_name = tail.trim_start_matches(name_char);
@@ -116,11 +122,12 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
         let marker = emoji_start
             .checked_sub(1)
             .filter(|&start| before.as_bytes()[start] == b':')?;
-        let suffix = rest.len() - if before[marker + 1..].is_ascii() {
-            rest.trim_start_matches(shortcode_char).len()
-        } else {
-            rest.trim_start_matches(emoji_char).len()
-        };
+        let suffix = rest.len()
+            - if before[marker + 1..].is_ascii() {
+                rest.trim_start_matches(shortcode_char).len()
+            } else {
+                rest.trim_start_matches(emoji_char).len()
+            };
         let closing = usize::from(rest[suffix..].starts_with(':'));
         (CompletionKind::Emoji, marker, cursor + suffix + closing)
     };
@@ -140,14 +147,18 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
 fn mention_host_tail(host: &str) -> &str {
     let after_host = if let Some(ip) = host.strip_prefix('[') {
-        let rest = ip.trim_start_matches(|ch: char| ch.is_ascii_hexdigit() || matches!(ch, ':' | '.'));
+        let rest =
+            ip.trim_start_matches(|ch: char| ch.is_ascii_hexdigit() || matches!(ch, ':' | '.'));
         rest.strip_prefix(']').unwrap_or(rest)
     } else {
-        host.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        host.trim_start_matches(|ch: char| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.')
+        })
     };
-    if let Some(port) = after_host.strip_prefix(':').filter(|port| {
-        port.as_bytes().first().is_some_and(u8::is_ascii_digit)
-    }) {
+    if let Some(port) = after_host
+        .strip_prefix(':')
+        .filter(|port| port.as_bytes().first().is_some_and(u8::is_ascii_digit))
+    {
         return port.trim_start_matches(|ch: char| ch.is_ascii_digit());
     }
     after_host
@@ -190,10 +201,17 @@ pub(super) fn insert(
         };
 
         let merge_space = _token.is_some_and(|token| token.kind == CompletionKind::Account)
-            && editor.value().encode_utf16().nth(end as usize)
+            && editor
+                .value()
+                .encode_utf16()
+                .nth(end as usize)
                 .and_then(|unit| char::from_u32(unit.into()))
                 .is_some_and(char::is_whitespace);
-        let value = if merge_space { _value.trim_end() } else { _value };
+        let value = if merge_space {
+            _value.trim_end()
+        } else {
+            _value
+        };
 
         editor
             .set_range_text_with_start_and_end_and_mode(value, start, end, "end")
@@ -236,7 +254,11 @@ fn keyword_rank(annotations: &str, query: &str) -> u8 {
     let mut rank = 0;
     for (i, _) in annotations.match_indices(query) {
         if i == 0 || annotations.as_bytes()[i - 1] == b' ' {
-            if annotations.as_bytes().get(i + query.len()).is_none_or(|c| matches!(c, b' ' | b':')) {
+            if annotations
+                .as_bytes()
+                .get(i + query.len())
+                .is_none_or(|c| matches!(c, b' ' | b':'))
+            {
                 return 2;
             }
             rank = 1;
@@ -246,7 +268,9 @@ fn keyword_rank(annotations: &str, query: &str) -> u8 {
 }
 
 fn unicode_choices(query: &str) -> Vec<&'static UnicodeEmoji> {
-    let phrase = query.contains(['_', '-']).then(|| query.replace(['_', '-'], " "));
+    let phrase = query
+        .contains(['_', '-'])
+        .then(|| query.replace(['_', '-'], " "));
     let phrase = phrase.as_deref().filter(|phrase| !phrase.starts_with(' '));
     let mut choices = Vec::with_capacity(LIMIT);
     let mut exact = 0;
@@ -273,7 +297,8 @@ fn unicode_choices(query: &str) -> Vec<&'static UnicodeEmoji> {
 fn emoji_choices(query: &str, local: &[LocalEmoji]) -> Vec<Suggestion> {
     let query = query.to_lowercase();
     let start = local.partition_point(|entry| entry.folded.as_str() < query.as_str());
-    let mut custom = local[start..].iter()
+    let mut custom = local[start..]
+        .iter()
         .take_while(|entry| entry.folded.starts_with(&query));
     let mut unicode = unicode_choices(&query).into_iter();
     let mut choices = Vec::with_capacity(LIMIT);
@@ -290,7 +315,10 @@ fn emoji_choices(query: &str, local: &[LocalEmoji]) -> Vec<Suggestion> {
             choices.push(Suggestion::Custom(local.name.clone()));
         }
         if let Some(entry) = standard.filter(|_| choices.len() < LIMIT) {
-            choices.push(Suggestion::Unicode { emoji: &entry.emoji, name: &entry.name });
+            choices.push(Suggestion::Unicode {
+                emoji: &entry.emoji,
+                name: &entry.name,
+            });
         }
     }
     choices
@@ -299,7 +327,9 @@ fn emoji_choices(query: &str, local: &[LocalEmoji]) -> Vec<Suggestion> {
 async fn fetch_mentions(token: Completion) -> Menu {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     gloo_timers::future::TimeoutFuture::new(120).await;
-    let choices = api::search::suggest_mention_accounts(token.query.clone()).await.ok()?
+    let choices = api::search::suggest_mention_accounts(token.query.clone())
+        .await
+        .ok()?
         .into_iter()
         .take(LIMIT)
         .map(|account| Suggestion::Account(Box::new(account)))
@@ -325,18 +355,32 @@ pub(super) fn use_completion_suggestions(
             index
         }
     });
-    let mention = use_memo(move || completion.read().as_ref().filter(|token| !token.is_emoji()).cloned());
+    let mention = use_memo(move || {
+        completion
+            .read()
+            .as_ref()
+            .filter(|token| !token.is_emoji())
+            .cloned()
+    });
     let mentions = use_resource(move || {
         let token = mention();
         async move { fetch_mentions(token?).await }
     });
     let emojis = use_memo(move || {
-        let token = completion.read().as_ref().filter(|token| token.is_emoji()).cloned()?;
+        let token = completion
+            .read()
+            .as_ref()
+            .filter(|token| token.is_emoji())
+            .cloned()?;
         let local = local.read();
         let choices = emoji_choices(&token.query, local.as_deref().unwrap_or_default());
         (!choices.is_empty()).then(|| Rc::new((token, choices)))
     });
-    SuggestionResults { mentions, emojis, preload }
+    SuggestionResults {
+        mentions,
+        emojis,
+        preload,
+    }
 }
 
 pub(super) fn current_suggestions(
@@ -370,7 +414,9 @@ pub(super) fn active_suggestion_id(
     selected: Signal<Option<usize>>,
 ) -> Option<String> {
     let menu = current_suggestions(completion, suggestions)?;
-    selected().filter(|&index| index < menu.1.len()).map(|index| format!("{id}-{index}"))
+    selected()
+        .filter(|&index| index < menu.1.len())
+        .map(|index| format!("{id}-{index}"))
 }
 
 pub(super) fn use_suggestion_keys(
@@ -414,48 +460,65 @@ impl SuggestionKeys {
         use web_sys::wasm_bindgen::{closure::Closure, JsCast};
 
         let field = editor.clone();
-        let callback = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
-            let key = event.key();
-            if event.is_composing() || event.key_code() == 229 {
-                if matches!(key.as_str(), "Escape" | "Tab") {
-                    event.stop_propagation();
+        let callback = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+            move |event: web_sys::KeyboardEvent| {
+                let key = event.key();
+                if event.is_composing() || event.key_code() == 229 {
+                    if matches!(key.as_str(), "Escape" | "Tab") {
+                        event.stop_propagation();
+                    }
+                    return;
                 }
-                return;
-            }
-            if key == "Escape" && completion.peek().is_some() {
+                if key == "Escape" && completion.peek().is_some() {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    suggestion_dismiss(completion, selected);
+                    return;
+                }
+                if event.ctrl_key() || event.meta_key() || event.alt_key() || event.shift_key() {
+                    return;
+                }
+                if !matches!(
+                    key.as_str(),
+                    "ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight" | "Enter" | "Tab"
+                ) || !field
+                    .next_element_sibling()
+                    .is_some_and(|list| list.has_attribute("data-caret-visible"))
+                {
+                    return;
+                }
+
+                let Some(menu) = current_suggestions(completion, suggestions) else {
+                    return;
+                };
+                let (token, choices) = menu.as_ref();
+                let current = (*selected.peek()).filter(|&index| index < choices.len());
+                let last = choices.len() - 1;
+                let forward = || Some(current.map_or(0, |index| (index + 1) % choices.len()));
+                let backward =
+                    || Some(current.map_or(last, |index| (index + last) % choices.len()));
+                match key.as_str() {
+                    "ArrowDown" => selected.set(forward()),
+                    "ArrowUp" => selected.set(backward()),
+                    "ArrowRight" if token.is_emoji() => selected.set(forward()),
+                    "ArrowLeft" if token.is_emoji() => selected.set(backward()),
+                    "Enter" | "Tab" => pick.call((
+                        choices[current.unwrap_or_default()].value(),
+                        Some(token.clone()),
+                    )),
+                    _ => return,
+                }
                 event.prevent_default();
                 event.stop_propagation();
-                suggestion_dismiss(completion, selected);
-                return;
-            }
-            if event.ctrl_key() || event.meta_key() || event.alt_key() || event.shift_key() {
-                return;
-            }
-            if !matches!(key.as_str(), "ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight" | "Enter" | "Tab")
-                || !field.next_element_sibling().is_some_and(|list| list.has_attribute("data-caret-visible"))
-            {
-                return;
-            }
-
-            let Some(menu) = current_suggestions(completion, suggestions) else { return; };
-            let (token, choices) = menu.as_ref();
-            let current = (*selected.peek()).filter(|&index| index < choices.len());
-            let last = choices.len() - 1;
-            let forward = || Some(current.map_or(0, |index| (index + 1) % choices.len()));
-            let backward = || Some(current.map_or(last, |index| (index + last) % choices.len()));
-            match key.as_str() {
-                "ArrowDown" => selected.set(forward()),
-                "ArrowUp" => selected.set(backward()),
-                "ArrowRight" if token.is_emoji() => selected.set(forward()),
-                "ArrowLeft" if token.is_emoji() => selected.set(backward()),
-                "Enter" | "Tab" => pick.call((choices[current.unwrap_or_default()].value(), Some(token.clone()))),
-                _ => return,
-            }
-            event.prevent_default();
-            event.stop_propagation();
-        });
-        editor.add_event_listener_with_callback("keydown", callback.as_ref().unchecked_ref()).ok()?;
-        Some(Self { editor: editor.clone(), callback })
+            },
+        );
+        editor
+            .add_event_listener_with_callback("keydown", callback.as_ref().unchecked_ref())
+            .ok()?;
+        Some(Self {
+            editor: editor.clone(),
+            callback,
+        })
     }
 }
 
@@ -463,7 +526,9 @@ impl SuggestionKeys {
 impl Drop for SuggestionKeys {
     fn drop(&mut self) {
         use web_sys::wasm_bindgen::JsCast;
-        let _ = self.editor.remove_event_listener_with_callback("keydown", self.callback.as_ref().unchecked_ref());
+        let _ = self
+            .editor
+            .remove_event_listener_with_callback("keydown", self.callback.as_ref().unchecked_ref());
     }
 }
 
@@ -548,12 +613,20 @@ mod tests {
 
     #[test]
     fn colliding_shortcodes_keep_distinct_insertions() {
-        let local = [LocalEmoji { folded: "grinning_face".into(), name: "Grinning_Face".into() }];
+        let local = [LocalEmoji {
+            folded: "grinning_face".into(),
+            name: "Grinning_Face".into(),
+        }];
         let choices = emoji_choices("GRINNING_FACE", &local);
         assert_eq!(choices[0].value(), ":Grinning_Face:");
         assert_eq!(choices[1].value(), "😀");
         assert!(!emoji_choices("smile", &[]).iter().any(|choice| {
-            matches!(choice, Suggestion::Unicode { emoji: "☠️", .. })
+            matches!(
+                choice,
+                Suggestion::Unicode {
+                    emoji: "☠️", ..
+                }
+            )
         }));
     }
 }

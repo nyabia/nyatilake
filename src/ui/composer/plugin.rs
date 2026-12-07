@@ -45,7 +45,11 @@ impl AttachmentActions {
             && self.modal_open.is_none_or(|open| *open.peek())
             && self.draft == invocation.draft
             && self.draft.owner.peek().as_ref() == Some(&invocation.account_id)
-            && state.account.peek().as_ref().is_some_and(|account| account.id == invocation.account_id)
+            && state
+                .account
+                .peek()
+                .as_ref()
+                .is_some_and(|account| account.id == invocation.account_id)
             && invocation.revision.viewer == *state.viewer_revision.peek()
             && invocation.revision.draft == *self.draft.generation.peek()
     }
@@ -91,8 +95,14 @@ pub(super) fn use_attachment_actions(
     let open = use_callback(move |action: AttachmentAction| {
         let owner = draft.owner.peek();
         let Some(account_id) = owner.as_ref().filter(|id| {
-            state.account.peek().as_ref().is_some_and(|account| &account.id == *id)
-        }) else { return };
+            state
+                .account
+                .peek()
+                .as_ref()
+                .is_some_and(|account| &account.id == *id)
+        }) else {
+            return;
+        };
         if active.peek().is_some() || !action.is_supported() {
             return;
         }
@@ -119,7 +129,9 @@ pub(super) fn use_attachment_actions(
         let generation = (draft.generation)();
         let shown = modal_open.is_none_or(|open| open());
         let stale = active.read().as_ref().is_some_and(|opened| {
-            !shown || opened.draft != draft || opened.revision.viewer != viewer
+            !shown
+                || opened.draft != draft
+                || opened.revision.viewer != viewer
                 || opened.revision.draft != generation
         });
         if stale {
@@ -232,7 +244,9 @@ fn Workbench(
     use_effect(move || {
         if !discarding() {
             if let Some(button) = close_button.read().clone() {
-                spawn(async move { let _ = button.set_focus(true).await; });
+                spawn(async move {
+                    let _ = button.set_focus(true).await;
+                });
             }
         }
     });

@@ -102,20 +102,38 @@ fn nested_sparkle_and_animated_colors_preserve_the_content() {
     };
     let expected = [
         ("sparkle", "mfm-effect mfm-sparkle", ""),
-        ("rainbow", "mfm-effect mfm-rainbow", "--mfm-speed:3s;--mfm-delay:0s;"),
+        (
+            "rainbow",
+            "mfm-effect mfm-rainbow",
+            "--mfm-speed:3s;--mfm-delay:0s;",
+        ),
         ("bg", "mfm-effect", "background-color:#20152e;"),
         ("fg", "mfm-effect", "color:#ff66cc;"),
-        ("tada", "mfm-effect mfm-tada", "--mfm-speed:1s;--mfm-delay:0s;"),
+        (
+            "tada",
+            "mfm-effect mfm-tada",
+            "--mfm-speed:1s;--mfm-delay:0s;",
+        ),
     ];
     let mut children = children.as_slice();
     for (name, class, style) in expected {
-        let [Node::Function { effect, children: nested }] = children else {
+        let [Node::Function {
+            effect,
+            children: nested,
+        }] = children
+        else {
             panic!("expected {name}: {children:?}");
         };
-        assert_eq!((effect.name(), effect.class(), effect.style()), (name, class, style));
+        assert_eq!(
+            (effect.name(), effect.class(), effect.style()),
+            (name, class, style)
+        );
         children = nested;
     }
-    assert_eq!(children, [Node::Text("TITLE ".into()), Node::UnicodeEmoji("🐱".into())]);
+    assert_eq!(
+        children,
+        [Node::Text("TITLE ".into()), Node::UnicodeEmoji("🐱".into())]
+    );
     assert_eq!(to_plain_text(&document), "TITLE 🐱");
 }
 
@@ -124,9 +142,9 @@ fn sparkle_and_list_animations_parse_without_hiding_neighbors() {
     let document = parse("$[sparkle SPARKLE]\n- $[jelly jelly] 🐱\n- $[bounce bounce]");
     assert!(!document.limited);
     assert_eq!(to_plain_text(&document), "SPARKLE\n- jelly 🐱\n- bounce");
-    let [Node::Function { effect, .. }, Node::Newline, Node::Text(_),
-        Node::Function { effect: jelly, .. }, Node::Text(_), Node::UnicodeEmoji(_),
-        Node::Newline, Node::Text(_), Node::Function { effect: bounce, .. }] = document.nodes.as_slice() else {
+    let [Node::Function { effect, .. }, Node::Newline, Node::Text(_), Node::Function { effect: jelly, .. }, Node::Text(_), Node::UnicodeEmoji(_), Node::Newline, Node::Text(_), Node::Function { effect: bounce, .. }] =
+        document.nodes.as_slice()
+    else {
         panic!("expected decorated list: {document:?}");
     };
     assert_eq!(effect.name(), "sparkle");
@@ -166,7 +184,11 @@ fn misskey_border_wraps_nested_colors_inside_multiline_bold() {
     let Some(Node::Bold(bold)) = document.nodes.last() else {
         panic!("expected multiline bold: {document:?}");
     };
-    let Node::Function { effect: border, children } = &bold[1] else {
+    let Node::Function {
+        effect: border,
+        children,
+    } = &bold[1]
+    else {
         panic!("expected border inside bold: {bold:?}");
     };
     assert_eq!(border.class(), "mfm-effect");
@@ -174,7 +196,11 @@ fn misskey_border_wraps_nested_colors_inside_multiline_bold() {
         border.style(),
         "border:0px solid var(--accent,#0f766e);border-radius:4px;overflow:clip;"
     );
-    let [Node::Function { effect: bg, children }] = children.as_slice() else {
+    let [Node::Function {
+        effect: bg,
+        children,
+    }] = children.as_slice()
+    else {
         panic!("expected background inside border: {children:?}");
     };
     let [Node::Function { effect: fg, .. }] = children.as_slice() else {
@@ -292,14 +318,31 @@ fn custom_emoji_selection_preserves_literal_spans_and_namespaces() {
 
 #[test]
 fn acct_validation_follows_the_mention_grammar() {
-    for acct in ["user", "user@host", "a.b_c-d@sub.example", "user@host:8181", "user@[::1]:8181"] {
+    for acct in [
+        "user",
+        "user@host",
+        "a.b_c-d@sub.example",
+        "user@host:8181",
+        "user@[::1]:8181",
+    ] {
         assert!(is_valid_acct(acct), "{acct} rejected");
     }
-    for acct in ["", "@user", "user@", "user@host@", "a@b@c.test", "us er", "user@-bad"] {
+    for acct in [
+        "",
+        "@user",
+        "user@",
+        "user@host@",
+        "a@b@c.test",
+        "us er",
+        "user@-bad",
+    ] {
         assert!(!is_valid_acct(acct), "{acct} accepted");
     }
     // The validator agrees with the parser: exactly these accts parse as mentions.
     for acct in ["user", "user@host:8181"] {
-        assert!(matches!(parse(&format!("@{acct}")).nodes[..], [Node::Mention(_)]), "mention grammar disagree: {acct}");
+        assert!(
+            matches!(parse(&format!("@{acct}")).nodes[..], [Node::Mention(_)]),
+            "mention grammar disagree: {acct}"
+        );
     }
 }

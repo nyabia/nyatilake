@@ -1,7 +1,8 @@
 use dioxus::prelude::*;
 
 pub(super) fn jump(id: String, focus: bool) {
-    let eval = document::eval(r#"
+    let eval = document::eval(
+        r#"
         const [id, focus] = await dioxus.recv();
         await new Promise(requestAnimationFrame);
         if (!id) {
@@ -22,15 +23,21 @@ pub(super) fn jump(id: String, focus: bool) {
         if (focus && document.activeElement === document.body) {
             document.getElementById('deck-gear-' + id)?.focus({preventScroll: true});
         }
-    "#);
+    "#,
+    );
     let _ = eval.send((id, focus));
 }
 
-pub(super) fn use_scroll_watch(active: bool, on_select: Callback<String>) -> Callback<MountedEvent> {
+pub(super) fn use_scroll_watch(
+    active: bool,
+    on_select: Callback<String>,
+) -> Callback<MountedEvent> {
     let mut watcher = use_signal(|| None::<document::Eval>);
 
     use_effect(use_reactive((&active,), move |(active,)| {
-        if !active { stop_track(watcher); }
+        if !active {
+            stop_track(watcher);
+        }
     }));
     use_drop(move || {
         if let Some(eval) = *watcher.peek() {
@@ -41,7 +48,8 @@ pub(super) fn use_scroll_watch(active: bool, on_select: Callback<String>) -> Cal
     use_callback(move |_| {
         stop_track(watcher);
 
-        let eval = document::eval(r#"
+        let eval = document::eval(
+            r#"
             const track = document.getElementById('deck-track');
             if (!track) return;
             const overlap = (first, last, start, end) => Math.max(0, Math.min(last, end) - Math.max(first, start));
@@ -83,7 +91,8 @@ pub(super) fn use_scroll_watch(active: bool, on_select: Callback<String>) -> Cal
             track.addEventListener('scrollend', settled, true);
             try { await dioxus.recv(); }
             finally { track.removeEventListener('scrollend', settled, true); }
-        "#);
+        "#,
+        );
         watcher.set(Some(eval));
 
         spawn(async move {

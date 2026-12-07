@@ -6,7 +6,9 @@ use crate::models::{
     note_html::HtmlBody,
     note_id::note_path_id,
 };
-use crate::server::{note_row::NoteRow, emojis::body::Resolved, note_history::Content, schema::notes};
+use crate::server::{
+    emojis::body::Resolved, note_history::Content, note_row::NoteRow, schema::notes,
+};
 use diesel::{dsl::case_when, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -36,7 +38,9 @@ pub(super) async fn load(
     let mut quotes = Vec::new();
     let mut boosts = Vec::new();
     for row in rows.iter().filter(|row| !blocked.contains(&row.id)) {
-        let Some(id) = row.renote_of.as_deref() else { continue };
+        let Some(id) = row.renote_of.as_deref() else {
+            continue;
+        };
         if !row.pure_renote {
             quotes.push(id);
         } else if boost_targets.contains_key(id) {
@@ -49,28 +53,49 @@ pub(super) async fn load(
 
     // Only inspect the immediate target row. A nested quote is a boolean, not a
     // second target ID to hydrate. Pure boosts already carry the original note.
-    let quoted = || notes::visibility.eq_any(["public", "home"])
-        .and(notes::pure_renote.eq(false))
-        .and(notes::id.eq_any(&quotes));
+    let quoted = || {
+        notes::visibility
+            .eq_any(["public", "home"])
+            .and(notes::pure_renote.eq(false))
+            .and(notes::id.eq_any(&quotes))
+    };
     quote_context_notes(viewer)
         .filter(quoted().or(notes::id.eq_any(boosts)))
         .select((
-            notes::id, notes::misskey_id, notes::author_id,
-            text_prefix(case_when(notes::cw.is_not_null(), notes::cw.assume_not_null())
-                .otherwise(notes::text), LIMIT),
+            notes::id,
+            notes::misskey_id,
+            notes::author_id,
+            text_prefix(
+                case_when(notes::cw.is_not_null(), notes::cw.assume_not_null())
+                    .otherwise(notes::text),
+                LIMIT,
+            ),
             notes::cw.is_not_null(),
-            case_when(notes::is_mfm.and(notes::cw.is_null()).and(
-                quoted().or(text_prefix(notes::text, LIMIT).like("%:%"))), notes::text),
+            case_when(
+                notes::is_mfm
+                    .and(notes::cw.is_null())
+                    .and(quoted().or(text_prefix(notes::text, LIMIT).like("%:%"))),
+                notes::text,
+            ),
             quoted(),
-            notes::cw.is_null().and(notes::pure_renote.eq(false)).and(notes::renote_of.is_not_null()),
+            notes::cw
+                .is_null()
+                .and(notes::pure_renote.eq(false))
+                .and(notes::renote_of.is_not_null()),
         ))
-        .load(conn).await
+        .load(conn)
+        .await
 }
 
 impl Source {
     pub fn needs_remote_body(&self) -> bool {
-        !self.cw && (self.excerpt.contains(':') || (self.quoted && self.mfm_source.as_ref()
-            .is_none_or(|text| text.contains([':', '@']))))
+        !self.cw
+            && (self.excerpt.contains(':')
+                || (self.quoted
+                    && self
+                        .mfm_source
+                        .as_ref()
+                        .is_none_or(|text| text.contains([':', '@']))))
     }
 
     pub fn project(
@@ -87,20 +112,44 @@ impl Source {
             None
         } else if let Some(doc) = document {
             let empty = BTreeMap::new();
-            Some(HtmlBody::mfm_quote_excerpt(doc, LIMIT as usize, names, author.host.as_deref(),
-                local_domain, remote.map_or(&empty, |r| &r.mfm_mention_urls)))
+            Some(HtmlBody::mfm_quote_excerpt(
+                doc,
+                LIMIT as usize,
+                names,
+                author.host.as_deref(),
+                local_domain,
+                remote.map_or(&empty, |r| &r.mfm_mention_urls),
+            ))
         } else {
-            remote.and_then(|r| r.body.as_ref()).map(|body| body.quote_excerpt(LIMIT as usize))
+            remote
+                .and_then(|r| r.body.as_ref())
+                .map(|body| body.quote_excerpt(LIMIT as usize))
         };
-        let literal_leaves = html.as_mut().map(HtmlBody::take_quote_literals).unwrap_or_default();
+        let literal_leaves = html
+            .as_mut()
+            .map(HtmlBody::take_quote_literals)
+            .unwrap_or_default();
 
         let (excerpt, excerpt_emojis) = document
-            .filter(|_| !names.is_empty() && self.mfm_source.as_ref().is_some_and(|text| text.contains(':')))
+            .filter(|_| {
+                !names.is_empty()
+                    && self
+                        .mfm_source
+                        .as_ref()
+                        .is_some_and(|text| text.contains(':'))
+            })
             .and_then(|doc| emoji_excerpt(doc, names, LIMIT as usize))
             .unwrap_or_else(|| {
-                let emojis = remote.into_iter().flat_map(|r| &r.html_emojis).filter(|emoji| {
-                    self.excerpt.get(emoji.start..).is_some_and(|tail| tail.starts_with(&emoji.token()))
-                }).cloned().collect();
+                let emojis = remote
+                    .into_iter()
+                    .flat_map(|r| &r.html_emojis)
+                    .filter(|emoji| {
+                        self.excerpt
+                            .get(emoji.start..)
+                            .is_some_and(|tail| tail.starts_with(&emoji.token()))
+                    })
+                    .cloned()
+                    .collect();
                 (self.excerpt, emojis)
             });
         let content = content.filter(|_| !self.cw);
@@ -110,14 +159,21 @@ impl Source {
                 public_id: self.public_id.unwrap_or_else(|| note_path_id(&self.id)),
                 id: self.id,
                 author: author.display_name.clone(),
-                author_avatar: self.quoted.then(|| AvatarSubject::new(
-                    &author.username, &author.display_name, author.avatar_url.clone(),
-                    author.host.clone(), author.extension_properties.clone(),
-                )),
-                remote_emojis: author.host.is_some() && (!excerpt_emojis.is_empty() || html.is_some()),
+                author_avatar: self.quoted.then(|| {
+                    AvatarSubject::new(
+                        &author.username,
+                        &author.display_name,
+                        author.avatar_url.clone(),
+                        author.host.clone(),
+                        author.extension_properties.clone(),
+                    )
+                }),
+                remote_emojis: author.host.is_some()
+                    && (!excerpt_emojis.is_empty() || html.is_some()),
                 title: content.and_then(|c| c.title.clone()),
                 poll: content.is_some_and(|c| c.poll.is_some()),
-                excerpt, excerpt_emojis,
+                excerpt,
+                excerpt_emojis,
                 warning_only: self.cw,
                 has_nested_quote: self.nested,
                 html: None,

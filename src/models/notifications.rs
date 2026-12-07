@@ -34,9 +34,15 @@ pub struct NotificationNote {
 #[serde(rename_all = "snake_case")]
 pub enum NotificationBody {
     Warning(String),
-    Mfm { text: String, emojis: Vec<String> },
+    Mfm {
+        text: String,
+        emojis: Vec<String>,
+    },
     Html(HtmlBody),
-    Plain { text: String, emojis: Vec<EmojiOccurrence> },
+    Plain {
+        text: String,
+        emojis: Vec<EmojiOccurrence>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

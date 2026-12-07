@@ -63,7 +63,12 @@ pub(crate) async fn receive_update(
 
     let next = events.recv();
     futures_util::pin_mut!(next);
-    match select(next, gloo_timers::future::TimeoutFuture::new(2 * HEARTBEAT_MILLIS + 5_000)).await {
+    match select(
+        next,
+        gloo_timers::future::TimeoutFuture::new(2 * HEARTBEAT_MILLIS + 5_000),
+    )
+    .await
+    {
         Either::Left((event, _)) => event,
         Either::Right(_) => None,
     }
@@ -78,7 +83,9 @@ pub(crate) async fn until_network_changes<T>(work: impl Future<Output = T>) -> O
     impl Drop for NetworkListener {
         fn drop(&mut self) {
             for event in ["online", "offline"] {
-                let _ = self.0.remove_event_listener_with_callback(event, self.1.as_ref().unchecked_ref());
+                let _ = self
+                    .0
+                    .remove_event_listener_with_callback(event, self.1.as_ref().unchecked_ref());
             }
         }
     }
@@ -87,7 +94,8 @@ pub(crate) async fn until_network_changes<T>(work: impl Future<Output = T>) -> O
     let _listener = web_sys::window().map(|window| {
         let callback = Closure::<dyn FnMut()>::new(move || abort.abort());
         for event in ["online", "offline"] {
-            let _ = window.add_event_listener_with_callback(event, callback.as_ref().unchecked_ref());
+            let _ =
+                window.add_event_listener_with_callback(event, callback.as_ref().unchecked_ref());
         }
         NetworkListener(window, callback)
     });

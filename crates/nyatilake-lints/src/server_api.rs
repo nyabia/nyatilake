@@ -23,7 +23,9 @@ impl ServerApi {
             path
         };
         let path = if path.is_absolute() {
-            let Ok(relative) = path.strip_prefix(workspace) else { return };
+            let Ok(relative) = path.strip_prefix(workspace) else {
+                return;
+            };
             relative
         } else {
             path.strip_prefix(".").unwrap_or(path)
@@ -43,7 +45,9 @@ impl ServerApi {
         let mut errors = 0;
         for (path, refs) in self.sources {
             let logical_depths = if refs.iter().any(|r| r.file_depth.is_some()) {
-                depths.get_or_insert_with(|| module_depths(workspace)).get(&workspace.join(&path))
+                depths
+                    .get_or_insert_with(|| module_depths(workspace))
+                    .get(&workspace.join(&path))
             } else {
                 None
             };
@@ -72,9 +76,10 @@ fn conventional_depth(path: &Path) -> usize {
 
 fn matching_lines(refs: &[Reference], at_depth: impl FnMut(usize) -> bool) -> Vec<usize> {
     let mut at_depth = at_depth;
-    let mut lines: Vec<_> = refs.iter().filter_map(|r| {
-        r.file_depth.map_or(true, &mut at_depth).then_some(r.line)
-    }).collect();
+    let mut lines: Vec<_> = refs
+        .iter()
+        .filter_map(|r| r.file_depth.map_or(true, &mut at_depth).then_some(r.line))
+        .collect();
     lines.sort_unstable();
     lines.dedup();
     lines
@@ -109,10 +114,15 @@ impl References {
         if *ident == "api" || *ident == "r#api" {
             let file_depth = match prefix {
                 Prefix::Crate => None,
-                Prefix::Super(depth) if depth > self.inline_depth => Some(depth - self.inline_depth),
+                Prefix::Super(depth) if depth > self.inline_depth => {
+                    Some(depth - self.inline_depth)
+                }
                 _ => return None,
             };
-            self.found.push(Reference { line: ident.span().start().line, file_depth });
+            self.found.push(Reference {
+                line: ident.span().start().line,
+                file_depth,
+            });
         }
         None
     }
@@ -129,8 +139,12 @@ impl References {
                     self.use_tree(branch, prefix);
                 }
             }
-            UseTree::Name(name) => { self.segment(prefix, &name.ident); }
-            UseTree::Rename(rename) => { self.segment(prefix, &rename.ident); }
+            UseTree::Name(name) => {
+                self.segment(prefix, &name.ident);
+            }
+            UseTree::Rename(rename) => {
+                self.segment(prefix, &rename.ident);
+            }
             UseTree::Glob(_) => {}
         }
     }
@@ -141,7 +155,9 @@ impl<'ast> Visit<'ast> for References {
         if path.leading_colon.is_none() {
             let mut prefix = Prefix::Start;
             for segment in &path.segments {
-                let Some(next) = self.segment(prefix, &segment.ident) else { break };
+                let Some(next) = self.segment(prefix, &segment.ident) else {
+                    break;
+                };
                 prefix = next;
             }
         }
@@ -185,8 +201,12 @@ impl ModuleDepths {
         if self.active.contains(&path) {
             return;
         }
-        let Ok(source) = fs::read_to_string(&path) else { return };
-        let Ok(file) = syn::parse_file(&source) else { return };
+        let Ok(source) = fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(file) = syn::parse_file(&source) else {
+            return;
+        };
         self.found.entry(path.clone()).or_default().push(depth);
         let parent = path.parent().expect("server module is under src");
         let children = if override_path || path.ends_with("mod.rs") {
@@ -211,7 +231,11 @@ impl ModuleDepths {
                 self.file(path, depth + 1, true);
             } else {
                 let file = children.join(format!("{name}.rs"));
-                let file = if file.is_file() { file } else { children.join(name).join("mod.rs") };
+                let file = if file.is_file() {
+                    file
+                } else {
+                    children.join(name).join("mod.rs")
+                };
                 self.file(file, depth + 1, false);
             }
         }
@@ -220,12 +244,18 @@ impl ModuleDepths {
 
 fn module_path(module: &ItemMod) -> Option<String> {
     module.attrs.iter().find_map(|attr| {
-        let Meta::NameValue(value) = &attr.meta else { return None };
+        let Meta::NameValue(value) = &attr.meta else {
+            return None;
+        };
         if !value.path.is_ident("path") {
             return None;
         }
-        let Expr::Lit(expr) = &value.value else { return None };
-        let syn::Lit::Str(path) = &expr.lit else { return None };
+        let Expr::Lit(expr) = &value.value else {
+            return None;
+        };
+        let syn::Lit::Str(path) = &expr.lit else {
+            return None;
+        };
         Some(path.value())
     })
 }
@@ -250,8 +280,15 @@ mod tests {
     fn errors(source: &str, depth: usize) -> Vec<usize> {
         let file = syn::parse_file(source).unwrap();
         let mut lint = ServerApi::default();
-        lint.inspect(Path::new("project"), Path::new("src/server/sample.rs"), &file);
-        lint.sources.iter().flat_map(|(_, refs)| matching_lines(refs, |required| required == depth)).collect()
+        lint.inspect(
+            Path::new("project"),
+            Path::new("src/server/sample.rs"),
+            &file,
+        );
+        lint.sources
+            .iter()
+            .flat_map(|(_, refs)| matching_lines(refs, |required| required == depth))
+            .collect()
     }
 
     #[test]
@@ -294,16 +331,29 @@ fn handler(_: self::api::Payload) { api::serve(); }
     fn scopes_the_lint_to_server_sources() {
         let file = syn::parse_file("use crate::api::endpoint;").unwrap();
         let mut lint = ServerApi::default();
-        for path in ["src/ui.rs", "src/serverish/mod.rs", "crates/other/src/server.rs"] {
+        for path in [
+            "src/ui.rs",
+            "src/serverish/mod.rs",
+            "crates/other/src/server.rs",
+        ] {
             lint.inspect(Path::new("project"), Path::new(path), &file);
         }
         assert!(lint.sources.is_empty());
 
-        let expected = ["src/server.rs", "src/server/mod.rs", "src/server/posts/read.rs"].map(Path::new);
+        let expected = [
+            "src/server.rs",
+            "src/server/mod.rs",
+            "src/server/posts/read.rs",
+        ]
+        .map(Path::new);
         for path in expected {
             lint.inspect(Path::new("project"), path, &file);
         }
-        let actual: Vec<_> = lint.sources.iter().map(|(path, _)| path.as_path()).collect();
+        let actual: Vec<_> = lint
+            .sources
+            .iter()
+            .map(|(path, _)| path.as_path())
+            .collect();
         assert_eq!(actual, expected);
     }
 }

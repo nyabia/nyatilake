@@ -1,9 +1,13 @@
 use super::{
-    accounts::UserRow, auth, db, feeds, note_access,
+    accounts::UserRow,
+    auth, db, feeds, note_access,
     schema::{accounts, blocks, federation_objects, follows, mutes, notes},
     sql::{coalesce_text, federation_has_rule, lower},
 };
-use crate::models::{account::Account, search::{SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT}};
+use crate::models::{
+    account::Account,
+    search::{SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT},
+};
 use diesel::{
     prelude::*,
     sql_types::{Bool, Text},
@@ -20,7 +24,11 @@ pub async fn find(
 ) -> Result<SearchResults, ServerFnError> {
     let user = auth::require_user().await?;
     let term = q.trim();
-    let url = if kind == SearchKind::Notes { note_search_url(term) } else { None };
+    let url = if kind == SearchKind::Notes {
+        note_search_url(term)
+    } else {
+        None
+    };
     if url.is_none()
         && (!(2..=100).contains(&term.trim_start_matches('@').chars().count())
             || term.split_whitespace().count() > 8)
@@ -89,7 +97,9 @@ pub async fn find(
 
 fn note_search_url(term: &str) -> Option<Url> {
     if term.len() > NOTE_SEARCH_URL_LIMIT
-        || term.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+        || term
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
     {
         return None;
     }
@@ -114,8 +124,11 @@ fn matching_notes(
             .filter(follows::follower_id.eq(viewer.to_owned()))
             .select(follows::followee_id)
     };
-    let eligible_author = || notes::author_id.eq(viewer.to_owned())
-        .or(notes::author_id.eq_any(followed_authors()));
+    let eligible_author = || {
+        notes::author_id
+            .eq(viewer.to_owned())
+            .or(notes::author_id.eq_any(followed_authors()))
+    };
 
     let query = note_access::visible_notes(Some(viewer))
         .filter(notes::author_id.ne_all(muted))
@@ -133,7 +146,9 @@ fn matching_notes(
         let stored = federation_objects::table
             .find(String::from(url))
             .select(federation_objects::note_id);
-        return query.filter(notes::id.eq_any(stored)).filter(notes::pure_renote.eq(false));
+        return query
+            .filter(notes::id.eq_any(stored))
+            .filter(notes::pure_renote.eq(false));
     }
 
     #[expect(clippy::disallowed_methods, reason = "match both indexed PostgreSQL tsvector expressions with bound search terms")]
@@ -155,7 +170,10 @@ fn visible_accounts(viewer: &str) -> accounts::BoxedQuery<'static, diesel::pg::P
     let viewer = viewer.to_owned();
     accounts::table
         .filter(accounts::is_suspended.eq(false))
-        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
+        .filter(diesel::dsl::not(federation_has_rule(
+            accounts::host,
+            "blocked",
+        )))
         .filter(
             accounts::id.ne_all(
                 blocks::table
@@ -230,13 +248,10 @@ pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnErr
         candidates = candidates
             .filter(accounts::username.eq(username.to_owned()))
             .filter(
-                lower(coalesce_text(accounts::host, local_host.clone()))
-                .like(escaped_prefix(host)),
+                lower(coalesce_text(accounts::host, local_host.clone())).like(escaped_prefix(host)),
             );
     } else {
-        candidates = candidates.filter(
-            lower(accounts::username).like(escaped_prefix(&handle)),
-        );
+        candidates = candidates.filter(lower(accounts::username).like(escaped_prefix(&handle)));
     }
 
     let mut conn = db::connection().await?;
@@ -274,21 +289,31 @@ mod tests {
         let note = "url_search_note";
         let url = "https://peer.example/objects/note";
         diesel::insert_into(accounts::table)
-            .values([(author, Some("peer.example")), (follower, None), (stranger, None)].map(
-                |(id, host)| (
-                    accounts::id.eq(id),
-                    accounts::username.eq(id),
-                    accounts::display_name.eq(id),
-                    accounts::host.eq(host),
-                    accounts::password_hash.eq("!"),
-                ),
-            ))
+            .values(
+                [
+                    (author, Some("peer.example")),
+                    (follower, None),
+                    (stranger, None),
+                ]
+                .map(|(id, host)| {
+                    (
+                        accounts::id.eq(id),
+                        accounts::username.eq(id),
+                        accounts::display_name.eq(id),
+                        accounts::host.eq(host),
+                        accounts::password_hash.eq("!"),
+                    )
+                }),
+            )
             .execute(&mut conn)
             .await
             .unwrap();
 
         diesel::insert_into(follows::table)
-            .values((follows::follower_id.eq(follower), follows::followee_id.eq(author)))
+            .values((
+                follows::follower_id.eq(follower),
+                follows::followee_id.eq(author),
+            ))
             .execute(&mut conn)
             .await
             .unwrap();
@@ -319,16 +344,31 @@ mod tests {
         let find = |viewer: &str, url: &str| {
             matching_notes(viewer, url, note_search_url(url)).select(notes::id)
         };
-        assert_eq!(find(follower, url).load::<String>(&mut conn).await.unwrap(), [note]);
-        assert!(find(stranger, url).load::<String>(&mut conn).await.unwrap().is_empty());
+        assert_eq!(
+            find(follower, url).load::<String>(&mut conn).await.unwrap(),
+            [note]
+        );
+        assert!(find(stranger, url)
+            .load::<String>(&mut conn)
+            .await
+            .unwrap()
+            .is_empty());
         let other_url = "https://peer.example/objects/note?different";
-        assert!(find(follower, other_url).load::<String>(&mut conn).await.unwrap().is_empty());
+        assert!(find(follower, other_url)
+            .load::<String>(&mut conn)
+            .await
+            .unwrap()
+            .is_empty());
 
         diesel::insert_into(mutes::table)
             .values((mutes::muter_id.eq(follower), mutes::muted_id.eq(author)))
             .execute(&mut conn)
             .await
             .unwrap();
-        assert!(find(follower, url).load::<String>(&mut conn).await.unwrap().is_empty());
+        assert!(find(follower, url)
+            .load::<String>(&mut conn)
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

@@ -23,7 +23,12 @@ pub async fn upload_media(
     expected_account_id: Option<String>,
     file: FileStream,
 ) -> Result<Attachment, ServerFnError> {
-    crate::server::media::upload(file, high_quality.unwrap_or(false), expected_account_id.as_deref()).await
+    crate::server::media::upload(
+        file,
+        high_quality.unwrap_or(false),
+        expected_account_id.as_deref(),
+    )
+    .await
 }
 
 #[post("/api/admin/site/icon")]

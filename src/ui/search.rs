@@ -1,7 +1,7 @@
 use super::{feed::NoteCard, route_query, shared::*, Route};
 use crate::{
     api,
-    models::search::{NOTE_SEARCH_URL_LIMIT, SearchKind, SearchResults},
+    models::search::{SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT},
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronRight, Globe};
@@ -13,7 +13,11 @@ pub struct SearchQuery {
 }
 
 fn search_input_limit(kind: SearchKind) -> usize {
-    if kind == SearchKind::Notes { NOTE_SEARCH_URL_LIMIT } else { 100 }
+    if kind == SearchKind::Notes {
+        NOTE_SEARCH_URL_LIMIT
+    } else {
+        100
+    }
 }
 
 impl From<&str> for SearchQuery {
@@ -22,7 +26,13 @@ impl From<&str> for SearchQuery {
         let mut text = std::borrow::Cow::Borrowed("");
         for (name, value) in route_query::pairs(query) {
             match name.as_ref() {
-                "tab" => result.kind = if value == "notes" { SearchKind::Notes } else { SearchKind::Accounts },
+                "tab" => {
+                    result.kind = if value == "notes" {
+                        SearchKind::Notes
+                    } else {
+                        SearchKind::Accounts
+                    }
+                }
                 "q" => text = value,
                 _ => {}
             }
@@ -34,7 +44,10 @@ impl From<&str> for SearchQuery {
 
 impl std::fmt::Display for SearchQuery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let tab = match self.kind { SearchKind::Accounts => "accounts", SearchKind::Notes => "notes" };
+        let tab = match self.kind {
+            SearchKind::Accounts => "accounts",
+            SearchKind::Notes => "notes",
+        };
         route_query::write_pairs(f, [("tab", tab), ("q", &self.q)])
     }
 }
@@ -52,8 +65,14 @@ pub fn Search(query: SearchQuery) -> Element {
     let mut submitted = use_signal(|| false);
 
     let run = use_callback(move |more: bool| {
-        if busy() || term.is_empty() { return; }
-        let cursor = if more { page.peek().next_cursor.clone() } else { None };
+        if busy() || term.is_empty() {
+            return;
+        }
+        let cursor = if more {
+            page.peek().next_cursor.clone()
+        } else {
+            None
+        };
         let term = term.clone();
         error.set(None);
         busy.set(true);
@@ -72,9 +91,15 @@ pub fn Search(query: SearchQuery) -> Element {
             submitted.set(true);
         });
     });
-    use_future(move || async move { run.call(false); });
+    use_future(move || async move {
+        run.call(false);
+    });
     let loading = busy() || (!search.is_empty() && !submitted());
-    let placeholder = if kind == SearchKind::Accounts { "이름 또는 @사용자@서버" } else { "글의 단어 또는 ActivityPub 주소" };
+    let placeholder = if kind == SearchKind::Accounts {
+        "이름 또는 @사용자@서버"
+    } else {
+        "글의 단어 또는 ActivityPub 주소"
+    };
     rsx! {
         section { class: "settings-content search-content",
             h1 { "검색" }

@@ -1,5 +1,9 @@
 use super::{db, identity, origin, public};
-use crate::server::{auth, posts::thread, schema::{accounts, notes}};
+use crate::server::{
+    auth,
+    posts::thread,
+    schema::{accounts, notes},
+};
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use dioxus::server::axum::{
@@ -89,7 +93,11 @@ async fn html_note(id: &str, req: Request, next: Next) -> Result<Response, Statu
     })
 }
 
-pub async fn negotiate(State(federation_enabled): State<bool>, req: Request, next: Next) -> Response {
+pub async fn negotiate(
+    State(federation_enabled): State<bool>,
+    req: Request,
+    next: Next,
+) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
         return next.run(req).await;
     }
@@ -147,7 +155,9 @@ pub async fn negotiate(State(federation_enabled): State<bool>, req: Request, nex
         .append(header::VARY, HeaderValue::from_static("Accept"));
     if note.is_some() {
         if format.as_deref() == Some(HTML) {
-            response.headers_mut().append(header::VARY, HeaderValue::from_static("Cookie"));
+            response
+                .headers_mut()
+                .append(header::VARY, HeaderValue::from_static("Cookie"));
         }
         response.headers_mut().insert(
             header::CACHE_CONTROL,

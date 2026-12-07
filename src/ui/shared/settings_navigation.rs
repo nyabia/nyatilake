@@ -3,7 +3,10 @@ use dioxus::prelude::*;
 use std::borrow::Cow;
 
 #[component]
-pub(in crate::ui) fn SettingsNavigation(#[props(into)] title: Cow<'static, str>, children: Element) -> Element {
+pub(in crate::ui) fn SettingsNavigation(
+    #[props(into)] title: Cow<'static, str>,
+    children: Element,
+) -> Element {
     rsx! {
         nav { class: "settings-nav", aria_label: "{title}",
             h1 { class: "settings-nav-title", "{title}" }

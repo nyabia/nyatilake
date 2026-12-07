@@ -2,7 +2,10 @@ use super::{
     actions::{FolderMode, FolderPanel},
     AppState, ErrorNotice, Loading, Message,
 };
-use crate::{api::bookmarks, models::bookmark_folders::{BookmarkEdit, BookmarkFolder}};
+use crate::{
+    api::bookmarks,
+    models::bookmark_folders::{BookmarkEdit, BookmarkFolder},
+};
 use dioxus::prelude::*;
 use lucide_dioxus::{Folder, X};
 use std::rc::Rc;
@@ -46,15 +49,30 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
         state.bookmark_actions.close_folder_panel();
     });
     let run = use_callback(move |edit: BookmarkEdit| {
-        if *busy.peek() { return; }
+        if *busy.peek() {
+            return;
+        }
         let created = matches!(edit, BookmarkEdit::Create { .. });
-        if !created && !folders.peek().as_ref().and_then(Option::as_ref).is_some_and(|(revision, result)| {
-            *revision == *state.bookmark_revision.peek() && result.is_ok()
-        }) {
+        if !created
+            && !folders
+                .peek()
+                .as_ref()
+                .and_then(Option::as_ref)
+                .is_some_and(|(revision, result)| {
+                    *revision == *state.bookmark_revision.peek() && result.is_ok()
+                })
+        {
             return;
         }
         let deleted = matches!(edit, BookmarkEdit::Delete { .. });
-        let saves_note = matches!(edit, BookmarkEdit::Membership { included: true, .. } | BookmarkEdit::Create { note_id: Some(_), .. });
+        let saves_note = matches!(
+            edit,
+            BookmarkEdit::Membership { included: true, .. }
+                | BookmarkEdit::Create {
+                    note_id: Some(_),
+                    ..
+                }
+        );
         let saved_note = note.as_ref().filter(|_| saves_note).cloned();
         let owner = owner.clone();
         let viewer = *state.viewer_revision.peek();
@@ -62,7 +80,9 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
         error.set(None);
         spawn(async move {
             let result = bookmarks::change(owner, edit).await;
-            if viewer != *state.viewer_revision.peek() { return; }
+            if viewer != *state.viewer_revision.peek() {
+                return;
+            }
             match result {
                 Ok(_) => {
                     if let Some(note) = saved_note {
@@ -73,15 +93,28 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
                     if deleted {
                         #[cfg(all(feature = "web", target_arch = "wasm32"))]
                         if let Some(dialog) = node.peek().as_deref().and_then(native_dialog) {
-                            if dialog.query_selector(".bookmark-folder-confirm-action:focus").ok().flatten().is_some() {
-                                focus_control(dialog.query_selector(".bookmark-folder-close").ok().flatten().as_ref());
+                            if dialog
+                                .query_selector(".bookmark-folder-confirm-action:focus")
+                                .ok()
+                                .flatten()
+                                .is_some()
+                            {
+                                focus_control(
+                                    dialog
+                                        .query_selector(".bookmark-folder-close")
+                                        .ok()
+                                        .flatten()
+                                        .as_ref(),
+                                );
                             }
                         }
                         confirm.set(None);
                     }
                     if created {
                         name.set(String::new());
-                        if first { close.call(()); }
+                        if first {
+                            close.call(());
+                        }
                     }
                 }
                 Err(err) => error.set(Some(err.to_string())),
@@ -92,7 +125,8 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
 
     let result = folders.read();
     let current = result.as_ref().and_then(Option::as_ref);
-    let stale = !first && current.is_none_or(|(revision, _)| *revision != (state.bookmark_revision)());
+    let stale =
+        !first && current.is_none_or(|(revision, _)| *revision != (state.bookmark_revision)());
     let locked = busy() || stale;
     let show_pick_hint = filing && matches!(current, Some((_, Ok(items))) if !items.is_empty());
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -185,7 +219,12 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
     }
 }
 
-fn managed_folder(folder: &BookmarkFolder, mut confirm: Signal<Option<String>>, locked: bool, run: Callback<BookmarkEdit>) -> Element {
+fn managed_folder(
+    folder: &BookmarkFolder,
+    mut confirm: Signal<Option<String>>,
+    locked: bool,
+    run: Callback<BookmarkEdit>,
+) -> Element {
     let expanded = confirm.read().as_deref() == Some(folder.id.as_str());
     rsx! {
         div { class: "bookmark-folder-row-summary",

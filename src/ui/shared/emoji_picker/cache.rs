@@ -44,7 +44,11 @@ struct Entry<T> {
 
 impl<T> Entry<T> {
     fn loading(request: u64) -> Self {
-        Self { value: Load::Loading, request, loaded_at: 0.0 }
+        Self {
+            value: Load::Loading,
+            request,
+            loaded_at: 0.0,
+        }
     }
 
     fn reusable(&self, refresh: bool) -> bool {
@@ -86,13 +90,22 @@ impl EmojiCatalogCache {
 
 fn now_ms() -> f64 {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    { web_sys::js_sys::Date::now() }
+    {
+        web_sys::js_sys::Date::now()
+    }
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    { 0.0 }
+    {
+        0.0
+    }
 }
 
 pub(super) fn load_groups(mut cache: Signal<EmojiCatalogCache>, refresh: bool) {
-    if cache.peek().groups.as_ref().is_some_and(|entry| entry.reusable(refresh)) {
+    if cache
+        .peek()
+        .groups
+        .as_ref()
+        .is_some_and(|entry| entry.reusable(refresh))
+    {
         return;
     }
     let request = {
@@ -102,21 +115,38 @@ pub(super) fn load_groups(mut cache: Signal<EmojiCatalogCache>, refresh: bool) {
         data.request
     };
     dioxus::core::spawn_forever(async move {
-        let result = api::emojis::local_emoji_groups().await.map(|groups| groups.into_iter().map(Section::custom).collect());
-        if let Some(entry) = cache.write().groups.as_mut().filter(|entry| entry.request == request) {
+        let result = api::emojis::local_emoji_groups()
+            .await
+            .map(|groups| groups.into_iter().map(Section::custom).collect());
+        if let Some(entry) = cache
+            .write()
+            .groups
+            .as_mut()
+            .filter(|entry| entry.request == request)
+        {
             entry.finish(result);
         }
     });
 }
 
 pub(super) fn load_page(mut cache: Signal<EmojiCatalogCache>, key: PageKey, refresh: bool) {
-    if cache.peek().pages.get(&key).is_some_and(|entry| entry.reusable(refresh)) {
+    if cache
+        .peek()
+        .pages
+        .get(&key)
+        .is_some_and(|entry| entry.reusable(refresh))
+    {
         return;
     }
     let request = {
         let mut data = cache.write();
         if data.pages.len() >= MAX_CACHED_PAGES && !data.pages.contains_key(&key) {
-            if let Some(oldest) = data.pages.iter().min_by_key(|(_, entry)| entry.request).map(|(key, _)| key.clone()) {
+            if let Some(oldest) = data
+                .pages
+                .iter()
+                .min_by_key(|(_, entry)| entry.request)
+                .map(|(key, _)| key.clone())
+            {
                 data.pages.remove(&oldest);
             }
         }
@@ -128,10 +158,19 @@ pub(super) fn load_page(mut cache: Signal<EmojiCatalogCache>, key: PageKey, refr
     };
     dioxus::core::spawn_forever(async move {
         let result = match &key.list {
-            List::Search(query) => api::emojis::local_emojis(key.after.clone(), Some(query.clone())).await,
-            List::Category(category) => api::emojis::local_emoji_group(category.clone(), key.after.clone()).await,
+            List::Search(query) => {
+                api::emojis::local_emojis(key.after.clone(), Some(query.clone())).await
+            }
+            List::Category(category) => {
+                api::emojis::local_emoji_group(category.clone(), key.after.clone()).await
+            }
         };
-        if let Some(entry) = cache.write().pages.get_mut(&key).filter(|entry| entry.request == request) {
+        if let Some(entry) = cache
+            .write()
+            .pages
+            .get_mut(&key)
+            .filter(|entry| entry.request == request)
+        {
             entry.finish(result);
         }
     });

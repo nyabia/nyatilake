@@ -146,7 +146,9 @@ pub(super) fn NoteDetail(id: String) -> Element {
                 }
             }
         }
-        Ok(thread) if state.deleted_notes.read().contains(&thread.note.id) => rsx! { NoteUnavailable {} },
+        Ok(thread) if state.deleted_notes.read().contains(&thread.note.id) => {
+            rsx! { NoteUnavailable {} }
+        }
         Ok(thread) => {
             let displayed = if thread.note.pure_renote {
                 available_renote_target(&thread.note, state)
@@ -281,7 +283,11 @@ fn ProfileDetail(username: String) -> Element {
     let mut relation_revision = use_signal(|| 0_u64);
     let previous = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None)));
     let fresh = use_server_future(move || {
-        let scope = ((state.incoming)(), relation_revision(), (state.profile_pins_revision)());
+        let scope = (
+            (state.incoming)(),
+            relation_revision(),
+            (state.profile_pins_revision)(),
+        );
         (state.follow_requests_incoming)();
         let name = fetch_name.clone();
         async move { (scope, api::profile::profile(name, None).await) }
@@ -406,4 +412,3 @@ pub fn NotFound(segments: Vec<String>) -> Element {
         }
     }
 }
-

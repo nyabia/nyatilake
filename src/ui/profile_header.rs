@@ -31,9 +31,10 @@ pub(super) fn ProfileLookupError(
     let mut failure = use_signal(|| None::<String>);
     let may_resolve = matches!(&error, ServerFnError::ServerError { code: 404, .. })
         && (state.account)().is_some()
-        && username.trim_start_matches('@').split_once('@').is_some_and(|(_, host)| {
-            !host.eq_ignore_ascii_case(&super::local_domain())
-        });
+        && username
+            .trim_start_matches('@')
+            .split_once('@')
+            .is_some_and(|(_, host)| !host.eq_ignore_ascii_case(&super::local_domain()));
 
     rsx! {
         if may_resolve {
@@ -167,7 +168,11 @@ pub(super) fn ProfileHeader(
 
 #[component]
 fn ProfileFields(fields: Vec<ProfileField>, local: bool) -> Element {
-    let rel = if local { "me nofollow noopener noreferrer" } else { "nofollow noopener noreferrer" };
+    let rel = if local {
+        "me nofollow noopener noreferrer"
+    } else {
+        "nofollow noopener noreferrer"
+    };
     rsx! {
         dl { class: "profile-fields", aria_label: crate::ui::i18n::Message::ProfileFieldTitle.text(),
             for field in fields {

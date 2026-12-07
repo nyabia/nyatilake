@@ -159,7 +159,9 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                 return;
             }
             let commands = commands.peek();
-            let Some(commands) = commands.as_ref() else { return };
+            let Some(commands) = commands.as_ref() else {
+                return;
+            };
             let kind = match command {
                 EditorCommand::Complete if commands.complete => "request-complete",
                 EditorCommand::Download if commands.download => "request-project-download",
@@ -170,7 +172,9 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
             if commands.broker.send(kind, None, None) {
                 notice.set(None);
             } else {
-                notice.set(Some("편집기에 요청을 보내지 못했어요. 다시 시도해 주세요.".into()));
+                notice.set(Some(
+                    "편집기에 요청을 보내지 못했어요. 다시 시도해 주세요.".into(),
+                ));
             }
         }
     });
@@ -182,12 +186,18 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
         match (field(&data, "type").as_string().as_deref(), current) {
             (Some("broker-ready"), Phase::Connecting) => {
                 let owner = field(&data, "accountId").as_string();
-                let start = if owner.is_some() { "start-with-upload-confirmation" } else { "start" };
+                let start = if owner.is_some() {
+                    "start-with-upload-confirmation"
+                } else {
+                    "start"
+                };
                 if field(&data, "url").as_string().as_deref()
                     != Some(invocation.action.url.as_str())
                     || field(&data, "protocol").as_string().as_deref()
                         != Some(invocation.action.protocol.as_str())
-                    || owner.as_ref().is_some_and(|id| id != &invocation.account_id)
+                    || owner
+                        .as_ref()
+                        .is_some_and(|id| id != &invocation.account_id)
                     || !actions.is_current(state, &invocation)
                     || !broker.send(start, None, None)
                 {
@@ -208,7 +218,9 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                 phase.set(Phase::Drawing);
             }
             (Some("recovery-busy"), Phase::Loading) => {
-                notice.set(Some("다른 창에서 이 그림을 편집 중이에요. 그 창을 닫고 다시 열어 주세요.".into()));
+                notice.set(Some(
+                    "다른 창에서 이 그림을 편집 중이에요. 그 창을 닫고 다시 열어 주세요.".into(),
+                ));
                 phase.set(Phase::Unavailable);
             }
             (Some("unavailable"), Phase::Loading | Phase::Connecting) => {
@@ -233,7 +245,8 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                 let Ok(file) = field(&data, "file").dyn_into::<File>() else {
                     return;
                 };
-                let Some(deadline) = field(&data, "deadline").as_f64().filter(|n| n.is_finite()) else {
+                let Some(deadline) = field(&data, "deadline").as_f64().filter(|n| n.is_finite())
+                else {
                     return;
                 };
                 if !actions.is_current(state, &invocation) {
@@ -243,7 +256,10 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                 let invocation = invocation.clone();
                 notice.set(None);
                 phase.set(Phase::Checking);
-                let recovery = commands.peek().as_ref().is_some_and(|commands| commands.recovery);
+                let recovery = commands
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|commands| commands.recovery);
                 spawn(async move {
                     let prepare = prepare_attachment(actions, state, &invocation, file, recovery);
                     futures_util::pin_mut!(prepare);
@@ -259,8 +275,14 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                     let mut draft = actions.draft;
                     match result {
                         Ok(file) => {
-                            if !actions.is_current(state, &invocation) || draft.files.peek().len() >= MAX_ATTACHMENTS {
-                                let message = if actions.is_current(state, &invocation) { attachment_limit_error() } else { UNAVAILABLE.into() };
+                            if !actions.is_current(state, &invocation)
+                                || draft.files.peek().len() >= MAX_ATTACHMENTS
+                            {
+                                let message = if actions.is_current(state, &invocation) {
+                                    attachment_limit_error()
+                                } else {
+                                    UNAVAILABLE.into()
+                                };
                                 reject_completion(&broker, phase, notice, &request, message);
                                 return;
                             }
@@ -275,7 +297,9 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                                 actions.cancel.call(());
                             }
                         }
-                        Err(message) => reject_completion(&broker, phase, notice, &request, message),
+                        Err(message) => {
+                            reject_completion(&broker, phase, notice, &request, message)
+                        }
                     }
                 });
             }
@@ -287,7 +311,9 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
     let commands = commands.read();
     let complete = commands.as_ref().is_some_and(|commands| commands.complete);
     let download = commands.as_ref().is_some_and(|commands| commands.download);
-    let png_download = commands.as_ref().is_some_and(|commands| commands.png_download);
+    let png_download = commands
+        .as_ref()
+        .is_some_and(|commands| commands.png_download);
     let png_copy = commands.as_ref().is_some_and(|commands| commands.png_copy);
     let recovery = commands.as_ref().is_some_and(|commands| commands.recovery);
     let notice = notice.read();
@@ -355,19 +381,35 @@ async fn prepare_attachment(
     file: File,
     recovery: bool,
 ) -> Result<PendingFile, String> {
-    let mut pending = pending_file(actions.draft.files.peek().len(), *state.max_upload_bytes.peek(), file)?;
-    let active = crate::api::extensions::attachment_actions().await.map_err(|_| UNAVAILABLE.to_owned())?;
+    let mut pending = pending_file(
+        actions.draft.files.peek().len(),
+        *state.max_upload_bytes.peek(),
+        file,
+    )?;
+    let active = crate::api::extensions::attachment_actions()
+        .await
+        .map_err(|_| UNAVAILABLE.to_owned())?;
     if !actions.is_current(state, invocation) || !active.contains(&invocation.action) {
         return Err(UNAVAILABLE.into());
     }
 
     if recovery {
-        let image = pending.local_file().expect("browser image is a local file").clone();
-        let attachment = crate::media_api::upload_media(None, Some(invocation.account_id.clone()), image.into())
-            .await.map_err(|_| "그림을 업로드하지 못했어요. 로그인 상태와 연결을 확인하고 다시 시도해 주세요.".to_owned())?;
+        let image = pending
+            .local_file()
+            .expect("browser image is a local file")
+            .clone();
+        let attachment =
+            crate::media_api::upload_media(None, Some(invocation.account_id.clone()), image.into())
+                .await
+                .map_err(|_| {
+                    "그림을 업로드하지 못했어요. 로그인 상태와 연결을 확인하고 다시 시도해 주세요."
+                        .to_owned()
+                })?;
         pending.set_uploaded(attachment);
     }
-    let viewer = crate::api::auth::current_account().await.map_err(|_| UNAVAILABLE.to_owned())?;
+    let viewer = crate::api::auth::current_account()
+        .await
+        .map_err(|_| UNAVAILABLE.to_owned())?;
     if !viewer.is_some_and(|account| account.id == invocation.account_id) {
         return Err("이 그림을 열었던 계정으로 다시 로그인해 주세요.".into());
     }

@@ -1,7 +1,10 @@
 use super::WidgetSample;
 use chrono::{DateTime, FixedOffset, Local};
 use dioxus::prelude::*;
-use std::{cell::Cell, rc::{Rc, Weak}};
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+};
 use web_sys::{
     js_sys::Array,
     wasm_bindgen::{closure::Closure, JsCast},
@@ -44,15 +47,28 @@ impl Clock {
                 }
             });
             Ticker {
-                document, window, visible: Cell::new(false), timeout: Cell::new(None),
-                period: period.into(), sample: Box::new(sample), values, on_tick,
+                document,
+                window,
+                visible: Cell::new(false),
+                timeout: Cell::new(None),
+                period: period.into(),
+                sample: Box::new(sample),
+                values,
+                on_tick,
             }
         });
 
         let weak = Rc::downgrade(&ticker);
         let intersect = Closure::<dyn FnMut(Array)>::new(move |entries: Array| {
-            let Some(ticker) = weak.upgrade() else { return; };
-            let Ok(entry) = entries.get(entries.length().saturating_sub(1)).dyn_into::<IntersectionObserverEntry>() else { return; };
+            let Some(ticker) = weak.upgrade() else {
+                return;
+            };
+            let Ok(entry) = entries
+                .get(entries.length().saturating_sub(1))
+                .dyn_into::<IntersectionObserverEntry>()
+            else {
+                return;
+            };
             let visible = entry.is_intersecting();
             if ticker.visible.replace(visible) != visible {
                 ticker.refresh();
@@ -66,9 +82,20 @@ impl Clock {
                 ticker.refresh();
             }
         });
-        ticker.document.add_event_listener_with_callback("visibilitychange", on_visibility.as_ref().unchecked_ref()).ok()?;
+        ticker
+            .document
+            .add_event_listener_with_callback(
+                "visibilitychange",
+                on_visibility.as_ref().unchecked_ref(),
+            )
+            .ok()?;
         observer.observe(target);
-        Some(Self { ticker, observer, _intersect: intersect, on_visibility })
+        Some(Self {
+            ticker,
+            observer,
+            _intersect: intersect,
+            on_visibility,
+        })
     }
 }
 
@@ -96,9 +123,14 @@ impl Ticker {
             values.set(sample);
         }
 
-        self.timeout.set(self.window.set_timeout_with_callback_and_timeout_and_arguments_0(
-            self.on_tick.as_ref().unchecked_ref(), wait as i32,
-        ).ok());
+        self.timeout.set(
+            self.window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    self.on_tick.as_ref().unchecked_ref(),
+                    wait as i32,
+                )
+                .ok(),
+        );
     }
 }
 
@@ -107,7 +139,8 @@ impl Drop for Clock {
         self.ticker.stop();
         self.observer.disconnect();
         let _ = self.ticker.document.remove_event_listener_with_callback(
-            "visibilitychange", self.on_visibility.as_ref().unchecked_ref(),
+            "visibilitychange",
+            self.on_visibility.as_ref().unchecked_ref(),
         );
     }
 }

@@ -1,6 +1,6 @@
 use super::{
     composer::publishing::{PublicationOrigin, TransferStatus},
-    deck_order::{DeckWorkspace, MobileWorkspace, use_single_column},
+    deck_order::{use_single_column, DeckWorkspace, MobileWorkspace},
     feed::{FeedColumn, NotificationsColumn},
     i18n::Message,
     note_navigation::{Column, NotePlacement, Workspace},
@@ -22,9 +22,9 @@ use dioxus::prelude::*;
 use lucide_dioxus::*;
 use std::rc::Rc;
 
-mod signup_captcha;
 pub(super) mod auth;
 pub(super) mod public;
+mod signup_captcha;
 pub(super) mod timeline;
 
 pub(super) fn commit_api_error(error: &ServerFnError) {

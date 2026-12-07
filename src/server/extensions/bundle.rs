@@ -42,20 +42,36 @@ impl Bundle {
         let root = root.canonicalize().context("open package directory")?;
         let manifest = read(&root, "manifest.json", MAX_MANIFEST)?;
         Self::load(&manifest, |path| {
-            let limit = if path.ends_with(".json") { WidgetModule::MAX_BYTES } else { MAX_MODULE };
+            let limit = if path.ends_with(".json") {
+                WidgetModule::MAX_BYTES
+            } else {
+                MAX_MODULE
+            };
             read(&root, path, limit).map(Cow::Owned)
         })
     }
 
     pub(super) fn builtin() -> anyhow::Result<Self> {
-        Self::load(include_bytes!("../../../plugins/iscat/manifest.json"), |path| {
-            ensure!(path == "iscat.wasm", "unknown built-in isCat artifact: {path}");
-            Ok(Cow::Borrowed(include_bytes!(concat!(env!("OUT_DIR"), "/iscat.wasm"))))
-        })
+        Self::load(
+            include_bytes!("../../../plugins/iscat/manifest.json"),
+            |path| {
+                ensure!(
+                    path == "iscat.wasm",
+                    "unknown built-in isCat artifact: {path}"
+                );
+                Ok(Cow::Borrowed(include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/iscat.wasm"
+                ))))
+            },
+        )
     }
 
     pub(super) fn builtin_deck_pack() -> anyhow::Result<Self> {
-        Self::load(include_bytes!("../../../plugins/deck-clock/manifest.json"), builtin_deck_asset)
+        Self::load(
+            include_bytes!("../../../plugins/deck-clock/manifest.json"),
+            builtin_deck_asset,
+        )
     }
 
     pub(super) fn load(
@@ -69,10 +85,17 @@ impl Bundle {
         let mut add = |path: &str, web| -> anyhow::Result<usize> {
             let bytes = resolve(path)?;
             ensure!(bytes.len() <= MAX_MODULE, "{path} exceeds 8 MiB");
-            super::super::text_plugin::validate(&bytes, web)
-                .with_context(|| format!("invalid {} module {path}", if web { "web" } else { "server" }))?;
+            super::super::text_plugin::validate(&bytes, web).with_context(|| {
+                format!(
+                    "invalid {} module {path}",
+                    if web { "web" } else { "server" }
+                )
+            })?;
             let index = artifacts.len();
-            artifacts.push(Artifact { digest: checksum(&bytes), bytes });
+            artifacts.push(Artifact {
+                digest: checksum(&bytes),
+                bytes,
+            });
             Ok(index)
         };
         let server = server_path.map(|path| add(path, false)).transpose()?;
@@ -99,33 +122,57 @@ impl Bundle {
             }
             for widget in &web.widgets {
                 let bytes = resolve(&widget.module)?;
-                let module = WidgetModule::parse(&bytes).with_context(|| format!("invalid widget module {}", widget.module))?;
+                let module = WidgetModule::parse(&bytes)
+                    .with_context(|| format!("invalid widget module {}", widget.module))?;
                 hash.update(Sha256::digest(&bytes));
-                widgets.push(InstalledWidget { id: widget.id.clone(), label: widget.label.clone(), module });
+                widgets.push(InstalledWidget {
+                    id: widget.id.clone(),
+                    label: widget.label.clone(),
+                    module,
+                });
             }
         }
         let mut admin_assets = Vec::new();
         if let Some(page) = &manifest.admin_page {
             let mut total = 0usize;
-            let paths = std::iter::once(page.entry.as_str()).chain(page.assets.iter().map(String::as_str));
+            let paths =
+                std::iter::once(page.entry.as_str()).chain(page.assets.iter().map(String::as_str));
             for path in paths {
                 let bytes = resolve(path)?;
                 ensure!(bytes.len() <= MAX_ADMIN_ASSET, "{path} exceeds 8 MiB");
-                total = total.checked_add(bytes.len()).context("admin page assets exceed 32 MiB")?;
-                ensure!(total <= MAX_ADMIN_ASSETS_BYTES, "admin page assets exceed 32 MiB");
+                total = total
+                    .checked_add(bytes.len())
+                    .context("admin page assets exceed 32 MiB")?;
+                ensure!(
+                    total <= MAX_ADMIN_ASSETS_BYTES,
+                    "admin page assets exceed 32 MiB"
+                );
                 let digest = checksum(&bytes);
                 hash.update((path.len() as u64).to_be_bytes());
                 hash.update(path.as_bytes());
                 hash.update(digest.as_bytes());
-                admin_assets.push(AdminAsset { path: path.to_owned(), digest, bytes });
+                admin_assets.push(AdminAsset {
+                    path: path.to_owned(),
+                    digest,
+                    bytes,
+                });
             }
         }
         let digest = data_encoding::HEXLOWER.encode(&hash.finalize());
-        Ok(Self { manifest, digest, artifacts, widgets, admin_assets, server, web })
+        Ok(Self {
+            manifest,
+            digest,
+            artifacts,
+            widgets,
+            admin_assets,
+            server,
+            web,
+        })
     }
 
     pub(super) fn server_digest(&self) -> Option<&str> {
-        self.server.map(|index| self.artifacts[index].digest.as_str())
+        self.server
+            .map(|index| self.artifacts[index].digest.as_str())
     }
 
     pub(super) fn web_digest(&self) -> Option<&str> {
@@ -149,12 +196,24 @@ pub(super) fn checksum(bytes: &[u8]) -> String {
 
 fn read(root: &Path, relative: &str, limit: usize) -> anyhow::Result<Vec<u8>> {
     let path = root.join(relative);
-    let actual = path.canonicalize().with_context(|| format!("resolve {relative}"))?;
-    ensure!(actual == path && actual.starts_with(root), "package file may not be a symlink: {relative}");
-    let metadata = actual.metadata().with_context(|| format!("inspect {relative}"))?;
-    ensure!(metadata.is_file() && metadata.len() <= limit as u64, "{relative} is not a regular file within the byte limit");
+    let actual = path
+        .canonicalize()
+        .with_context(|| format!("resolve {relative}"))?;
+    ensure!(
+        actual == path && actual.starts_with(root),
+        "package file may not be a symlink: {relative}"
+    );
+    let metadata = actual
+        .metadata()
+        .with_context(|| format!("inspect {relative}"))?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= limit as u64,
+        "{relative} is not a regular file within the byte limit"
+    );
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    File::open(actual)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    File::open(actual)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= limit, "{relative} exceeds the byte limit");
     Ok(bytes)
 }
@@ -166,7 +225,12 @@ mod tests {
     #[test]
     fn package_digest_pins_exact_manifest_bytes_even_without_wasm() {
         let raw = br#"{"manifest_version":1,"id":"test.example.schema","name":"Schema","version":"1.0.0","license":"MIT","webapp":{},"federation":{"properties":[{"on":"Person","type":"boolean","iri":"https://example.test/ns#flag"}]}}"#;
-        let bundle = |bytes: &[u8]| Bundle::load(bytes, |_| panic!("schema-only package must not look up a module")).unwrap();
+        let bundle = |bytes: &[u8]| {
+            Bundle::load(bytes, |_| {
+                panic!("schema-only package must not look up a module")
+            })
+            .unwrap()
+        };
         let padded = [raw.as_slice(), b"\n"].concat();
         assert!(bundle(raw).artifacts.is_empty());
         assert_eq!(bundle(raw).digest, bundle(raw).digest);
@@ -183,7 +247,10 @@ mod tests {
         assert!(installed.web_digest().is_none());
         // The directory ships the real attachment contract, not just an id.
         let action = installed.manifest.attachment().unwrap();
-        assert_eq!(action.editor().unwrap().as_str(), "https://nyabia.github.io/nyatidraw/draw/");
+        assert_eq!(
+            action.editor().unwrap().as_str(),
+            "https://nyabia.github.io/nyatidraw/draw/"
+        );
     }
 
     #[test]
@@ -206,7 +273,8 @@ mod tests {
             } else {
                 Ok(bytes)
             }
-        }).unwrap();
+        })
+        .unwrap();
 
         assert_ne!(bundled.digest, changed.digest);
         assert!(bundled.server_digest().is_none());
@@ -215,7 +283,10 @@ mod tests {
         let shipped = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/deck-clock"));
         assert_eq!(Bundle::from_dir(shipped).unwrap().digest, bundled.digest);
 
-        let directory = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/deck-clock/examples/static"));
+        let directory = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/deck-clock/examples/static"
+        ));
         let non_clock = Bundle::from_dir(directory).unwrap();
         assert_eq!(non_clock.widgets[0].module.period_ms(), None);
     }
@@ -227,15 +298,24 @@ mod tests {
             "capabilities":["admin-page"],
             "admin_page":{"entry":"admin/index.html","assets":["admin/main.js"]}
         }"#;
-        let load = |main: &'static [u8]| Bundle::load(manifest, |path| match path {
-            "admin/index.html" => Ok(Cow::Borrowed(b"<html></html>")),
-            "admin/main.js" => Ok(Cow::Borrowed(main)),
-            _ => unreachable!("unexpected admin asset {path}"),
-        }).unwrap();
+        let load = |main: &'static [u8]| {
+            Bundle::load(manifest, |path| match path {
+                "admin/index.html" => Ok(Cow::Borrowed(b"<html></html>")),
+                "admin/main.js" => Ok(Cow::Borrowed(main)),
+                _ => unreachable!("unexpected admin asset {path}"),
+            })
+            .unwrap()
+        };
         let first = load(b"console.log(1);");
         let second = load(b"console.log(2);");
-        assert_eq!(first.admin_assets.iter().map(|asset| asset.path.as_str()).collect::<Vec<_>>(),
-            ["admin/index.html", "admin/main.js"]);
+        assert_eq!(
+            first
+                .admin_assets
+                .iter()
+                .map(|asset| asset.path.as_str())
+                .collect::<Vec<_>>(),
+            ["admin/index.html", "admin/main.js"]
+        );
         assert_eq!(first.admin_assets[0].digest, checksum(b"<html></html>"));
         assert_ne!(first.digest, second.digest);
     }

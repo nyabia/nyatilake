@@ -69,7 +69,12 @@ impl Missing {
     }
 
     pub fn optional(&self) -> bool {
-        matches!(self.kind, ReferenceKind::ReplyParent | ReferenceKind::QuoteTarget | ReferenceKind::QuoteAuthorization)
+        matches!(
+            self.kind,
+            ReferenceKind::ReplyParent
+                | ReferenceKind::QuoteTarget
+                | ReferenceKind::QuoteAuthorization
+        )
     }
 
     pub fn remote(uri: &str, kind: ReferenceKind) -> Option<Self> {
@@ -80,7 +85,11 @@ impl Missing {
             && uri.username().is_empty()
             && uri.password().is_none()
             && uri.fragment().is_none())
-        .then_some(Self { uri, kind, featured_fence: None })
+        .then_some(Self {
+            uri,
+            kind,
+            featured_fence: None,
+        })
     }
 
     pub(super) fn with_featured_fence(mut self, fence: super::featured::Fence) -> Self {
@@ -98,11 +107,19 @@ impl Missing {
     ) -> anyhow::Result<Fetched> {
         let object = budget.canonical(client, &self.uri, 1, signer).await?;
         let owner = public_owner(&object, &self.uri, self.kind)?;
-        ensure!(self.kind != ReferenceKind::QuoteInstrument || &owner == sender, "foreign quote instrument");
-        ensure!(self.kind != ReferenceKind::FeaturedPost || &owner == sender, "foreign featured note");
+        ensure!(
+            self.kind != ReferenceKind::QuoteInstrument || &owner == sender,
+            "foreign quote instrument"
+        );
+        ensure!(
+            self.kind != ReferenceKind::FeaturedPost || &owner == sender,
+            "foreign featured note"
+        );
         let person = if &owner == sender {
             None
-        } else if let Some(person) = prior.iter().find(|fetched| fetched.owner == owner)
+        } else if let Some(person) = prior
+            .iter()
+            .find(|fetched| fetched.owner == owner)
             .and_then(|fetched| fetched.person.as_ref())
         {
             Some(Arc::clone(person))
@@ -126,8 +143,14 @@ pub(super) fn public_owner(object: &Value, uri: &Url, kind: ReferenceKind) -> an
         matches!(object["type"].as_str(), Some("Note" | "Question"))
             && object["id"].as_str() == Some(uri.as_str())
             && (scope == "public"
-                || (matches!(kind, ReferenceKind::AnnounceTarget | ReferenceKind::ReactionTarget | ReferenceKind::FeaturedPost
-                    | ReferenceKind::QuoteTarget | ReferenceKind::QuoteInstrument) && scope == "home")),
+                || (matches!(
+                    kind,
+                    ReferenceKind::AnnounceTarget
+                        | ReferenceKind::ReactionTarget
+                        | ReferenceKind::FeaturedPost
+                        | ReferenceKind::QuoteTarget
+                        | ReferenceKind::QuoteInstrument
+                ) && scope == "home")),
         "reference is not a canonical public post"
     );
     let owner = Url::parse(
@@ -206,7 +229,10 @@ pub(super) async fn lock_objects(
         .flatten()
         .filter(|s| s.len() <= 2048 && !s.starts_with(&local))
         .collect::<Vec<_>>();
-    #[expect(clippy::disallowed_methods, reason = "lock only missing distinct URIs in PostgreSQL sort order, from one bound set and one snapshot")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "lock only missing distinct URIs in PostgreSQL sort order, from one bound set and one snapshot"
+    )]
     let _locked = diesel::sql_query(
         "SELECT pg_advisory_xact_lock(hashtextextended(uri,48112058)) FROM (
         SELECT DISTINCT uri FROM unnest($1::text[]) AS refs(uri)
@@ -274,9 +300,11 @@ pub(super) async fn waiting(
         ))
         .on_conflict(federation_pending_replies::note_id)
         .do_update()
-        .set(federation_pending_replies::parent_uri.eq(diesel::upsert::excluded(
-            federation_pending_replies::parent_uri,
-        )))
+        .set(
+            federation_pending_replies::parent_uri.eq(diesel::upsert::excluded(
+                federation_pending_replies::parent_uri,
+            )),
+        )
         .execute(conn)
         .await?;
     Ok(())
@@ -357,7 +385,10 @@ mod database_tests {
             .await
             .unwrap();
         diesel::insert_into(blocks::table)
-            .values((blocks::blocker_id.eq("writer"), blocks::blocked_id.eq("blocked")))
+            .values((
+                blocks::blocker_id.eq("writer"),
+                blocks::blocked_id.eq("blocked"),
+            ))
             .execute(&mut conn)
             .await
             .unwrap();
@@ -421,24 +452,28 @@ mod database_tests {
             .await
             .unwrap();
         diesel::insert_into(federation_pending_replies::table)
-            .values([
-                ("reply", "https://town.example/notes/one"),
-                ("ancestor", "https://town.example/notes/one"),
-                ("blocked-reply", "https://town.example/notes/one"),
-                ("private-reply", "https://town.example/notes/two"),
-            ]
-            .iter()
-            .map(|(note, parent)| {
-                (
-                    federation_pending_replies::note_id.eq(*note),
-                    federation_pending_replies::parent_uri.eq(*parent),
-                )
-            })
-            .collect::<Vec<_>>())
+            .values(
+                [
+                    ("reply", "https://town.example/notes/one"),
+                    ("ancestor", "https://town.example/notes/one"),
+                    ("blocked-reply", "https://town.example/notes/one"),
+                    ("private-reply", "https://town.example/notes/two"),
+                ]
+                .iter()
+                .map(|(note, parent)| {
+                    (
+                        federation_pending_replies::note_id.eq(*note),
+                        federation_pending_replies::parent_uri.eq(*parent),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            )
             .execute(&mut conn)
             .await
             .unwrap();
-        mark_delivered(&mut conn, "reply", "public", "", None).await.unwrap();
+        mark_delivered(&mut conn, "reply", "public", "", None)
+            .await
+            .unwrap();
 
         let parent = Fetched {
             object: json!({"id":"https://town.example/notes/one"}),
@@ -447,9 +482,17 @@ mod database_tests {
             featured_fence: None,
         };
         let direct = json!({"type":"Create","object":{"id":"https://town.example/notes/reply"}});
-        attach_waiting(&mut conn, &direct, Resolution { notes: &[parent], attempted: &[], authorization: None })
-            .await
-            .unwrap();
+        attach_waiting(
+            &mut conn,
+            &direct,
+            Resolution {
+                notes: &[parent],
+                attempted: &[],
+                authorization: None,
+            },
+        )
+        .await
+        .unwrap();
 
         let promoted = notes::table
             .find("reply")
@@ -460,9 +503,17 @@ mod database_tests {
         assert_eq!(promoted, (false, Some("one".into())));
         for parent in ["two", "one"] {
             let activity = json!({"type":"Create","object":{"id":format!("https://town.example/notes/{parent}")}});
-            attach_waiting(&mut conn, &activity, Resolution { notes: &[], attempted: &[], authorization: None })
-                .await
-                .unwrap();
+            attach_waiting(
+                &mut conn,
+                &activity,
+                Resolution {
+                    notes: &[],
+                    attempted: &[],
+                    authorization: None,
+                },
+            )
+            .await
+            .unwrap();
         }
 
         let links = notes::table

@@ -773,7 +773,10 @@ diesel::joinable!(note_poll_votes -> federation_actors (account_id));
 
 diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, federation_actors);
 diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, federation_objects);
-diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, federation_object_recipients);
+diesel::allow_tables_to_appear_in_same_query!(
+    misskey_note_recipients,
+    federation_object_recipients
+);
 diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, note_polls);
 diesel::allow_tables_to_appear_in_same_query!(misskey_note_recipients, note_poll_votes);
 diesel::allow_tables_to_appear_in_same_query!(custom_emojis, emoji_object_cleanup);
@@ -792,7 +795,10 @@ diesel::allow_tables_to_appear_in_same_query!(media, misskey_profile_assets);
 diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, accounts);
 diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, notes);
 diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, media);
-diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, federation_object_recipients);
+diesel::allow_tables_to_appear_in_same_query!(
+    federation_media_grants,
+    federation_object_recipients
+);
 diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, federation_actors);
 
 diesel::table! {

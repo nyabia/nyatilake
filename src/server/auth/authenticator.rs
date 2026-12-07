@@ -76,8 +76,8 @@ pub async fn enable_authenticator(code: String) -> Result<(), ServerFnError> {
             .await
             .optional()?
             .ok_or_else(|| error(409, "이 세션에서 인증 앱 설정을 다시 시작해 주세요."))?;
-        let step = authenticator_step(&secret, &code, now.timestamp() as u64)
-            .ok_or_else(invalid_otp)?;
+        let step =
+            authenticator_step(&secret, &code, now.timestamp() as u64).ok_or_else(invalid_otp)?;
 
         let inserted = diesel::insert_into(active::table)
             .values((
@@ -98,7 +98,10 @@ pub async fn enable_authenticator(code: String) -> Result<(), ServerFnError> {
     .map_err(|err| err.0)
 }
 
-pub async fn disable_authenticator(current_password: String, code: String) -> Result<(), ServerFnError> {
+pub async fn disable_authenticator(
+    current_password: String,
+    code: String,
+) -> Result<(), ServerFnError> {
     let (user, session_hash) = authorize_attempt().await?;
     let user = verify_password(user, current_password).await?;
     let mut conn = db::connection().await?;
@@ -119,7 +122,9 @@ pub async fn disable_authenticator(current_password: String, code: String) -> Re
             return Err(invalid_otp().into());
         }
 
-        diesel::delete(active::table.find(&user.id)).execute(conn).await?;
+        diesel::delete(active::table.find(&user.id))
+            .execute(conn)
+            .await?;
         Ok(finish_change(conn, &user.id, &session_hash).await?)
     })
     .await
@@ -136,7 +141,11 @@ fn already_enabled() -> ServerFnError {
     error(409, "이미 인증 앱이 설정되어 있습니다.")
 }
 
-async fn finish_change(conn: &mut AsyncPgConnection, account_id: &str, session_hash: &str) -> QueryResult<()> {
+async fn finish_change(
+    conn: &mut AsyncPgConnection,
+    account_id: &str,
+    session_hash: &str,
+) -> QueryResult<()> {
     diesel::delete(
         sessions::table
             .filter(sessions::account_id.eq(account_id))
@@ -144,7 +153,9 @@ async fn finish_change(conn: &mut AsyncPgConnection, account_id: &str, session_h
     )
     .execute(conn)
     .await?;
-    diesel::delete(setups::table.find(account_id)).execute(conn).await?;
+    diesel::delete(setups::table.find(account_id))
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -166,13 +177,11 @@ async fn authorize_attempt() -> Result<(UserRow, String), ServerFnError> {
         .on_conflict(attempts::account_id)
         .do_update()
         .set((
-            attempts::attempt_count.eq(
-                case_when(expired, excluded(attempts::attempt_count))
-                    .otherwise(attempts::attempt_count + 1),
-            ),
-            attempts::resets_at.eq(
-                case_when(expired, excluded(attempts::resets_at)).otherwise(attempts::resets_at),
-            ),
+            attempts::attempt_count.eq(case_when(expired, excluded(attempts::attempt_count))
+                .otherwise(attempts::attempt_count + 1)),
+            attempts::resets_at
+                .eq(case_when(expired, excluded(attempts::resets_at))
+                    .otherwise(attempts::resets_at)),
         ))
         .filter(expired.or(attempts::attempt_count.lt(ATTEMPTS_PER_MINUTE)))
         .execute(&mut conn)
@@ -184,7 +193,10 @@ async fn authorize_attempt() -> Result<(UserRow, String), ServerFnError> {
     Ok((user, session_hash))
 }
 
-async fn verify_password(user: UserRow, current_password: String) -> Result<UserRow, ServerFnError> {
+async fn verify_password(
+    user: UserRow,
+    current_password: String,
+) -> Result<UserRow, ServerFnError> {
     let invalid_password = || error(401, "현재 비밀번호를 확인해 주세요.");
     if current_password.is_empty() || current_password.len() > 1024 {
         return Err(invalid_password());

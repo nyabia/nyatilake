@@ -1,12 +1,17 @@
 use super::Route;
-use crate::ui::{composer::publishing::use_publication_origin, i18n::Message, note_navigation::use_note_link, AppState};
+use crate::ui::{
+    composer::publishing::use_publication_origin, i18n::Message, note_navigation::use_note_link,
+    AppState,
+};
 use crate::{
     api,
     models::note::{Note, Visibility},
 };
 use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
-use lucide_dioxus::{Copy, EllipsisVertical, ExternalLink, MessageCircle, Pencil, PencilLine, Pin, Trash, Users};
+use lucide_dioxus::{
+    Copy, EllipsisVertical, ExternalLink, MessageCircle, Pencil, PencilLine, Pin, Trash, Users,
+};
 use std::rc::Rc;
 
 #[derive(Clone, PartialEq, Props)]
@@ -30,7 +35,11 @@ pub(super) struct NoteMenuItemProps {
 
 #[component]
 pub(super) fn NoteMenuItem(props: NoteMenuItemProps) -> Element {
-    let class = if props.danger { "action-popover-option note-menu-item danger" } else { "action-popover-option note-menu-item" };
+    let class = if props.danger {
+        "action-popover-option note-menu-item danger"
+    } else {
+        "action-popover-option note-menu-item"
+    };
     let content = rsx! {
         span { class: "note-menu-icon", aria_hidden: true, {props.children} }
         span { class: "note-menu-label", "{props.label}" }
@@ -87,18 +96,26 @@ pub(in crate::ui) fn NoteMenu(
     let (_, open) = use_note_link(note_id, public_id);
     let origin = use_publication_origin();
     let can_revise = owned_note.is_some();
-    let pin_state = owned_note.as_ref()
+    let pin_state = owned_note
+        .as_ref()
         .filter(|note| matches!(note.visibility, Visibility::Public | Visibility::Home))
         .map(|note| note.profile_pinned);
     let mut pin_busy = use_signal(|| false);
     let mut pin_error = use_signal(|| None::<String>);
     let owner_action = use_callback(move |action| {
-        let Some(note) = &owned_note else { return; };
+        let Some(note) = &owned_note else {
+            return;
+        };
         match action {
             OwnedAction::Edit => state.open_edit(
-                note.id.clone(), note.public_id.clone(), Some(note.attachments.clone()), trigger.peek().clone(),
+                note.id.clone(),
+                note.public_id.clone(),
+                Some(note.attachments.clone()),
+                trigger.peek().clone(),
             ),
-            OwnedAction::Redraft => state.open_redraft(note.clone(), trigger.peek().clone(), origin.clone()),
+            OwnedAction::Redraft => {
+                state.open_redraft(note.clone(), trigger.peek().clone(), origin.clone())
+            }
             OwnedAction::Pin(pinned) if !pin_busy() => {
                 pin_busy.set(true);
                 pin_error.set(None);
@@ -107,7 +124,12 @@ pub(in crate::ui) fn NoteMenu(
                 spawn(async move {
                     match api::profile::set_profile_pin(note.id.clone(), pinned).await {
                         Ok(pinned) => {
-                            let mut note = state.changed_notes.peek().get(&note.id).cloned().unwrap_or(note);
+                            let mut note = state
+                                .changed_notes
+                                .peek()
+                                .get(&note.id)
+                                .cloned()
+                                .unwrap_or(note);
                             note.profile_pinned = pinned;
                             state.note_changed(note);
                             state.profile_pins_revision += 1;
@@ -127,7 +149,10 @@ pub(in crate::ui) fn NoteMenu(
         (Message::NoteActionViewRemote, source_url.clone())
     } else {
         let available = matches!(visibility, Visibility::Public | Visibility::Home);
-        (Message::NoteActionViewPublic, available.then(|| path.clone()))
+        (
+            Message::NoteActionViewPublic,
+            available.then(|| path.clone()),
+        )
     };
     let copy = move |_| {
         let path = path.clone();

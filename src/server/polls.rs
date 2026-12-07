@@ -1,5 +1,7 @@
 use super::{
-    auth, db, federation::outgoing, note_access, outbox,
+    auth, db,
+    federation::outgoing,
+    note_access, outbox,
     schema::{note_poll_votes, note_polls, poll_deadlines},
 };
 use crate::models::compose::PollDraft;
@@ -152,9 +154,14 @@ pub(super) async fn vote(
         .await
         .map_err(db::internal)?;
     if p.local {
-        #[expect(clippy::disallowed_methods, reason = "Diesel changesets cannot assign to a single array subscript")]
-        let increment = diesel::sql_query("UPDATE note_polls SET votes[$2+1]=votes[$2+1]+1 WHERE note_id=$1");
-        increment.bind::<Text, _>(id)
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Diesel changesets cannot assign to a single array subscript"
+        )]
+        let increment =
+            diesel::sql_query("UPDATE note_polls SET votes[$2+1]=votes[$2+1]+1 WHERE note_id=$1");
+        increment
+            .bind::<Text, _>(id)
             .bind::<Integer, _>(idx)
             .execute(conn)
             .await
@@ -211,8 +218,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn poll_votes_tally_once_and_reject_a_second_choice() {
-        crate::server::CONFIG
-            .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(url.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
@@ -273,7 +279,10 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ServerFnError::ServerError { code: 409, .. }));
         assert_eq!(
-            poll.select(note_polls::votes).get_result::<Vec<i32>>(&mut conn).await.unwrap(),
+            poll.select(note_polls::votes)
+                .get_result::<Vec<i32>>(&mut conn)
+                .await
+                .unwrap(),
             [0, 1, 0],
         );
         assert_eq!(

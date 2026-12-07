@@ -1,7 +1,10 @@
 use super::FederatedActor;
 use crate::server::{
     direct,
-    federation::{identity, inbox, origin, policy, receive::{addressed, audience}},
+    federation::{
+        identity, inbox, origin, policy,
+        receive::{addressed, audience},
+    },
     note_access,
     schema::{accounts, blocks, federation_local_keys, follows, notes},
 };
@@ -149,7 +152,9 @@ pub(super) async fn collect(
             ),
         )))
         .filter(
-            visibility.into_sql::<Text>().ne("followers")
+            visibility
+                .into_sql::<Text>()
+                .ne("followers")
                 .or(diesel::dsl::exists(
                     follows::table
                         .filter(follows::follower_id.eq(accounts::id))
@@ -167,7 +172,12 @@ pub(super) async fn collect(
             }
         }
     }
-    Ok(Audience { visibility, followed, direct, mentions })
+    Ok(Audience {
+        visibility,
+        followed,
+        direct,
+        mentions,
+    })
 }
 
 pub(super) async fn reply_target(
@@ -219,7 +229,8 @@ pub(super) async fn reply_target(
             .filter(accounts::is_suspended.eq(false))
             .filter(notes::deleted_at.is_null())
             .filter(
-                notes::visibility.ne("followers")
+                notes::visibility
+                    .ne("followers")
                     .or(notes::author_id.eq(&actor.account_id))
                     .or(notes::audience_id.eq(&actor.account_id))
                     .or(diesel::dsl::exists(
@@ -229,7 +240,9 @@ pub(super) async fn reply_target(
                     )),
             )
             .filter(
-                visibility.into_sql::<Text>().ne("followers")
+                visibility
+                    .into_sql::<Text>()
+                    .ne("followers")
                     .or(diesel::dsl::exists(
                         follows::table
                             .filter(follows::follower_id.eq(accounts::id))
@@ -238,8 +251,12 @@ pub(super) async fn reply_target(
             )
             .filter(diesel::dsl::not(diesel::dsl::exists(
                 blocks::table.filter(
-                    blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(&actor.account_id))
-                        .or(blocks::blocker_id.eq(&actor.account_id).and(blocks::blocked_id.eq(accounts::id))),
+                    blocks::blocker_id
+                        .eq(accounts::id)
+                        .and(blocks::blocked_id.eq(&actor.account_id))
+                        .or(blocks::blocker_id
+                            .eq(&actor.account_id)
+                            .and(blocks::blocked_id.eq(accounts::id))),
                 ),
             )))
             .select(accounts::id)
@@ -262,20 +279,25 @@ pub(super) async fn ensure_eligible(
     reply_author: Option<&str>,
     quoted: Option<&str>,
 ) -> anyhow::Result<()> {
-    let local_quote = if let Some(id) = quoted.filter(|_| matches!(audience.visibility, "public" | "home")) {
-        diesel::select(diesel::dsl::exists(
-            notes::table
-                .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
-                .filter(notes::id.eq(id))
-                .filter(accounts::host.is_null()),
-        ))
-        .get_result::<bool>(conn)
-        .await?
-    } else {
-        false
-    };
+    let local_quote =
+        if let Some(id) = quoted.filter(|_| matches!(audience.visibility, "public" | "home")) {
+            diesel::select(diesel::dsl::exists(
+                notes::table
+                    .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
+                    .filter(notes::id.eq(id))
+                    .filter(accounts::host.is_null()),
+            ))
+            .get_result::<bool>(conn)
+            .await?
+        } else {
+            false
+        };
     ensure!(
-        reference || audience.followed || !audience.mentions.is_empty() || reply_author.is_some() || local_quote,
+        reference
+            || audience.followed
+            || !audience.mentions.is_empty()
+            || reply_author.is_some()
+            || local_quote,
         "no eligible local recipient"
     );
     Ok(())

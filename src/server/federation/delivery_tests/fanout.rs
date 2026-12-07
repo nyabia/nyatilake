@@ -2,9 +2,9 @@
 //!
 //! Rows are inserted with typed batch inserts and read with typed selects, then
 //! compared in Rust so the expectations are ordinary values.
-use crate::server::accounts::UserRow;
 use super::fixtures;
 use super::*;
+use crate::server::accounts::UserRow;
 use diesel::prelude::QueryDsl;
 
 pub(super) async fn verify_fanout_batches(origin: &str) {
@@ -187,7 +187,9 @@ pub(super) async fn verify_fanout_delivery() {
             let mut conn = db::connection().await.unwrap();
             // All 264 synthetic destinations share one HTTP listener. Advance this
             // fixture's host clock; each actual failed job still waits its own retry.
-            let advanced = fixtures::advance_peer_clock(&mut conn, fixture.authority()).await.unwrap();
+            let advanced = fixtures::advance_peer_clock(&mut conn, fixture.authority())
+                .await
+                .unwrap();
             let totals = fixtures::fanout_totals(&mut conn).await.unwrap();
             assert_eq!(totals.1, 0);
             if totals.0 == 602 {

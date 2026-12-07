@@ -10,12 +10,14 @@ pub(super) fn AuthenticatorSettings() -> Element {
     let mut saved = use_signal(|| false);
     let enabled = match status() {
         Some(Ok(enabled)) => enabled,
-        Some(Err(_)) => return rsx! {
-            ErrorNotice { message: Message::AuthenticatorUnavailable.text() }
-            button { id: "authenticator-retry", class: "button", r#type: "button", onclick: move |_| status.restart(),
-                {Message::AuthenticatorRetry.text()}
+        Some(Err(_)) => {
+            return rsx! {
+                ErrorNotice { message: Message::AuthenticatorUnavailable.text() }
+                button { id: "authenticator-retry", class: "button", r#type: "button", onclick: move |_| status.restart(),
+                    {Message::AuthenticatorRetry.text()}
+                }
             }
-        },
+        }
         None => return rsx! { Loading {} },
     };
 
@@ -54,7 +56,11 @@ pub(super) fn AuthenticatorSettings() -> Element {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Step { Begin, Enable, Disable }
+enum Step {
+    Begin,
+    Enable,
+    Disable,
+}
 
 impl Step {
     fn action(self) -> Message {
@@ -75,7 +81,11 @@ impl Step {
 }
 
 #[derive(Clone, Copy)]
-enum Outcome { Cancelled, Applied, Refreshed }
+enum Outcome {
+    Cancelled,
+    Applied,
+    Refreshed,
+}
 
 #[component]
 fn Draft(enabled: bool, close: EventHandler<Outcome>) -> Element {
@@ -84,7 +94,13 @@ fn Draft(enabled: bool, close: EventHandler<Outcome>) -> Element {
     let mut seed = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
     let mut failures = use_signal(|| 0_u32);
-    let step = if enabled { Step::Disable } else if seed.read().is_some() { Step::Enable } else { Step::Begin };
+    let step = if enabled {
+        Step::Disable
+    } else if seed.read().is_some() {
+        Step::Enable
+    } else {
+        Step::Begin
+    };
     let retry = failures() != 0;
 
     rsx! {
@@ -174,5 +190,7 @@ fn form_value(event: &FormEvent, name: &str) -> String {
 }
 
 fn focus_field(event: MountedEvent) {
-    spawn(async move { let _ = event.data().set_focus(true).await; });
+    spawn(async move {
+        let _ = event.data().set_focus(true).await;
+    });
 }

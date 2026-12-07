@@ -41,7 +41,10 @@ async fn inspect(file: &File) -> Option<Header> {
 
 impl Source {
     async fn decode(file: &FileData) -> Result<Self, Message> {
-        let file = file.inner().downcast_ref::<File>().ok_or(Message::CropUnavailable)?;
+        let file = file
+            .inner()
+            .downcast_ref::<File>()
+            .ok_or(Message::CropUnavailable)?;
         if file.size() > MAX_SOURCE_BYTES as f64 {
             return Err(Message::CropSourceTooLarge);
         }
@@ -54,44 +57,79 @@ impl Source {
         // same oriented bitmap for preview and export applies EXIF exactly once.
         let options = ImageBitmapOptions::new();
         options.set_image_orientation(ImageOrientation::FromImage);
-        let decode = web_sys::window().ok_or(Message::CropUnavailable)?
+        let decode = web_sys::window()
+            .ok_or(Message::CropUnavailable)?
             .create_image_bitmap_with_blob_and_image_bitmap_options(file, &options)
             .map_err(|_| Message::CropUnavailable)?;
-        let bitmap = JsFuture::from(decode).await.map_err(|_| Message::CropUnavailable)?
-            .dyn_into::<ImageBitmap>().map_err(|_| Message::CropUnavailable)?;
+        let bitmap = JsFuture::from(decode)
+            .await
+            .map_err(|_| Message::CropUnavailable)?
+            .dyn_into::<ImageBitmap>()
+            .map_err(|_| Message::CropUnavailable)?;
         let size = Size::new(bitmap.width(), bitmap.height());
         if !size.fits(MAX_SOURCE_SIDE, MAX_SOURCE_PIXELS) {
             bitmap.close();
             return Err(Message::CropSourceTooLarge);
         }
-        Ok(Self { bitmap, size, animated: header.animated })
+        Ok(Self {
+            bitmap,
+            size,
+            animated: header.animated,
+        })
     }
 
     fn draw(&self, canvas: &HtmlCanvasElement, rect: Rect, out: Size) -> Result<(), JsValue> {
         canvas.set_width(out.w);
         canvas.set_height(out.h);
-        let ctx = canvas.get_context("2d")?.ok_or(JsValue::UNDEFINED)?.dyn_into::<CanvasRenderingContext2d>()?;
+        let ctx = canvas
+            .get_context("2d")?
+            .ok_or(JsValue::UNDEFINED)?
+            .dyn_into::<CanvasRenderingContext2d>()?;
         ctx.draw_image_with_image_bitmap_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
             &self.bitmap,
-            f64::from(rect.x), f64::from(rect.y), f64::from(rect.size.w), f64::from(rect.size.h),
-            0.0, 0.0, f64::from(out.w), f64::from(out.h),
+            f64::from(rect.x),
+            f64::from(rect.y),
+            f64::from(rect.size.w),
+            f64::from(rect.size.h),
+            0.0,
+            0.0,
+            f64::from(out.w),
+            f64::from(out.h),
         )
     }
 
     fn preview(&self, canvas: &HtmlCanvasElement) -> Result<(), JsValue> {
         let scale = (PREVIEW_SIDE / f64::from(self.size.w.max(self.size.h))).min(1.0);
-        self.draw(canvas, Rect { x: 0, y: 0, size: self.size }, self.size.scaled(scale))
+        self.draw(
+            canvas,
+            Rect {
+                x: 0,
+                y: 0,
+                size: self.size,
+            },
+            self.size.scaled(scale),
+        )
     }
 
-    async fn encode(&self, rect: Rect, out: Size, name: &str, max_bytes: u64) -> Result<FileData, Message> {
-        let canvas = web_sys::window().and_then(|w| w.document())
+    async fn encode(
+        &self,
+        rect: Rect,
+        out: Size,
+        name: &str,
+        max_bytes: u64,
+    ) -> Result<FileData, Message> {
+        let canvas = web_sys::window()
+            .and_then(|w| w.document())
             .and_then(|doc| doc.create_element("canvas").ok())
             .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
             .ok_or(Message::CropEncodeFailed)?;
         if out == rect.size {
-            self.draw(&canvas, rect, out).map_err(|_| Message::CropEncodeFailed)?;
+            self.draw(&canvas, rect, out)
+                .map_err(|_| Message::CropEncodeFailed)?;
         } else {
-            self.draw_resized_crop(&canvas, rect, out).await.map_err(|_| Message::CropEncodeFailed)?;
+            self.draw_resized_crop(&canvas, rect, out)
+                .await
+                .map_err(|_| Message::CropEncodeFailed)?;
         }
 
         let promise = Promise::new(&mut |resolve, reject| {
@@ -99,8 +137,11 @@ impl Source {
                 let _ = reject.call1(&JsValue::UNDEFINED, &error);
             }
         });
-        let blob = JsFuture::from(promise).await.map_err(|_| Message::CropEncodeFailed)?
-            .dyn_into::<Blob>().map_err(|_| Message::CropEncodeFailed)?;
+        let blob = JsFuture::from(promise)
+            .await
+            .map_err(|_| Message::CropEncodeFailed)?
+            .dyn_into::<Blob>()
+            .map_err(|_| Message::CropEncodeFailed)?;
         if blob.size() > max_bytes as f64 {
             return Err(Message::CropResultTooLarge);
         }
@@ -110,13 +151,22 @@ impl Source {
         let properties = FilePropertyBag::new();
         properties.set_type("image/png");
         let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        let file = File::new_with_blob_sequence_and_options(&parts, &format!("{stem}-crop.png"), &properties)
-            .map_err(|_| Message::CropEncodeFailed)?;
+        let file = File::new_with_blob_sequence_and_options(
+            &parts,
+            &format!("{stem}-crop.png"),
+            &properties,
+        )
+        .map_err(|_| Message::CropEncodeFailed)?;
         let reader = FileReader::new().map_err(|_| Message::CropEncodeFailed)?;
         Ok(FileData::new(dioxus::web::WebFileData::new(file, reader)))
     }
 
-    async fn draw_resized_crop(&self, canvas: &HtmlCanvasElement, rect: Rect, out: Size) -> Result<(), JsValue> {
+    async fn draw_resized_crop(
+        &self,
+        canvas: &HtmlCanvasElement,
+        rect: Rect,
+        out: Size,
+    ) -> Result<(), JsValue> {
         // Crop before resampling so the interpolation cannot sample pixels
         // on the dimmed side of an edge (as drawImage's source rect can).
         let options = ImageBitmapOptions::new();
@@ -133,11 +183,24 @@ impl Source {
     }
 }
 
-fn draw_resized(canvas: &HtmlCanvasElement, bitmap: &ImageBitmap, out: Size) -> Result<(), JsValue> {
+fn draw_resized(
+    canvas: &HtmlCanvasElement,
+    bitmap: &ImageBitmap,
+    out: Size,
+) -> Result<(), JsValue> {
     canvas.set_width(out.w);
     canvas.set_height(out.h);
-    let ctx = canvas.get_context("2d")?.ok_or(JsValue::UNDEFINED)?.dyn_into::<CanvasRenderingContext2d>()?;
-    ctx.draw_image_with_image_bitmap_and_dw_and_dh(bitmap, 0.0, 0.0, f64::from(out.w), f64::from(out.h))
+    let ctx = canvas
+        .get_context("2d")?
+        .ok_or(JsValue::UNDEFINED)?
+        .dyn_into::<CanvasRenderingContext2d>()?;
+    ctx.draw_image_with_image_bitmap_and_dw_and_dh(
+        bitmap,
+        0.0,
+        0.0,
+        f64::from(out.w),
+        f64::from(out.h),
+    )
 }
 
 impl Drop for Source {
@@ -171,13 +234,17 @@ pub(super) fn EditorBody(
         let file = file.clone();
         move || {
             let file = file.clone();
-            async move { decoded.set(Some(Source::decode(&file).await.map(Rc::new))); }
+            async move {
+                decoded.set(Some(Source::decode(&file).await.map(Rc::new)));
+            }
         }
     });
 
     let state = decoded.read();
     let status = match &*state {
-        Some(Ok(source)) if fixed_aspect(target).is_none_or(|aspect| aspect.available(source.size)) => {
+        Some(Ok(source))
+            if fixed_aspect(target).is_none_or(|aspect| aspect.available(source.size)) =>
+        {
             return rsx! { Workbench { file, target, max_bytes, source: source.clone(), on_finish } };
         }
         Some(Ok(_)) => Message::CropRatioUnavailable,
@@ -201,14 +268,19 @@ fn Workbench(
 ) -> Element {
     let size = source.size;
     let animated = source.animated;
-    let selection = use_signal(|| Selection::new(size, fixed_aspect(target).unwrap_or(Aspect::Original)));
+    let selection =
+        use_signal(|| Selection::new(size, fixed_aspect(target).unwrap_or(Aspect::Original)));
     let preview_ready = use_signal(|| None);
     let mut encoding = use_signal(|| false);
     let mut error = use_signal(|| None::<Message>);
     let crop = selection();
     let output = crop.aspect.output(crop.rect.size, max_bytes);
 
-    let apply_label = if animated { Message::CropApplyFrame } else { Message::CropApply };
+    let apply_label = if animated {
+        Message::CropApplyFrame
+    } else {
+        Message::CropApply
+    };
     let apply = rsx! {
         button {
             r#type: "button", "data-crop-action": "apply",
@@ -268,10 +340,18 @@ struct Drag {
 
 fn source_point(event: &PointerEvent, element: &HtmlElement, size: Size) -> Option<Point> {
     let bounds = element.get_bounding_client_rect();
-    if bounds.width() <= 0.0 || bounds.height() <= 0.0 { return None; }
+    if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        return None;
+    }
     let p = event.client_coordinates();
     Some(Point { x: p.x, y: p.y }.in_source(
-        Point { x: bounds.left(), y: bounds.top() }, bounds.width(), bounds.height(), size,
+        Point {
+            x: bounds.left(),
+            y: bounds.top(),
+        },
+        bounds.width(),
+        bounds.height(),
+        size,
     ))
 }
 
@@ -302,8 +382,12 @@ fn Stage(
     let rect = crop.rect;
     let [x, y, w, h] = rect.percentages(size);
     let end_drag = move |event: PointerEvent| {
-        let active = drag.peek().is_some_and(|drag| drag.pointer == event.pointer_id());
-        if active { drag.set(None); }
+        let active = drag
+            .peek()
+            .is_some_and(|drag| drag.pointer == event.pointer_id());
+        if active {
+            drag.set(None);
+        }
     };
 
     rsx! {
@@ -385,8 +469,14 @@ fn Stage(
 
 fn adjust_with_key(event: &KeyboardEvent, mut selection: Signal<Selection>) -> bool {
     let modifiers = event.modifiers();
-    if !(modifiers - Modifiers::SHIFT).is_empty() { return false; }
-    let step = if modifiers.contains(Modifiers::SHIFT) { 10.0 } else { 1.0 };
+    if !(modifiers - Modifiers::SHIFT).is_empty() {
+        return false;
+    }
+    let step = if modifiers.contains(Modifiers::SHIFT) {
+        10.0
+    } else {
+        1.0
+    };
     let mut crop = selection.write();
     let mut center = crop.rect.center();
     match event.key() {
@@ -411,17 +501,28 @@ fn adjust_with_key(event: &KeyboardEvent, mut selection: Signal<Selection>) -> b
 }
 
 const RATIOS: [(Aspect, &str); 5] = [
-    (Aspect::Original, "original"), (SQUARE, "1:1"), (STANDARD, "4:3"),
-    (WIDE, "16:9"), (Aspect::Free, "free"),
+    (Aspect::Original, "original"),
+    (SQUARE, "1:1"),
+    (STANDARD, "4:3"),
+    (WIDE, "16:9"),
+    (Aspect::Free, "free"),
 ];
 
 #[component]
-fn Controls(size: Size, target: CropTarget, mut selection: Signal<Selection>, disabled: bool) -> Element {
+fn Controls(
+    size: Size,
+    target: CropTarget,
+    mut selection: Signal<Selection>,
+    disabled: bool,
+) -> Element {
     let crop = selection();
     let rect = crop.rect;
     let max_x = size.w - rect.size.w;
     let max_y = size.h - rect.size.h;
-    let selected = RATIOS.iter().find(|(aspect, _)| *aspect == crop.aspect).map_or("", |(_, id)| *id);
+    let selected = RATIOS
+        .iter()
+        .find(|(aspect, _)| *aspect == crop.aspect)
+        .map_or("", |(_, id)| *id);
 
     rsx! {
         div { class: "crop-controls",
@@ -486,8 +587,14 @@ fn Controls(size: Size, target: CropTarget, mut selection: Signal<Selection>, di
 
 #[component]
 fn Slider(
-    id: &'static str, label: String, min: u32, max: u32, number: u32,
-    unit: &'static str, disabled: bool, on_change: EventHandler<u32>,
+    id: &'static str,
+    label: String,
+    min: u32,
+    max: u32,
+    number: u32,
+    unit: &'static str,
+    disabled: bool,
+    on_change: EventHandler<u32>,
 ) -> Element {
     rsx! {
         label {

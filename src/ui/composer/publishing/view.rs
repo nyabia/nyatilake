@@ -3,7 +3,7 @@ use crate::{
     models::account::Account,
     ui::{
         composer::{FilePreview, PendingFile},
-        shared::{Avatar, ContentWarning, DisplayName, VisibilityIcon, visibility_label},
+        shared::{visibility_label, Avatar, ContentWarning, DisplayName, VisibilityIcon},
     },
 };
 use dioxus::prelude::*;
@@ -12,17 +12,30 @@ use std::rc::Rc;
 use uuid::Uuid;
 
 #[component]
-pub(in crate::ui) fn TransferStatus(origin: PublicationOrigin, #[props(default)] public_only: bool) -> Element {
+pub(in crate::ui) fn TransferStatus(
+    origin: PublicationOrigin,
+    #[props(default)] public_only: bool,
+) -> Element {
     let state = use_context::<AppState>();
     let account = state.account.read();
-    let Some(account) = account.as_ref() else { return rsx! {} };
+    let Some(account) = account.as_ref() else {
+        return rsx! {};
+    };
     let jobs = state.publications.read();
     let uncertain = super::owner_uncertain(&jobs);
-    let mut visible = jobs.iter().rev().filter(|job| {
-        job.origin == origin && job.snapshot.expected_account_id == account.id
-            && (!public_only || job.snapshot.input.visibility == crate::models::note::Visibility::Public)
-    }).peekable();
-    if visible.peek().is_none() { return rsx! {} }
+    let mut visible = jobs
+        .iter()
+        .rev()
+        .filter(|job| {
+            job.origin == origin
+                && job.snapshot.expected_account_id == account.id
+                && (!public_only
+                    || job.snapshot.input.visibility == crate::models::note::Visibility::Public)
+        })
+        .peekable();
+    if visible.peek().is_none() {
+        return rsx! {};
+    }
     rsx! {
         div { class: "timeline-transfer-status", aria_label: Message::PublishStatus.text(),
             for job in visible {
@@ -41,7 +54,12 @@ pub(in crate::ui) fn TransferStatus(origin: PublicationOrigin, #[props(default)]
 
 type QueueOpener = (&'static str, Signal<Option<Rc<MountedData>>>);
 
-fn recovery_actions(state: AppState, job: &super::Publication, uncertain: bool, queue: Option<QueueOpener>) -> Element {
+fn recovery_actions(
+    state: AppState,
+    job: &super::Publication,
+    uncertain: bool,
+    queue: Option<QueueOpener>,
+) -> Element {
     let id = job.key;
     let restorable = !uncertain && state.can_restore(job);
     rsx! {
@@ -64,7 +82,9 @@ fn PendingNote(id: Uuid, account: Account) -> Element {
     let state = use_context::<AppState>();
     let revealed = use_signal(|| false);
     let jobs = state.publications.read();
-    let Some(job) = jobs.iter().find(|job| job.key == id) else { return rsx! {} };
+    let Some(job) = jobs.iter().find(|job| job.key == id) else {
+        return rsx! {};
+    };
     let draft = &job.snapshot.input;
     rsx! {
         article { class: "note-card publish-pending", "data-publication-id": "{id}",
@@ -97,16 +117,34 @@ fn PendingNote(id: Uuid, account: Account) -> Element {
 
 fn fill(file: &PendingFile, ordinal: usize, phase: Phase) -> u8 {
     match (&file.source, phase) {
-        (PendingSource::Stored(_) | PendingSource::Local { uploaded: Some(_), .. }, _) => 100,
-        (_, Phase::Uploading { ordinal: active, percent, .. }) if active == ordinal => percent,
+        (
+            PendingSource::Stored(_)
+            | PendingSource::Local {
+                uploaded: Some(_), ..
+            },
+            _,
+        ) => 100,
+        (
+            _,
+            Phase::Uploading {
+                ordinal: active,
+                percent,
+                ..
+            },
+        ) if active == ordinal => percent,
         _ => 0,
     }
 }
 
 #[component]
 fn PendingAttachment(file: PendingFile, percent: u8) -> Element {
-    let name = if file.sensitive { Message::PublishSensitive.text() }
-        else if file.alt.is_empty() { file.name() } else { file.alt.clone() };
+    let name = if file.sensitive {
+        Message::PublishSensitive.text()
+    } else if file.alt.is_empty() {
+        file.name()
+    } else {
+        file.alt.clone()
+    };
     rsx! {
         div { class: "publish-attachment", style: "--publish-fill:{percent}%", "data-upload-percent": "{percent}",
             if file.sensitive {
@@ -122,17 +160,27 @@ fn PendingAttachment(file: PendingFile, percent: u8) -> Element {
 }
 
 #[component]
-pub(in crate::ui) fn PublicationQueue(menu_trigger: Option<Signal<Option<Rc<MountedData>>>>) -> Element {
+pub(in crate::ui) fn PublicationQueue(
+    menu_trigger: Option<Signal<Option<Rc<MountedData>>>>,
+) -> Element {
     let state = use_context::<AppState>();
     let mut open = use_signal(|| false);
     let mut opener = use_signal(|| None::<Rc<MountedData>>);
     let account = state.account.read();
-    let Some(account) = account.as_ref() else { return rsx! {} };
+    let Some(account) = account.as_ref() else {
+        return rsx! {};
+    };
     let jobs = state.publications.read();
     let uncertain = super::owner_uncertain(&jobs);
-    let visible = jobs.iter().filter(|job| job.snapshot.expected_account_id == account.id);
+    let visible = jobs
+        .iter()
+        .filter(|job| job.snapshot.expected_account_id == account.id);
     let count = visible.clone().count();
-    let menu = if menu_trigger.is_some() { "drawer-publish-queue" } else { "sidebar-publish-queue" };
+    let menu = if menu_trigger.is_some() {
+        "drawer-publish-queue"
+    } else {
+        "sidebar-publish-queue"
+    };
     let label = Message::PublishQueue.text();
     rsx! {
         button { class: "nav-item publish-queue-trigger", r#type: "button", aria_label: "{label} ({count})", title: &label,

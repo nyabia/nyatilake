@@ -46,41 +46,52 @@ pub(super) struct InstanceActor {
 impl InstanceActor {
     pub(super) async fn get() -> Result<&'static Self> {
         static ACTOR: OnceCell<InstanceActor> = OnceCell::const_new();
-        ACTOR.get_or_try_init(|| async {
-            let mut conn = db::connection().await.map_err(|_| super::inbox::Retryable)?;
-            let lookup = || {
-                federation_instance_key::table
-                    .filter(federation_instance_key::singleton.eq(true))
-                    .select((
-                        federation_instance_key::public_key,
-                        federation_instance_key::private_key,
-                    ))
-            };
-            let keys = match lookup().first::<(String, String)>(&mut conn).await.optional()? {
-                Some((public_key, private_key)) => KeyPair {
-                    public_key,
-                    private_key,
-                },
-                None => {
-                    let keys = KeyPair::generate().await?;
-                    diesel::insert_into(federation_instance_key::table)
-                        .values((
-                            federation_instance_key::public_key.eq(&keys.public_key),
-                            federation_instance_key::private_key.eq(&keys.private_key),
+        ACTOR
+            .get_or_try_init(|| async {
+                let mut conn = db::connection()
+                    .await
+                    .map_err(|_| super::inbox::Retryable)?;
+                let lookup = || {
+                    federation_instance_key::table
+                        .filter(federation_instance_key::singleton.eq(true))
+                        .select((
+                            federation_instance_key::public_key,
+                            federation_instance_key::private_key,
                         ))
-                        .on_conflict_do_nothing()
-                        .execute(&mut conn)
-                        .await?;
-                    let (public_key, private_key) =
-                        lookup().first::<(String, String)>(&mut conn).await?;
-                    KeyPair {
+                };
+                let keys = match lookup()
+                    .first::<(String, String)>(&mut conn)
+                    .await
+                    .optional()?
+                {
+                    Some((public_key, private_key)) => KeyPair {
                         public_key,
                         private_key,
+                    },
+                    None => {
+                        let keys = KeyPair::generate().await?;
+                        diesel::insert_into(federation_instance_key::table)
+                            .values((
+                                federation_instance_key::public_key.eq(&keys.public_key),
+                                federation_instance_key::private_key.eq(&keys.private_key),
+                            ))
+                            .on_conflict_do_nothing()
+                            .execute(&mut conn)
+                            .await?;
+                        let (public_key, private_key) =
+                            lookup().first::<(String, String)>(&mut conn).await?;
+                        KeyPair {
+                            public_key,
+                            private_key,
+                        }
                     }
-                }
-            };
-            Ok(Self { key_id: format!("{}#main-key", uri()), keys })
-        }).await
+                };
+                Ok(Self {
+                    key_id: format!("{}#main-key", uri()),
+                    keys,
+                })
+            })
+            .await
     }
 
     pub(super) fn sign_get(&self, destination: &Url) -> Result<HeaderMap> {
@@ -102,7 +113,11 @@ pub async fn actor() -> Response {
     let Ok(identity) = InstanceActor::get().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    actor_response(&super::origin(), &identity.key_id, &identity.keys.public_key)
+    actor_response(
+        &super::origin(),
+        &identity.key_id,
+        &identity.keys.public_key,
+    )
 }
 
 fn actor_response(origin: &str, key_id: &str, public_key: &str) -> Response {
@@ -139,7 +154,10 @@ mod tests {
 
     async fn document(response: Response) -> Value {
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/activity+json");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/activity+json"
+        );
         let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
     }

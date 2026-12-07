@@ -21,7 +21,6 @@ fn home_notes(viewer: &str) -> notes::BoxedQuery<'static, Pg> {
     delivered.filter(
         notes::author_id
             .eq(viewer.to_owned())
-
             .or(notes::visibility.eq("specified").and(
                 notes::id.eq_any(
                     misskey_note_recipients::table
@@ -29,7 +28,6 @@ fn home_notes(viewer: &str) -> notes::BoxedQuery<'static, Pg> {
                         .select(misskey_note_recipients::note_id),
                 ),
             ))
-
             .or(notes::author_id
                 .eq_any(followed.clone().select(follows::followee_id))
                 .and(
@@ -170,7 +168,10 @@ async fn fill_older(
     );
 
     if let Some(before) = tail.filter(|_| rows.len() < (PAGE_SIZE + 1) as usize) {
-        #[expect(clippy::disallowed_methods, reason = "SET LOCAL only changes this transaction's planner; this utility statement has no parameters")]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SET LOCAL only changes this transaction's planner; this utility statement has no parameters"
+        )]
         conn.batch_execute("SET LOCAL jit = off").await?;
         let ids = OlderHomeIds {
             eligible: home_notes(viewer)

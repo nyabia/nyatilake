@@ -2,8 +2,11 @@ pub(super) mod global;
 mod home;
 
 use super::{
-    auth, db::{self, TransactionError}, note_row::NoteRow, accounts::UserRow,
+    accounts::UserRow,
+    auth,
+    db::{self, TransactionError},
     note_access::visible_notes,
+    note_row::NoteRow,
     posts::hydration::{self, hydrate},
     schema::{accounts, blocks, mutes, notes, renote_mutes},
     sql::federation_has_rule,
@@ -96,22 +99,32 @@ pub(super) fn personal_notes(viewer: &str) -> notes::BoxedQuery<'static, Pg> {
         .select(mutes::muted_id);
     let blocked = blocks::table
         .filter(
-            blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(viewer.to_owned()))
-                .or(blocks::blocker_id.eq(viewer.to_owned()).and(blocks::blocked_id.eq(accounts::id))),
+            blocks::blocker_id
+                .eq(accounts::id)
+                .and(blocks::blocked_id.eq(viewer.to_owned()))
+                .or(blocks::blocker_id
+                    .eq(viewer.to_owned())
+                    .and(blocks::blocked_id.eq(accounts::id))),
         )
         .select(blocks::blocker_id);
     let hidden_original = original
         .inner_join(accounts::table.on(accounts::id.eq(original.field(notes::author_id))))
         .filter(original.field(notes::id).nullable().eq(notes::renote_of))
         .filter(
-            original.field(notes::deleted_at).is_not_null()
+            original
+                .field(notes::deleted_at)
+                .is_not_null()
                 .or(accounts::is_suspended)
                 .or(federation_has_rule(accounts::host, "blocked"))
                 .or(exists(muted))
                 .or(exists(blocked)),
         )
         .select(original.field(notes::id));
-    query.filter(notes::pure_renote.eq(false).or(diesel::dsl::not(exists(hidden_original))))
+    query.filter(
+        notes::pure_renote
+            .eq(false)
+            .or(diesel::dsl::not(exists(hidden_original))),
+    )
 }
 
 pub(super) fn local_notes(viewer: &str, ceiling: Option<&str>) -> notes::BoxedQuery<'static, Pg> {

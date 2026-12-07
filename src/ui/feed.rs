@@ -8,7 +8,6 @@ use super::{
 };
 mod note_menu;
 mod reaction_people;
-pub(super) use reaction_people::{reaction_people_id, ReactionPeople};
 use crate::{
     api,
     models::{
@@ -24,6 +23,7 @@ use dioxus::prelude::*;
 use lucide_dioxus::*;
 pub(super) use note_menu::NoteMenu;
 use note_menu::NoteMenuItem;
+pub(super) use reaction_people::{reaction_people_id, ReactionPeople};
 use std::{cell::Cell, rc::Rc};
 
 #[component]
@@ -67,7 +67,10 @@ fn InteractiveNoteCard(
     global: bool,
 ) -> Element {
     let mut state = use_context::<AppState>();
-    let overlay = state.changed_notes.read().get(&note.id)
+    let overlay = state
+        .changed_notes
+        .read()
+        .get(&note.id)
         .filter(|updated| !global || updated.visibility == Visibility::Public)
         .cloned();
     let note = if let Some(mut updated) = overlay {
@@ -104,19 +107,16 @@ fn InteractiveNoteCard(
     let remote_quote = note.author.host.is_some();
     let card_quote = note.is_mine || note.allow_quotes;
     let home_original = note.visibility == Visibility::Home;
-    let actionable = (note.visibility.supports_quotes() && !note.pure_renote)
-        .then_some(note.visibility);
+    let actionable =
+        (note.visibility.supports_quotes() && !note.pure_renote).then_some(note.visibility);
     let shared = note.my_renote_id.is_some();
     let quote_available = actionable.is_some();
     let home_option = actionable.is_some() && !shared;
     let repeat_id = note.my_renote_id.clone().filter(|_| actionable.is_some());
     let has_share_option = home_option || repeat_id.is_some();
     // Both composer actions require the viewer's own local, non-pure-renote note.
-    let can_revise = note.is_mine
-        && !note.pure_renote
-        && note.author.host.is_none()
-        && signed_in
-        && interactive;
+    let can_revise =
+        note.is_mine && !note.pure_renote && note.author.host.is_none() && signed_in && interactive;
 
     let share_note = note.clone();
     let share = use_callback(move |action: RenoteAction| {
@@ -129,16 +129,31 @@ fn InteractiveNoteCard(
         spawn(async move {
             let result = match action {
                 RenoteAction::Create(scope) => api::notes::renote(
-                    note.id.clone(), scope, uuid::Uuid::new_v4().to_string(), None,
-                ).await.map(Some),
+                    note.id.clone(),
+                    scope,
+                    uuid::Uuid::new_v4().to_string(),
+                    None,
+                )
+                .await
+                .map(Some),
                 RenoteAction::Undo(id) => api::notes::delete_note(id).await.map(|_| None),
                 RenoteAction::Repeat(id) => api::notes::renote(
-                    note.id.clone(), note.visibility, uuid::Uuid::new_v4().to_string(), Some(id),
-                ).await.map(Some),
+                    note.id.clone(),
+                    note.visibility,
+                    uuid::Uuid::new_v4().to_string(),
+                    Some(id),
+                )
+                .await
+                .map(Some),
             };
             match result {
                 Ok(id) => {
-                    let mut note = state.changed_notes.peek().get(&note.id).cloned().unwrap_or(note);
+                    let mut note = state
+                        .changed_notes
+                        .peek()
+                        .get(&note.id)
+                        .cloned()
+                        .unwrap_or(note);
                     note.my_renote_id = id;
                     state.note_changed(note);
                     state.refresh();
@@ -151,7 +166,8 @@ fn InteractiveNoteCard(
 
     let bookmark_note = note.clone();
     let folder_note = note.clone();
-    let bookmark = use_callback(move |()| state.bookmark_actions.toggle(state, bookmark_note.clone()));
+    let bookmark =
+        use_callback(move |()| state.bookmark_actions.toggle(state, bookmark_note.clone()));
 
     let react_id = id.clone();
     let react = use_callback(move |emoji: Option<String>| {
@@ -173,7 +189,11 @@ fn InteractiveNoteCard(
     if deleted() || state.deleted_notes.read().contains(&id) {
         return rsx! { div { class: "deleted-note", "삭제된 글입니다." } };
     }
-    let tab_index = if timeline_entry.is_some() { Some("0") } else { (app_card && !expanded).then_some("-1") };
+    let tab_index = if timeline_entry.is_some() {
+        Some("0")
+    } else {
+        (app_card && !expanded).then_some("-1")
+    };
 
     rsx! {
         article { class: if app_card && !expanded { "note-card app-note-card" } else { "note-card" }, "data-note-id": "{note.id}",
@@ -450,7 +470,10 @@ impl PageSlot {
         };
         (!self.loading
             && (self.notes.is_none() || self.version.0 != version.0 || latest)
-            && !self.error.as_ref().is_some_and(|(failed, _)| *failed == read))
+            && !self
+                .error
+                .as_ref()
+                .is_some_and(|(failed, _)| *failed == read))
         .then_some(read)
     }
 }
@@ -531,7 +554,9 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
     let global = kind == FeedKind::Global;
     let public_only = matches!(kind, FeedKind::Local | FeedKind::Global);
     let insert = use_callback(move |note: Note| {
-        if public_only && note.visibility != Visibility::Public { return; }
+        if public_only && note.visibility != Visibility::Public {
+            return;
+        }
         if global {
             // Publication responses are not projected for this feed.
             state.global_incoming += 1;
@@ -539,7 +564,9 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
         }
         let mut pages = slots.write();
         let first = &mut pages[0];
-        if first.next.as_ref().is_some_and(|floor| note.id < *floor) { return; }
+        if first.next.as_ref().is_some_and(|floor| note.id < *floor) {
+            return;
+        }
         first.error = None;
         insert_saved_note(first.notes.get_or_insert_with(Vec::new), note);
     });
@@ -599,7 +626,9 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                 let mutation_version = *state.note_version.peek();
                 let result = api::timeline::feed(kind, before.clone(), query_ceiling).await;
 
-                if *generation.peek() != current_generation || *state.viewer_revision.peek() != viewer {
+                if *generation.peek() != current_generation
+                    || *state.viewer_revision.peek() != viewer
+                {
                     return;
                 }
                 if let Ok(page) = &result {
@@ -628,7 +657,8 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                 }
                 match result {
                     Ok(mut page) => {
-                        if !global && *state.note_version.peek() == mutation_version
+                        if !global
+                            && *state.note_version.peek() == mutation_version
                             && !state.changed_notes.peek().is_empty()
                         {
                             let mut overlays = state.changed_notes.write();
@@ -653,7 +683,9 @@ pub fn FeedColumn(kind: FeedKind, active: bool, shown: bool) -> Element {
                                 page.items.retain(|note| note.id >= *floor);
                             }
                             if index == 0 {
-                                if let (Some(top), Some(previous)) = (ceiling.peek().as_ref(), slot.notes.as_mut()) {
+                                if let (Some(top), Some(previous)) =
+                                    (ceiling.peek().as_ref(), slot.notes.as_mut())
+                                {
                                     // A frozen query cannot return this reader's later confirmed posts.
                                     let newer = previous.partition_point(|note| note.id > *top);
                                     page.items.splice(0..0, previous.drain(..newer));
@@ -772,7 +804,6 @@ fn insert_saved_note(notes: &mut Vec<Note>, note: Note) {
     }
 }
 
-
 #[component]
 fn MeasuredPage(notes: Vec<Note>, global: bool, on_height: EventHandler<f64>) -> Element {
     rsx! {
@@ -817,7 +848,8 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
         reviewing.set(true);
         review_error.set(None);
         spawn(async move {
-            if let Err(err) = api::relationships::respond_follow_request(request_id, approve).await {
+            if let Err(err) = api::relationships::respond_follow_request(request_id, approve).await
+            {
                 review_error.set(Some(err.to_string()));
             }
             requests.restart();
@@ -961,7 +993,10 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
 fn NotificationReplyBody(page: Signal<Option<NotificationPage>>, note_id: String) -> Element {
     let reveal = use_signal(|| false);
     let page = page.read();
-    let Some(note) = page.as_ref().and_then(|page| page.reply_notes.get(&note_id)) else {
+    let Some(note) = page
+        .as_ref()
+        .and_then(|page| page.reply_notes.get(&note_id))
+    else {
         return rsx! {};
     };
     rsx! {
@@ -1042,8 +1077,16 @@ mod tests {
         insert_saved_note(&mut head, saved("03", "same body"));
         insert_saved_note(&mut head, saved("01", "same body"));
         insert_saved_note(&mut head, saved("02", "stale acknowledgement"));
-        assert_eq!(head.iter().map(|n| (n.id.as_str(), n.text.as_str())).collect::<Vec<_>>(),
-            [("03", "same body"), ("02", "newer server text"), ("01", "same body")]);
+        assert_eq!(
+            head.iter()
+                .map(|n| (n.id.as_str(), n.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("03", "same body"),
+                ("02", "newer server text"),
+                ("01", "same body")
+            ]
+        );
     }
 
     #[test]

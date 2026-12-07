@@ -1,5 +1,5 @@
-use crate::server::media::row::MediaRow;
 use super::{identity, origin};
+use crate::server::media::row::MediaRow;
 use crate::server::{
     db, media, note_access,
     schema::{
@@ -74,8 +74,12 @@ pub(super) async fn address(activity: &mut Value, author: &str, inbox: &str) -> 
     .context("unknown note")?;
     let blocked = blocks::table
         .filter(
-            blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(author))
-                .or(blocks::blocker_id.eq(author).and(blocks::blocked_id.eq(accounts::id))),
+            blocks::blocker_id
+                .eq(accounts::id)
+                .and(blocks::blocked_id.eq(author))
+                .or(blocks::blocker_id
+                    .eq(author)
+                    .and(blocks::blocked_id.eq(accounts::id))),
         )
         .select(blocks::blocker_id);
     let specified = misskey_note_recipients::table
@@ -88,10 +92,11 @@ pub(super) async fn address(activity: &mut Value, author: &str, inbox: &str) -> 
         .select(follows::follower_id);
     let eligible = recipients::table
         .inner_join(notes::table)
-        .inner_join(federation_actors::table.on(
-            federation_actors::account_id.eq(recipients::account_id)
-                .and(federation_actors::inbox_uri.eq(recipients::inbox_uri)),
-        ))
+        .inner_join(
+            federation_actors::table.on(federation_actors::account_id
+                .eq(recipients::account_id)
+                .and(federation_actors::inbox_uri.eq(recipients::inbox_uri))),
+        )
         .inner_join(accounts::table.on(accounts::id.eq(recipients::account_id)))
         .filter(notes::id.eq(&note))
         .filter(notes::author_id.eq(author))
@@ -175,14 +180,17 @@ async fn read(id: &str, access: &Access, headers: &HeaderMap) -> anyhow::Result<
     let grant = files::table
         .inner_join(notes::table)
         .inner_join(grants::table.on(grants::note_id.eq(notes::id)))
-        .inner_join(recipients::table.on(
-            recipients::note_id.eq(grants::note_id).and(recipients::account_id.eq(grants::account_id)),
-        ))
+        .inner_join(
+            recipients::table.on(recipients::note_id
+                .eq(grants::note_id)
+                .and(recipients::account_id.eq(grants::account_id))),
+        )
         .inner_join(accounts::table.on(accounts::id.eq(grants::account_id)))
-        .inner_join(federation_actors::table.on(
-            federation_actors::account_id.eq(accounts::id)
-                .and(federation_actors::inbox_uri.eq(recipients::inbox_uri)),
-        ))
+        .inner_join(
+            federation_actors::table.on(federation_actors::account_id
+                .eq(accounts::id)
+                .and(federation_actors::inbox_uri.eq(recipients::inbox_uri))),
+        )
         .filter(files::id.eq(id))
         .filter(grants::account_id.eq(&access.recipient))
         .filter(notes::deleted_at.is_null())
@@ -240,8 +248,7 @@ mod tests {
     async fn private_grants_are_issued_only_for_the_authorized_inbox() {
         use clap::Parser;
 
-        crate::server::CONFIG
-            .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(url.clone(), None).await.unwrap();
         db::init_pool(&url, 2).await.unwrap();
@@ -341,34 +348,65 @@ mod tests {
         }});
         let grants = grants::table.filter(grants::note_id.eq("grant_note"));
         let mut wrong = activity.clone();
-        let err = address(&mut wrong, "grant_sender", "https://peer.example/outside/inbox")
-            .await
-            .unwrap_err();
-        assert!(matches!(err.downcast_ref(), Some(diesel::result::Error::NotFound)));
+        let err = address(
+            &mut wrong,
+            "grant_sender",
+            "https://peer.example/outside/inbox",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref(),
+            Some(diesel::result::Error::NotFound)
+        ));
         assert_eq!(wrong, activity);
-        assert_eq!(grants.count().get_result::<i64>(&mut conn).await.unwrap(), 0);
+        assert_eq!(
+            grants.count().get_result::<i64>(&mut conn).await.unwrap(),
+            0
+        );
 
         let mut authorized = activity.clone();
-        address(&mut authorized, "grant_sender", "https://peer.example/reader/inbox")
-            .await
-            .unwrap();
-        let link = url::Url::parse(authorized["object"]["attachment"][0]["url"].as_str().unwrap()).unwrap();
+        address(
+            &mut authorized,
+            "grant_sender",
+            "https://peer.example/reader/inbox",
+        )
+        .await
+        .unwrap();
+        let link = url::Url::parse(
+            authorized["object"]["attachment"][0]["url"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(link.path(), "/ap/media/grant_file");
         assert_eq!(authorized["object"]["attachment"][0]["blurhash"], "000000");
         assert_eq!(authorized["object"]["attachment"][0]["sensitive"], true);
-        let stored = grants.select((grants::account_id, grants::secret))
-            .get_result::<Grant>(&mut conn).await.unwrap();
+        let stored = grants
+            .select((grants::account_id, grants::secret))
+            .get_result::<Grant>(&mut conn)
+            .await
+            .unwrap();
         assert_eq!(stored.account_id, "grant_reader");
-        let params = link.query_pairs().collect::<std::collections::HashMap<_, _>>();
+        let params = link
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
         assert_eq!(params["recipient"], "grant_reader");
         let proof = URL_SAFE_NO_PAD.decode(params["proof"].as_bytes()).unwrap();
         stored.verify_proof("grant_file", &proof).unwrap();
 
         let mut retry = activity;
-        address(&mut retry, "grant_sender", "https://peer.example/reader/inbox")
-            .await
-            .unwrap();
+        address(
+            &mut retry,
+            "grant_sender",
+            "https://peer.example/reader/inbox",
+        )
+        .await
+        .unwrap();
         assert_eq!(retry, authorized);
-        assert_eq!(grants.count().get_result::<i64>(&mut conn).await.unwrap(), 1);
+        assert_eq!(
+            grants.count().get_result::<i64>(&mut conn).await.unwrap(),
+            1
+        );
     }
 }

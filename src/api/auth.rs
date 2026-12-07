@@ -63,6 +63,9 @@ pub async fn enable_authenticator(code: String) -> Result<(), ServerFnError> {
 }
 
 #[post("/api/settings/authenticator/disable")]
-pub async fn disable_authenticator(current_password: String, code: String) -> Result<(), ServerFnError> {
+pub async fn disable_authenticator(
+    current_password: String,
+    code: String,
+) -> Result<(), ServerFnError> {
     crate::server::auth::disable_authenticator(current_password, code).await
 }

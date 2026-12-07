@@ -11,7 +11,10 @@ use super::super::{
     sql::federation_has_rule,
 };
 use super::body::accepted_icons;
-use crate::models::{emoji::{is_emoji_name, visit_emoji_shortcodes}, account::{Account, NameEmoji}};
+use crate::models::{
+    account::{Account, NameEmoji},
+    emoji::{is_emoji_name, visit_emoji_shortcodes},
+};
 use diesel::{
     dsl::{exists, not},
     prelude::*,
@@ -60,13 +63,19 @@ pub(in crate::server) async fn for_accounts(
         .left_join(federation_actors::table)
         .filter(accounts::id.eq_any(ids))
         .filter(not(accounts::is_suspended))
-        .filter(accounts::host.is_null().or(not(federation_has_rule(accounts::host, "blocked"))))
+        .filter(
+            accounts::host
+                .is_null()
+                .or(not(federation_has_rule(accounts::host, "blocked"))),
+        )
         .select((
             accounts::id,
             accounts::host,
             accounts::display_name,
             federation_actors::actor_uri.nullable(),
-            federation_actors::raw_json.retrieve_as_object("tag").nullable(),
+            federation_actors::raw_json
+                .retrieve_as_object("tag")
+                .nullable(),
         ))
         .load::<NameRow>(conn)
         .await?;
@@ -174,12 +183,22 @@ struct IconRow {
 
 // Same remote-profile visibility as the avatar proxy: live, on an allowed
 // host, and visible to this viewer under the guest content policy.
-async fn icon_row(conn: &mut AsyncPgConnection, account: &str, viewer: Option<&str>) -> QueryResult<IconRow> {
+async fn icon_row(
+    conn: &mut AsyncPgConnection,
+    account: &str,
+    viewer: Option<&str>,
+) -> QueryResult<IconRow> {
     let viewer = viewer.into_sql::<Nullable<Text>>();
-    let guest_denied = site_settings::table.filter(site_settings::guest_content.eq_any(["none", "local"]));
+    let guest_denied =
+        site_settings::table.filter(site_settings::guest_content.eq_any(["none", "local"]));
     let blocked = blocks::table.filter(
-        blocks::blocker_id.nullable().eq(viewer).and(blocks::blocked_id.eq(accounts::id))
-            .or(blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.nullable().eq(viewer))),
+        blocks::blocker_id
+            .nullable()
+            .eq(viewer)
+            .and(blocks::blocked_id.eq(accounts::id))
+            .or(blocks::blocker_id
+                .eq(accounts::id)
+                .and(blocks::blocked_id.nullable().eq(viewer))),
     );
     federation_actors::table
         .inner_join(accounts::table)
@@ -192,7 +211,9 @@ async fn icon_row(conn: &mut AsyncPgConnection, account: &str, viewer: Option<&s
         .select((
             federation_actors::actor_uri,
             accounts::display_name,
-            federation_actors::raw_json.retrieve_as_object("tag").nullable(),
+            federation_actors::raw_json
+                .retrieve_as_object("tag")
+                .nullable(),
         ))
         .first(conn)
         .await
@@ -286,8 +307,8 @@ pub async fn icon(Path((account, name)): Path<(String, String)>, headers: Header
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use diesel_async::AsyncConnection;
+    use serde_json::json;
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
@@ -302,14 +323,28 @@ mod tests {
         let peer = "name_peer";
         let viewer = "name_viewer";
         diesel::insert_into(accounts::table)
-            .values([(peer, Some("peer.example")), (viewer, None)].map(|(id, host)| (
-                accounts::id.eq(id), accounts::username.eq(id), accounts::display_name.eq(":cat:"),
-                accounts::password_hash.eq("!"), accounts::host.eq(host),
-            )))
-            .execute(&mut conn).await.unwrap();
+            .values(
+                [(peer, Some("peer.example")), (viewer, None)].map(|(id, host)| {
+                    (
+                        accounts::id.eq(id),
+                        accounts::username.eq(id),
+                        accounts::display_name.eq(":cat:"),
+                        accounts::password_hash.eq("!"),
+                        accounts::host.eq(host),
+                    )
+                }),
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
         diesel::insert_into(custom_emojis::table)
-            .values((custom_emojis::name.eq("cat"), custom_emojis::mime_type.eq("image/png")))
-            .execute(&mut conn).await.unwrap();
+            .values((
+                custom_emojis::name.eq("cat"),
+                custom_emojis::mime_type.eq("image/png"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let tags = json!([{"type":"Emoji","name":":cat:", "id":"https://peer.example/emojis/cat",
             "icon":{"type":"Image","url":"https://cdn.example/cat.png"}}]);
         diesel::insert_into(federation_actors::table)
@@ -319,39 +354,95 @@ mod tests {
                 federation_actors::inbox_uri.eq("https://peer.example/inbox"),
                 federation_actors::raw_json.eq(json!({"tag":tags})),
             ))
-            .execute(&mut conn).await.unwrap();
+            .execute(&mut conn)
+            .await
+            .unwrap();
         diesel::update(site_settings::table)
-            .set(site_settings::guest_content.eq("public")).execute(&mut conn).await.unwrap();
-        assert_eq!(icon_row(&mut conn, peer, None).await.unwrap().tags, Some(tags));
-        assert!(icon_row(&mut conn, viewer, Some(viewer)).await.optional().unwrap().is_none());
+            .set(site_settings::guest_content.eq("public"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            icon_row(&mut conn, peer, None).await.unwrap().tags,
+            Some(tags)
+        );
+        assert!(icon_row(&mut conn, viewer, Some(viewer))
+            .await
+            .optional()
+            .unwrap()
+            .is_none());
         let icons = for_accounts(&mut conn, &[peer, viewer]).await.unwrap();
         assert_eq!(icons[peer][0].url, "/remote-name-emoji-icons/name_peer/cat");
         assert_eq!(icons[viewer][0].url, "/emoji-icons/cat");
 
         for guest in ["local", "none"] {
             diesel::update(site_settings::table)
-                .set(site_settings::guest_content.eq(guest)).execute(&mut conn).await.unwrap();
-            assert!(icon_row(&mut conn, peer, None).await.optional().unwrap().is_none());
+                .set(site_settings::guest_content.eq(guest))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            assert!(icon_row(&mut conn, peer, None)
+                .await
+                .optional()
+                .unwrap()
+                .is_none());
             assert!(icon_row(&mut conn, peer, Some(viewer)).await.is_ok());
         }
         for (blocker, blocked) in [(viewer, peer), (peer, viewer)] {
             diesel::insert_into(blocks::table)
-                .values((blocks::blocker_id.eq(blocker), blocks::blocked_id.eq(blocked)))
-                .execute(&mut conn).await.unwrap();
-            assert!(icon_row(&mut conn, peer, Some(viewer)).await.optional().unwrap().is_none());
-            diesel::delete(blocks::table.find((blocker, blocked))).execute(&mut conn).await.unwrap();
+                .values((
+                    blocks::blocker_id.eq(blocker),
+                    blocks::blocked_id.eq(blocked),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            assert!(icon_row(&mut conn, peer, Some(viewer))
+                .await
+                .optional()
+                .unwrap()
+                .is_none());
+            diesel::delete(blocks::table.find((blocker, blocked)))
+                .execute(&mut conn)
+                .await
+                .unwrap();
         }
         diesel::update(accounts::table.find(peer))
-            .set(accounts::is_suspended.eq(true)).execute(&mut conn).await.unwrap();
-        assert!(icon_row(&mut conn, peer, Some(viewer)).await.optional().unwrap().is_none());
-        assert!(!for_accounts(&mut conn, &[peer]).await.unwrap().contains_key(peer));
+            .set(accounts::is_suspended.eq(true))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(icon_row(&mut conn, peer, Some(viewer))
+            .await
+            .optional()
+            .unwrap()
+            .is_none());
+        assert!(!for_accounts(&mut conn, &[peer])
+            .await
+            .unwrap()
+            .contains_key(peer));
         diesel::update(accounts::table.find(peer))
-            .set(accounts::is_suspended.eq(false)).execute(&mut conn).await.unwrap();
+            .set(accounts::is_suspended.eq(false))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         diesel::insert_into(federation_domain_rules::table)
-            .values((federation_domain_rules::host.eq("peer.example"), federation_domain_rules::rule.eq("blocked")))
-            .execute(&mut conn).await.unwrap();
-        assert!(icon_row(&mut conn, peer, Some(viewer)).await.optional().unwrap().is_none());
-        assert!(!for_accounts(&mut conn, &[peer]).await.unwrap().contains_key(peer));
+            .values((
+                federation_domain_rules::host.eq("peer.example"),
+                federation_domain_rules::rule.eq("blocked"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(icon_row(&mut conn, peer, Some(viewer))
+            .await
+            .optional()
+            .unwrap()
+            .is_none());
+        assert!(!for_accounts(&mut conn, &[peer])
+            .await
+            .unwrap()
+            .contains_key(peer));
     }
 
     fn urls(names: &str) -> Vec<(usize, String)> {

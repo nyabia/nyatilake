@@ -87,7 +87,10 @@ mod tests {
         .unwrap();
         assert_eq!(settings.default_visibility, None);
         assert_eq!(settings.mobile_primary_feed, FeedKind::Home);
-        assert!(to_value(&settings).unwrap().get("default_visibility").is_none());
+        assert!(to_value(&settings)
+            .unwrap()
+            .get("default_visibility")
+            .is_none());
 
         let fixed = from_value::<UserSettings>(json!({
             "follow_locked": false,

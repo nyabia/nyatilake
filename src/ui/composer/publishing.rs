@@ -6,9 +6,9 @@ use crate::{
         note_id::{note_db_id, note_path_id},
     },
     ui::{
-        Route,
-        i18n::{Message, publish_upload},
+        i18n::{publish_upload, Message},
         note_navigation::Column,
+        Route,
     },
 };
 use dioxus::{core::Task, html::FileData, prelude::*, router::RouterContext};
@@ -35,8 +35,15 @@ pub(in crate::ui) fn use_publication_origin() -> PublicationOrigin {
 
 #[derive(Clone)]
 pub(super) enum Target {
-    Create { standalone: bool, reply: Option<(Rc<Note>, super::draft::ReplyDraft)> },
-    Redraft { id: String, public_id: String, original_deleted: bool },
+    Create {
+        standalone: bool,
+        reply: Option<(Rc<Note>, super::draft::ReplyDraft)>,
+    },
+    Redraft {
+        id: String,
+        public_id: String,
+        original_deleted: bool,
+    },
 }
 
 impl Target {
@@ -76,7 +83,10 @@ struct UploadError {
 }
 
 impl UploadError {
-    const NETWORK: Self = Self { status: 0, rejection: None };
+    const NETWORK: Self = Self {
+        status: 0,
+        rejection: None,
+    };
 
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
     fn from_server(error: ServerFnError) -> Self {
@@ -94,13 +104,27 @@ impl UploadError {
         // Dioxus #[post] uses ErrorPayload<ServerFnError>, not the axum
         // IntoResponse impl on ServerFnError. Skip both diagnostic messages.
         #[derive(serde::Deserialize)]
-        struct Envelope { code: u16, data: Data }
+        struct Envelope {
+            code: u16,
+            data: Data,
+        }
         #[derive(serde::Deserialize)]
-        enum Data { ServerError { code: u16, details: UploadRejection } }
+        enum Data {
+            ServerError { code: u16, details: UploadRejection },
+        }
 
-        let rejection = body.and_then(|body| serde_json::from_str::<Envelope>(body).ok())
-            .and_then(|Envelope { code, data: Data::ServerError { code: inner, details } }|
-                (code == status && inner == status).then_some(details));
+        let rejection = body
+            .and_then(|body| serde_json::from_str::<Envelope>(body).ok())
+            .and_then(
+                |Envelope {
+                     code,
+                     data:
+                         Data::ServerError {
+                             code: inner,
+                             details,
+                         },
+                 }| (code == status && inner == status).then_some(details),
+            );
         Self { status, rejection }
     }
 
@@ -114,17 +138,31 @@ impl UploadError {
             (0 | 408 | 429 | 500..=599, _) => UploadIssue::Temporary,
             _ => UploadIssue::Unspecified,
         };
-        Phase::UploadFailed { ordinal, total, reason }
+        Phase::UploadFailed {
+            ordinal,
+            total,
+            reason,
+        }
     }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Queued,
-    Uploading { ordinal: usize, total: usize, percent: u8 },
+    Uploading {
+        ordinal: usize,
+        total: usize,
+        percent: u8,
+    },
     Posting,
-    UploadFailed { ordinal: usize, total: usize, reason: UploadIssue },
-    PostFailed { stale: bool },
+    UploadFailed {
+        ordinal: usize,
+        total: usize,
+        reason: UploadIssue,
+    },
+    PostFailed {
+        stale: bool,
+    },
     AccountChanged,
 }
 
@@ -136,22 +174,38 @@ impl Phase {
     }
 
     fn failed(self) -> bool {
-        matches!(self, Self::UploadFailed { .. } | Self::PostFailed { .. } | Self::AccountChanged)
+        matches!(
+            self,
+            Self::UploadFailed { .. } | Self::PostFailed { .. } | Self::AccountChanged
+        )
     }
 
     fn retryable(self) -> bool {
-        matches!(self, Self::UploadFailed { reason: UploadIssue::Temporary | UploadIssue::Unspecified
-            | UploadIssue::Rejected(UploadRejection::QuotaFull), .. }
-            | Self::PostFailed { stale: false } | Self::AccountChanged)
+        matches!(
+            self,
+            Self::UploadFailed {
+                reason: UploadIssue::Temporary
+                    | UploadIssue::Unspecified
+                    | UploadIssue::Rejected(UploadRejection::QuotaFull),
+                ..
+            } | Self::PostFailed { stale: false }
+                | Self::AccountChanged
+        )
     }
 
     fn text(self) -> String {
         match self {
             Self::Queued => Message::PublishQueued.text(),
             Self::Uploading { percent: 100, .. } => Message::PublishProcessing.text(),
-            Self::Uploading { ordinal, total, .. } => publish_upload("publish-uploading", ordinal, total),
+            Self::Uploading { ordinal, total, .. } => {
+                publish_upload("publish-uploading", ordinal, total)
+            }
             Self::Posting => Message::PublishPosting.text(),
-            Self::UploadFailed { ordinal, total, reason } => publish_upload(reason.message_key(), ordinal, total),
+            Self::UploadFailed {
+                ordinal,
+                total,
+                reason,
+            } => publish_upload(reason.message_key(), ordinal, total),
             Self::PostFailed { stale: true } => Message::PublishRedraftConflict.text(),
             Self::PostFailed { stale: false } => Message::PublishPostFailed.text(),
             Self::AccountChanged => Message::PublishAccountChanged.text(),
@@ -177,7 +231,11 @@ struct Upload {
 impl Snapshot {
     fn next_upload(&self) -> Option<Upload> {
         self.files.iter().enumerate().find_map(|(index, selected)| {
-            if let PendingSource::Local { file, uploaded: None } = &selected.source {
+            if let PendingSource::Local {
+                file,
+                uploaded: None,
+            } = &selected.source
+            {
                 Some(Upload {
                     index,
                     total: self.files.len(),
@@ -195,14 +253,22 @@ fn create_input(draft: &CreateNote, files: &[PendingFile]) -> CreateNote {
     let mut input = draft.clone();
     for selected in files {
         let attachment = match &selected.source {
-            PendingSource::Stored(attachment) | PendingSource::Local { uploaded: Some(attachment), .. } => attachment,
-            PendingSource::Local { uploaded: None, .. } => unreachable!("stage every upload before posting"),
+            PendingSource::Stored(attachment)
+            | PendingSource::Local {
+                uploaded: Some(attachment),
+                ..
+            } => attachment,
+            PendingSource::Local { uploaded: None, .. } => {
+                unreachable!("stage every upload before posting")
+            }
         };
         let id = &attachment.id;
         if selected.sensitive {
             input.sensitive_attachment_ids.push(id.clone());
         }
-        input.attachment_alts.insert(id.clone(), selected.alt.clone());
+        input
+            .attachment_alts
+            .insert(id.clone(), selected.alt.clone());
         input.attachment_ids.push(id.clone());
     }
     input
@@ -219,14 +285,21 @@ pub(in crate::ui) struct Publication {
 impl Publication {
     fn next_upload(&mut self) -> Option<Upload> {
         let upload = self.snapshot.next_upload();
-        self.phase = upload.as_ref().map_or(Phase::Posting, |upload| Phase::Uploading {
-            ordinal: upload.index + 1, total: upload.total, percent: 0,
-        });
+        self.phase = upload
+            .as_ref()
+            .map_or(Phase::Posting, |upload| Phase::Uploading {
+                ordinal: upload.index + 1,
+                total: upload.total,
+                percent: 0,
+            });
         upload
     }
 
     fn request(&self) -> (CreateNote, Target) {
-        (create_input(&self.snapshot.input, &self.snapshot.files), self.snapshot.target.clone())
+        (
+            create_input(&self.snapshot.input, &self.snapshot.files),
+            self.snapshot.target.clone(),
+        )
     }
 
     fn original(&self) -> Option<&str> {
@@ -239,9 +312,23 @@ pub(in crate::ui) struct FeedHead {
     insert: Callback<Note>,
 }
 
-pub(in crate::ui) fn use_publish_feed(mut state: AppState, origin: PublicationOrigin, insert: Callback<Note>) {
-    use_hook(move || state.publish_feeds.write().push(FeedHead { origin, insert }));
-    use_drop(move || state.publish_feeds.write().retain(|head| head.insert != insert));
+pub(in crate::ui) fn use_publish_feed(
+    mut state: AppState,
+    origin: PublicationOrigin,
+    insert: Callback<Note>,
+) {
+    use_hook(move || {
+        state
+            .publish_feeds
+            .write()
+            .push(FeedHead { origin, insert })
+    });
+    use_drop(move || {
+        state
+            .publish_feeds
+            .write()
+            .retain(|head| head.insert != insert)
+    });
 }
 
 fn owner_uncertain(jobs: &[Publication]) -> bool {
@@ -264,11 +351,23 @@ impl AppState {
         self.publications.write().push(Publication {
             key,
             origin,
-            phase: if paused { Phase::AccountChanged } else { Phase::Queued },
-            snapshot: Snapshot { input, files, target, router, expected_account_id },
+            phase: if paused {
+                Phase::AccountChanged
+            } else {
+                Phase::Queued
+            },
+            snapshot: Snapshot {
+                input,
+                files,
+                target,
+                router,
+                expected_account_id,
+            },
             task: None,
         });
-        if !paused { self.spawn_publish(key); }
+        if !paused {
+            self.spawn_publish(key);
+        }
     }
 
     pub(in crate::ui) fn clear_publications(mut self) {
@@ -279,11 +378,22 @@ impl AppState {
     }
 
     pub(in crate::ui) fn has_queued_redraft(self, id: &str) -> bool {
-        self.publications.peek().iter().any(|publication| publication.original() == Some(id))
+        self.publications
+            .peek()
+            .iter()
+            .any(|publication| publication.original() == Some(id))
     }
 
-    fn with_publication<R>(mut self, key: Uuid, update: impl FnOnce(&mut Publication) -> R) -> Option<R> {
-        self.publications.write().iter_mut().find(|publication| publication.key == key).map(update)
+    fn with_publication<R>(
+        mut self,
+        key: Uuid,
+        update: impl FnOnce(&mut Publication) -> R,
+    ) -> Option<R> {
+        self.publications
+            .write()
+            .iter_mut()
+            .find(|publication| publication.key == key)
+            .map(update)
     }
 
     fn spawn_publish(self, key: Uuid) {
@@ -307,13 +417,25 @@ impl AppState {
 
     fn start_retry(mut self, key: Uuid, verified_owner: Option<&str>) {
         let mut jobs = self.publications.write();
-        let Some(index) = jobs.iter().position(|job| job.key == key && job.phase.retryable()) else { return };
+        let Some(index) = jobs
+            .iter()
+            .position(|job| job.key == key && job.phase.retryable())
+        else {
+            return;
+        };
         let account = self.account.peek();
         let owner = jobs[index].snapshot.expected_account_id.as_str();
-        if !account.as_ref().is_some_and(|viewer| viewer.id == owner) { return; }
+        if !account.as_ref().is_some_and(|viewer| viewer.id == owner) {
+            return;
+        }
         if owner_uncertain(&jobs) {
-            if verified_owner != Some(owner) { return; }
-            for job in jobs.iter_mut().filter(|job| job.phase == Phase::AccountChanged) {
+            if verified_owner != Some(owner) {
+                return;
+            }
+            for job in jobs
+                .iter_mut()
+                .filter(|job| job.phase == Phase::AccountChanged)
+            {
                 job.phase = Phase::PostFailed { stale: false };
             }
         }
@@ -324,7 +446,9 @@ impl AppState {
 
     fn set_publish_failed(mut self, key: Uuid, phase: Phase) -> bool {
         let mut jobs = self.publications.write();
-        let Some(job) = jobs.iter_mut().find(|job| job.key == key) else { return false };
+        let Some(job) = jobs.iter_mut().find(|job| job.key == key) else {
+            return false;
+        };
         job.phase = phase;
         job.task = None;
         if phase == Phase::AccountChanged {
@@ -332,7 +456,9 @@ impl AppState {
             // too, preserving their already acknowledged files and request ids.
             for other in jobs.iter_mut().filter(|other| !other.phase.failed()) {
                 other.phase = Phase::AccountChanged;
-                if let Some(task) = other.task.take() { task.cancel(); }
+                if let Some(task) = other.task.take() {
+                    task.cancel();
+                }
             }
         }
         true
@@ -340,7 +466,11 @@ impl AppState {
 
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     fn upload_event(self, key: Uuid, phase: Phase) {
-        if self.publications.peek().iter().find(|job| job.key == key)
+        if self
+            .publications
+            .peek()
+            .iter()
+            .find(|job| job.key == key)
             .is_some_and(|job| job.phase.accepts_progress(phase))
         {
             self.with_publication(key, |job| job.phase = phase);
@@ -348,7 +478,11 @@ impl AppState {
     }
 
     async fn drive_publish(self, key: Uuid) {
-        let expected_account_id = self.publications.peek().iter().find(|job| job.key == key)
+        let expected_account_id = self
+            .publications
+            .peek()
+            .iter()
+            .find(|job| job.key == key)
             .map(|job| job.snapshot.expected_account_id.clone());
         let Some(expected_account_id) = expected_account_id else {
             return;
@@ -364,8 +498,12 @@ impl AppState {
             let result = upload::send(&upload, &expected_account_id, self, key).await;
             #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
             let result = crate::media_api::upload_media(
-                upload.high_quality, Some(expected_account_id.clone()), upload.file.into(),
-            ).await.map_err(UploadError::from_server);
+                upload.high_quality,
+                Some(expected_account_id.clone()),
+                upload.file.into(),
+            )
+            .await
+            .map_err(UploadError::from_server);
             let attachment = match result {
                 Ok(attachment) => attachment,
                 Err(error) => {
@@ -373,26 +511,51 @@ impl AppState {
                     return;
                 }
             };
-            if self.with_publication(key, |publication| {
-                publication.snapshot.files[upload.index].set_uploaded(attachment);
-            }).is_none() {
+            if self
+                .with_publication(key, |publication| {
+                    publication.snapshot.files[upload.index].set_uploaded(attachment);
+                })
+                .is_none()
+            {
                 return;
             }
         }
-        let request = self.publications.peek().iter().find(|job| job.key == key).map(Publication::request);
+        let request = self
+            .publications
+            .peek()
+            .iter()
+            .find(|job| job.key == key)
+            .map(Publication::request);
         if let Some((input, target)) = request {
-            self.submit_publication(key, input, target, expected_account_id).await;
+            self.submit_publication(key, input, target, expected_account_id)
+                .await;
         }
     }
 
     async fn submit_publication(
-        self, key: Uuid, input: CreateNote, target: Target, expected_account_id: String,
+        self,
+        key: Uuid,
+        input: CreateNote,
+        target: Target,
+        expected_account_id: String,
     ) {
         let result = match &target {
-            Target::Redraft { id, original_deleted, .. } => {
-                api::notes::publish_redraft(id.clone(), input, *original_deleted, Some(expected_account_id)).await
+            Target::Redraft {
+                id,
+                original_deleted,
+                ..
+            } => {
+                api::notes::publish_redraft(
+                    id.clone(),
+                    input,
+                    *original_deleted,
+                    Some(expected_account_id),
+                )
+                .await
             }
-            Target::Create { .. } => api::notes::create_note(input, Some(expected_account_id)).await,
+            Target::Create { .. } => {
+                api::notes::create_note(input, Some(expected_account_id)).await
+            }
         };
         match result {
             Ok(note) => self.publish_succeeded(key, note, false),
@@ -400,8 +563,15 @@ impl AppState {
                 self.set_publish_failed(key, Phase::AccountChanged);
             }
             Err(err) => {
-                let conflicted = target.original().filter(|_| server_status(&err) == Some(409));
-                let recorded = self.set_publish_failed(key, Phase::PostFailed { stale: conflicted.is_some() });
+                let conflicted = target
+                    .original()
+                    .filter(|_| server_status(&err) == Some(409));
+                let recorded = self.set_publish_failed(
+                    key,
+                    Phase::PostFailed {
+                        stale: conflicted.is_some(),
+                    },
+                );
                 if let Some(id) = conflicted.filter(|_| recorded) {
                     self.mark_redraft_stale(id);
                 }
@@ -413,20 +583,39 @@ impl AppState {
         let receipt = note.own_publish_receipt.as_deref()?;
         let account = self.account.peek();
         let viewer = &account.as_ref()?.id;
-        if !note.is_mine || &note.author.id != viewer { return None }
+        if !note.is_mine || &note.author.id != viewer {
+            return None;
+        }
         let jobs = self.publications.peek();
-        if owner_uncertain(&jobs) { return None }
-        jobs.iter().find(|job| {
-            receipt_matches(viewer, receipt, &job.snapshot.expected_account_id, &job.snapshot.input.request_id)
-        }).map(|job| job.key)
+        if owner_uncertain(&jobs) {
+            return None;
+        }
+        jobs.iter()
+            .find(|job| {
+                receipt_matches(
+                    viewer,
+                    receipt,
+                    &job.snapshot.expected_account_id,
+                    &job.snapshot.input.request_id,
+                )
+            })
+            .map(|job| job.key)
     }
 
     pub(in crate::ui) fn publish_succeeded(mut self, key: Uuid, note: Note, reconciled: bool) {
         let jobs = self.publications.peek();
-        if owner_uncertain(&jobs) { return; }
-        let Some(index) = jobs.iter().position(|job| job.key == key) else { return };
+        if owner_uncertain(&jobs) {
+            return;
+        }
+        let Some(index) = jobs.iter().position(|job| job.key == key) else {
+            return;
+        };
         let same_owner = jobs[index].snapshot.expected_account_id == note.author.id
-            && self.account.peek().as_ref().is_some_and(|viewer| viewer.id == note.author.id);
+            && self
+                .account
+                .peek()
+                .as_ref()
+                .is_some_and(|viewer| viewer.id == note.author.id);
         drop(jobs);
         if !same_owner {
             self.set_publish_failed(key, Phase::AccountChanged);
@@ -434,18 +623,27 @@ impl AppState {
         }
         let job = self.publications.write().remove(index);
         if reconciled {
-            if let Some(task) = job.task { task.cancel(); }
+            if let Some(task) = job.task {
+                task.cancel();
+            }
         }
         let Snapshot { target, router, .. } = job.snapshot;
         if note.visibility.supports_quotes() {
             self.refresh_quote_settings();
         }
-        for head in self.publish_feeds.peek().iter().filter(|head| head.origin == job.origin) {
+        for head in self
+            .publish_feeds
+            .peek()
+            .iter()
+            .filter(|head| head.origin == job.origin)
+        {
             head.insert.call(note.clone());
         }
 
         match target {
-            Target::Create { standalone: true, .. } => {
+            Target::Create {
+                standalone: true, ..
+            } => {
                 self.record_standalone_scope(&note.author.id, note.visibility);
                 self.sync_standalone_default(false);
             }
@@ -455,29 +653,48 @@ impl AppState {
                 if !*self.composer_open.peek() {
                     let replacement = match router.current::<Route>() {
                         Route::AppNote { id: route_id } if note_db_id(&route_id) == id => {
-                            Some(Route::AppNote { id: note_path_id(&note.id) })
+                            Some(Route::AppNote {
+                                id: note_path_id(&note.id),
+                            })
                         }
                         Route::NotePage { id: route_id } if route_id == public_id => {
-                            Some(Route::NotePage { id: note.public_id.clone() })
+                            Some(Route::NotePage {
+                                id: note.public_id.clone(),
+                            })
                         }
                         _ => None,
                     };
-                    if let Some(route) = replacement { let _ = router.replace(route); }
+                    if let Some(route) = replacement {
+                        let _ = router.replace(route);
+                    }
                 }
             }
-            Target::Create { standalone: false, .. } => {}
+            Target::Create {
+                standalone: false, ..
+            } => {}
         }
         self.note_changed(note);
         self.refresh();
     }
 
     fn can_restore(self, job: &Publication) -> bool {
-        if !job.phase.failed() || job.phase == Phase::AccountChanged || (self.composer_open)()
-            || !self.account.read().as_ref().is_some_and(|account| account.id == job.snapshot.expected_account_id)
-        { return false; }
+        if !job.phase.failed()
+            || job.phase == Phase::AccountChanged
+            || (self.composer_open)()
+            || !self
+                .account
+                .read()
+                .as_ref()
+                .is_some_and(|account| account.id == job.snapshot.expected_account_id)
+        {
+            return false;
+        }
         match &job.snapshot.target {
             Target::Redraft { .. } => true,
-            Target::Create { reply: Some((parent, _)), .. } => {
+            Target::Create {
+                reply: Some((parent, _)),
+                ..
+            } => {
                 if self.reply_draft_target.read().as_deref() == Some(&parent.id) {
                     !self.reply_draft.occupied()
                 } else {
@@ -489,11 +706,17 @@ impl AppState {
     }
 
     fn restore_publish(mut self, key: Uuid, opener: Option<Rc<MountedData>>) {
-        if owner_uncertain(&self.publications.peek()) { return; }
+        if owner_uncertain(&self.publications.peek()) {
+            return;
+        }
         if *self.composer_open.peek() {
             return;
         }
-        let index = self.publications.peek().iter().position(|job| job.key == key && self.can_restore(job));
+        let index = self
+            .publications
+            .peek()
+            .iter()
+            .position(|job| job.key == key && self.can_restore(job));
         let Some(index) = index else {
             return;
         };
@@ -503,23 +726,36 @@ impl AppState {
         let id = match snapshot.target {
             Target::Create { reply, .. } => {
                 let (draft, parent, recipients) = match reply {
-                    Some((parent, recipients)) => (self.reply_draft, Some((*parent).clone()), recipients),
+                    Some((parent, recipients)) => {
+                        (self.reply_draft, Some((*parent).clone()), recipients)
+                    }
                     None => (self.composer_draft, None, Default::default()),
                 };
                 self.open_composer(parent, opener, job.origin);
-                draft.restore_publication(snapshot.input, snapshot.files, recipients, snapshot.expected_account_id);
+                draft.restore_publication(
+                    snapshot.input,
+                    snapshot.files,
+                    recipients,
+                    snapshot.expected_account_id,
+                );
                 return;
             }
             Target::Redraft { id, .. } => id,
         };
-        let live = self.redraft.peek().as_ref().filter(|session| session.original.id == id)
+        let live = self
+            .redraft
+            .peek()
+            .as_ref()
+            .filter(|session| session.original.id == id)
             .map(|session| session.original.clone());
         let original = if let Some(original) = live {
             remember_uploads(&mut self.redraft_draft.files.write(), &snapshot.files);
             original
         } else {
             let mut saved = self.redraft_saved.write();
-            let (session, draft) = saved.get_mut(&id).expect("queued redraft retains its draft");
+            let (session, draft) = saved
+                .get_mut(&id)
+                .expect("queued redraft retains its draft");
             remember_uploads(&mut draft.files, &snapshot.files);
             session.original.clone()
         };
@@ -529,10 +765,17 @@ impl AppState {
 
 fn remember_uploads(draft: &mut [PendingFile], staged: &[PendingFile]) {
     for file in staged {
-        if let PendingSource::Local { file: bytes, uploaded: Some(attachment) } = &file.source {
+        if let PendingSource::Local {
+            file: bytes,
+            uploaded: Some(attachment),
+        } = &file.source
+        {
             if let Some(pending) = draft.iter_mut().find(|pending| {
-                pending.key == file.key && pending.high_quality == file.high_quality
-                    && pending.local_file().is_some_and(|current| std::ptr::eq(current.inner(), bytes.inner()))
+                pending.key == file.key
+                    && pending.high_quality == file.high_quality
+                    && pending
+                        .local_file()
+                        .is_some_and(|current| std::ptr::eq(current.inner(), bytes.inner()))
             }) {
                 pending.set_uploaded(attachment.clone());
             }
@@ -561,25 +804,34 @@ pub(in crate::ui) fn use_unload_warning(state: AppState) {
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 mod unload {
-    use web_sys::{wasm_bindgen::{closure::Closure, JsCast}, BeforeUnloadEvent, Window};
+    use web_sys::{
+        wasm_bindgen::{closure::Closure, JsCast},
+        BeforeUnloadEvent, Window,
+    };
 
     pub(super) struct Guard(Window, Closure<dyn FnMut(BeforeUnloadEvent)>);
 
     impl Guard {
         pub(super) fn new() -> Option<Self> {
             let window = web_sys::window()?;
-            let callback: Closure<dyn FnMut(BeforeUnloadEvent)> = Closure::new(|event: BeforeUnloadEvent| {
-                event.prevent_default();
-                event.set_return_value(" ");
-            });
-            window.add_event_listener_with_callback("beforeunload", callback.as_ref().unchecked_ref()).ok()?;
+            let callback: Closure<dyn FnMut(BeforeUnloadEvent)> =
+                Closure::new(|event: BeforeUnloadEvent| {
+                    event.prevent_default();
+                    event.set_return_value(" ");
+                });
+            window
+                .add_event_listener_with_callback("beforeunload", callback.as_ref().unchecked_ref())
+                .ok()?;
             Some(Self(window, callback))
         }
     }
 
     impl Drop for Guard {
         fn drop(&mut self) {
-            let _ = self.0.remove_event_listener_with_callback("beforeunload", self.1.as_ref().unchecked_ref());
+            let _ = self.0.remove_event_listener_with_callback(
+                "beforeunload",
+                self.1.as_ref().unchecked_ref(),
+            );
         }
     }
 }
@@ -594,39 +846,63 @@ mod tests {
 
     #[test]
     fn late_upload_events_cannot_overwrite_processing_failure_or_next_file() {
-        let upload = |ordinal, percent| Phase::Uploading { ordinal, total: 2, percent };
+        let upload = |ordinal, percent| Phase::Uploading {
+            ordinal,
+            total: 2,
+            percent,
+        };
         assert!(upload(1, 30).accepts_progress(upload(1, 100)));
         assert!(!upload(1, 100).accepts_progress(upload(1, 90)));
         assert!(!upload(2, 0).accepts_progress(upload(1, 100)));
-        assert!(!UploadError::NETWORK.phase(1, 2).accepts_progress(upload(1, 100)));
+        assert!(!UploadError::NETWORK
+            .phase(1, 2)
+            .accepts_progress(upload(1, 100)));
     }
 
     #[test]
     fn upload_rejections_require_matching_typed_dioxus_details() {
         let read = |status, body| UploadError::from_http(status, Some(body)).phase(2, 3);
-        let failed = |reason| Phase::UploadFailed { ordinal: 2, total: 3, reason };
+        let failed = |reason| Phase::UploadFailed {
+            ordinal: 2,
+            total: 3,
+            reason,
+        };
         let size = r#"{"code":413,"message":"ignored","data":{"ServerError":{"code":413,"message":"ignored","details":"file_too_large"}}}"#;
         let quota = r#"{"code":413,"message":"ignored","data":{"ServerError":{"code":413,"message":"ignored","details":"quota_full"}}}"#;
-        let unsupported = r#"{"code":400,"data":{"ServerError":{"code":400,"details":"unsupported_media"}}}"#;
+        let unsupported =
+            r#"{"code":400,"data":{"ServerError":{"code":400,"details":"unsupported_media"}}}"#;
         assert!(read(413, size) == failed(UploadIssue::Rejected(UploadRejection::FileTooLarge)));
         assert!(read(413, quota) == failed(UploadIssue::Rejected(UploadRejection::QuotaFull)));
-        assert!(read(400, unsupported) == failed(UploadIssue::Rejected(UploadRejection::UnsupportedMedia)));
+        assert!(
+            read(400, unsupported)
+                == failed(UploadIssue::Rejected(UploadRejection::UnsupportedMedia))
+        );
         assert!(!read(413, size).retryable());
         assert!(read(413, quota).retryable()); // After freeing space, keep acknowledged files.
-        for body in ["<html>quota_full</html>", r#"{"error":"quota_full"}"#,
-            r#"{"code":413,"data":{"ServerError":{"code":400,"details":"quota_full"}}}"#] {
+        for body in [
+            "<html>quota_full</html>",
+            r#"{"error":"quota_full"}"#,
+            r#"{"code":413,"data":{"ServerError":{"code":400,"details":"quota_full"}}}"#,
+        ] {
             assert!(read(413, body) == failed(UploadIssue::Unspecified));
         }
         assert!(read(400, quota) == failed(UploadIssue::Unspecified));
         assert!(read(503, quota) == failed(UploadIssue::Temporary));
         assert!(UploadError::NETWORK.phase(2, 3) == failed(UploadIssue::Temporary));
         assert!(read(403, quota) == failed(UploadIssue::AccessDenied));
-        for status in [401, 412] { assert!(read(status, quota) == Phase::AccountChanged); }
+        for status in [401, 412] {
+            assert!(read(status, quota) == Phase::AccountChanged);
+        }
     }
 
     #[test]
     fn concurrent_receipts_are_scoped_to_both_request_and_account() {
-        assert!(!receipt_matches("new-account", "request-1", "old-account", "request-1"));
+        assert!(!receipt_matches(
+            "new-account",
+            "request-1",
+            "old-account",
+            "request-1"
+        ));
         assert!(!receipt_matches("owner", "request-2", "owner", "request-1"));
         assert!(receipt_matches("owner", "request-2", "owner", "request-2"));
     }
@@ -656,18 +932,29 @@ mod tests {
             visibility: Visibility::Specified,
             reply_to: Some("parent".into()),
             recipient_handles: vec!["recipient".into()],
-            poll: Some(PollDraft { choices: vec!["하나".into(), "둘".into()], ..Default::default() }),
+            poll: Some(PollDraft {
+                choices: vec!["하나".into(), "둘".into()],
+                ..Default::default()
+            }),
             request_id: "retry-receipt".into(),
             ..Default::default()
         };
         // Deliberately opposite of map order: neither attachment order nor
         // sensitivity is derived from the sorted alt map.
-        let staged = [stored("z", "첫 첨부", true), stored("a", "둘째 첨부", false)];
+        let staged = [
+            stored("z", "첫 첨부", true),
+            stored("a", "둘째 첨부", false),
+        ];
 
         let expected = CreateNote {
             attachment_ids: vec!["z".into(), "a".into()],
             sensitive_attachment_ids: vec!["z".into()],
-            attachment_alts: [("z".into(), "첫 첨부".into()), ("a".into(), "둘째 첨부".into())].into_iter().collect(),
+            attachment_alts: [
+                ("z".into(), "첫 첨부".into()),
+                ("a".into(), "둘째 첨부".into()),
+            ]
+            .into_iter()
+            .collect(),
             ..draft.clone()
         };
         let first = create_input(&draft, &staged);

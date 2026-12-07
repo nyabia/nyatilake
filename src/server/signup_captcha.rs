@@ -25,11 +25,17 @@ pub(super) fn captcha_error(code: u16, message: &str) -> ServerFnError {
 }
 
 fn unavailable() -> ServerFnError {
-    captcha_error(503, "가입 확인을 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.")
+    captcha_error(
+        503,
+        "가입 확인을 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    )
 }
 
 pub(super) fn changed() -> ServerFnError {
-    captcha_error(409, "가입 확인 설정이 변경되었습니다. 새 확인을 완료해 주세요.")
+    captcha_error(
+        409,
+        "가입 확인 설정이 변경되었습니다. 새 확인을 완료해 주세요.",
+    )
 }
 
 pub(super) fn required() -> ServerFnError {
@@ -288,16 +294,22 @@ pub(crate) async fn verify_quiz(
 ) -> Result<CaptchaProof, ServerFnError> {
     let session = signup_quiz::verification_session(challenge_id)?;
     let mut conn = db::connection().await?;
-    let proof = conn.transaction::<_, db::TransactionError, _>(async |conn| {
-        let active = local_quiz_policy(conn, true).await?;
-        if active.revision != revision {
-            return Err(changed().into());
-        }
-        signup_quiz::verify_on(conn, revision, challenge_id, answers, &session).await
+    let proof = conn
+        .transaction::<_, db::TransactionError, _>(async |conn| {
+            let active = local_quiz_policy(conn, true).await?;
+            if active.revision != revision {
+                return Err(changed().into());
+            }
+            signup_quiz::verify_on(conn, revision, challenge_id, answers, &session).await
+        })
+        .await
+        .map_err(|error| error.0)?;
+    proof.ok_or_else(|| {
+        captcha_error(
+            403,
+            "답이 맞지 않습니다. 새 문제를 받아 다시 시도해 주세요.",
+        )
     })
-    .await
-    .map_err(|error| error.0)?;
-    proof.ok_or_else(|| captcha_error(403, "답이 맞지 않습니다. 새 문제를 받아 다시 시도해 주세요."))
 }
 
 pub(crate) async fn admin_config() -> Result<AdminCaptcha, ServerFnError> {

@@ -76,12 +76,16 @@ impl Handle {
         ensure!(
             !name.is_empty()
                 && name.len() <= 100
-                && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "/?#:@".contains(c)),
+                && !name
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || "/?#:@".contains(c)),
             "invalid account name"
         );
         ensure!(
             !host.is_empty()
-                && !host.chars().any(|c| c.is_whitespace() || c.is_control() || "/?#@\\%".contains(c)),
+                && !host
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || "/?#@\\%".contains(c)),
             "invalid account host"
         );
         let mut origin = Url::parse(&format!("https://{host}"))?;
@@ -92,7 +96,10 @@ impl Handle {
             }
         }
         // Preserve username spelling: some peers serve distinct case variants.
-        Ok(Self { name: name.to_owned(), origin })
+        Ok(Self {
+            name: name.to_owned(),
+            origin,
+        })
     }
 
     fn resource(&self) -> String {
@@ -100,14 +107,19 @@ impl Handle {
     }
 
     pub(super) fn claimed_by(&self, value: &serde_json::Value) -> bool {
-        value.get("webfinger").and_then(serde_json::Value::as_str)
+        value
+            .get("webfinger")
+            .and_then(serde_json::Value::as_str)
             .is_some_and(|claim| same_alias(claim, &self.resource()))
     }
 
     pub(super) async fn actor_url(&self, client: &ClientWithMiddleware) -> anyhow::Result<Url> {
         let resource = self.resource();
         let doc = webfinger(client, &self.origin, &resource).await?;
-        ensure!(doc.subject.eq_ignore_ascii_case(&resource), "discovery subject differs");
+        ensure!(
+            doc.subject.eq_ignore_ascii_case(&resource),
+            "discovery subject differs"
+        );
         doc.actor_url().context("missing ActivityPub actor")
     }
 
@@ -119,7 +131,10 @@ impl Handle {
     ) -> anyhow::Result<()> {
         let canonical = acct(actor_name, actor_url);
         let doc = webfinger(client, actor_url, &canonical).await?;
-        ensure!(doc.confirms_alias(&canonical, &self.resource(), actor_url), "actor origin did not confirm alias");
+        ensure!(
+            doc.confirms_alias(&canonical, &self.resource(), actor_url),
+            "actor origin did not confirm alias"
+        );
         Ok(())
     }
 }
@@ -175,16 +190,25 @@ async fn webfinger(
 
 impl Descriptor {
     fn actor_url(self) -> Option<Url> {
-        self.links.into_iter().filter(Link::is_activitypub_self).find_map(|link| link.href)
+        self.links
+            .into_iter()
+            .filter(Link::is_activitypub_self)
+            .find_map(|link| link.href)
     }
 
     fn confirms_alias(&self, canonical: &str, requested: &str, actor_url: &Url) -> bool {
         // A canonical self link by itself says nothing about the foreign handle.
-        self.links.iter().filter(|link| link.is_activitypub_self())
-            .find_map(|link| link.href.as_ref()) == Some(actor_url)
+        self.links
+            .iter()
+            .filter(|link| link.is_activitypub_self())
+            .find_map(|link| link.href.as_ref())
+            == Some(actor_url)
             && (same_alias(&self.subject, requested)
                 || (self.subject.eq_ignore_ascii_case(canonical)
-                    && self.aliases.iter().any(|alias| same_alias(alias, requested))))
+                    && self
+                        .aliases
+                        .iter()
+                        .any(|alias| same_alias(alias, requested))))
     }
 }
 
@@ -207,23 +231,34 @@ mod tests {
     async fn actor_lookup_cross_origin_alias_requires_backlink_to_exact_handle_and_actor() {
         use dioxus::server::axum::{extract::OriginalUri, routing::get, Json, Router};
         use serde_json::json;
-        use std::sync::{atomic::{AtomicU8, Ordering}, Arc};
+        use std::sync::{
+            atomic::{AtomicU8, Ordering},
+            Arc,
+        };
 
         let names = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let actors = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let alias_origin = format!("http://{}", names.local_addr().unwrap());
         let ap_origin = format!("http://{}", actors.local_addr().unwrap());
-        let handle = Handle::parse(&format!("alice@{}", names.local_addr().unwrap()), std::slice::from_ref(&alias_origin)).unwrap();
+        let handle = Handle::parse(
+            &format!("alice@{}", names.local_addr().unwrap()),
+            std::slice::from_ref(&alias_origin),
+        )
+        .unwrap();
         let actor_id: Url = format!("{ap_origin}/users/alice").parse().unwrap();
         let mode = Arc::new(AtomicU8::new(0));
 
         let resource = handle.resource();
-        let self_link = |url: &Url| json!({"rel":"self", "type":"application/activity+json", "href":url});
+        let self_link =
+            |url: &Url| json!({"rel":"self", "type":"application/activity+json", "href":url});
         let alias_doc = json!({"subject":resource, "links":[self_link(&actor_id)]});
-        let name_server = Router::new().route("/.well-known/webfinger", get(move || {
-            let doc = alias_doc.clone();
-            async move { Json(doc) }
-        }));
+        let name_server = Router::new().route(
+            "/.well-known/webfinger",
+            get(move || {
+                let doc = alias_doc.clone();
+                async move { Json(doc) }
+            }),
+        );
         let actor_server = Router::new().route("/.well-known/webfinger", get({
             let mode = Arc::clone(&mode);
             let actor_id = actor_id.clone();
@@ -248,16 +283,31 @@ mod tests {
                 async move { Json(doc) }
             }
         }));
-        let name_server = tokio::spawn(async move { dioxus::server::axum::serve(names, name_server).await.unwrap() });
-        let actor_server = tokio::spawn(async move { dioxus::server::axum::serve(actors, actor_server).await.unwrap() });
-        let client = super::super::network::transport_test_client(&[alias_origin, ap_origin]).unwrap();
+        let name_server = tokio::spawn(async move {
+            dioxus::server::axum::serve(names, name_server)
+                .await
+                .unwrap()
+        });
+        let actor_server = tokio::spawn(async move {
+            dioxus::server::axum::serve(actors, actor_server)
+                .await
+                .unwrap()
+        });
+        let client =
+            super::super::network::transport_test_client(&[alias_origin, ap_origin]).unwrap();
         assert_eq!(handle.actor_url(&client).await.unwrap(), actor_id);
         for invalid_mode in [0, 1, 2] {
             mode.store(invalid_mode, Ordering::SeqCst);
-            assert!(handle.confirm_alias(&client, &actor_id, "alice").await.is_err());
+            assert!(handle
+                .confirm_alias(&client, &actor_id, "alice")
+                .await
+                .is_err());
         }
         mode.store(3, Ordering::SeqCst);
-        assert!(handle.confirm_alias(&client, &actor_id, "alice").await.is_ok());
+        assert!(handle
+            .confirm_alias(&client, &actor_id, "alice")
+            .await
+            .is_ok());
         assert!(handle.claimed_by(&json!({"webfinger": handle.resource()})));
         assert!(!handle.claimed_by(&json!({"webfinger": "acct:alice@unrelated.example"})));
         name_server.abort();
@@ -268,13 +318,17 @@ mod tests {
     fn webfinger_missing_is_separate_from_temporary_and_other_failures() {
         for status in [StatusCode::NOT_FOUND, StatusCode::GONE] {
             assert_eq!(
-                check_status(status).unwrap_err().downcast_ref::<WebFingerFailure>(),
+                check_status(status)
+                    .unwrap_err()
+                    .downcast_ref::<WebFingerFailure>(),
                 Some(&WebFingerFailure::NotFound),
             );
         }
         for status in [StatusCode::TOO_MANY_REQUESTS, StatusCode::BAD_GATEWAY] {
             assert!(check_status(status).unwrap_err().is::<Temporary>());
         }
-        assert!(!check_status(StatusCode::FORBIDDEN).unwrap_err().is::<WebFingerFailure>());
+        assert!(!check_status(StatusCode::FORBIDDEN)
+            .unwrap_err()
+            .is::<WebFingerFailure>());
     }
 }

@@ -98,14 +98,21 @@ impl Rect {
     }
 
     pub fn contains(self, point: Point) -> bool {
-        point.x >= f64::from(self.x) && point.x < f64::from(self.x + self.size.w)
-            && point.y >= f64::from(self.y) && point.y < f64::from(self.y + self.size.h)
+        point.x >= f64::from(self.x)
+            && point.x < f64::from(self.x + self.size.w)
+            && point.y >= f64::from(self.y)
+            && point.y < f64::from(self.y + self.size.h)
     }
 
     pub fn percentages(self, source: Size) -> [f64; 4] {
         let x = 100.0 / f64::from(source.w);
         let y = 100.0 / f64::from(source.h);
-        [f64::from(self.x) * x, f64::from(self.y) * y, f64::from(self.size.w) * x, f64::from(self.size.h) * y]
+        [
+            f64::from(self.x) * x,
+            f64::from(self.y) * y,
+            f64::from(self.size.w) * x,
+            f64::from(self.size.h) * y,
+        ]
     }
 }
 
@@ -142,7 +149,11 @@ impl Selection {
         let mut selection = Self {
             aspect,
             zoom: MIN_ZOOM,
-            rect: Rect { x: 0, y: 0, size: source },
+            rect: Rect {
+                x: 0,
+                y: 0,
+                size: source,
+            },
             source,
             free: source,
         };
@@ -163,7 +174,10 @@ impl Selection {
     }
 
     pub fn set_free_size(&mut self, size: Size) {
-        self.free = Size::new(size.w.clamp(1, self.source.w), size.h.clamp(1, self.source.h));
+        self.free = Size::new(
+            size.w.clamp(1, self.source.w),
+            size.h.clamp(1, self.source.h),
+        );
         self.zoom = MIN_ZOOM;
         self.resize();
     }
@@ -201,9 +215,19 @@ mod tests {
         let mut crop = Selection::new(source, Aspect::Fixed(Size::new(1, 1)));
         crop.set_zoom(200);
         for (left, top, w, h) in [(40.0, 70.0, 600.0, 400.0), (300.0, 6.0, 330.0, 215.0)] {
-            let pointer = Point { x: left + w * 0.25, y: top + h * 0.75 };
+            let pointer = Point {
+                x: left + w * 0.25,
+                y: top + h * 0.75,
+            };
             crop.center_at(pointer.in_source(Point { x: left, y: top }, w, h, source));
-            assert_eq!(crop.rect, Rect { x: 100, y: 400, size: Size::new(400, 400) });
+            assert_eq!(
+                crop.rect,
+                Rect {
+                    x: 100,
+                    y: 400,
+                    size: Size::new(400, 400)
+                }
+            );
             let [x, y, w, h] = crop.rect.percentages(source);
             assert!((x - 100.0 / 12.0).abs() < 1e-10);
             assert!((w - 100.0 / 3.0).abs() < 1e-10);
@@ -221,8 +245,18 @@ mod tests {
         assert!(!banner.available(Size::new(2, 100)));
         let mut crop = Selection::new(source, Aspect::Original);
         crop.set_aspect(banner);
-        crop.center_at(Point { x: 5000.0, y: 5000.0 });
-        assert_eq!(crop.rect, Rect { x: 1, y: 1679, size: Size::new(4032, 1344) });
+        crop.center_at(Point {
+            x: 5000.0,
+            y: 5000.0,
+        });
+        assert_eq!(
+            crop.rect,
+            Rect {
+                x: 1,
+                y: 1679,
+                size: Size::new(4032, 1344)
+            }
+        );
         let out = banner.output(crop.rect.size, 12_000_000).unwrap();
         assert_eq!(out.w, 3 * out.h);
         assert!(out.fits(4096, 2_399_180));
@@ -234,12 +268,42 @@ mod tests {
         let mut crop = Selection::new(source, Aspect::Original);
         crop.set_aspect(Aspect::Free);
         crop.set_free_size(Size::new(7133, 1));
-        crop.center_at(Point { x: 8000.0, y: 801.5 });
-        assert_eq!(crop.rect, Rect { x: 1059, y: 801, size: Size::new(7133, 1) });
-        assert_eq!(Aspect::Free.output(crop.rect.size, 4596), Some(Size::new(100, 1)));
-        crop.resize_free_to(Point { x: 2000.0, y: 900.0 });
-        assert_eq!(crop.rect, Rect { x: 1059, y: 801, size: Size::new(941, 2) });
+        crop.center_at(Point {
+            x: 8000.0,
+            y: 801.5,
+        });
+        assert_eq!(
+            crop.rect,
+            Rect {
+                x: 1059,
+                y: 801,
+                size: Size::new(7133, 1)
+            }
+        );
+        assert_eq!(
+            Aspect::Free.output(crop.rect.size, 4596),
+            Some(Size::new(100, 1))
+        );
+        crop.resize_free_to(Point {
+            x: 2000.0,
+            y: 900.0,
+        });
+        assert_eq!(
+            crop.rect,
+            Rect {
+                x: 1059,
+                y: 801,
+                size: Size::new(941, 2)
+            }
+        );
         crop.resize_free_to(Point { x: 0.0, y: 0.0 });
-        assert_eq!(crop.rect, Rect { x: 1059, y: 801, size: Size::new(1, 1) });
+        assert_eq!(
+            crop.rect,
+            Rect {
+                x: 1059,
+                y: 801,
+                size: Size::new(1, 1)
+            }
+        );
     }
 }

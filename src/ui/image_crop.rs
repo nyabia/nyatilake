@@ -47,10 +47,14 @@ pub(crate) fn CropEditor(
     let mut dialog = use_signal(|| None::<web_sys::HtmlDialogElement>);
 
     let finish = use_callback(move |result: Option<FileData>| {
-        if *finished.peek() { return; }
+        if *finished.peek() {
+            return;
+        }
         finished.set(true);
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        if let Some(dialog) = dialog.peek().as_ref() { dialog.close(); }
+        if let Some(dialog) = dialog.peek().as_ref() {
+            dialog.close();
+        }
         match result {
             Some(file) => on_apply.call(file),
             None => on_cancel.call(()),
@@ -106,7 +110,11 @@ fn CropActions(
     apply: Option<Element>,
 ) -> Element {
     let original_fits = file.size() <= max_bytes;
-    let original_label = if animated { Message::CropAnimatedOriginal } else { Message::CropOriginal };
+    let original_label = if animated {
+        Message::CropAnimatedOriginal
+    } else {
+        Message::CropOriginal
+    };
     rsx! {
         if !original_fits {
             p { class: "crop-note", {Message::CropOriginalTooLarge.text()} }

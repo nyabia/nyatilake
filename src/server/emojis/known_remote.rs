@@ -13,12 +13,12 @@ use super::super::{
     schema::known_remote_emojis,
     sql::{lower, strpos},
 };
-use dioxus::prelude::ServerFnError;
 use crate::models::emoji::{
     is_emoji_name, EmojiImport, EmojiMetadata, RemoteEmojiItem, RemoteEmojiPage,
 };
 use diesel::{dsl::case_when, prelude::*, sql_types::Int4};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use dioxus::prelude::ServerFnError;
 use dioxus::server::axum::{
     extract::Path,
     http::{HeaderMap, StatusCode},
@@ -44,9 +44,15 @@ struct Stored {
     source_id: String,
 }
 
-pub async fn list(q: Option<String>, before: Option<String>) -> Result<RemoteEmojiPage, ServerFnError> {
+pub async fn list(
+    q: Option<String>,
+    before: Option<String>,
+) -> Result<RemoteEmojiPage, ServerFnError> {
     if !auth::require_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 원격 이모지 목록을 볼 수 있습니다."));
+        return Err(auth::error(
+            403,
+            "관리자만 원격 이모지 목록을 볼 수 있습니다.",
+        ));
     }
     let term = q.as_deref().map(str::trim).filter(|term| !term.is_empty());
     let before = parse_cursor(before.as_deref().unwrap_or_default().trim(), term.is_some())
@@ -55,7 +61,9 @@ pub async fn list(q: Option<String>, before: Option<String>) -> Result<RemoteEmo
         return Ok(RemoteEmojiPage::default());
     }
     let mut conn = db::connection().await?;
-    load_page(&mut conn, before, term).await.map_err(db::internal)
+    load_page(&mut conn, before, term)
+        .await
+        .map_err(db::internal)
 }
 
 type PageRow = (String, String, String, Option<String>, String);
@@ -73,14 +81,20 @@ fn parse_cursor(value: &str, searching: bool) -> Option<PageCursor<'_>> {
     // Bare keys remain valid for browsing. A pre-ranking search cursor
     // describes a different ordering and cannot resume a ranked search.
     if !searching {
-        return is_page_key(value).then_some(PageCursor { rank: None, key: value });
+        return is_page_key(value).then_some(PageCursor {
+            rank: None,
+            key: value,
+        });
     }
     let (rank, key) = value.split_once('/')?;
     let rank = match rank.as_bytes() {
         [digit @ b'0'..=b'4'] => i32::from(*digit - b'0'),
         _ => return None,
     };
-    is_page_key(key).then_some(PageCursor { rank: Some(rank), key })
+    is_page_key(key).then_some(PageCursor {
+        rank: Some(rank),
+        key,
+    })
 }
 
 async fn load_page(
@@ -157,7 +171,10 @@ async fn load_page(
 
 pub async fn detail(host: String, name: String) -> Result<EmojiImport, ServerFnError> {
     if !auth::require_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 원격 이모지 정보를 볼 수 있습니다."));
+        return Err(auth::error(
+            403,
+            "관리자만 원격 이모지 정보를 볼 수 있습니다.",
+        ));
     }
     let host = clean_host(&host).ok_or_else(|| auth::error(400, "서버 주소를 확인해 주세요."))?;
     require_name(&name)?;
@@ -181,7 +198,9 @@ pub async fn detail(host: String, name: String) -> Result<EmojiImport, ServerFnE
         .ok_or_else(missing_source)?;
     if current.license.is_none() && current.url == draft.url {
         current.license = Some(
-            retain_license(&mut conn, &key, &current.url, license).await.map_err(db::internal)?,
+            retain_license(&mut conn, &key, &current.url, license)
+                .await
+                .map_err(db::internal)?,
         );
     }
     Ok(current)
@@ -199,20 +218,30 @@ pub async fn import(
     require_name(&name)?;
     let mut conn = db::connection().await?;
     let key = page_key(&host, &name);
-    let row = row_for(&mut conn, &key).await.map_err(db::internal)?.ok_or_else(missing_source)?;
+    let row = row_for(&mut conn, &key)
+        .await
+        .map_err(db::internal)?
+        .ok_or_else(missing_source)?;
     let url = safe_image_url(&row.icon_url).ok_or_else(missing_source)?;
-    let original = legacy_original(&mut conn, &host, &row).await.map_err(db::internal)?;
+    let original = legacy_original(&mut conn, &host, &row)
+        .await
+        .map_err(db::internal)?;
     let original = original.as_deref().unwrap_or(&row.icon_url);
     // A reviewed license belongs to the reviewed original, even if the
     // canonical download address has changed since opening the editor.
     if !input.url.is_empty() && input.url != original {
-        return Err(auth::error(409, "이모지 원본이 변경되었습니다. 상세 정보를 다시 열어 주세요."));
+        return Err(auth::error(
+            409,
+            "이모지 원본이 변경되었습니다. 상세 정보를 다시 열어 주세요.",
+        ));
     }
     if input.license.is_none() {
         input.license = if row.license.is_some() {
             row.license
         } else {
-            cached_license(&mut conn, &key, original).await.map_err(db::internal)?
+            cached_license(&mut conn, &key, original)
+                .await
+                .map_err(db::internal)?
         };
     }
     drop(conn);
@@ -230,7 +259,14 @@ async fn detail_for(
     };
     let original = legacy_original(conn, host, &row).await?;
     if row.license.is_none() {
-        row.license = observed_license(conn, host, key, original.as_deref().unwrap_or(&row.icon_url), &row).await?;
+        row.license = observed_license(
+            conn,
+            host,
+            key,
+            original.as_deref().unwrap_or(&row.icon_url),
+            &row,
+        )
+        .await?;
     }
     let mut draft = import_draft(row);
     if let Some(original) = original {
@@ -290,9 +326,7 @@ fn is_page_key(value: &str) -> bool {
     let Some((host, name)) = value.split_once('/') else {
         return false;
     };
-    clean_host(host).is_some_and(|clean| clean == host)
-        && is_emoji_name(name)
-        && value.len() <= 401
+    clean_host(host).is_some_and(|clean| clean == host) && is_emoji_name(name) && value.len() <= 401
 }
 
 fn page_key(host: &str, name: &str) -> String {
@@ -335,9 +369,9 @@ fn safe_image_url(raw: &str) -> Option<Url> {
         .federation_test_origins
         .iter()
         .any(|fixture| {
-            Url::parse(fixture)
-                .ok()
-                .is_some_and(|origin| origin.scheme() == url.scheme() && origin.origin() == url.origin())
+            Url::parse(fixture).ok().is_some_and(|origin| {
+                origin.scheme() == url.scheme() && origin.origin() == url.origin()
+            })
         })
         .then_some(url)
 }

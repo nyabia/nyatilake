@@ -2,12 +2,12 @@ mod limits;
 mod protection;
 mod runtime;
 
-use crate::server::accounts::UserRow;
 use super::{auth, db, extensions, schema::accounts};
-use extensions::ComposeDescriptor;
+use crate::server::accounts::UserRow;
 use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
+use extensions::ComposeDescriptor;
 use runtime::{Guest, Role};
 use std::{collections::VecDeque, sync::LazyLock};
 use tokio::sync::Mutex;
@@ -33,7 +33,11 @@ impl Runtime {
         bytes: Option<Vec<u8>>,
         source: &str,
     ) -> anyhow::Result<String> {
-        let module = match self.modules.iter().position(|(digest, _)| digest == &selected.digest) {
+        let module = match self
+            .modules
+            .iter()
+            .position(|(digest, _)| digest == &selected.digest)
+        {
             Some(index) => self.modules.remove(index).expect("known cached module").1,
             None => Guest::compile(&bytes.ok_or_else(|| anyhow::anyhow!("missing module bytes"))?)?,
         };
@@ -82,29 +86,45 @@ pub(super) async fn prepare(
     let mut conn = db::connection().await?;
     let selected = selection(&mut conn, &user.extension_properties).await?;
     drop(conn);
-    let mut execution = Execution { selected, profile_revision: user.extension_revision };
+    let mut execution = Execution {
+        selected,
+        profile_revision: user.extension_revision,
+    };
     let Some(selected) = execution.selected.take() else {
         return Ok(Some(execution));
     };
 
     let mut runtime = RUNTIME.lock().await;
     let mut conn = db::connection().await?;
-    if selection(&mut conn, &user.extension_properties).await?.as_ref() != Some(&selected) {
+    if selection(&mut conn, &user.extension_properties)
+        .await?
+        .as_ref()
+        != Some(&selected)
+    {
         return Err(selection_changed());
     }
     let bytes = if runtime.cached(&selected.digest) {
         None
     } else {
-        Some(extensions::compose_bytes(&mut conn, &selected).await?.ok_or_else(selection_changed)?)
+        Some(
+            extensions::compose_bytes(&mut conn, &selected)
+                .await?
+                .ok_or_else(selection_changed)?,
+        )
     };
     drop(conn);
     let actor = user.id.clone();
     let current = std::mem::take(source);
     let (selected, output) = tokio::task::spawn_blocking(move || {
-        let output = runtime.run(actor, &selected, bytes, &current).map_err(db::internal)?;
+        let output = runtime
+            .run(actor, &selected, bytes, &current)
+            .map_err(db::internal)?;
         drop(runtime);
         if !protection::preserves_structure(&current, &output) {
-            return Err(auth::error(400, "작성 확장은 멘션, 링크, 코드 또는 서식을 변경할 수 없습니다."));
+            return Err(auth::error(
+                400,
+                "작성 확장은 멘션, 링크, 코드 또는 서식을 변경할 수 없습니다.",
+            ));
         }
         Ok::<_, ServerFnError>((selected, output))
     })
@@ -120,7 +140,9 @@ pub(super) async fn check_publication(
     actor: &str,
     execution: Option<Execution>,
 ) -> Result<(), ServerFnError> {
-    let Some(execution) = execution else { return Ok(()) };
+    let Some(execution) = execution else {
+        return Ok(());
+    };
     let (properties, revision) = accounts::table
         .find(actor)
         .for_share()
@@ -140,7 +162,10 @@ async fn selection(
     conn: &mut AsyncPgConnection,
     properties: &serde_json::Value,
 ) -> Result<Option<ComposeDescriptor>, ServerFnError> {
-    select(extensions::active_compose_descriptors(conn).await?, properties)
+    select(
+        extensions::active_compose_descriptors(conn).await?,
+        properties,
+    )
 }
 
 fn select(
@@ -148,17 +173,26 @@ fn select(
     properties: &serde_json::Value,
 ) -> Result<Option<ComposeDescriptor>, ServerFnError> {
     let mut matching = entries.into_iter().filter(|entry| {
-        entry.when.as_ref().is_none_or(|when| properties.get(&when.iri) == Some(&when.equals))
+        entry
+            .when
+            .as_ref()
+            .is_none_or(|when| properties.get(&when.iri) == Some(&when.equals))
     });
     let selected = matching.next();
     if matching.next().is_some() {
-        return Err(auth::error(409, "이 계정에 적용되는 작성 확장이 둘 이상입니다."));
+        return Err(auth::error(
+            409,
+            "이 계정에 적용되는 작성 확장이 둘 이상입니다.",
+        ));
     }
     Ok(selected)
 }
 
 fn selection_changed() -> ServerFnError {
-    auth::error(409, "작성 확장 또는 프로필이 변경되었습니다. 다시 시도해 주세요.")
+    auth::error(
+        409,
+        "작성 확장 또는 프로필이 변경되었습니다. 다시 시도해 주세요.",
+    )
 }
 
 #[cfg(test)]
@@ -174,13 +208,33 @@ mod tests {
             id: "org.example.first".into(),
             digest: "first".into(),
             generation: 1,
-            when: Some(PropertyCondition { iri: iri.into(), equals: json!(false) }),
+            when: Some(PropertyCondition {
+                iri: iri.into(),
+                equals: json!(false),
+            }),
         };
         assert!(select(vec![first.clone()], &json!({})).unwrap().is_none());
-        assert!(select(vec![first.clone()], &json!({ (iri): "false" })).unwrap().is_none());
-        assert_eq!(select(vec![first.clone()], &json!({ (iri): false })).unwrap().unwrap().generation, 1);
-        let second = ComposeDescriptor { id: "org.example.second".into(), generation: 2, when: None, ..first.clone() };
-        assert!(select(vec![second.clone(), first.clone()], &json!({ (iri): false })).is_err());
+        assert!(select(vec![first.clone()], &json!({ (iri): "false" }))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            select(vec![first.clone()], &json!({ (iri): false }))
+                .unwrap()
+                .unwrap()
+                .generation,
+            1
+        );
+        let second = ComposeDescriptor {
+            id: "org.example.second".into(),
+            generation: 2,
+            when: None,
+            ..first.clone()
+        };
+        assert!(select(
+            vec![second.clone(), first.clone()],
+            &json!({ (iri): false })
+        )
+        .is_err());
         assert!(select(vec![first, second], &json!({ (iri): false })).is_err());
     }
 }

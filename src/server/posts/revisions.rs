@@ -2,8 +2,9 @@ use super::{publication::store_mentions, thread::note_for_url};
 use crate::models::note::{NoteRevision, NoteRevisions};
 use crate::server::{
     auth,
-    db::{self, TransactionError}, note_row::NoteRow,
+    db::{self, TransactionError},
     federation::outgoing,
+    note_row::NoteRow,
     outbox::{emit_event, ensure_outbox_budget},
     schema::{accounts, media, note_mentions, note_polls, note_revisions as rev, notes},
     text_plugin,
@@ -15,8 +16,15 @@ use dioxus::prelude::ServerFnError;
 
 const HISTORY_PAGE_SIZE: usize = 20;
 
-fn revision_row((revision, at, body, cw): (i32, DateTime<Utc>, String, Option<String>)) -> NoteRevision {
-    NoteRevision { revision, revised_at: at.to_rfc3339(), body, cw }
+fn revision_row(
+    (revision, at, body, cw): (i32, DateTime<Utc>, String, Option<String>),
+) -> NoteRevision {
+    NoteRevision {
+        revision,
+        revised_at: at.to_rfc3339(),
+        body,
+        cw,
+    }
 }
 
 pub(crate) async fn history(
@@ -46,7 +54,9 @@ pub(crate) async fn history(
             } else {
                 None
             };
-            let next_before = older_neighbor.as_ref().map(|_| rows[HISTORY_PAGE_SIZE - 1].0);
+            let next_before = older_neighbor
+                .as_ref()
+                .map(|_| rows[HISTORY_PAGE_SIZE - 1].0);
             let mut items: Vec<_> = rows.into_iter().map(revision_row).collect();
             if items.is_empty() && before.is_none() {
                 items.push(NoteRevision {
@@ -57,16 +67,20 @@ pub(crate) async fn history(
                 });
             }
             let editable = !note.pure_renote && viewer == Some(note.author_id.as_str());
-            let (remote, properties) = accounts::table.find(&note.author_id)
+            let (remote, properties) = accounts::table
+                .find(&note.author_id)
                 .select((accounts::host.is_not_null(), accounts::extension_properties))
-                .first::<(bool, serde_json::Value)>(conn).await?;
+                .first::<(bool, serde_json::Value)>(conn)
+                .await?;
             Ok(NoteRevisions {
                 editable,
                 allow_quotes: (editable && matches!(note.visibility.as_str(), "public" | "home"))
                     .then_some(note.allow_quotes),
                 note_id: note.id,
                 remote,
-                extension_properties: crate::server::federation::properties::public_projection(&properties),
+                extension_properties: crate::server::federation::properties::public_projection(
+                    &properties,
+                ),
                 items,
                 older_neighbor,
                 next_before,
@@ -190,8 +204,16 @@ pub(crate) async fn edit(
             .optional()
             .map_err(db::internal)?
             .ok_or_else(|| auth::error(404, "수정할 수 있는 글을 찾을 수 없습니다."))?;
-        if latest(&mut conn, &id).await.map_err(db::internal)?.map_or(0, |(n, _)| n) != expected_revision {
-            return Err(auth::error(409, "다른 곳에서 글을 수정했습니다. 최신 이력을 확인해 주세요."));
+        if latest(&mut conn, &id)
+            .await
+            .map_err(db::internal)?
+            .map_or(0, |(n, _)| n)
+            != expected_revision
+        {
+            return Err(auth::error(
+                409,
+                "다른 곳에서 글을 수정했습니다. 최신 이력을 확인해 주세요.",
+            ));
         }
         drop(conn);
         if previous != body {
@@ -207,7 +229,17 @@ pub(crate) async fn edit(
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, TransactionError, _>(async move |conn| {
-            edit_locked(conn, &user.id, &id, expected_revision, &body, cw.as_deref(), allow_quotes, execution).await
+            edit_locked(
+                conn,
+                &user.id,
+                &id,
+                expected_revision,
+                &body,
+                cw.as_deref(),
+                allow_quotes,
+                execution,
+            )
+            .await
         })
         .await
         .map_err(|err| err.0)
@@ -264,7 +296,10 @@ pub(super) async fn edit_locked(
         }
     }
     if let Some(allowed) = quote_change {
-        diesel::update(notes::table.find(id)).set(notes::allow_quotes.eq(allowed)).execute(conn).await?;
+        diesel::update(notes::table.find(id))
+            .set(notes::allow_quotes.eq(allowed))
+            .execute(conn)
+            .await?;
     }
     let at = Utc::now();
     let is_mfm = note.is_mfm || body_changed;
@@ -275,7 +310,9 @@ pub(super) async fn edit_locked(
         if handles.len() > 32 {
             return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다.").into());
         }
-        diesel::delete(note_mentions::table.filter(note_mentions::note_id.eq(id))).execute(conn).await?;
+        diesel::delete(note_mentions::table.filter(note_mentions::note_id.eq(id)))
+            .execute(conn)
+            .await?;
         store_mentions(conn, id, user_id, &handles, None).await?;
     }
     outgoing::enqueue_edited(conn, id, at).await?;

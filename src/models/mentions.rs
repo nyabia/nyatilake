@@ -1,14 +1,18 @@
 use super::note_html::HtmlInline;
-use std::collections::BTreeSet;
 #[cfg(feature = "server")]
 use super::note_html::{mention_acct, HtmlBlock, HtmlBody};
+use std::collections::BTreeSet;
 
 pub fn mention_handles(text: &str) -> Vec<String> {
     mfm_handles(text, true)
 }
 
 pub(crate) fn reply_text_handles(text: &str) -> Vec<String> {
-    if text.contains('@') { mfm_handles(text, false) } else { Vec::new() }
+    if text.contains('@') {
+        mfm_handles(text, false)
+    } else {
+        Vec::new()
+    }
 }
 
 fn mfm_handles(text: &str, include_link_labels: bool) -> Vec<String> {
@@ -34,7 +38,11 @@ fn mfm_handles(text: &str, include_link_labels: bool) -> Vec<String> {
         }
     }
     let mut handles = BTreeSet::new();
-    visit(&nyatilake_mfm::parse(text).nodes, &mut handles, include_link_labels);
+    visit(
+        &nyatilake_mfm::parse(text).nodes,
+        &mut handles,
+        include_link_labels,
+    );
     handles.into_iter().collect()
 }
 
@@ -45,10 +53,13 @@ pub(crate) fn reply_mfm_handles(
     local_domain: &str,
     aliases: &std::collections::BTreeMap<String, Option<String>>,
 ) -> Vec<String> {
-    reply_text_handles(text).into_iter()
+    reply_text_handles(text)
+        .into_iter()
         .filter_map(|handle| mention_acct(&format!("@{handle}"), author_host, local_domain))
         .filter_map(|handle| aliases.get(&handle).cloned().unwrap_or(Some(handle)))
-        .collect::<BTreeSet<_>>().into_iter().collect()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 #[cfg(feature = "server")]
@@ -56,10 +67,13 @@ pub(crate) fn reply_html_handles(body: &HtmlBody) -> Vec<String> {
     fn inlines(nodes: &[HtmlInline], handles: &mut BTreeSet<String>) {
         for node in nodes {
             match node {
-                HtmlInline::Mention { acct: Some(acct), .. } => {
+                HtmlInline::Mention {
+                    acct: Some(acct), ..
+                } => {
                     handles.insert(acct.to_ascii_lowercase());
                 }
-                HtmlInline::Bold(children) | HtmlInline::Italic(children)
+                HtmlInline::Bold(children)
+                | HtmlInline::Italic(children)
                 | HtmlInline::Strike(children) => inlines(children, handles),
                 _ => {}
             }
@@ -105,7 +119,9 @@ pub fn inline_label(children: &[HtmlInline]) -> String {
     fn flatten(children: &[HtmlInline], text: &mut String) {
         for child in children {
             match child {
-                HtmlInline::Text(value) | HtmlInline::Verbatim(value) | HtmlInline::Code(value) => text.push_str(value),
+                HtmlInline::Text(value) | HtmlInline::Verbatim(value) | HtmlInline::Code(value) => {
+                    text.push_str(value)
+                }
                 HtmlInline::Break => text.push(' '),
                 HtmlInline::Emoji { name } => {
                     text.push(':');
@@ -130,7 +146,10 @@ pub fn inline_label(children: &[HtmlInline]) -> String {
 /// the domain: a local account shows none, and a remote one shows its stored
 /// origin, not whatever the emitter wrote. Only an unresolved label falls back
 /// to the domain stated in the label, and a label with no domain gets none.
-pub fn mention_parts(handle: Option<&str>, label: &str) -> (String, Option<String>, Option<String>) {
+pub fn mention_parts(
+    handle: Option<&str>,
+    label: &str,
+) -> (String, Option<String>, Option<String>) {
     let label = label.trim();
     let (handle_user, handle_domain) = match handle.and_then(|handle| handle.split_once('@')) {
         Some((user, domain)) if !domain.is_empty() => (user, Some(domain)),
@@ -139,17 +158,32 @@ pub fn mention_parts(handle: Option<&str>, label: &str) -> (String, Option<Strin
     let shown = label.strip_prefix('@').unwrap_or(label);
     let end = shown.find(char::is_whitespace).unwrap_or(shown.len());
     let token = shown.get(..end).unwrap_or_default();
-    let suffix = shown.get(end..).map(str::trim).filter(|text| !text.is_empty());
+    let suffix = shown
+        .get(end..)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
     let (label_user, label_domain) = match token.split_once('@') {
         Some((user, domain)) if !domain.is_empty() => (user, Some(domain)),
         _ => (token, None),
     };
-    let user = if label_user.is_empty() { handle_user } else { label_user };
+    let user = if label_user.is_empty() {
+        handle_user
+    } else {
+        label_user
+    };
     if user.is_empty() {
         return (label.to_owned(), None, None);
     }
-    let domain = if handle.is_some() { handle_domain } else { label_domain };
-    (format!("@{user}"), domain.map(|domain| format!("@{domain}")), suffix.map(str::to_owned))
+    let domain = if handle.is_some() {
+        handle_domain
+    } else {
+        label_domain
+    };
+    (
+        format!("@{user}"),
+        domain.map(|domain| format!("@{domain}")),
+        suffix.map(str::to_owned),
+    )
 }
 
 /// Peer host whose cached server logo may decorate a rendered mention. A
@@ -299,7 +333,10 @@ mod tests {
     #[test]
     fn reply_defaults_prefer_bound_mentions_without_copying_profile_links() {
         let aliases = std::collections::BTreeMap::from([
-            ("label@author.example".to_owned(), Some("remote@canonical.example".to_owned())),
+            (
+                "label@author.example".to_owned(),
+                Some("remote@canonical.example".to_owned()),
+            ),
             ("conflict@author.example".to_owned(), None),
         ]);
         assert_eq!(
@@ -323,7 +360,11 @@ mod tests {
         );
         assert_eq!(
             mention_parts(Some("cat@peer.example"), "@cat@peer.example (bot)"),
-            ("@cat".into(), Some("@peer.example".into()), Some("(bot)".into()))
+            (
+                "@cat".into(),
+                Some("@peer.example".into()),
+                Some("(bot)".into())
+            )
         );
         // A label that omits the domain still shows the resolved one.
         assert_eq!(
@@ -335,7 +376,10 @@ mod tests {
             ("@cat".into(), Some("@peer.example".into()), None)
         );
         // A resolved local account shows no domain, even if the label states one.
-        assert_eq!(mention_parts(Some("friend"), "@friend"), ("@friend".into(), None, None));
+        assert_eq!(
+            mention_parts(Some("friend"), "@friend"),
+            ("@friend".into(), None, None)
+        );
         assert_eq!(
             mention_parts(Some("friend"), "@friend@other.example"),
             ("@friend".into(), None, None)
@@ -385,11 +429,16 @@ mod tests {
     fn rich_labels_keep_their_markup() {
         let children = vec![
             HtmlInline::Text("@cat".into()),
-            HtmlInline::Emoji { name: "blob".into() },
+            HtmlInline::Emoji {
+                name: "blob".into(),
+            },
         ];
         assert_eq!(plain_label(&children), None);
         assert_eq!(inline_label(&children), "@cat:blob:");
-        assert_eq!(plain_label(&[HtmlInline::Text("@cat".into())]), Some("@cat".into()));
+        assert_eq!(
+            plain_label(&[HtmlInline::Text("@cat".into())]),
+            Some("@cat".into())
+        );
     }
 
     #[cfg(feature = "server")]

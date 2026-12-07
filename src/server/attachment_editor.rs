@@ -77,7 +77,12 @@ fn frame_document(
     nonce: uuid::fmt::Simple,
     max: u64,
 ) -> String {
-    let attribute = |value: &str| value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+    let attribute = |value: &str| {
+        value
+            .replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+    };
     let editor_url = attribute(&action.url);
     let protocol = attribute(&action.protocol);
     let action_id = attribute(&action.id);

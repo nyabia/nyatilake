@@ -87,7 +87,9 @@ impl UnicodeEmoji {
             EmojiGroup::Symbols => " symbols",
             EmojiGroup::Flags => " flags",
         };
-        self.keywords.strip_suffix(category).unwrap_or(&self.keywords)
+        self.keywords
+            .strip_suffix(category)
+            .unwrap_or(&self.keywords)
     }
 }
 
@@ -276,7 +278,9 @@ mod tests {
         assert!(unicode_matches("grinning").iter().any(|e| e.emoji == "😀"));
         assert!(unicode_matches("활짝").iter().any(|e| e.emoji == "😀"));
         assert!(unicode_matches("😀").iter().any(|e| e.emoji == "😀"));
-        assert!(unicode_matches("south korea").iter().any(|e| e.emoji == "🇰🇷"));
+        assert!(unicode_matches("south korea")
+            .iter()
+            .any(|e| e.emoji == "🇰🇷"));
         assert!(unicode_matches(":heart:").iter().any(|e| e.emoji == "❤️"));
         // Every catalog entry points at a generated Twemoji file name.
         for entry in unicode_matches("") {

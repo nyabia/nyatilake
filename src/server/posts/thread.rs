@@ -1,11 +1,14 @@
 use super::{hydration::hydrate, share};
-use crate::models::{feed::FeedPage, note::{Note, NoteThread}, note_id::{note_db_id, note_path_id}};
+use crate::models::{
+    feed::FeedPage,
+    note::{Note, NoteThread},
+    note_id::{note_db_id, note_path_id},
+};
 use crate::server::{
-    auth,
-    db,
-    note_row::NoteRow,
+    auth, db,
     feeds::page,
     note_access::visible_notes,
+    note_row::NoteRow,
     schema::{note_redrafts, notes},
 };
 use diesel::{pg::Pg, prelude::*};
@@ -34,9 +37,15 @@ pub async fn lookup_notes_as(
     hydrate(&mut conn, rows, viewer).await
 }
 
-pub(in crate::server) fn note_ids_for_path(id: &str) -> notes::BoxedQuery<'static, Pg, diesel::sql_types::Text> {
+pub(in crate::server) fn note_ids_for_path(
+    id: &str,
+) -> notes::BoxedQuery<'static, Pg, diesel::sql_types::Text> {
     notes::table
-        .filter(notes::id.eq(note_db_id(id)).or(notes::misskey_id.eq(id.to_owned())))
+        .filter(
+            notes::id
+                .eq(note_db_id(id))
+                .or(notes::misskey_id.eq(id.to_owned())),
+        )
         // Choose the identity before checking visibility. A hidden imported id
         // must not fall through to a different note with a colliding short id.
         .order(notes::misskey_id.eq(id.to_owned()).desc().nulls_last())

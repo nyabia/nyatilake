@@ -4,9 +4,9 @@ use super::*;
 use crate::server::schema::{
     federation_deliveries, federation_domain_rules, federation_receipts, federation_suspensions,
 };
+use clap::Parser;
 use diesel::prelude::QueryDsl;
 use diesel_async::RunQueryDsl;
-use clap::Parser;
 use dioxus::server::axum::{extract::Path, http::StatusCode, routing::post, Json, Router};
 use std::sync::{atomic::AtomicUsize, Arc};
 use tokio::sync::{Notify, Semaphore};
@@ -100,7 +100,9 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
 
     let fast_app = app.clone();
     let fast_server = tokio::spawn(async move {
-        dioxus::server::axum::serve(fast_listener, fast_app).await.unwrap()
+        dioxus::server::axum::serve(fast_listener, fast_app)
+            .await
+            .unwrap()
     });
     let server =
         tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await.unwrap() });
@@ -123,9 +125,16 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     db::init_pool(&database, 2).await.unwrap();
 
     let mut conn = db::connection().await.unwrap();
-    fixtures::insert_account(&mut conn, "sender", "delivery_test", "Delivery test", None, false)
-        .await
-        .unwrap();
+    fixtures::insert_account(
+        &mut conn,
+        "sender",
+        "delivery_test",
+        "Delivery test",
+        None,
+        false,
+    )
+    .await
+    .unwrap();
     for id in ["first", "second", "third"] {
         let payload = serde_json::json!({"id":format!("https://local.example/activities/{id}"),"type":"Delete","actor":"https://local.example/ap/actors/sender","object":"https://local.example/ap/notes/example"});
         fixtures::insert_delivery(&mut conn, id, &format!("{origin}/inbox"), payload)
@@ -142,7 +151,9 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     let (js, consumer) = queue().await.unwrap();
     assert_eq!(dispatch_ready(&js).await.unwrap(), 0); // successors stay blocked
     let mut conn = db::connection().await.unwrap();
-    fixtures::expire_dispatch_lease(&mut conn, "first").await.unwrap();
+    fixtures::expire_dispatch_lease(&mut conn, "first")
+        .await
+        .unwrap();
     drop(conn);
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
 
@@ -156,7 +167,9 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
 
     // Recover a worker that died after claiming but before its HTTP request.
     let mut conn = db::connection().await.unwrap();
-    fixtures::expire_execution_lease(&mut conn, "first").await.unwrap();
+    fixtures::expire_execution_lease(&mut conn, "first")
+        .await
+        .unwrap();
     drop(conn);
 
     let client = network::client(&crate::server::config().federation_test_origins).unwrap();
@@ -189,10 +202,12 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .unwrap();
     assert!(client.get(format!("{origin}/inbox")).send().await.is_ok());
     assert!(client.post(format!("{origin}/inbox")).send().await.is_err());
-    diesel::delete(federation_suspensions::table.filter(federation_suspensions::host.eq(fixture_host)))
-        .execute(&mut policy_conn)
-        .await
-        .unwrap();
+    diesel::delete(
+        federation_suspensions::table.filter(federation_suspensions::host.eq(fixture_host)),
+    )
+    .execute(&mut policy_conn)
+    .await
+    .unwrap();
     drop(policy_conn);
 
     let job = claim(&token).await.unwrap().unwrap();
@@ -201,8 +216,12 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     assert_eq!(dispatch_ready(&js).await.unwrap(), 0);
 
     let mut conn = db::connection().await.unwrap();
-    fixtures::set_next_attempt_now(&mut conn, "first").await.unwrap();
-    fixtures::advance_peer_clock(&mut conn, fixture_host).await.unwrap();
+    fixtures::set_next_attempt_now(&mut conn, "first")
+        .await
+        .unwrap();
+    fixtures::advance_peer_clock(&mut conn, fixture_host)
+        .await
+        .unwrap();
     drop(conn);
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
 
@@ -237,7 +256,9 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         .await
         .unwrap();
     message.double_ack().await.unwrap();
-    fixtures::advance_peer_clock(&mut db::connection().await.unwrap(), fixture_host).await.unwrap();
+    fixtures::advance_peer_clock(&mut db::connection().await.unwrap(), fixture_host)
+        .await
+        .unwrap();
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
     let message = next(&consumer).await;
     let token: Dispatch = serde_json::from_slice(&message.payload).unwrap();
@@ -293,7 +314,9 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     assert!(permitted(&job).await.unwrap());
 
     let mut conn = db::connection().await.unwrap();
-    fixtures::delete_follow(&mut conn, "recipient").await.unwrap();
+    fixtures::delete_follow(&mut conn, "recipient")
+        .await
+        .unwrap();
     drop(conn);
     assert!(!permitted(&job).await.unwrap());
     execute(&client, &job).await.unwrap();
@@ -325,7 +348,12 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     .await
     .unwrap();
 
-    enqueue("parallel_fast", &format!("{fast_origin}/fast"), delete.clone()).await;
+    enqueue(
+        "parallel_fast",
+        &format!("{fast_origin}/fast"),
+        delete.clone(),
+    )
+    .await;
     assert_eq!(dispatch_ready(&js).await.unwrap(), 1);
     tokio::time::timeout(Duration::from_secs(2), fast_done.notified())
         .await

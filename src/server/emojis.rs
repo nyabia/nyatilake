@@ -11,16 +11,19 @@ mod storage;
 use diesel::sql_types::{Array, Bool, Text};
 use serde_json::{json, Value};
 
-pub use admin::{admin_list, category_counts, category_members, import, update_categories, update_metadata, upload};
 pub(crate) use admin::admin_metadata;
+pub use admin::{
+    admin_list, category_counts, category_members, import, update_categories, update_metadata,
+    upload,
+};
 pub use catalog::{find_matches, list, matching_names, picker_group, picker_groups, registered};
-pub use icons::{icon, legacy_icon, remote_icon};
 pub(super) use icons::fetch_remote_icon;
+pub use icons::{icon, legacy_icon, remote_icon};
 pub use publication::object;
 pub(super) use publication::{add_note_tags, add_profile_tags, context, published_tag};
 pub(crate) use remote_import::from_misskey;
-pub use storage::{lock_name, register};
 pub(super) use storage::cleanup_objects;
+pub use storage::{lock_name, register};
 
 const CATEGORY_MAX_CHARS: usize = 100;
 

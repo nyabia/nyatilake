@@ -52,7 +52,11 @@ pub async fn migrate(
         .map_err(internal)?;
         if let Some(quota) = initial_quota {
             diesel::RunQueryDsl::execute(
-                diesel::select(locks::set_config("nyatilake.initial_media_quota_bytes", quota.to_string(), false)),
+                diesel::select(locks::set_config(
+                    "nyatilake.initial_media_quota_bytes",
+                    quota.to_string(),
+                    false,
+                )),
                 &mut conn,
             )
             .map_err(internal)?;

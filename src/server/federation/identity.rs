@@ -1,8 +1,8 @@
 use super::origin;
 use crate::server::schema::{accounts, federation_local_keys, federation_objects, notes};
 use diesel::{
-    prelude::*,
     dsl::{case_when, jsonb_typeof},
+    prelude::*,
     sql_types::Text,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -39,14 +39,10 @@ pub(super) async fn actor(conn: &mut AsyncPgConnection, id: &str) -> QueryResult
         .await
         .optional()?;
     let (uri, suffix) = match imported {
-        Some((misskey_id, misskey_key_suffix)) => (
-            local_actor_uri(id, Some(&misskey_id)),
-            misskey_key_suffix,
-        ),
-        None => (
-            local_actor_uri(id, None),
-            "#main-key".to_owned(),
-        ),
+        Some((misskey_id, misskey_key_suffix)) => {
+            (local_actor_uri(id, Some(&misskey_id)), misskey_key_suffix)
+        }
+        None => (local_actor_uri(id, None), "#main-key".to_owned()),
     };
     Ok(ActorId {
         key: format!("{uri}{suffix}"),
@@ -191,8 +187,7 @@ pub(super) async fn imported_user(
 ) -> QueryResult<Option<(String, String)>> {
     let row = accounts::table
         .inner_join(
-            federation_local_keys::table
-                .on(federation_local_keys::account_id.eq(accounts::id)),
+            federation_local_keys::table.on(federation_local_keys::account_id.eq(accounts::id)),
         )
         .filter(federation_local_keys::misskey_id.eq(Some(id)))
         .filter(accounts::host.is_null())

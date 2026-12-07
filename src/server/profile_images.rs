@@ -1,5 +1,6 @@
 use super::{
-    accounts::UserRow, auth, db, media, outbox,
+    accounts::UserRow,
+    auth, db, media, outbox,
     schema::{accounts, blocks, media as files, misskey_profile_assets, site_settings},
 };
 use crate::models::account::{Account, ProfileImage};
@@ -36,13 +37,21 @@ pub(super) async fn visible(id: &str, viewer: Option<&str>) -> Result<bool, Serv
     let allowed = if let Some(viewer) = viewer {
         diesel::select(diesel::dsl::exists(
             accounts::table
-                .filter(accounts::avatar_media_id.eq(id).or(accounts::banner_media_id.eq(id)))
+                .filter(
+                    accounts::avatar_media_id
+                        .eq(id)
+                        .or(accounts::banner_media_id.eq(id)),
+                )
                 .filter(accounts::host.is_null())
                 .filter(accounts::is_suspended.eq(false))
                 .filter(diesel::dsl::not(diesel::dsl::exists(
                     blocks::table.filter(
-                        blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(viewer))
-                            .or(blocks::blocker_id.eq(viewer).and(blocks::blocked_id.eq(accounts::id))),
+                        blocks::blocker_id
+                            .eq(accounts::id)
+                            .and(blocks::blocked_id.eq(viewer))
+                            .or(blocks::blocker_id
+                                .eq(viewer)
+                                .and(blocks::blocked_id.eq(accounts::id))),
                     ),
                 ))),
         ))
@@ -51,7 +60,11 @@ pub(super) async fn visible(id: &str, viewer: Option<&str>) -> Result<bool, Serv
     } else {
         diesel::select(diesel::dsl::exists(
             accounts::table
-                .filter(accounts::avatar_media_id.eq(id).or(accounts::banner_media_id.eq(id)))
+                .filter(
+                    accounts::avatar_media_id
+                        .eq(id)
+                        .or(accounts::banner_media_id.eq(id)),
+                )
                 .filter(accounts::host.is_null())
                 .filter(accounts::is_suspended.eq(false))
                 .filter(diesel::dsl::not(diesel::dsl::exists(
@@ -72,8 +85,18 @@ pub(super) async fn assign(
 ) -> QueryResult<usize> {
     let account = diesel::update(accounts::table.find(owner));
     match slot {
-        ProfileImage::Avatar => account.set(accounts::avatar_media_id.eq(id)).execute(conn).await,
-        ProfileImage::Banner => account.set(accounts::banner_media_id.eq(id)).execute(conn).await,
+        ProfileImage::Avatar => {
+            account
+                .set(accounts::avatar_media_id.eq(id))
+                .execute(conn)
+                .await
+        }
+        ProfileImage::Banner => {
+            account
+                .set(accounts::banner_media_id.eq(id))
+                .execute(conn)
+                .await
+        }
     }
 }
 
@@ -270,11 +293,19 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
     let guest_denied = site_settings::table
         .filter(site_settings::guest_content.eq("none"))
         .select(site_settings::id);
-    let viewer = viewer.as_ref().map(|user| user.id.as_str()).into_sql::<Nullable<Text>>();
+    let viewer = viewer
+        .as_ref()
+        .map(|user| user.id.as_str())
+        .into_sql::<Nullable<Text>>();
     let blocked = blocks::table
         .filter(
-            blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.nullable().eq(viewer))
-                .or(blocks::blocker_id.nullable().eq(viewer).and(blocks::blocked_id.eq(accounts::id))),
+            blocks::blocker_id
+                .eq(accounts::id)
+                .and(blocks::blocked_id.nullable().eq(viewer))
+                .or(blocks::blocker_id
+                    .nullable()
+                    .eq(viewer)
+                    .and(blocks::blocked_id.eq(accounts::id))),
         )
         .select(blocks::blocker_id);
     let result = accounts::table

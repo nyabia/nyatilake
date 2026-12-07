@@ -7,7 +7,12 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Direction { Up, Down, Left, Right }
+pub(super) enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
 
 impl Direction {
     pub(super) const ALL: [Self; 4] = [Self::Up, Self::Down, Self::Left, Self::Right];
@@ -18,7 +23,8 @@ impl Direction {
             Self::Down => Message::DeckDown,
             Self::Left => Message::DeckLeft,
             Self::Right => Message::DeckRight,
-        }.text()
+        }
+        .text()
     }
 }
 
@@ -37,16 +43,33 @@ impl CellEdit {
 
 #[derive(Clone)]
 pub(super) enum DeckChange {
-    Edit { id: String, edit: CellEdit },
-    Insert { anchor: String, direction: Direction, id: String },
-    Move { id: String, direction: Direction },
-    Remove { id: String },
-    Start { id: String },
+    Edit {
+        id: String,
+        edit: CellEdit,
+    },
+    Insert {
+        anchor: String,
+        direction: Direction,
+        id: String,
+    },
+    Move {
+        id: String,
+        direction: Direction,
+    },
+    Remove {
+        id: String,
+    },
+    Start {
+        id: String,
+    },
 }
 
 fn position(layout: &DeckLayout, id: &str) -> Option<(usize, usize)> {
     layout.stacks.iter().enumerate().find_map(|(stack, cells)| {
-        cells.iter().position(|cell| cell.id == id).map(|row| (stack, row))
+        cells
+            .iter()
+            .position(|cell| cell.id == id)
+            .map(|row| (stack, row))
     })
 }
 
@@ -70,7 +93,10 @@ pub(super) fn column_for(kind: &DeckKind) -> Option<Column> {
     })
 }
 
-pub(super) fn note_cell<'a>(layout: &'a DeckLayout, place: Option<&NotePlacement>) -> Option<&'a DeckCell> {
+pub(super) fn note_cell<'a>(
+    layout: &'a DeckLayout,
+    place: Option<&NotePlacement>,
+) -> Option<&'a DeckCell> {
     if let Some(place) = place {
         if let Some(id) = &place.deck_cell {
             return cell(layout, id).filter(|cell| column_for(&cell.kind) == Some(place.column));
@@ -79,10 +105,16 @@ pub(super) fn note_cell<'a>(layout: &'a DeckLayout, place: Option<&NotePlacement
             return cells(layout).find(|cell| column_for(&cell.kind) == Some(place.column));
         }
     }
-    cells(layout).find(|cell| column_for(&cell.kind).is_some_and(|column| column != Column::Notifications))
+    cells(layout)
+        .find(|cell| column_for(&cell.kind).is_some_and(|column| column != Column::Notifications))
 }
 
-pub(super) fn can_move(layout: &DeckLayout, stack: usize, row: usize, direction: Direction) -> bool {
+pub(super) fn can_move(
+    layout: &DeckLayout,
+    stack: usize,
+    row: usize,
+    direction: Direction,
+) -> bool {
     let height = layout.stacks[stack].len();
     match direction {
         Direction::Up => row > 0,
@@ -93,10 +125,20 @@ pub(super) fn can_move(layout: &DeckLayout, stack: usize, row: usize, direction:
 }
 
 fn empty(id: &str) -> DeckCell {
-    DeckCell { id: id.to_owned(), kind: DeckKind::Empty, width: DeckWidth::Auto, height: DeckHeight::Fill }
+    DeckCell {
+        id: id.to_owned(),
+        kind: DeckKind::Empty,
+        width: DeckWidth::Auto,
+        height: DeckHeight::Fill,
+    }
 }
 
-fn insert(stacks: &mut Vec<Vec<DeckCell>>, anchor: (usize, usize), direction: Direction, cell: DeckCell) {
+fn insert(
+    stacks: &mut Vec<Vec<DeckCell>>,
+    anchor: (usize, usize),
+    direction: Direction,
+    cell: DeckCell,
+) {
     let (stack, row) = anchor;
     match direction {
         Direction::Up => stacks[stack].insert(row, cell),
@@ -122,7 +164,11 @@ fn relocate(stacks: &mut Vec<Vec<DeckCell>>, stack: usize, row: usize, direction
                     stacks.remove(stack);
                 }
             } else {
-                let edge = if direction == Direction::Right { stack + 1 } else { stack };
+                let edge = if direction == Direction::Right {
+                    stack + 1
+                } else {
+                    stack
+                };
                 stacks.insert(edge, vec![cell]);
             }
         }
@@ -135,7 +181,9 @@ impl DeckChange {
         let names = original.widget_names(&Message::DeckWidget.text());
         for cell in layout.stacks.iter_mut().flatten() {
             if let DeckKind::Widgets { name, .. } = &mut cell.kind {
-                if name.is_none() { *name = names.get(&cell.id).cloned(); }
+                if name.is_none() {
+                    *name = names.get(&cell.id).cloned();
+                }
             }
         }
         match self {
@@ -145,17 +193,28 @@ impl DeckChange {
                     let mut kind = kind.clone();
                     if let DeckKind::Widgets { name: None, .. } = &kind {
                         let name = layout.next_widget_name(&Message::DeckWidget.text(), id);
-                        if let DeckKind::Widgets { name: slot, .. } = &mut kind { *slot = Some(name); }
+                        if let DeckKind::Widgets { name: slot, .. } = &mut kind {
+                            *slot = Some(name);
+                        }
                     }
                     layout.stacks[stack][row].kind = kind;
                 }
                 let cell = &mut layout.stacks[stack][row];
-                if let Some(width) = edit.width { cell.width = width; }
-                if let Some(height) = edit.height { cell.height = height; }
+                if let Some(width) = edit.width {
+                    cell.width = width;
+                }
+                if let Some(height) = edit.height {
+                    cell.height = height;
+                }
             }
-            Self::Insert { anchor, direction, id } => {
+            Self::Insert {
+                anchor,
+                direction,
+                id,
+            } => {
                 let anchor = position(original, anchor)?;
-                if cells(original).count() >= DeckLayout::MAX_CELLS || cell(original, id).is_some() {
+                if cells(original).count() >= DeckLayout::MAX_CELLS || cell(original, id).is_some()
+                {
                     return None;
                 }
                 insert(&mut layout.stacks, anchor, *direction, empty(id));
@@ -170,10 +229,14 @@ impl DeckChange {
             Self::Remove { id } => {
                 let (stack, row) = position(original, id)?;
                 layout.stacks[stack].remove(row);
-                if layout.stacks[stack].is_empty() { layout.stacks.remove(stack); }
+                if layout.stacks[stack].is_empty() {
+                    layout.stacks.remove(stack);
+                }
             }
             Self::Start { id } if original.stacks.is_empty() => {
-                layout = DeckLayout { stacks: vec![vec![empty(id)]] };
+                layout = DeckLayout {
+                    stacks: vec![vec![empty(id)]],
+                };
             }
             Self::Start { .. } => return None,
         }
@@ -184,7 +247,9 @@ impl DeckChange {
         match self {
             Self::Start { id } | Self::Move { id, .. } | Self::Edit { id, .. } => id.clone(),
             Self::Insert { anchor, .. } => anchor.clone(),
-            Self::Remove { .. } => cells(layout).next().map_or_else(String::new, |cell| cell.id.clone()),
+            Self::Remove { .. } => cells(layout)
+                .next()
+                .map_or_else(String::new, |cell| cell.id.clone()),
         }
     }
 }
@@ -194,15 +259,29 @@ mod tests {
     use super::*;
 
     fn insert_at(layout: &DeckLayout, anchor: &str, id: &str, direction: Direction) -> DeckLayout {
-        DeckChange::Insert { anchor: anchor.into(), id: id.into(), direction }.apply(layout).unwrap()
+        DeckChange::Insert {
+            anchor: anchor.into(),
+            id: id.into(),
+            direction,
+        }
+        .apply(layout)
+        .unwrap()
     }
 
     fn move_to(layout: &DeckLayout, id: &str, direction: Direction) -> Option<DeckLayout> {
-        DeckChange::Move { id: id.into(), direction }.apply(layout)
+        DeckChange::Move {
+            id: id.into(),
+            direction,
+        }
+        .apply(layout)
     }
 
     fn ids(layout: &DeckLayout) -> Vec<Vec<&str>> {
-        layout.stacks.iter().map(|stack| stack.iter().map(|cell| cell.id.as_str()).collect()).collect()
+        layout
+            .stacks
+            .iter()
+            .map(|stack| stack.iter().map(|cell| cell.id.as_str()).collect())
+            .collect()
     }
 
     #[test]
@@ -212,13 +291,28 @@ mod tests {
         let deck = insert_at(&deck, "local", "bottom", Direction::Down);
         let deck = insert_at(&deck, "bottom", "between", Direction::Right);
         let deck = insert_at(&deck, "top", "left", Direction::Left);
-        assert_eq!(ids(&deck), [vec!["home"], vec!["left"], vec!["top", "local", "bottom"], vec!["between"], vec!["social"], vec!["notifications"]]);
-        assert!(matches!(cell(&deck, "between").unwrap().kind, DeckKind::Empty));
+        assert_eq!(
+            ids(&deck),
+            [
+                vec!["home"],
+                vec!["left"],
+                vec!["top", "local", "bottom"],
+                vec!["between"],
+                vec!["social"],
+                vec!["notifications"]
+            ]
+        );
+        assert!(matches!(
+            cell(&deck, "between").unwrap().kind,
+            DeckKind::Empty
+        ));
     }
 
     #[test]
     fn moving_across_stacks_cleans_up_empty_stacks_and_can_split_an_outer_stack() {
-        let deck = DeckLayout { stacks: vec![vec![empty("a")], vec![empty("b"), empty("c")]] };
+        let deck = DeckLayout {
+            stacks: vec![vec![empty("a")], vec![empty("b"), empty("c")]],
+        };
         assert!(move_to(&deck, "a", Direction::Left).is_none());
         let deck = move_to(&deck, "a", Direction::Right).unwrap();
         let deck = move_to(&deck, "a", Direction::Down).unwrap();
@@ -230,8 +324,12 @@ mod tests {
 
     #[test]
     fn final_removal_can_be_recovered_without_resurrecting_deleted_content() {
-        let deck = DeckLayout { stacks: vec![vec![empty("last")]] };
-        let deleted = DeckChange::Remove { id: "last".into() }.apply(&deck).unwrap();
+        let deck = DeckLayout {
+            stacks: vec![vec![empty("last")]],
+        };
+        let deleted = DeckChange::Remove { id: "last".into() }
+            .apply(&deck)
+            .unwrap();
         let add = DeckChange::Start { id: "fresh".into() };
         assert!(deleted.stacks.is_empty());
         assert!(add.apply(&deck).is_none());
@@ -240,9 +338,17 @@ mod tests {
 
     #[test]
     fn duplicates_open_exact_origin_and_removed_origin_does_not_pick_another_duplicate() {
-        let mut deck = DeckLayout { stacks: vec![vec![empty("a"), empty("b")]] };
-        for cell in &mut deck.stacks[0] { cell.kind = DeckKind::Local; }
-        let place = NotePlacement { column: Column::Local, deck_cell: Some("b".into()), from: Workspace::Timeline };
+        let mut deck = DeckLayout {
+            stacks: vec![vec![empty("a"), empty("b")]],
+        };
+        for cell in &mut deck.stacks[0] {
+            cell.kind = DeckKind::Local;
+        }
+        let place = NotePlacement {
+            column: Column::Local,
+            deck_cell: Some("b".into()),
+            from: Workspace::Timeline,
+        };
         assert_eq!(note_cell(&deck, Some(&place)).unwrap().id, "b");
         let removed = DeckChange::Remove { id: "b".into() }.apply(&deck).unwrap();
         assert!(note_cell(&removed, Some(&place)).is_none());
@@ -254,7 +360,14 @@ mod tests {
         let mut latest = DeckLayout::default();
         latest.stacks[0][0].kind = DeckKind::Local;
         latest.stacks[0][0].height = DeckHeight::Fit;
-        let change = DeckChange::Edit { id: "home".into(), edit: CellEdit { kind: None, width: Some(DeckWidth::Pixels(280)), height: None } };
+        let change = DeckChange::Edit {
+            id: "home".into(),
+            edit: CellEdit {
+                kind: None,
+                width: Some(DeckWidth::Pixels(280)),
+                height: None,
+            },
+        };
         let edited = change.apply(&latest).unwrap();
         let cell = cell(&edited, "home").unwrap();
         assert_eq!(cell.kind, DeckKind::Local);
@@ -265,12 +378,23 @@ mod tests {
     #[test]
     fn widget_names_survive_rename_removal_and_reuse_gaps() {
         fn change(deck: &DeckLayout, id: &str, name: Option<&str>) -> DeckLayout {
-            DeckChange::Edit { id: id.into(), edit: CellEdit {
-                kind: Some(DeckKind::Widgets { name: name.map(str::to_owned), widgets: vec!["missing:key".into()] }),
-                width: None, height: None,
-            }}.apply(deck).unwrap()
+            DeckChange::Edit {
+                id: id.into(),
+                edit: CellEdit {
+                    kind: Some(DeckKind::Widgets {
+                        name: name.map(str::to_owned),
+                        widgets: vec!["missing:key".into()],
+                    }),
+                    width: None,
+                    height: None,
+                },
+            }
+            .apply(deck)
+            .unwrap()
         }
-        let deck = DeckLayout { stacks: vec![vec![empty("a"), empty("b"), empty("c"), empty("d")]] };
+        let deck = DeckLayout {
+            stacks: vec![vec![empty("a"), empty("b"), empty("c"), empty("d")]],
+        };
         let mut deck = change(&deck, "a", None);
         deck.stacks[0][1].width = DeckWidth::Pixels(300);
         deck.stacks[0][1].height = DeckHeight::Fit;
@@ -293,11 +417,20 @@ mod tests {
 
     #[test]
     fn editing_legacy_layout_freezes_other_generated_names() {
-        let deck: DeckLayout = serde_json::from_str(r#"{"stacks":[[
+        let deck: DeckLayout = serde_json::from_str(
+            r#"{"stacks":[[
             {"id":"a","kind":{"widget":"a"},"height":"fill"},
             {"id":"b","kind":{"widget":"b"},"height":"fill"}
-        ]]}"#).unwrap();
+        ]]}"#,
+        )
+        .unwrap();
         let deck = DeckChange::Remove { id: "a".into() }.apply(&deck).unwrap();
-        assert_eq!(cell(&deck, "b").unwrap().kind, DeckKind::Widgets { name: Some("위젯 2".into()), widgets: vec!["b".into()] });
+        assert_eq!(
+            cell(&deck, "b").unwrap().kind,
+            DeckKind::Widgets {
+                name: Some("위젯 2".into()),
+                widgets: vec!["b".into()]
+            }
+        );
     }
 }

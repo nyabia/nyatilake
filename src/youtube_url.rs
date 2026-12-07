@@ -70,13 +70,14 @@ mod tests {
     use super::youtube_video_id;
 
     fn id(url: &str) -> Option<String> {
-        youtube_video_id(url).inspect(|found| {
-            assert_eq!(found.len(), 11);
-            assert!(found
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
-        })
-        .map(|found| found.to_owned())
+        youtube_video_id(url)
+            .inspect(|found| {
+                assert_eq!(found.len(), 11);
+                assert!(found
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+            })
+            .map(|found| found.to_owned())
     }
 
     #[test]

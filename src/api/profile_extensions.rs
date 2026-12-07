@@ -1,4 +1,7 @@
-use crate::{contracts::profile_extensions::{Change, Editor}, models::account::Account};
+use crate::{
+    contracts::profile_extensions::{Change, Editor},
+    models::account::Account,
+};
 use dioxus::prelude::*;
 
 #[get("/api/settings/profile/editor")]

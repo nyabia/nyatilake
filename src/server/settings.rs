@@ -2,15 +2,16 @@ pub(crate) mod deck;
 pub(crate) mod profile;
 
 use super::{
-    accounts::UserRow, auth, db,
+    accounts::UserRow,
+    auth, db,
     schema::{account_appearance, accounts, media, site_settings},
 };
 use crate::models::{
     account::Account,
-    membership::AccountMediaQuota,
-    preferences::{Appearance, ColorTheme, DisplayMode, FontSize, UpdateSettings, UserSettings},
     feed::FeedKind,
+    membership::AccountMediaQuota,
     note::Visibility,
+    preferences::{Appearance, ColorTheme, DisplayMode, FontSize, UpdateSettings, UserSettings},
 };
 use diesel::{prelude::*, OptionalExtension};
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -100,11 +101,20 @@ pub async fn update_as(
     for_user(user).await
 }
 
-pub async fn update_profile(display_name: String, bio: String, is_cat: Option<bool>) -> Result<Account, ServerFnError> {
+pub async fn update_profile(
+    display_name: String,
+    bio: String,
+    is_cat: Option<bool>,
+) -> Result<Account, ServerFnError> {
     let user = auth::mutation_user().await?;
-    Ok(update_fields(user, Some((&display_name, &bio)), None, is_cat.map(profile::Edit::LegacyCat))
-        .await?
-        .account(false))
+    Ok(update_fields(
+        user,
+        Some((&display_name, &bio)),
+        None,
+        is_cat.map(profile::Edit::LegacyCat),
+    )
+    .await?
+    .account(false))
 }
 
 pub async fn update_display(display_mode: DisplayMode) -> Result<DisplayMode, ServerFnError> {
@@ -442,7 +452,12 @@ async fn update_fields(
                 Some(
                     accounts::table
                         .find(&user.id)
-                        .select((accounts::display_name, accounts::bio, accounts::extension_properties, accounts::extension_revision))
+                        .select((
+                            accounts::display_name,
+                            accounts::bio,
+                            accounts::extension_properties,
+                            accounts::extension_revision,
+                        ))
                         .for_update()
                         .first::<(String, String, serde_json::Value, i64)>(conn)
                         .await
@@ -470,9 +485,11 @@ async fn update_fields(
                 .await
                 .map_err(db::internal)?;
 
-            if previous_profile
-                .is_some_and(|(name, bio, _, revision)| name != updated.display_name || bio != updated.bio || revision != updated.extension_revision)
-            {
+            if previous_profile.is_some_and(|(name, bio, _, revision)| {
+                name != updated.display_name
+                    || bio != updated.bio
+                    || revision != updated.extension_revision
+            }) {
                 super::federation::outgoing::enqueue_actor_updated(conn, &user.id).await?;
             }
 
@@ -531,7 +548,10 @@ pub async fn set_quota(username: String, quota: AccountMediaQuota) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::{media::row::MediaRow, schema::{account_appearance, accounts, outbox}};
+    use crate::server::{
+        media::row::MediaRow,
+        schema::{account_appearance, accounts, outbox},
+    };
     use clap::Parser;
     use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
@@ -544,18 +564,34 @@ mod tests {
         conn.begin_test_transaction().await.unwrap();
         let owner = "rendition_quota";
         diesel::insert_into(accounts::table)
-            .values((accounts::id.eq(owner), accounts::username.eq(owner),
-                accounts::display_name.eq(owner), accounts::password_hash.eq("!")))
-            .execute(&mut conn).await.unwrap();
+            .values((
+                accounts::id.eq(owner),
+                accounts::username.eq(owner),
+                accounts::display_name.eq(owner),
+                accounts::password_hash.eq("!"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
 
-        for (id, size, preview) in [("large_image", 103_i64, Some(21_i64)), ("legacy_image", 47, None)] {
+        for (id, size, preview) in [
+            ("large_image", 103_i64, Some(21_i64)),
+            ("legacy_image", 47, None),
+        ] {
             let row = diesel::insert_into(media::table)
-                .values((media::id.eq(id), media::owner_id.eq(owner), media::storage_key.eq(id),
-                    media::mime_type.eq("image/webp"), media::size_bytes.eq(size),
+                .values((
+                    media::id.eq(id),
+                    media::owner_id.eq(owner),
+                    media::storage_key.eq(id),
+                    media::mime_type.eq("image/webp"),
+                    media::size_bytes.eq(size),
                     media::preview_storage_key.eq(preview.map(|_| "large_preview")),
-                    media::preview_size_bytes.eq(preview)))
+                    media::preview_size_bytes.eq(preview),
+                ))
                 .returning(MediaRow::as_returning())
-                .get_result::<MediaRow>(&mut conn).await.unwrap();
+                .get_result::<MediaRow>(&mut conn)
+                .await
+                .unwrap();
             assert_eq!(row.attachment().size_bytes, Some(size));
         }
         assert_eq!(used_bytes(&mut conn, owner).await.unwrap(), 171);
@@ -564,8 +600,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn appearance_update_commits_with_its_event_or_not_at_all() {
-        crate::server::CONFIG
-            .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(url.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
@@ -600,7 +635,14 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(stored, ("dark".to_owned(), Some("#aabbcc".to_owned()), "large".to_owned()));
+        assert_eq!(
+            stored,
+            (
+                "dark".to_owned(),
+                Some("#aabbcc".to_owned()),
+                "large".to_owned()
+            )
+        );
         assert_eq!(
             account_appearance::table
                 .find("appearance_owner")
@@ -652,14 +694,8 @@ mod tests {
             .await
             .unwrap();
 
-        let rejected = store_appearance(
-            &mut conn,
-            "appearance_owner",
-            "light",
-            None,
-            "small",
-        )
-        .await;
+        let rejected =
+            store_appearance(&mut conn, "appearance_owner", "light", None, "small").await;
         assert!(matches!(
             rejected,
             Err(ServerFnError::ServerError { code: 503, .. })
@@ -692,8 +728,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn default_visibility_changes_alone_and_keeps_appearance() {
-        crate::server::CONFIG
-            .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(url.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
@@ -789,8 +824,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn mobile_primary_feed_is_per_account_and_survives_unrelated_writes() {
-        crate::server::CONFIG
-            .get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(url.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
@@ -810,31 +844,70 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert_eq!(read_preferences(&mut conn, owner).await.unwrap().mobile_primary_feed, FeedKind::Home);
+        assert_eq!(
+            read_preferences(&mut conn, owner)
+                .await
+                .unwrap()
+                .mobile_primary_feed,
+            FeedKind::Home
+        );
 
-        store_mobile_primary_feed(&mut conn, owner, FeedKind::Local).await.unwrap();
-        store_appearance(&mut conn, owner, "dark", None, "large").await.unwrap();
-        store_default_visibility(&mut conn, owner, Some("followers")).await.unwrap();
+        store_mobile_primary_feed(&mut conn, owner, FeedKind::Local)
+            .await
+            .unwrap();
+        store_appearance(&mut conn, owner, "dark", None, "large")
+            .await
+            .unwrap();
+        store_default_visibility(&mut conn, owner, Some("followers"))
+            .await
+            .unwrap();
         diesel::update(accounts::table.find(owner))
             .set(accounts::display_mode.eq("deck"))
             .execute(&mut conn)
             .await
             .unwrap();
-        assert_eq!(read_preferences(&mut conn, owner).await.unwrap().mobile_primary_feed, FeedKind::Local);
-        assert_eq!(read_preferences(&mut conn, other).await.unwrap().mobile_primary_feed, FeedKind::Home);
+        assert_eq!(
+            read_preferences(&mut conn, owner)
+                .await
+                .unwrap()
+                .mobile_primary_feed,
+            FeedKind::Local
+        );
+        assert_eq!(
+            read_preferences(&mut conn, other)
+                .await
+                .unwrap()
+                .mobile_primary_feed,
+            FeedKind::Home
+        );
 
-        store_mobile_primary_feed(&mut conn, owner, FeedKind::Global).await.unwrap();
+        store_mobile_primary_feed(&mut conn, owner, FeedKind::Global)
+            .await
+            .unwrap();
         let preferences = read_preferences(&mut conn, owner).await.unwrap();
         assert_eq!(preferences.mobile_primary_feed, FeedKind::Global);
         assert_eq!(preferences.appearance.theme, ColorTheme::Dark);
         assert_eq!(preferences.appearance.font_size, FontSize::Large);
         assert_eq!(preferences.default_visibility, Some(Visibility::Followers));
         assert_eq!(
-            accounts::table.find(owner).select(accounts::display_mode).first::<String>(&mut conn).await.unwrap(),
+            accounts::table
+                .find(owner)
+                .select(accounts::display_mode)
+                .first::<String>(&mut conn)
+                .await
+                .unwrap(),
             "deck"
         );
 
-        store_mobile_primary_feed(&mut conn, owner, FeedKind::Home).await.unwrap();
-        assert_eq!(read_preferences(&mut conn, owner).await.unwrap().mobile_primary_feed, FeedKind::Home);
+        store_mobile_primary_feed(&mut conn, owner, FeedKind::Home)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_preferences(&mut conn, owner)
+                .await
+                .unwrap()
+                .mobile_primary_feed,
+            FeedKind::Home
+        );
     }
 }

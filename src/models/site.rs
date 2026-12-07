@@ -18,7 +18,9 @@ fn default_site_short_name() -> String {
 }
 
 pub(crate) fn display_site_short_name(value: Option<String>) -> String {
-    value.filter(|value| !value.is_empty()).unwrap_or_else(default_site_short_name)
+    value
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(default_site_short_name)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

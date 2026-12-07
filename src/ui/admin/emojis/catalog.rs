@@ -30,7 +30,10 @@ pub(super) fn Catalog(q: String) -> Element {
                 .items
                 .into_iter()
                 .map(|item| Row {
-                    source: Choice { name: item.name, host: Some(item.host) },
+                    source: Choice {
+                        name: item.name,
+                        host: Some(item.host),
+                    },
                     preview: item.preview_url,
                 })
                 .collect::<Vec<_>>();

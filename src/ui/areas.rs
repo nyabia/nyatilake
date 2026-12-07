@@ -1,7 +1,7 @@
 use super::{
     admin,
-    composer::{Composer, ComposerProps},
     composer::publishing::{PublicationOrigin, TransferStatus},
+    composer::{Composer, ComposerProps},
     legal,
     note_navigation::{current_placement, Workspace},
     pages, settings, AppState, Route, SessionStatus, SettingsSection,
@@ -39,11 +39,17 @@ pub(super) fn PrivateLayout() -> Element {
 
 #[cfg(feature = "server")]
 fn redirect_guest() {
-    use dioxus::fullstack::{FullstackContext, http::{header, HeaderValue, StatusCode}};
+    use dioxus::fullstack::{
+        http::{header, HeaderValue, StatusCode},
+        FullstackContext,
+    };
 
     if let Some(context) = FullstackContext::current() {
         context.add_response_header(header::LOCATION, HeaderValue::from_static("/"));
-        context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+        context.add_response_header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
         context.add_response_header(header::VARY, HeaderValue::from_static("Cookie"));
         FullstackContext::commit_http_status(StatusCode::TEMPORARY_REDIRECT, None);
     }
@@ -144,7 +150,10 @@ fn render_public(page: PublicPage) -> Element {
 #[derive(Clone, PartialEq)]
 enum AppPage {
     Workspace,
-    Settings { section: SettingsSection, mobile: bool },
+    Settings {
+        section: SettingsSection,
+        mobile: bool,
+    },
 }
 
 enum AppView {
@@ -405,7 +414,9 @@ pub fn Timeline() -> Element {
 #[component]
 pub fn Settings(section: SettingsSection) -> Element {
     let narrow = use_settings_viewport();
-    let Some(mobile) = narrow() else { return rsx! { super::shared::Loading {} }; };
+    let Some(mobile) = narrow() else {
+        return rsx! { super::shared::Loading {} };
+    };
     let page = AppPage::Settings { section, mobile };
     if mobile {
         rsx! { main { class: "settings-mobile-page", AppContent { page } } }
@@ -420,14 +431,16 @@ fn use_settings_viewport() -> Signal<Option<bool>> {
     {
         let mut listener = use_signal(|| None::<document::Eval>);
         use_effect(move || {
-            let mut eval = document::eval(r#"
+            let mut eval = document::eval(
+                r#"
                 const media = matchMedia('(width <= 47.5em)');
                 const send = () => dioxus.send(media.matches);
                 media.addEventListener('change', send);
                 send();
                 try { await dioxus.recv(); }
                 finally { media.removeEventListener('change', send); }
-            "#);
+            "#,
+            );
             listener.set(Some(eval));
             spawn(async move {
                 while let Ok(matches) = eval.recv::<bool>().await {
@@ -436,7 +449,9 @@ fn use_settings_viewport() -> Signal<Option<bool>> {
             });
         });
         use_drop(move || {
-            if let Some(eval) = *listener.peek() { let _ = eval.send(()); }
+            if let Some(eval) = *listener.peek() {
+                let _ = eval.send(());
+            }
         });
     }
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]

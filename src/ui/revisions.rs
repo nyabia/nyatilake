@@ -22,7 +22,11 @@ pub(super) fn RevisionLink(id: String) -> Element {
     let interactive = (state.interactive)();
     let mut open = use_signal(|| false);
     let mut trigger: Mounted = use_signal(|| None);
-    let href = Route::RevisionPage { id: id.clone(), before: None }.to_string();
+    let href = Route::RevisionPage {
+        id: id.clone(),
+        before: None,
+    }
+    .to_string();
     let label = Message::NoteRevisions.text();
     rsx! {
         a { href, class: "note-history-link", title: &label, aria_label: &label,
@@ -75,7 +79,11 @@ fn RevisionModal(id: String, trigger: Mounted, on_close: EventHandler<()>) -> El
 
     let before = cursor();
     let viewer = (state.viewer_revision)();
-    let modal = ModalActions { trigger, close, page };
+    let modal = ModalActions {
+        trigger,
+        close,
+        page,
+    };
     rsx! {
         dialog { class: "revision-dialog", aria_label: Message::NoteRevisions.text(),
             onmounted: move |event| {
@@ -122,7 +130,10 @@ fn native_dialog(data: &MountedData) -> Option<&web_sys::HtmlDialogElement> {
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 fn focus_without_scroll(element: &web_sys::Element) {
-    use web_sys::{js_sys::{Function, Object, Reflect}, wasm_bindgen::JsCast};
+    use web_sys::{
+        js_sys::{Function, Object, Reflect},
+        wasm_bindgen::JsCast,
+    };
     if let Ok(focus) = Reflect::get(element, &"focus".into()) {
         if let Some(focus) = focus.dyn_ref::<Function>() {
             let options = Object::new();
@@ -140,7 +151,11 @@ fn unmodified_primary_click(event: &MouseEvent) -> bool {
 #[component]
 fn RevisionPageLink(id: String, before: Option<i32>, modal: Option<ModalActions>) -> Element {
     let href = Route::RevisionPage { id, before }.to_string();
-    let label = if before.is_some() { Message::RevisionOlder } else { Message::RevisionLatest };
+    let label = if before.is_some() {
+        Message::RevisionOlder
+    } else {
+        Message::RevisionLatest
+    };
     rsx! {
         a { class: "button revision-page-link", href,
             onclick: move |event: MouseEvent| {
@@ -159,12 +174,19 @@ fn older_version(history: &NoteRevisions, index: usize) -> Option<&NoteRevision>
     if revision <= 0 {
         return None;
     }
-    history.items.get(index + 1).or(history.older_neighbor.as_ref())
+    history
+        .items
+        .get(index + 1)
+        .or(history.older_neighbor.as_ref())
         .filter(|older| older.revision == revision - 1)
 }
 
 fn version_label(revision: i32) -> String {
-    if revision == 0 { Message::RevisionOriginal.text() } else { revision_number(revision) }
+    if revision == 0 {
+        Message::RevisionOriginal.text()
+    } else {
+        revision_number(revision)
+    }
 }
 
 fn snapshot(item: &NoteRevision, history: &NoteRevisions) -> Element {
@@ -194,7 +216,11 @@ fn snapshot(item: &NoteRevision, history: &NoteRevisions) -> Element {
 }
 
 // Comparisons describe actual stored edits, not differences between display plugins.
-fn version_entry(item: &NoteRevision, previous: Option<&NoteRevision>, history: &NoteRevisions) -> Element {
+fn version_entry(
+    item: &NoteRevision,
+    previous: Option<&NoteRevision>,
+    history: &NoteRevisions,
+) -> Element {
     let version = version_label(item.revision);
     rsx! {
         li { key: "{item.revision}", class: "revision-version", "data-revision": item.revision,
@@ -386,14 +412,18 @@ mod tests {
     fn last_visible_version_can_compare_across_a_page_boundary() {
         let mut history = NoteRevisions {
             note_id: "note".to_owned(),
-            remote: false, extension_properties: Default::default(),
+            remote: false,
+            extension_properties: Default::default(),
             editable: false,
             allow_quotes: None,
             items: vec![version(21), version(20), version(19)],
             older_neighbor: Some(version(18)),
             next_before: Some(19),
         };
-        assert_eq!(older_version(&history, 2).map(|item| item.body.as_str()), Some("본문 18"));
+        assert_eq!(
+            older_version(&history, 2).map(|item| item.body.as_str()),
+            Some("본문 18")
+        );
 
         history.older_neighbor = None;
         assert!(older_version(&history, 2).is_none());
@@ -403,7 +433,10 @@ mod tests {
         history.items = vec![version(1), version(0)];
         history.older_neighbor = None;
         history.next_before = None;
-        assert_eq!(older_version(&history, 0).map(|item| item.revision), Some(0));
+        assert_eq!(
+            older_version(&history, 0).map(|item| item.revision),
+            Some(0)
+        );
         assert!(older_version(&history, 1).is_none());
     }
 }

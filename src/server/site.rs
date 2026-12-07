@@ -1,9 +1,8 @@
 use super::{auth, db, schema::site_settings as site};
 use crate::models::site::{
-    display_site_short_name,
-    PolicyKind, ServerRule, ServerRules, SiteInfo, SiteSettings, SiteSettingsGroup,
-    DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SOFTWARE_URL, SERVER_RULE_HINT_LIMIT, SERVER_RULE_LIMIT,
-    SERVER_RULE_TEXT_LIMIT, SERVER_RULE_TOTAL_BYTES,
+    display_site_short_name, PolicyKind, ServerRule, ServerRules, SiteInfo, SiteSettings,
+    SiteSettingsGroup, DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SOFTWARE_URL, SERVER_RULE_HINT_LIMIT,
+    SERVER_RULE_LIMIT, SERVER_RULE_TEXT_LIMIT, SERVER_RULE_TOTAL_BYTES,
 };
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
@@ -16,7 +15,9 @@ pub async fn info() -> Result<SiteInfo, ServerFnError> {
     info_on(&mut conn).await
 }
 
-pub(super) async fn info_on(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteInfo, ServerFnError> {
+pub(super) async fn info_on(
+    conn: &mut diesel_async::AsyncPgConnection,
+) -> Result<SiteInfo, ServerFnError> {
     let (
         name,
         short_name,
@@ -152,7 +153,6 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
             site::registration_open,
             site::display_timezone,
         ))
-
         .first::<(
             String,
             String,
@@ -247,10 +247,15 @@ pub async fn update(
         .filter(|_| general)
         .map(validate_display_timezone)
         .transpose()?;
-    let rule_entries = input.rule_entries.as_ref().filter(|_| policies).map(|entries| {
-        validate_rules(entries)?;
-        serde_json::to_value(entries).map_err(db::internal)
-    }).transpose()?;
+    let rule_entries = input
+        .rule_entries
+        .as_ref()
+        .filter(|_| policies)
+        .map(|entries| {
+            validate_rules(entries)?;
+            serde_json::to_value(entries).map_err(db::internal)
+        })
+        .transpose()?;
 
     let mut conn = db::connection().await?;
     diesel::update(site::table.find(true))
@@ -258,7 +263,9 @@ pub async fn update(
             general.then(|| site::name.eq(&input.name)),
             short_name.map(|value| site::short_name.eq(value)),
             general.then(|| site::description.eq(&input.description)),
-            rule_entries.as_ref().map(|entries| site::rule_entries.eq(entries)),
+            rule_entries
+                .as_ref()
+                .map(|entries| site::rule_entries.eq(entries)),
             software_url.map(|value| site::software_url.eq(value)),
             policies.then(|| site::rules.eq(&input.rules)),
             policies.then(|| site::terms.eq(&input.terms)),
@@ -284,23 +291,32 @@ fn validate_rules(entries: &[ServerRule]) -> Result<(), ServerFnError> {
     let mut ids = HashSet::with_capacity(entries.len());
     let mut bytes = 0;
     for entry in entries {
-        let id = uuid::Uuid::parse_str(&entry.id)
-            .ok()
-            .filter(|id| id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
-                && id.hyphenated().to_string() == entry.id);
+        let id = uuid::Uuid::parse_str(&entry.id).ok().filter(|id| {
+            id.get_version_num() == 4
+                && id.get_variant() == uuid::Variant::RFC4122
+                && id.hyphenated().to_string() == entry.id
+        });
         if id.is_none_or(|id| !ids.insert(id)) {
-            return Err(auth::error(400, "서버 규칙 ID는 중복되지 않는 UUID v4여야 합니다."));
+            return Err(auth::error(
+                400,
+                "서버 규칙 ID는 중복되지 않는 UUID v4여야 합니다.",
+            ));
         }
-        if entry.text.trim().is_empty() || entry.text.chars().count() > SERVER_RULE_TEXT_LIMIT
+        if entry.text.trim().is_empty()
+            || entry.text.chars().count() > SERVER_RULE_TEXT_LIMIT
             || entry.hint.chars().count() > SERVER_RULE_HINT_LIMIT
-            || entry.text.contains('\0') || entry.hint.contains('\0')
+            || entry.text.contains('\0')
+            || entry.hint.contains('\0')
         {
             return Err(auth::error(400, "서버 규칙은 공백이 아닌 300자 이하, 설명은 2,000자 이하여야 하며 NUL 문자를 포함할 수 없습니다."));
         }
         bytes += entry.text.len() + entry.hint.len();
     }
     if bytes > SERVER_RULE_TOTAL_BYTES {
-        return Err(auth::error(400, "서버 규칙과 설명의 합계는 32 KiB까지 입력할 수 있습니다."));
+        return Err(auth::error(
+            400,
+            "서버 규칙과 설명의 합계는 32 KiB까지 입력할 수 있습니다.",
+        ));
     }
     Ok(())
 }
@@ -397,17 +413,40 @@ mod tests {
     #[test]
     fn server_rules_projection_preserves_intro_and_order() {
         let intro = "  기존 규정\n".to_owned();
-        assert_eq!(project_rules(ServerRules { introduction: intro.clone(), entries: vec![] }), intro);
+        assert_eq!(
+            project_rules(ServerRules {
+                introduction: intro.clone(),
+                entries: vec![]
+            }),
+            intro
+        );
         let entries = vec![
-            ServerRule { id: String::new(), text: "첫째".into(), hint: "설명".into() },
-            ServerRule { id: String::new(), text: "둘째".into(), hint: String::new() },
+            ServerRule {
+                id: String::new(),
+                text: "첫째".into(),
+                hint: "설명".into(),
+            },
+            ServerRule {
+                id: String::new(),
+                text: "둘째".into(),
+                hint: String::new(),
+            },
         ];
-        assert_eq!(project_rules(ServerRules { introduction: intro, entries }), "  기존 규정\n\n\n1. 첫째\n설명\n\n2. 둘째");
+        assert_eq!(
+            project_rules(ServerRules {
+                introduction: intro,
+                entries
+            }),
+            "  기존 규정\n\n\n1. 첫째\n설명\n\n2. 둘째"
+        );
     }
 
     #[test]
     fn display_timezone_accepts_iana_names_and_resets_blank_input() {
-        assert_eq!(validate_display_timezone(" Asia/Seoul ").unwrap(), "Asia/Seoul");
+        assert_eq!(
+            validate_display_timezone(" Asia/Seoul ").unwrap(),
+            "Asia/Seoul"
+        );
         assert_eq!(validate_display_timezone("").unwrap(), "UTC");
         assert_eq!(validate_display_timezone("UTC").unwrap(), "UTC");
         assert!(validate_display_timezone("Mars/Olympus").is_err());

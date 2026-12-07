@@ -87,13 +87,23 @@ fn iceshrimp_actor_accepts_only_registered_move_definitions() {
         ("movedToUri", json!("@id")),
         ("movedToUri", json!({"@id": "as:movedTo", "@type": "@id"})),
         ("as", json!(EXT)),
-        ("movedTo", json!({"@id": "https://w3id.org/security#owner", "@type": "@id"})),
+        (
+            "movedTo",
+            json!({"@id": "https://w3id.org/security#owner", "@type": "@id"}),
+        ),
         ("movedTo", json!({"@id": moved_to, "@type": "@vocab"})),
-        ("movedTo", json!({"@id": moved_to, "@type": "@id", "@container": "@set"})),
+        (
+            "movedTo",
+            json!({"@id": moved_to, "@type": "@id", "@container": "@set"}),
+        ),
     ] {
         let mut changed = actor.clone();
         changed["@context"][2][key] = definition;
-        assert!(validate(&changed).is_err(), "accepted {}", changed["@context"][2]);
+        assert!(
+            validate(&changed).is_err(),
+            "accepted {}",
+            changed["@context"][2]
+        );
     }
 }
 
@@ -493,10 +503,22 @@ fn type_scoped_contexts_keep_core_semantics() {
 #[test]
 fn consumed_objects_refuse_directives_and_context_hijacks() {
     for (field, value) in [
-        ("endpoints", json!({"sharedInbox": "https://independent.example/inbox", "@graph": []})),
-        ("publicKey", json!({"id": "https://independent.example/users/1#main-key", "owner": "https://independent.example/users/1", "publicKeyPem": "-----BEGIN PUBLIC KEY-----\npeer\n-----END PUBLIC KEY-----\n", "@graph": []})),
-        ("endpoints", json!({"sharedInbox": "https://independent.example/inbox", "@context": {"sharedInbox": "https://independent.example/vocab#sharedInbox"}})),
-        ("publicKey", json!({"id": "https://independent.example/users/1#main-key", "owner": "https://independent.example/users/1", "publicKeyPem": "-----BEGIN PUBLIC KEY-----\npeer\n-----END PUBLIC KEY-----\n", "@context": {"publicKeyPem": "https://independent.example/vocab#publicKeyPem"}})),
+        (
+            "endpoints",
+            json!({"sharedInbox": "https://independent.example/inbox", "@graph": []}),
+        ),
+        (
+            "publicKey",
+            json!({"id": "https://independent.example/users/1#main-key", "owner": "https://independent.example/users/1", "publicKeyPem": "-----BEGIN PUBLIC KEY-----\npeer\n-----END PUBLIC KEY-----\n", "@graph": []}),
+        ),
+        (
+            "endpoints",
+            json!({"sharedInbox": "https://independent.example/inbox", "@context": {"sharedInbox": "https://independent.example/vocab#sharedInbox"}}),
+        ),
+        (
+            "publicKey",
+            json!({"id": "https://independent.example/users/1#main-key", "owner": "https://independent.example/users/1", "publicKeyPem": "-----BEGIN PUBLIC KEY-----\npeer\n-----END PUBLIC KEY-----\n", "@context": {"publicKeyPem": "https://independent.example/vocab#publicKeyPem"}}),
+        ),
     ] {
         let mut document = json!({
             "@context": [AS, {"indep": EXT, "demoTag": "indep:demoTag"}],

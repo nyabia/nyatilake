@@ -6,12 +6,8 @@
 //! clock (`diesel::dsl::now` plus a Diesel interval) so a test never depends on
 //! the host clock matching the server's.
 use diesel::{
-    dsl::now,
-    expression::IntoSql,
-    pg::expression::extensions::IntervalDsl,
-    prelude::*,
-    sql_types::Timestamptz,
-    NullableExpressionMethods,
+    dsl::now, expression::IntoSql, pg::expression::extensions::IntervalDsl, prelude::*,
+    sql_types::Timestamptz, NullableExpressionMethods,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
@@ -278,7 +274,12 @@ pub(super) async fn insert_mentions(
 ) -> QueryResult<()> {
     let rows = account_ids
         .iter()
-        .map(|account_id| (note_mentions::note_id.eq(note_id), note_mentions::account_id.eq(*account_id)))
+        .map(|account_id| {
+            (
+                note_mentions::note_id.eq(note_id),
+                note_mentions::account_id.eq(*account_id),
+            )
+        })
         .collect::<Vec<_>>();
     diesel::insert_into(note_mentions::table)
         .values(rows)
@@ -308,11 +309,19 @@ pub(super) async fn insert_misskey_recipients(
     Ok(())
 }
 
-pub(super) async fn advance_peer_clock(conn: &mut AsyncPgConnection, authority: &str) -> QueryResult<usize> {
+pub(super) async fn advance_peer_clock(
+    conn: &mut AsyncPgConnection,
+    authority: &str,
+) -> QueryResult<usize> {
     use crate::server::federation::peer::federation_peer_traffic as p;
-    diesel::update(p::table.find((authority, "send")).filter(p::resend_not_before.gt(now)))
-        .set(p::resend_not_before.eq((now_tz() - 1.seconds()).nullable()))
-        .execute(conn).await
+    diesel::update(
+        p::table
+            .find((authority, "send"))
+            .filter(p::resend_not_before.gt(now)),
+    )
+    .set(p::resend_not_before.eq((now_tz() - 1.seconds()).nullable()))
+    .execute(conn)
+    .await
 }
 
 pub(super) fn token(id: &str, generation: i64) -> super::super::Dispatch {
@@ -349,4 +358,3 @@ pub(super) async fn fanout_totals(conn: &mut AsyncPgConnection) -> QueryResult<(
         .await
         .map(|(delivered, failed, attempts)| (delivered, failed, attempts.unwrap_or(0)))
 }
-

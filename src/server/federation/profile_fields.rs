@@ -1,5 +1,8 @@
 use crate::{
-    models::profile_fields::{ProfileField, ProfileFieldInput, ProfileFieldPart, PROFILE_FIELD_LENGTH, PROFILE_FIELD_LIMIT},
+    models::profile_fields::{
+        ProfileField, ProfileFieldInput, ProfileFieldPart, PROFILE_FIELD_LENGTH,
+        PROFILE_FIELD_LIMIT,
+    },
     server::profile_fields::{push_part, safe_href, visit_plain_parts},
 };
 use ego_tree::NodeRef;
@@ -17,17 +20,33 @@ pub(super) fn project(actor: &Value) -> Option<Vec<ProfileField>> {
         // Linked attachments cannot be interpreted without dereferencing them.
         _ => return None,
     };
-    Some(attachments.iter().filter_map(field).take(PROFILE_FIELD_LIMIT).collect())
+    Some(
+        attachments
+            .iter()
+            .filter_map(field)
+            .take(PROFILE_FIELD_LIMIT)
+            .collect(),
+    )
 }
 
 fn property_value(value: &Value) -> bool {
     fn matches_type(kind: &Value) -> bool {
-        matches!(kind.as_str(), Some("PropertyValue" | "schema:PropertyValue"
-            | "http://schema.org#PropertyValue" | "http://schema.org/PropertyValue"
-            | "https://schema.org/PropertyValue"))
+        matches!(
+            kind.as_str(),
+            Some(
+                "PropertyValue"
+                    | "schema:PropertyValue"
+                    | "http://schema.org#PropertyValue"
+                    | "http://schema.org/PropertyValue"
+                    | "https://schema.org/PropertyValue"
+            )
+        )
     }
     value.get("type").is_some_and(|kind| {
-        matches_type(kind) || kind.as_array().is_some_and(|kinds| kinds.iter().any(matches_type))
+        matches_type(kind)
+            || kind
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(matches_type))
     })
 }
 
@@ -41,20 +60,38 @@ fn field(value: &Value) -> Option<ProfileField> {
         return None;
     }
 
-    let raw = ["value", "schema:value", "http://schema.org#value", "http://schema.org/value", "https://schema.org/value"]
-        .iter().find_map(|key| value.get(*key))?.as_str()?;
+    let raw = [
+        "value",
+        "schema:value",
+        "http://schema.org#value",
+        "http://schema.org/value",
+        "https://schema.org/value",
+    ]
+    .iter()
+    .find_map(|key| value.get(*key))?
+    .as_str()?;
     let parts = project_value(raw.trim())?;
-    Some(ProfileField { name: name.to_owned(), value: parts })
+    Some(ProfileField {
+        name: name.to_owned(),
+        value: parts,
+    })
 }
 
 fn project_value(raw: &str) -> Option<Vec<ProfileFieldPart>> {
-    if raw.is_empty() || raw.len() > MAX_HTML_BYTES
-        || raw.chars().any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    if raw.is_empty()
+        || raw.len() > MAX_HTML_BYTES
+        || raw
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
     {
         return None;
     }
     let plain = !raw.contains('<');
-    let mut value = ValueText { parts: Vec::new(), remaining: PROFILE_FIELD_LENGTH, plain };
+    let mut value = ValueText {
+        parts: Vec::new(),
+        remaining: PROFILE_FIELD_LENGTH,
+        plain,
+    };
     if plain && !raw.contains('&') {
         value.push_plain(raw);
     } else {
@@ -74,7 +111,10 @@ fn project_value(raw: &str) -> Option<Vec<ProfileFieldPart>> {
 }
 
 fn prefix(text: &str, count: usize) -> &str {
-    &text[..text.char_indices().nth(count).map_or(text.len(), |(i, _)| i)]
+    &text[..text
+        .char_indices()
+        .nth(count)
+        .map_or(text.len(), |(i, _)| i)]
 }
 
 struct ValueText {
@@ -106,11 +146,15 @@ impl ValueText {
             Node::Text(text) => self.push(text, href),
             Node::Element(el) => match el.name() {
                 "script" | "style" | "noscript" | "template" | "iframe" | "object" | "svg"
-                | "math" | "form" | "textarea" | "button" | "select" | "audio" | "video" => {},
+                | "math" | "form" | "textarea" | "button" | "select" | "audio" | "video" => {}
                 "a" => self.children(node, el.attr("href").and_then(safe_href), depth),
                 "br" => self.push("\n", href),
                 "p" | "div" | "li" => {
-                    if self.parts.last().is_some_and(|part| !part.text.ends_with('\n')) {
+                    if self
+                        .parts
+                        .last()
+                        .is_some_and(|part| !part.text.ends_with('\n'))
+                    {
                         self.push("\n", href);
                     }
                     self.children(node, href, depth);
@@ -118,7 +162,7 @@ impl ValueText {
                 _ => self.children(node, href, depth),
             },
             Node::Document | Node::Fragment => self.children(node, href, depth),
-            _ => {},
+            _ => {}
         }
     }
 

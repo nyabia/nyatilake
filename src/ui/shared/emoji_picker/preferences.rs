@@ -60,7 +60,8 @@ fn load_values(key: &str) -> Vec<String> {
     if let Some(raw) = storage().and_then(|storage| storage.get_item(key).ok().flatten()) {
         let mut values = serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
         values.retain(|value| {
-            crate::models::emoji::local_emoji_name(value).is_some() || nyatilake_mfm::is_display_emoji(value)
+            crate::models::emoji::local_emoji_name(value).is_some()
+                || nyatilake_mfm::is_display_emoji(value)
         });
         return values;
     }
@@ -95,7 +96,10 @@ mod tests {
             history: history.clone(),
             ..Default::default()
         };
-        assert_eq!(preferences.recent().collect::<Vec<_>>(), history[3..17].iter().collect::<Vec<_>>());
+        assert_eq!(
+            preferences.recent().collect::<Vec<_>>(),
+            history[3..17].iter().collect::<Vec<_>>()
+        );
         preferences.toggle_pin(history[0].clone());
         assert_eq!(preferences.recent().next(), history.first());
         assert_eq!(preferences.history, history);
@@ -104,7 +108,10 @@ mod tests {
     #[test]
     fn recent_storage_keeps_separate_bounded_pin_history_and_legacy_key() {
         let pins: Vec<_> = (0..20).map(|index| format!(":pin_{index}:")).collect();
-        let mut preferences = PickerPreferences { pins, ..Default::default() };
+        let mut preferences = PickerPreferences {
+            pins,
+            ..Default::default()
+        };
         for index in 0..20 {
             preferences.record(&format!(":pin_{index}:"));
             preferences.record(&format!(":recent_{index}:"));
@@ -112,8 +119,17 @@ mod tests {
         assert_eq!(preferences.history.len(), 2 * RECENT_LIMIT);
         assert_eq!(preferences.recent().count(), RECENT_LIMIT);
         preferences.toggle_pin(":pin_19:".to_owned());
-        assert_eq!(preferences.recent().nth(1).map(String::as_str), Some(":pin_19:"));
-        assert_eq!(storage_key("recent", Some("alice")), "nyatilake.emoji.recent.alice");
-        assert_eq!(storage_key("pins", Some("alice")), "nyatilake.emoji.pins.alice");
+        assert_eq!(
+            preferences.recent().nth(1).map(String::as_str),
+            Some(":pin_19:")
+        );
+        assert_eq!(
+            storage_key("recent", Some("alice")),
+            "nyatilake.emoji.recent.alice"
+        );
+        assert_eq!(
+            storage_key("pins", Some("alice")),
+            "nyatilake.emoji.pins.alice"
+        );
     }
 }

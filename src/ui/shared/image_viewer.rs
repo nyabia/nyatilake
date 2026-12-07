@@ -1,6 +1,6 @@
 use super::Message;
 use dioxus::prelude::*;
-use lucide_dioxus::{ChevronLeft, ChevronRight, ExternalLink, X, ZoomIn, ZoomOut};
+use lucide_dioxus::{ChevronLeft, ChevronRight, ExternalLink, ZoomIn, ZoomOut, X};
 use std::rc::Rc;
 
 mod swipe;
@@ -13,7 +13,8 @@ mod browser {
     use web_sys::{
         js_sys::{Array, Math},
         wasm_bindgen::{closure::Closure, JsCast, JsValue},
-        Element, Event, FocusOptions, History, HtmlDialogElement, HtmlElement, VisualViewport, Window,
+        Element, Event, FocusOptions, History, HtmlDialogElement, HtmlElement, VisualViewport,
+        Window,
     };
 
     // Keep Dioxus scroll (0–1) and NoteHistory placement/settings (2–7) intact.
@@ -35,7 +36,11 @@ mod browser {
     }
 
     fn state(history: &History) -> Array {
-        history.state().ok().and_then(|state| state.dyn_into().ok()).unwrap_or_default()
+        history
+            .state()
+            .ok()
+            .and_then(|state| state.dyn_into().ok())
+            .unwrap_or_default()
     }
 
     impl ViewerHistory {
@@ -48,7 +53,10 @@ mod browser {
 
             // A closed viewer can only remain in the browser's forward list.
             // If Forward already visited it, reuse that entry instead of stacking another.
-            let existing = current.get(VIEWER_STATE).as_f64().filter(|token| *token > 0.0);
+            let existing = current
+                .get(VIEWER_STATE)
+                .as_f64()
+                .filter(|token| *token > 0.0);
             let token = existing.unwrap_or_else(|| 1.0 + Math::random());
             let popstate = {
                 let (window, history, phase) = (window.clone(), history.clone(), phase.clone());
@@ -58,15 +66,29 @@ mod browser {
                         return;
                     }
 
-                    if destination == Some(-token) && window.location().href().ok().as_deref() == Some(url.as_str()) {
+                    if destination == Some(-token)
+                        && window.location().href().ok().as_deref() == Some(url.as_str())
+                    {
                         // This exact pair is a modal dismissal, not a route/scroll/focus restoration.
                         event.stop_immediate_propagation();
                     }
                     on_close.call(());
                 })
             };
-            window.add_event_listener_with_callback_and_bool("popstate", popstate.as_ref().unchecked_ref(), true).ok()?;
-            let entry = Self { window, history, token, phase, popstate };
+            window
+                .add_event_listener_with_callback_and_bool(
+                    "popstate",
+                    popstate.as_ref().unchecked_ref(),
+                    true,
+                )
+                .ok()?;
+            let entry = Self {
+                window,
+                history,
+                token,
+                phase,
+                popstate,
+            };
 
             if existing.is_none() {
                 entry.push(current).ok()?;
@@ -88,7 +110,9 @@ mod browser {
             if self.phase.get() != Phase::Open {
                 return true;
             }
-            if state(&self.history).get(VIEWER_STATE).as_f64() != Some(self.token) || self.history.back().is_err() {
+            if state(&self.history).get(VIEWER_STATE).as_f64() != Some(self.token)
+                || self.history.back().is_err()
+            {
                 return false;
             }
             self.phase.set(Phase::Returning);
@@ -99,7 +123,9 @@ mod browser {
     impl Drop for ViewerHistory {
         fn drop(&mut self) {
             let _ = self.window.remove_event_listener_with_callback_and_bool(
-                "popstate", self.popstate.as_ref().unchecked_ref(), true,
+                "popstate",
+                self.popstate.as_ref().unchecked_ref(),
+                true,
             );
             // An owner can disappear (for example when an attachment is removed).
             // Never go back if the router has moved on, or while Back is pending.
@@ -123,10 +149,14 @@ mod browser {
         } else {
             None
         };
-        let active = dialog.owner_document().and_then(|document| document.active_element());
+        let active = dialog
+            .owner_document()
+            .and_then(|document| document.active_element());
         let loses_focus = active.as_ref().is_none_or(|active| {
             !dialog.contains(Some(active))
-                || active.matches(".viewer-stage, .viewer-stage *").unwrap_or(false)
+                || active
+                    .matches(".viewer-stage, .viewer-stage *")
+                    .unwrap_or(false)
                 || disabling.is_some_and(|selector| active.matches(selector).unwrap_or(false))
         });
         if !loses_focus {
@@ -149,15 +179,21 @@ mod browser {
             let viewport = web_sys::window()?.visual_viewport()?;
             zoomed.set(viewport.scale() > 1.01);
             let measured = viewport.clone();
-            let resize = Closure::<dyn FnMut(Event)>::new(move |_| zoomed.set(measured.scale() > 1.01));
-            viewport.add_event_listener_with_callback("resize", resize.as_ref().unchecked_ref()).ok()?;
+            let resize =
+                Closure::<dyn FnMut(Event)>::new(move |_| zoomed.set(measured.scale() > 1.01));
+            viewport
+                .add_event_listener_with_callback("resize", resize.as_ref().unchecked_ref())
+                .ok()?;
             Some(Rc::new(Self { viewport, resize }))
         }
     }
 
     impl Drop for ViewportZoom {
         fn drop(&mut self) {
-            let _ = self.viewport.remove_event_listener_with_callback("resize", self.resize.as_ref().unchecked_ref());
+            let _ = self.viewport.remove_event_listener_with_callback(
+                "resize",
+                self.resize.as_ref().unchecked_ref(),
+            );
         }
     }
 }
@@ -181,9 +217,13 @@ const FIT: usize = 2;
 
 #[component]
 pub(in crate::ui) fn ImageViewer(
-    url: String, alt: String, index: usize, total: usize,
+    url: String,
+    alt: String,
+    index: usize,
+    total: usize,
     #[props(default)] download_url: Option<String>,
-    on_step: EventHandler<isize>, on_close: EventHandler<()>,
+    on_step: EventHandler<isize>,
+    on_close: EventHandler<()>,
 ) -> Element {
     let mut zoom = use_signal(|| FIT);
     let mut source = use_signal(|| None::<(u32, u32)>);
@@ -195,10 +235,14 @@ pub(in crate::ui) fn ImageViewer(
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     let contain_dialog_keys = use_hook(|| {
         use web_sys::wasm_bindgen::closure::Closure;
-        std::rc::Rc::new(Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(|event: web_sys::KeyboardEvent| {
-            // Ancestor focus traps and document Escape handlers must not override this native modal.
-            if matches!(event.key().as_str(), "Tab" | "Escape") { event.stop_propagation(); }
-        }))
+        std::rc::Rc::new(Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+            |event: web_sys::KeyboardEvent| {
+                // Ancestor focus traps and document Escape handlers must not override this native modal.
+                if matches!(event.key().as_str(), "Tab" | "Escape") {
+                    event.stop_propagation();
+                }
+            },
+        ))
     });
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     let history = use_hook(|| Rc::new(std::cell::RefCell::new(None::<browser::ViewerHistory>)));
@@ -212,7 +256,11 @@ pub(in crate::ui) fn ImageViewer(
     let mut dialog_node = use_signal(|| None::<web_sys::HtmlDialogElement>);
     let close = use_callback(move |()| {
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        if history.borrow().as_ref().is_some_and(browser::ViewerHistory::request_back) {
+        if history
+            .borrow()
+            .as_ref()
+            .is_some_and(browser::ViewerHistory::request_back)
+        {
             return;
         }
         on_close.call(());
@@ -238,7 +286,8 @@ pub(in crate::ui) fn ImageViewer(
         }
     });
     let percent = ZOOM[zoom()];
-    let reading = auto_read() && source().is_some_and(|(w, h)| u64::from(h) * 2 >= u64::from(w) * 5);
+    let reading =
+        auto_read() && source().is_some_and(|(w, h)| u64::from(h) * 2 >= u64::from(w) * 5);
     rsx! {
         dialog { class: "attachment-viewer-backdrop", aria_label: Message::ImageViewer.text(),
             onmounted: move |_event| {
@@ -306,8 +355,15 @@ pub(in crate::ui) fn ImageViewer(
 
 #[component]
 fn ViewerImage(
-    url: String, alt: String, percent: u16, reading: bool, mut source: Signal<Option<(u32, u32)>>,
-    mut swipe: Signal<Swipe>, viewport_zoomed: bool, on_close: EventHandler<()>, on_step: EventHandler<isize>,
+    url: String,
+    alt: String,
+    percent: u16,
+    reading: bool,
+    mut source: Signal<Option<(u32, u32)>>,
+    mut swipe: Signal<Swipe>,
+    viewport_zoomed: bool,
+    on_close: EventHandler<()>,
+    on_step: EventHandler<isize>,
 ) -> Element {
     let mut failed = use_signal(|| false);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -320,11 +376,20 @@ fn ViewerImage(
     let measure = use_callback(move |()| {
         if let Some(img) = image.peek().as_ref() {
             let (w, h) = (img.natural_width(), img.natural_height());
-            if w > 0 && h > 0 { source.set(Some((w, h))); }
+            if w > 0 && h > 0 {
+                source.set(Some((w, h)));
+            }
         }
     });
     let size = f64::from(percent) / 100.0;
-    let geometry = source().map(|(w, h)| format!("--source-width:{w}px;--source-ratio:{}", f64::from(w) / f64::from(h))).unwrap_or_default();
+    let geometry = source()
+        .map(|(w, h)| {
+            format!(
+                "--source-width:{w}px;--source-ratio:{}",
+                f64::from(w) / f64::from(h)
+            )
+        })
+        .unwrap_or_default();
     let pan = percent > 100 || reading;
     let swiping = !pan && !viewport_zoomed;
     rsx! {

@@ -36,7 +36,15 @@ pub(super) struct Swipe {
 
 impl Swipe {
     pub(super) fn start(&mut self, id: i32, x: f64, y: f64) {
-        *self = Self { contact: Some(Contact { id, x, y, axis: None }), suppress_click: false };
+        *self = Self {
+            contact: Some(Contact {
+                id,
+                x,
+                y,
+                axis: None,
+            }),
+            suppress_click: false,
+        };
     }
 
     pub(super) fn track(&mut self, id: i32, x: f64, y: f64) {
@@ -69,7 +77,11 @@ impl Swipe {
     }
 
     pub(super) fn cancel(&mut self, id: i32) {
-        if self.contact.as_ref().is_some_and(|contact| contact.id == id) {
+        if self
+            .contact
+            .as_ref()
+            .is_some_and(|contact| contact.id == id)
+        {
             self.interrupt();
         }
     }

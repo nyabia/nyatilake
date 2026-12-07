@@ -24,7 +24,12 @@ async fn watch_live_updates(mut state: AppState, account_id: String) {
 
     state.live.set("연결 중".into());
     let mut attempts = 0_u32;
-    while state.account.peek().as_ref().is_some_and(|account| account.id == account_id) {
+    while state
+        .account
+        .peek()
+        .as_ref()
+        .is_some_and(|account| account.id == account_id)
+    {
         let connection = receive_live_updates(state, &account_id, &mut attempts);
         if let Some(std::ops::ControlFlow::Break(())) = until_network_changes(connection).await {
             return;
@@ -124,8 +129,9 @@ async fn receive_live_updates(
         if event.account || event.reset {
             let settings_epochs = state.settings_epochs();
             match api::settings::settings().await {
-                Ok(settings) if settings.account.id == account_id
-                    && viewer_revision == *state.viewer_revision.peek() =>
+                Ok(settings)
+                    if settings.account.id == account_id
+                        && viewer_revision == *state.viewer_revision.peek() =>
                 {
                     state.apply_settings(settings, settings_epochs);
                 }

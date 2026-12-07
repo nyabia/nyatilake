@@ -4,21 +4,21 @@ mod follow;
 mod note;
 mod reaction;
 
-pub(super) use note::{create_note, NoteSource};
-use note::{locally_followed, note_body, text_from_html};
 use super::super::{notifications, outbox};
 use super::{
     actor::FederatedActor,
     db, identity, quote_handshake,
     reference::{self, Missing, ReferenceKind, Resolution},
 };
-use anyhow::{anyhow, ensure, Context};
 use crate::server::schema::{
-    accounts, federation_objects, federation_pending_replies, federation_receipts, notes, reactions,
-    remote_attachments,
+    accounts, federation_objects, federation_pending_replies, federation_receipts, notes,
+    reactions, remote_attachments,
 };
+use anyhow::{anyhow, ensure, Context};
 use diesel::{prelude::*, sql_types::Text};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+pub(super) use note::{create_note, NoteSource};
+use note::{locally_followed, note_body, text_from_html};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -134,11 +134,16 @@ pub(super) async fn receive(
                 super::policy::allowed(conn, actor_uri, false).await?,
                 "instance is blocked"
             );
-            let mut owners: Vec<_> = resolution.notes.iter().map(|fetched| fetched.owner.as_str())
-                .filter(|owner| *owner != actor_uri.as_str()).collect();
+            let mut owners: Vec<_> = resolution
+                .notes
+                .iter()
+                .map(|fetched| fetched.owner.as_str())
+                .filter(|owner| *owner != actor_uri.as_str())
+                .collect();
             owners.sort_unstable();
             owners.dedup();
-            let (before, after) = owners.split_at(owners.partition_point(|owner| *owner < actor_uri.as_str()));
+            let (before, after) =
+                owners.split_at(owners.partition_point(|owner| *owner < actor_uri.as_str()));
             for owner in before {
                 super::actor::lock_person(conn, owner).await?;
             }
@@ -154,7 +159,16 @@ pub(super) async fn receive(
 
             if matches!(
                 kind.as_str(),
-                "Create" | "Update" | "Announce" | "Like" | "EmojiReact" | "EmojiReaction" | "Add" | "Remove" | "QuoteRequest" | "https://w3id.org/fep/044f#QuoteRequest"
+                "Create"
+                    | "Update"
+                    | "Announce"
+                    | "Like"
+                    | "EmojiReact"
+                    | "EmojiReaction"
+                    | "Add"
+                    | "Remove"
+                    | "QuoteRequest"
+                    | "https://w3id.org/fep/044f#QuoteRequest"
             ) {
                 let signer = accounts::table
                     .find(&actor.account_id)
@@ -172,14 +186,18 @@ pub(super) async fn receive(
             for fetched in resolution.notes {
                 // A fetched quote instrument must pass the request's target, signer and
                 // audience checks before retaining even a reference-only copy.
-                if quote_handshake::is_request(&kind) { continue; }
+                if quote_handshake::is_request(&kind) {
+                    continue;
+                }
                 let import = conn
                     .transaction::<(), anyhow::Error, _>(async |conn| {
                         reference::store(conn, &actor, fetched).await
                     })
                     .await;
                 if let Err(error) = import {
-                    if !matches!(kind.as_str(), "Create" | "Update") || super::inbox::is_retryable(&error) {
+                    if !matches!(kind.as_str(), "Create" | "Update")
+                        || super::inbox::is_retryable(&error)
+                    {
                         return Err(error);
                     }
                 }
@@ -187,9 +205,12 @@ pub(super) async fn receive(
 
             match kind.as_str() {
                 "Follow" => follow::follow(conn, &actor, activity, id.as_str(), &object).await?,
-                k if quote_handshake::is_request(k) => quote_handshake::incoming(conn, &actor, activity, &object, resolution).await?,
-                "Accept" | "Reject" if quote_handshake::is_request_response(activity, &object) =>
-                    quote_handshake::response(conn, &actor, activity, &object, resolution).await?,
+                k if quote_handshake::is_request(k) => {
+                    quote_handshake::incoming(conn, &actor, activity, &object, resolution).await?
+                }
+                "Accept" | "Reject" if quote_handshake::is_request_response(activity, &object) => {
+                    quote_handshake::response(conn, &actor, activity, &object, resolution).await?
+                }
                 "Accept" => follow::accept(conn, &actor, &object).await?,
                 "Reject" => follow::reject(conn, &actor, &object).await?,
                 "Undo" => undo(conn, &actor, &activity["object"], &object, pair_undo).await?,
@@ -216,7 +237,9 @@ pub(super) async fn receive(
                         "updated actor must own its profile"
                     );
                 }
-                "Update" if activity["object"]["type"] == "Note" => edits::update(conn, &actor, activity, resolution).await?,
+                "Update" if activity["object"]["type"] == "Note" => {
+                    edits::update(conn, &actor, activity, resolution).await?
+                }
                 "Update" if activity["object"]["type"] == "Question" => {
                     super::question::update(conn, &actor, activity).await?;
                     edits::update(conn, &actor, activity, resolution).await?;
@@ -238,12 +261,28 @@ pub(super) async fn receive(
                         delete_note(conn, &actor, &object).await?;
                     }
                 }
-                "Add" | "Remove" => super::featured::change(
-                    conn, &actor, activity, &object, id.as_str(), resolution,
-                ).await?,
-                "Like" | "EmojiReact" | "EmojiReaction" => reaction::like(
-                    conn, &actor, activity, id.as_str(), &object, resolution.discover(ReferenceKind::ReactionTarget),
-                ).await?,
+                "Add" | "Remove" => {
+                    super::featured::change(
+                        conn,
+                        &actor,
+                        activity,
+                        &object,
+                        id.as_str(),
+                        resolution,
+                    )
+                    .await?
+                }
+                "Like" | "EmojiReact" | "EmojiReaction" => {
+                    reaction::like(
+                        conn,
+                        &actor,
+                        activity,
+                        id.as_str(),
+                        &object,
+                        resolution.discover(ReferenceKind::ReactionTarget),
+                    )
+                    .await?
+                }
                 _ => anyhow::bail!("unsupported activity"),
             }
             reference::attach_waiting(conn, activity, resolution).await?;
@@ -399,7 +438,11 @@ async fn announce(
         FOR SHARE OF n").bind::<Text,_>(&target).bind::<Text,_>(&actor.account_id)
         .get_result::<Original>(conn).await.optional()?;
     let source = eligible.context("announced object unavailable")?;
-    let visibility = if source.source_visibility == "home" { "home" } else { visibility };
+    let visibility = if source.source_visibility == "home" {
+        "home"
+    } else {
+        visibility
+    };
     if let Some(existing_id) = federation_objects::table
         .inner_join(notes::table.on(notes::id.eq(federation_objects::note_id)))
         .filter(federation_objects::object_uri.eq(uri))
@@ -417,7 +460,7 @@ async fn announce(
             .first::<String>(conn)
             .await
             .optional()?;
-        ensure!(matches.is_some(),"Announce identity conflict");
+        ensure!(matches.is_some(), "Announce identity conflict");
         return Ok(());
     }
 
@@ -451,9 +494,16 @@ async fn announce(
         ))
         .execute(conn)
         .await?;
-    notifications::write::notify(conn, &source.author_id, &actor.account_id, "renote", Some(&target), "")
-        .await
-        .map_err(|_| anyhow!(super::inbox::Retryable))?;
+    notifications::write::notify(
+        conn,
+        &source.author_id,
+        &actor.account_id,
+        "renote",
+        Some(&target),
+        "",
+    )
+    .await
+    .map_err(|_| anyhow!(super::inbox::Retryable))?;
     live(
         conn,
         "note.created",
@@ -501,15 +551,21 @@ async fn delete_note(
     .optional()?;
     if let Some((pure, original)) = deleted {
         crate::server::profile_pins::note_deleted(conn, &actor.account_id, &id)
-            .await.map_err(|_| super::inbox::Retryable)?;
+            .await
+            .map_err(|_| super::inbox::Retryable)?;
         if let Some(original) = original {
-            notifications::write::retract_share_notice(conn, &id, &actor.account_id, pure, &original)
-                .await
-                .map_err(|_| anyhow!(super::inbox::Retryable))?;
+            notifications::write::retract_share_notice(
+                conn,
+                &id,
+                &actor.account_id,
+                pure,
+                &original,
+            )
+            .await
+            .map_err(|_| anyhow!(super::inbox::Retryable))?;
         }
         diesel::delete(
-            federation_pending_replies::table
-                .filter(federation_pending_replies::note_id.eq(&id)),
+            federation_pending_replies::table.filter(federation_pending_replies::note_id.eq(&id)),
         )
         .execute(conn)
         .await?;
@@ -547,8 +603,8 @@ async fn delete_note(
 
 #[cfg(test)]
 mod content_tests {
-    use super::*;
     use super::reaction::incoming_reaction;
+    use super::*;
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
@@ -562,15 +618,21 @@ mod content_tests {
         let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
         diesel::insert_into(accounts::table)
-            .values([("announce_author", None), ("announce_peer", Some("peer.example"))].map(
-                |(id, host)| (
-                    accounts::id.eq(id),
-                    accounts::username.eq(id),
-                    accounts::display_name.eq(id),
-                    accounts::password_hash.eq("!"),
-                    accounts::host.eq(host),
-                ),
-            ))
+            .values(
+                [
+                    ("announce_author", None),
+                    ("announce_peer", Some("peer.example")),
+                ]
+                .map(|(id, host)| {
+                    (
+                        accounts::id.eq(id),
+                        accounts::username.eq(id),
+                        accounts::display_name.eq(id),
+                        accounts::password_hash.eq("!"),
+                        accounts::host.eq(host),
+                    )
+                }),
+            )
             .execute(&mut conn)
             .await
             .unwrap();
@@ -594,21 +656,40 @@ mod content_tests {
         };
         let original = identity::note_uri("announce_original", None);
         let [first, second] = ["https://peer.example/a/1", "https://peer.example/a/2"];
-        let notices_for_author = || notices::table.filter(notices::account_id.eq("announce_author"));
+        let notices_for_author =
+            || notices::table.filter(notices::account_id.eq("announce_author"));
         for uri in [first, first, second] {
             let activity = json!({"id":uri,"type":"Announce","actor":actor.uri,"object":original,
                 "to":["https://www.w3.org/ns/activitystreams#Public"]});
-            announce(&mut conn, &actor, &activity, uri, &original, false).await.unwrap();
+            announce(&mut conn, &actor, &activity, uri, &original, false)
+                .await
+                .unwrap();
             let rows = notices_for_author()
                 .select((notices::kind, notices::actor_id, notices::note_id))
                 .load::<(String, String, Option<String>)>(&mut conn)
                 .await
                 .unwrap();
-            assert_eq!(rows, [("renote".into(), actor.account_id.clone(), Some("announce_original".into()))]);
+            assert_eq!(
+                rows,
+                [(
+                    "renote".into(),
+                    actor.account_id.clone(),
+                    Some("announce_original".into())
+                )]
+            );
         }
         for (uri, remaining) in [(first, 1), (first, 1), (second, 0)] {
-            undo(&mut conn, &actor, &json!(uri), uri, false).await.unwrap();
-            assert_eq!(notices_for_author().count().get_result::<i64>(&mut conn).await.unwrap(), remaining);
+            undo(&mut conn, &actor, &json!(uri), uri, false)
+                .await
+                .unwrap();
+            assert_eq!(
+                notices_for_author()
+                    .count()
+                    .get_result::<i64>(&mut conn)
+                    .await
+                    .unwrap(),
+                remaining
+            );
         }
     }
 
@@ -642,14 +723,26 @@ mod content_tests {
         for (raw, expected) in [
             (json!({"type":"Like"}), "❤️"),
             (json!({"type":"EmojiReaction", "name":"👍"}), "👍"),
-            (json!({"type":"Like", "_misskey_reaction":":cat@another.example:", "content":":cat:"}), ":cat@another.example:"),
-            (json!({"type":"EmojiReact", "content":":cat:"}), ":cat@one.example:"),
+            (
+                json!({"type":"Like", "_misskey_reaction":":cat@another.example:", "content":":cat:"}),
+                ":cat@another.example:",
+            ),
+            (
+                json!({"type":"EmojiReact", "content":":cat:"}),
+                ":cat@one.example:",
+            ),
         ] {
-            assert_eq!(incoming_reaction(&raw, &actor, local).unwrap(), (expected.into(), None));
+            assert_eq!(
+                incoming_reaction(&raw, &actor, local).unwrap(),
+                (expected.into(), None)
+            );
         }
         assert!(incoming_reaction(
-            &json!({"type":"Like", "content":":cat@one.example/path:"}), &actor, local,
-        ).is_err());
+            &json!({"type":"Like", "content":":cat@one.example/path:"}),
+            &actor,
+            local,
+        )
+        .is_err());
         assert!(incoming_reaction(
             &json!({"type":"EmojiReact", "content":":dog:", "tag":[emoji]}),
             &actor,

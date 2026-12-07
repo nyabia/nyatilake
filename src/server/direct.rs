@@ -1,5 +1,6 @@
 use super::{
-    accounts::UserRow, auth, db,
+    accounts::UserRow,
+    auth, db,
     schema::{
         accounts, blocks, federation_actors, federation_local_keys,
         misskey_note_recipients as recipients, notes,
@@ -154,17 +155,28 @@ async fn select_scoped(
     } else {
         let handles: Vec<_> = selected.into_iter().collect();
         let usernames = handles.iter().map(|handle| {
-            handle.split_once('@').map_or(handle.as_str(), |(username, _)| username)
+            handle
+                .split_once('@')
+                .map_or(handle.as_str(), |(username, _)| username)
         });
         let username = lower(accounts::username);
-        let remote_handle = username.concat("@").concat(lower(accounts::host.assume_not_null()));
+        let remote_handle = username
+            .concat("@")
+            .concat(lower(accounts::host.assume_not_null()));
         let rows = accounts::table
             .filter(username.eq_any(usernames))
             .filter(
-                accounts::host.is_null().and(username.eq_any(&handles))
-                    .or(accounts::host.is_not_null().and(remote_handle.eq_any(&handles))),
+                accounts::host
+                    .is_null()
+                    .and(username.eq_any(&handles))
+                    .or(accounts::host
+                        .is_not_null()
+                        .and(remote_handle.eq_any(&handles))),
             )
-            .select((accounts::id, diesel::dsl::case_when(accounts::host.is_null(), username).otherwise(remote_handle)))
+            .select((
+                accounts::id,
+                diesel::dsl::case_when(accounts::host.is_null(), username).otherwise(remote_handle),
+            ))
             .load::<(String, String)>(conn)
             .await
             .map_err(db::internal)?;
@@ -204,11 +216,19 @@ async fn select_scoped(
             .filter(accounts::id.ne(audience))
             .filter(accounts::id.ne_all(members))
             .select(accounts::id);
-        if diesel::select(exists(outside)).get_result::<bool>(conn).await.map_err(db::internal)? {
-            return Err(auth::error(403, "원래 수신 범위 안에서만 보낼 수 있습니다."));
+        if diesel::select(exists(outside))
+            .get_result::<bool>(conn)
+            .await
+            .map_err(db::internal)?
+        {
+            return Err(auth::error(
+                403,
+                "원래 수신 범위 안에서만 보낼 수 있습니다.",
+            ));
         }
     }
-    let reject_remote = (!super::config().federation_enabled).into_sql::<Bool>()
+    let reject_remote = (!super::config().federation_enabled)
+        .into_sql::<Bool>()
         .or(not(federation_contact_allowed(accounts::host, true)));
     let ineligible = accounts::table
         .filter(accounts::id.eq_any(&ids))
@@ -233,8 +253,12 @@ fn blocked_by_either<'a>(author: &'a str) -> _ {
     exists(
         blocks::table
             .filter(
-                blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(author))
-                    .or(blocks::blocker_id.eq(author).and(blocks::blocked_id.eq(accounts::id))),
+                blocks::blocker_id
+                    .eq(accounts::id)
+                    .and(blocks::blocked_id.eq(author))
+                    .or(blocks::blocker_id
+                        .eq(author)
+                        .and(blocks::blocked_id.eq(accounts::id))),
             )
             .select(blocks::blocker_id),
     )
@@ -246,8 +270,12 @@ pub(super) async fn addressed_accounts(
     author: &str,
 ) -> QueryResult<Vec<Account>> {
     let base = super::federation::origin();
-    let local_ids = addresses.iter().filter_map(|uri| uri.strip_prefix(&base)?.strip_prefix("/ap/actors/"));
-    let imported_ids = addresses.iter().filter_map(|uri| uri.strip_prefix(&base)?.strip_prefix("/users/"));
+    let local_ids = addresses
+        .iter()
+        .filter_map(|uri| uri.strip_prefix(&base)?.strip_prefix("/ap/actors/"));
+    let imported_ids = addresses
+        .iter()
+        .filter_map(|uri| uri.strip_prefix(&base)?.strip_prefix("/users/"));
     let local = diesel::alias!(accounts as addressed_local);
     let local_id = local.field(accounts::id);
     let imported = federation_local_keys::table
@@ -267,7 +295,13 @@ pub(super) async fn addressed_accounts(
         .select(federation_actors::account_id);
 
     accounts::table
-        .filter(accounts::id.eq_any(remote_accounts.union_all(native_accounts).union_all(legacy_accounts)))
+        .filter(
+            accounts::id.eq_any(
+                remote_accounts
+                    .union_all(native_accounts)
+                    .union_all(legacy_accounts),
+            ),
+        )
         .filter(accounts::id.ne(author))
         .filter(not(accounts::is_suspended))
         .filter(not(federation_has_rule(accounts::host, "blocked")))
@@ -335,10 +369,19 @@ mod tests {
             format!("{origin}/users/legacy-id"),
             "https://peer.example/u/peer".into(),
         ];
-        let addressed = addressed_accounts(&mut conn, &addresses, "direct_sender").await.unwrap();
+        let addressed = addressed_accounts(&mut conn, &addresses, "direct_sender")
+            .await
+            .unwrap();
         assert_eq!(
-            addressed.iter().map(|a| (a.id.as_str(), a.local)).collect::<BTreeSet<_>>(),
-            BTreeSet::from([("direct_native", true), ("direct_import", true), ("direct_peer", false)]),
+            addressed
+                .iter()
+                .map(|a| (a.id.as_str(), a.local))
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                ("direct_native", true),
+                ("direct_import", true),
+                ("direct_peer", false)
+            ]),
         );
         let handles = ["@NATIVE".into(), "peer@peer.example".into()];
         let mut selected = select(&mut conn, "direct_sender", &handles, Some("direct_parent"))
@@ -346,26 +389,54 @@ mod tests {
             .unwrap();
         selected.sort_unstable();
         assert_eq!(selected, ["direct_native", "direct_peer"]);
-        let err = select(&mut conn, "direct_sender", &["legacy".into()], Some("direct_parent"))
-            .await
-            .unwrap_err();
+        let err = select(
+            &mut conn,
+            "direct_sender",
+            &["legacy".into()],
+            Some("direct_parent"),
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, ServerFnError::ServerError { code: 403, .. }));
 
-        assert!(select_reply(&mut conn, "direct_sender", &[], Some("direct_sender")).await.unwrap().is_empty());
-        let err = select_reply(&mut conn, "direct_native", &["legacy".into()], Some("direct_sender"))
-            .await.unwrap_err();
+        assert!(
+            select_reply(&mut conn, "direct_sender", &[], Some("direct_sender"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let err = select_reply(
+            &mut conn,
+            "direct_native",
+            &["legacy".into()],
+            Some("direct_sender"),
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, ServerFnError::ServerError { code: 403, .. }));
         assert_eq!(
-            select_reply(&mut conn, "direct_sender", &["legacy".into()], None).await.unwrap(),
+            select_reply(&mut conn, "direct_sender", &["legacy".into()], None)
+                .await
+                .unwrap(),
             ["direct_import"],
         );
         assert_eq!(
-            select_reply(&mut conn, "direct_native", &["sender".into()], Some("direct_sender")).await.unwrap(),
+            select_reply(
+                &mut conn,
+                "direct_native",
+                &["sender".into()],
+                Some("direct_sender")
+            )
+            .await
+            .unwrap(),
             ["direct_sender"],
         );
 
         diesel::insert_into(blocks::table)
-            .values((blocks::blocker_id.eq("direct_peer"), blocks::blocked_id.eq("direct_sender")))
+            .values((
+                blocks::blocker_id.eq("direct_peer"),
+                blocks::blocked_id.eq("direct_sender"),
+            ))
             .execute(&mut conn)
             .await
             .unwrap();
@@ -373,9 +444,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ServerFnError::ServerError { code: 403, .. }));
-        let addressed = addressed_accounts(&mut conn, &addresses, "direct_sender").await.unwrap();
+        let addressed = addressed_accounts(&mut conn, &addresses, "direct_sender")
+            .await
+            .unwrap();
         assert_eq!(
-            addressed.iter().map(|a| a.id.as_str()).collect::<BTreeSet<_>>(),
+            addressed
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<BTreeSet<_>>(),
             BTreeSet::from(["direct_native", "direct_import"]),
         );
     }

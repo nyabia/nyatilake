@@ -9,7 +9,10 @@ use crate::server::{
     schema::{federation_objects, note_mentions, notes},
 };
 use anyhow::{anyhow, ensure, Context};
-use diesel::{prelude::*, sql_types::{Jsonb, Text}};
+use diesel::{
+    prelude::*,
+    sql_types::{Jsonb, Text},
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::{json, Map, Value};
 use url::Url;
@@ -61,7 +64,11 @@ struct Existing {
     same_structure: bool,
 }
 
-async fn existing_note(conn: &mut AsyncPgConnection, uri: &Url, raw: &Value) -> QueryResult<Option<Existing>> {
+async fn existing_note(
+    conn: &mut AsyncPgConnection,
+    uri: &Url,
+    raw: &Value,
+) -> QueryResult<Option<Existing>> {
     let snapshot = federation_objects::raw_json;
     federation_objects::table
         .inner_join(notes::table)
@@ -71,8 +78,16 @@ async fn existing_note(conn: &mut AsyncPgConnection, uri: &Url, raw: &Value) -> 
             notes::id,
             notes::reference_only.and(notes::deleted_at.is_null()),
             diesel::dsl::case_when(notes::reference_only, snapshot),
-            snapshot.retrieve_as_text("type").nullable().is_not_distinct_from(raw["type"].as_str())
-                .and(snapshot.retrieve_as_text("inReplyTo").nullable().is_not_distinct_from(raw["inReplyTo"].as_str())),
+            snapshot
+                .retrieve_as_text("type")
+                .nullable()
+                .is_not_distinct_from(raw["type"].as_str())
+                .and(
+                    snapshot
+                        .retrieve_as_text("inReplyTo")
+                        .nullable()
+                        .is_not_distinct_from(raw["inReplyTo"].as_str()),
+                ),
         ))
         .get_result(conn)
         .await
@@ -139,7 +154,8 @@ pub(in crate::server::federation) async fn create_note(
 
     let authorized = authority::collect(conn, actor, activity, object, reference).await?;
     let visibility = authorized.visibility;
-    let body = existing.as_ref()
+    let body = existing
+        .as_ref()
         .and_then(|row| row.cached.as_ref())
         .and_then(Value::as_object)
         .unwrap_or(note);
@@ -151,18 +167,39 @@ pub(in crate::server::federation) async fn create_note(
         .transpose()?;
 
     let (parent, reply_author) = authority::reply_target(
-        conn, actor, note.get("inReplyTo").and_then(Value::as_str),
-        &authorized, existing.as_ref().map(|row| row.id.as_str()),
-    ).await?;
-    let quoted = match quotes::incoming(conn, object, &actor.account_id, &actor.uri, resolution, &mut text).await {
+        conn,
+        actor,
+        note.get("inReplyTo").and_then(Value::as_str),
+        &authorized,
+        existing.as_ref().map(|row| row.id.as_str()),
+    )
+    .await?;
+    let quoted = match quotes::incoming(
+        conn,
+        object,
+        &actor.account_id,
+        &actor.uri,
+        resolution,
+        &mut text,
+    )
+    .await
+    {
         Ok(quoted) => quoted,
         Err(error) if error.is::<Missing>() => {
-            authority::ensure_eligible(conn, &authorized, reference, reply_author.as_deref(), None).await?;
+            authority::ensure_eligible(conn, &authorized, reference, reply_author.as_deref(), None)
+                .await?;
             return Err(error);
         }
         Err(error) => return Err(error),
     };
-    authority::ensure_eligible(conn, &authorized, reference, reply_author.as_deref(), quoted.as_deref()).await?;
+    authority::ensure_eligible(
+        conn,
+        &authorized,
+        reference,
+        reply_author.as_deref(),
+        quoted.as_deref(),
+    )
+    .await?;
     ensure!(text.chars().count() <= 5000, "note text too long");
 
     let pending = note
@@ -238,7 +275,11 @@ pub(in crate::server::federation) async fn create_note(
     }
     let quoted = quoted.as_deref();
     let quote_author = if let Some(target) = quoted {
-        let author = notes::table.find(target).select(notes::author_id).first::<String>(conn).await?;
+        let author = notes::table
+            .find(target)
+            .select(notes::author_id)
+            .first::<String>(conn)
+            .await?;
         note_access::can_view_note_with(conn, Some(&author), &id)
             .await
             .map_err(|_| anyhow!(inbox::Retryable))?
@@ -247,9 +288,14 @@ pub(in crate::server::federation) async fn create_note(
         None
     };
     finish_delivery(
-        conn, &id, &actor.account_id, reply_author.as_deref(), quote_author.as_deref(),
+        conn,
+        &id,
+        &actor.account_id,
+        reply_author.as_deref(),
+        quote_author.as_deref(),
         authorized.mentions,
-    ).await
+    )
+    .await
 }
 
 async fn finish_delivery(
@@ -282,16 +328,9 @@ async fn finish_delivery(
             .execute(conn)
             .await?;
         if quote_author != Some(mention.as_str()) && reply_author != Some(mention.as_str()) {
-            notifications::write::notify(
-                conn,
-                &mention,
-                actor_id,
-                "mention",
-                Some(id),
-                "",
-            )
-            .await
-            .map_err(|_| anyhow!(inbox::Retryable))?;
+            notifications::write::notify(conn, &mention, actor_id, "mention", Some(id), "")
+                .await
+                .map_err(|_| anyhow!(inbox::Retryable))?;
         }
     }
     live(
@@ -324,18 +363,29 @@ mod tests {
         let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
         diesel::insert_into(accounts::table)
-            .values([("create_peer", Some("peer.example")), ("create_reader", None)].map(|(id, host)| (
-                accounts::id.eq(id),
-                accounts::username.eq(id),
-                accounts::display_name.eq(id),
-                accounts::password_hash.eq("!"),
-                accounts::host.eq(host),
-            )))
+            .values(
+                [
+                    ("create_peer", Some("peer.example")),
+                    ("create_reader", None),
+                ]
+                .map(|(id, host)| {
+                    (
+                        accounts::id.eq(id),
+                        accounts::username.eq(id),
+                        accounts::display_name.eq(id),
+                        accounts::password_hash.eq("!"),
+                        accounts::host.eq(host),
+                    )
+                }),
+            )
             .execute(&mut conn)
             .await
             .unwrap();
         diesel::insert_into(follows::table)
-            .values((follows::follower_id.eq("create_reader"), follows::followee_id.eq("create_peer")))
+            .values((
+                follows::follower_id.eq("create_reader"),
+                follows::followee_id.eq("create_peer"),
+            ))
             .execute(&mut conn)
             .await
             .unwrap();
@@ -361,25 +411,59 @@ mod tests {
             ],
         });
         crate::server::federation::context::validate(&object).unwrap();
-        create_note(&mut conn, &actor, &object, &object, NoteSource::Reference).await.unwrap();
-        let id = identity::resolve_note(&mut conn, uri).await.unwrap().unwrap();
+        create_note(&mut conn, &actor, &object, &object, NoteSource::Reference)
+            .await
+            .unwrap();
+        let id = identity::resolve_note(&mut conn, uri)
+            .await
+            .unwrap()
+            .unwrap();
         let mut different = object.clone();
         different["inReplyTo"] = json!("https://peer.example/notes/another");
         let delivery = NoteSource::Delivery(reference::Resolution {
-            notes: &[], attempted: &[ReferenceKind::ReplyParent], authorization: None,
+            notes: &[],
+            attempted: &[ReferenceKind::ReplyParent],
+            authorization: None,
         });
-        let err = create_note(&mut conn, &actor, &different, &different, delivery).await.unwrap_err();
-        assert_eq!(err.to_string(), "cached object type or reply target differs");
-        for _ in 0..2 {
-            create_note(&mut conn, &actor, &object, &object, delivery).await.unwrap();
-        }
-        assert_eq!(identity::resolve_note(&mut conn, uri).await.unwrap().as_deref(), Some(id.as_str()));
-        assert!(!notes::table.find(&id).select(notes::reference_only).get_result::<bool>(&mut conn).await.unwrap());
+        let err = create_note(&mut conn, &actor, &different, &different, delivery)
+            .await
+            .unwrap_err();
         assert_eq!(
-            remote_attachments::table.filter(remote_attachments::note_id.eq(&id))
+            err.to_string(),
+            "cached object type or reply target differs"
+        );
+        for _ in 0..2 {
+            create_note(&mut conn, &actor, &object, &object, delivery)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            identity::resolve_note(&mut conn, uri)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(id.as_str())
+        );
+        assert!(!notes::table
+            .find(&id)
+            .select(notes::reference_only)
+            .get_result::<bool>(&mut conn)
+            .await
+            .unwrap());
+        assert_eq!(
+            remote_attachments::table
+                .filter(remote_attachments::note_id.eq(&id))
                 .order(remote_attachments::position)
-                .select(remote_attachments::source_url).load::<Option<String>>(&mut conn).await.unwrap(),
-            [image, "https://peer.example/b.png", "https://peer.example/c.png"].map(|url| Some(url.to_owned())),
+                .select(remote_attachments::source_url)
+                .load::<Option<String>>(&mut conn)
+                .await
+                .unwrap(),
+            [
+                image,
+                "https://peer.example/b.png",
+                "https://peer.example/c.png"
+            ]
+            .map(|url| Some(url.to_owned())),
         );
 
         let sibling_uri = "https://peer.example/notes/sibling";
@@ -391,30 +475,64 @@ mod tests {
             },
         });
         crate::server::federation::context::validate(&sibling).unwrap();
-        create_note(&mut conn, &actor, &sibling, &sibling, NoteSource::Reference).await.unwrap();
-        let sibling_id = identity::resolve_note(&mut conn, sibling_uri).await.unwrap().unwrap();
+        create_note(&mut conn, &actor, &sibling, &sibling, NoteSource::Reference)
+            .await
+            .unwrap();
+        let sibling_id = identity::resolve_note(&mut conn, sibling_uri)
+            .await
+            .unwrap()
+            .unwrap();
 
         let mut restricted = sibling;
         restricted["id"] = json!("https://peer.example/notes/restricted");
         restricted["to"] = json!(["https://peer.example/intended-reader"]);
-        let err = create_note(&mut conn, &actor, &restricted, &restricted, NoteSource::Reference).await.unwrap_err();
+        let err = create_note(
+            &mut conn,
+            &actor,
+            &restricted,
+            &restricted,
+            NoteSource::Reference,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.to_string(), "reference visibility restricted");
 
         let mut projected = std::collections::HashMap::new();
-        crate::server::federation::attachments::append(&mut conn, vec![id.as_str(), sibling_id.as_str()], &mut projected)
-            .await.unwrap();
+        crate::server::federation::attachments::append(
+            &mut conn,
+            vec![id.as_str(), sibling_id.as_str()],
+            &mut projected,
+        )
+        .await
+        .unwrap();
         let files = &projected[&id];
         assert_eq!(
-            files.iter().map(|file| (file.alt.as_str(), file.blurhash.as_deref(), file.sensitive)).collect::<Vec<_>>(),
-            [("second", Some(hash), true), ("third", None, false), ("fourth", None, false)],
+            files
+                .iter()
+                .map(|file| (file.alt.as_str(), file.blurhash.as_deref(), file.sensitive))
+                .collect::<Vec<_>>(),
+            [
+                ("second", Some(hash), true),
+                ("third", None, false),
+                ("fourth", None, false)
+            ],
         );
-        assert!(files.iter().all(|file| file.url == format!("/remote-media/{}", file.id)));
-        let [sibling] = projected[&sibling_id].as_slice() else { unreachable!() };
+        assert!(files
+            .iter()
+            .all(|file| file.url == format!("/remote-media/{}", file.id)));
+        let [sibling] = projected[&sibling_id].as_slice() else {
+            unreachable!()
+        };
         assert_eq!(sibling.blurhash.as_deref(), Some("000000"));
         assert!(sibling.sensitive);
         assert_eq!(
-            outbox::table.filter(outbox::object_id.eq(&id)).filter(outbox::event_type.eq("note.created"))
-                .count().get_result::<i64>(&mut conn).await.unwrap(),
+            outbox::table
+                .filter(outbox::object_id.eq(&id))
+                .filter(outbox::event_type.eq("note.created"))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .await
+                .unwrap(),
             1,
         );
     }
@@ -446,10 +564,15 @@ mod tests {
         ] {
             diesel::insert_into(accounts::table)
                 .values((
-                    accounts::id.eq(id), accounts::username.eq(id), accounts::display_name.eq(id),
-                    accounts::password_hash.eq("!"), accounts::host.eq(host),
+                    accounts::id.eq(id),
+                    accounts::username.eq(id),
+                    accounts::display_name.eq(id),
+                    accounts::password_hash.eq("!"),
+                    accounts::host.eq(host),
                 ))
-                .execute(&mut conn).await.unwrap();
+                .execute(&mut conn)
+                .await
+                .unwrap();
         }
         for actor in [&author, &quoter] {
             diesel::insert_into(federation_actors::table)
@@ -459,11 +582,18 @@ mod tests {
                     federation_actors::inbox_uri.eq(actor.inbox.as_str()),
                     federation_actors::raw_json.eq(json!({})),
                 ))
-                .execute(&mut conn).await.unwrap();
+                .execute(&mut conn)
+                .await
+                .unwrap();
         }
         diesel::insert_into(follows::table)
-            .values((follows::follower_id.eq("quote_test_reader"), follows::followee_id.eq(&quoter.account_id)))
-            .execute(&mut conn).await.unwrap();
+            .values((
+                follows::follower_id.eq("quote_test_reader"),
+                follows::followee_id.eq(&quoter.account_id),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
 
         let public = "https://www.w3.org/ns/activitystreams#Public";
         let original_uri = "https://original.example/notes/target";
@@ -474,16 +604,35 @@ mod tests {
         let quote = json!({"id":quote_uri,"type":"Note","attributedTo":quoter.uri,"content":"comment",
             "to":[format!("{}/followers", quoter.uri)],"cc":[public],"_misskey_quote":original_uri,"quoteUrl":original_uri});
         let discover = NoteSource::Delivery(reference::Resolution {
-            notes: &[], attempted: &[], authorization: None,
+            notes: &[],
+            attempted: &[],
+            authorization: None,
         });
-        let error = create_note(&mut conn, &quoter, &quote, &quote, discover).await.unwrap_err();
-        assert_eq!(error.downcast_ref::<Missing>().unwrap().kind(), ReferenceKind::QuoteTarget);
-        assert!(identity::resolve_note(&mut conn, quote_uri).await.unwrap().is_none());
+        let error = create_note(&mut conn, &quoter, &quote, &quote, discover)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<Missing>().unwrap().kind(),
+            ReferenceKind::QuoteTarget
+        );
+        assert!(identity::resolve_note(&mut conn, quote_uri)
+            .await
+            .unwrap()
+            .is_none());
 
-        create_note(&mut conn, &quoter, &quote, &quote, NoteSource::Reference).await.unwrap();
-        let id = identity::resolve_note(&mut conn, quote_uri).await.unwrap().unwrap();
-        let saved = notes::table.find(&id).select((notes::renote_of, notes::text))
-            .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
+        create_note(&mut conn, &quoter, &quote, &quote, NoteSource::Reference)
+            .await
+            .unwrap();
+        let id = identity::resolve_note(&mut conn, quote_uri)
+            .await
+            .unwrap()
+            .unwrap();
+        let saved = notes::table
+            .find(&id)
+            .select((notes::renote_of, notes::text))
+            .get_result::<(Option<String>, String)>(&mut conn)
+            .await
+            .unwrap();
         assert_eq!(saved, (None, format!("comment\n\n{original_uri}")));
 
         let retained_uri = "https://quoter.example/notes/already-delivered";
@@ -491,37 +640,99 @@ mod tests {
             "to":[format!("{}/followers", quoter.uri)],"cc":[public],"tag":[{"type":"Link","href":original_uri,
                 "rel":["https://misskey-hub.net/ns/#_misskey_quote"]}]});
         let without_target = NoteSource::Delivery(reference::Resolution {
-            notes: &[], attempted: &[ReferenceKind::QuoteTarget], authorization: None,
+            notes: &[],
+            attempted: &[ReferenceKind::QuoteTarget],
+            authorization: None,
         });
-        create_note(&mut conn, &quoter, &retained, &retained, without_target).await.unwrap();
-        let retained_id = identity::resolve_note(&mut conn, retained_uri).await.unwrap().unwrap();
+        create_note(&mut conn, &quoter, &retained, &retained, without_target)
+            .await
+            .unwrap();
+        let retained_id = identity::resolve_note(&mut conn, retained_uri)
+            .await
+            .unwrap()
+            .unwrap();
         let old = || notes::table.find(&retained_id).select(NoteRow::as_select());
         let old_row = old().first(&mut conn).await.unwrap();
-        assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
-            .await.unwrap()[0].renote.is_none());
+        assert!(crate::server::posts::hydration::hydrate(
+            &mut conn,
+            vec![old_row],
+            Some("quote_test_reader")
+        )
+        .await
+        .unwrap()[0]
+            .renote
+            .is_none());
 
-        create_note(&mut conn, &author, &original, &original, NoteSource::Reference).await.unwrap();
-        let original_id = identity::resolve_note(&mut conn, original_uri).await.unwrap().unwrap();
-        let original_scope: (String, bool) = notes::table.find(&original_id)
-            .select((notes::visibility, notes::reference_only)).first(&mut conn).await.unwrap();
+        create_note(
+            &mut conn,
+            &author,
+            &original,
+            &original,
+            NoteSource::Reference,
+        )
+        .await
+        .unwrap();
+        let original_id = identity::resolve_note(&mut conn, original_uri)
+            .await
+            .unwrap()
+            .unwrap();
+        let original_scope: (String, bool) = notes::table
+            .find(&original_id)
+            .select((notes::visibility, notes::reference_only))
+            .first(&mut conn)
+            .await
+            .unwrap();
         assert_eq!(original_scope, ("home".into(), true));
         let old_row = old().first(&mut conn).await.unwrap();
-        let restored = crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
-            .await.unwrap().pop().unwrap().renote.unwrap();
+        let restored = crate::server::posts::hydration::hydrate(
+            &mut conn,
+            vec![old_row],
+            Some("quote_test_reader"),
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .renote
+        .unwrap();
         assert_eq!(restored.id, original_id);
-        assert_eq!(old().first::<NoteRow>(&mut conn).await.unwrap().renote_of, None);
+        assert_eq!(
+            old().first::<NoteRow>(&mut conn).await.unwrap().renote_of,
+            None
+        );
         let edge_block = blocks::table.filter(
-            blocks::blocker_id.eq(&author.account_id).and(blocks::blocked_id.eq(&quoter.account_id)));
-        diesel::insert_into(blocks::table).values((
-            blocks::blocker_id.eq(&author.account_id), blocks::blocked_id.eq(&quoter.account_id),
-        )).execute(&mut conn).await.unwrap();
+            blocks::blocker_id
+                .eq(&author.account_id)
+                .and(blocks::blocked_id.eq(&quoter.account_id)),
+        );
+        diesel::insert_into(blocks::table)
+            .values((
+                blocks::blocker_id.eq(&author.account_id),
+                blocks::blocked_id.eq(&quoter.account_id),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let old_row = old().first(&mut conn).await.unwrap();
-        assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
-            .await.unwrap()[0].renote.is_none());
+        assert!(crate::server::posts::hydration::hydrate(
+            &mut conn,
+            vec![old_row],
+            Some("quote_test_reader")
+        )
+        .await
+        .unwrap()[0]
+            .renote
+            .is_none());
         diesel::delete(edge_block).execute(&mut conn).await.unwrap();
-        create_note(&mut conn, &quoter, &quote, &quote, discover).await.unwrap();
-        let saved = notes::table.find(&id).select((notes::renote_of, notes::text))
-            .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
+        create_note(&mut conn, &quoter, &quote, &quote, discover)
+            .await
+            .unwrap();
+        let saved = notes::table
+            .find(&id)
+            .select((notes::renote_of, notes::text))
+            .get_result::<(Option<String>, String)>(&mut conn)
+            .await
+            .unwrap();
         assert_eq!(saved, (Some(original_id.clone()), "comment".into()));
 
         let local_id = "quote-local-home";
@@ -532,33 +743,86 @@ mod tests {
         local_quote["quoteUrl"] = json!(local_uri);
         // Model a known HOME original and comment-only delivery retained by
         // the old guard. No replay or new notification is needed to render it.
-        diesel::insert_into(notes::table).values((
-            notes::id.eq(local_id), notes::author_id.eq("quote_test_reader"), notes::audience_id.eq("quote_test_reader"),
-            notes::text.eq("unlisted local original"), notes::request_id.eq(local_id), notes::visibility.eq("home"),
-            notes::allow_quotes.eq(false), notes::local_author.eq(true),
-        )).execute(&mut conn).await.unwrap();
-        create_note(&mut conn, &quoter, &local_quote, &local_quote, discover).await.unwrap();
+        diesel::insert_into(notes::table)
+            .values((
+                notes::id.eq(local_id),
+                notes::author_id.eq("quote_test_reader"),
+                notes::audience_id.eq("quote_test_reader"),
+                notes::text.eq("unlisted local original"),
+                notes::request_id.eq(local_id),
+                notes::visibility.eq("home"),
+                notes::allow_quotes.eq(false),
+                notes::local_author.eq(true),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        create_note(&mut conn, &quoter, &local_quote, &local_quote, discover)
+            .await
+            .unwrap();
         let local_quote_id = identity::resolve_note(&mut conn, local_quote["id"].as_str().unwrap())
-            .await.unwrap().unwrap();
-        let local_comment = || notes::table.find(&local_quote_id).select(NoteRow::as_select());
+            .await
+            .unwrap()
+            .unwrap();
+        let local_comment = || {
+            notes::table
+                .find(&local_quote_id)
+                .select(NoteRow::as_select())
+        };
         let old_local = local_comment().first::<NoteRow>(&mut conn).await.unwrap();
         assert_eq!(old_local.renote_of, None);
-        assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_local], Some("quote_test_reader"))
-            .await.unwrap()[0].renote.is_none());
-        diesel::update(notes::table.find(local_id)).set(notes::allow_quotes.eq(true))
-            .execute(&mut conn).await.unwrap();
+        assert!(crate::server::posts::hydration::hydrate(
+            &mut conn,
+            vec![old_local],
+            Some("quote_test_reader")
+        )
+        .await
+        .unwrap()[0]
+            .renote
+            .is_none());
+        diesel::update(notes::table.find(local_id))
+            .set(notes::allow_quotes.eq(true))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let old_local = local_comment().first(&mut conn).await.unwrap();
-        let rendered = crate::server::posts::hydration::hydrate(&mut conn, vec![old_local], Some("quote_test_reader"))
-            .await.unwrap().pop().unwrap();
+        let rendered = crate::server::posts::hydration::hydrate(
+            &mut conn,
+            vec![old_local],
+            Some("quote_test_reader"),
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
         assert_eq!(rendered.renote.unwrap().id, local_id);
-        assert_eq!(local_comment().first::<NoteRow>(&mut conn).await.unwrap().renote_of, None);
+        assert_eq!(
+            local_comment()
+                .first::<NoteRow>(&mut conn)
+                .await
+                .unwrap()
+                .renote_of,
+            None
+        );
 
         let plain_uri = "https://quoter.example/notes/plain";
         let plain = json!({"id":plain_uri,"type":"Note","attributedTo":quoter.uri,"content":original_uri,"to":[public]});
-        create_note(&mut conn, &quoter, &plain, &plain, discover).await.unwrap();
-        let plain_id = identity::resolve_note(&mut conn, plain_uri).await.unwrap().unwrap();
-        assert_eq!(notes::table.find(plain_id).select(notes::renote_of)
-            .get_result::<Option<String>>(&mut conn).await.unwrap(), None);
+        create_note(&mut conn, &quoter, &plain, &plain, discover)
+            .await
+            .unwrap();
+        let plain_id = identity::resolve_note(&mut conn, plain_uri)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            notes::table
+                .find(plain_id)
+                .select(notes::renote_of)
+                .get_result::<Option<String>>(&mut conn)
+                .await
+                .unwrap(),
+            None
+        );
 
         let stamp_uri = "https://original.example/stamps/quote";
         let stamped_uri = "https://quoter.example/notes/stamped";
@@ -567,30 +831,69 @@ mod tests {
         let mut original = original;
         original["interactionPolicy"] = json!({"canQuote":{"manualApproval":[public]}});
         diesel::update(federation_objects::table.find(original_uri))
-            .set(federation_objects::raw_json.eq(original)).execute(&mut conn).await.unwrap();
+            .set(federation_objects::raw_json.eq(original))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let old_row = old().first(&mut conn).await.unwrap();
-        assert!(crate::server::posts::hydration::hydrate(&mut conn, vec![old_row], Some("quote_test_reader"))
-            .await.unwrap()[0].renote.is_none());
-        let error = create_note(&mut conn, &quoter, &stamped, &stamped, discover).await.unwrap_err();
-        assert_eq!(error.downcast_ref::<Missing>().unwrap().kind(), ReferenceKind::QuoteAuthorization);
+        assert!(crate::server::posts::hydration::hydrate(
+            &mut conn,
+            vec![old_row],
+            Some("quote_test_reader")
+        )
+        .await
+        .unwrap()[0]
+            .renote
+            .is_none());
+        let error = create_note(&mut conn, &quoter, &stamped, &stamped, discover)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<Missing>().unwrap().kind(),
+            ReferenceKind::QuoteAuthorization
+        );
 
         let stamp = json!({"id":stamp_uri,"type":"QuoteAuthorization","attributedTo":author.uri,
             "interactingObject":stamped_uri,"interactionTarget":original_uri});
         let resolved = NoteSource::Delivery(reference::Resolution {
-            notes: &[], attempted: &[ReferenceKind::QuoteAuthorization], authorization: Some(&stamp),
+            notes: &[],
+            attempted: &[ReferenceKind::QuoteAuthorization],
+            authorization: Some(&stamp),
         });
-        create_note(&mut conn, &quoter, &stamped, &stamped, resolved).await.unwrap();
-        let stamped_id = identity::resolve_note(&mut conn, stamped_uri).await.unwrap().unwrap();
-        assert_eq!(notes::table.find(stamped_id).select(notes::renote_of)
-            .get_result::<Option<String>>(&mut conn).await.unwrap().as_deref(), Some(original_id.as_str()));
+        create_note(&mut conn, &quoter, &stamped, &stamped, resolved)
+            .await
+            .unwrap();
+        let stamped_id = identity::resolve_note(&mut conn, stamped_uri)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            notes::table
+                .find(stamped_id)
+                .select(notes::renote_of)
+                .get_result::<Option<String>>(&mut conn)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(original_id.as_str())
+        );
 
         let forged_uri = "https://quoter.example/notes/forged";
         let mut forged = stamped.clone();
         forged["id"] = json!(forged_uri);
-        create_note(&mut conn, &quoter, &forged, &forged, resolved).await.unwrap();
-        let id = identity::resolve_note(&mut conn, forged_uri).await.unwrap().unwrap();
-        let saved = notes::table.find(id).select((notes::renote_of, notes::text))
-            .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
+        create_note(&mut conn, &quoter, &forged, &forged, resolved)
+            .await
+            .unwrap();
+        let id = identity::resolve_note(&mut conn, forged_uri)
+            .await
+            .unwrap()
+            .unwrap();
+        let saved = notes::table
+            .find(id)
+            .select((notes::renote_of, notes::text))
+            .get_result::<(Option<String>, String)>(&mut conn)
+            .await
+            .unwrap();
         assert_eq!(saved, (None, format!("with stamp\n\n{original_uri}")));
 
         let new_stamp_uri = "https://original.example/stamps/after-create";
@@ -598,51 +901,116 @@ mod tests {
         update["object"]["updated"] = json!("2025-01-02T00:00:00Z");
         update["object"]["quoteAuthorization"] = json!(new_stamp_uri);
         let error = super::super::edits::update(&mut conn, &quoter, &update, Default::default())
-            .await.unwrap_err();
-        assert_eq!(error.downcast_ref::<Missing>().unwrap().kind(), ReferenceKind::QuoteAuthorization);
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<Missing>().unwrap().kind(),
+            ReferenceKind::QuoteAuthorization
+        );
         let after_create = json!({"id":new_stamp_uri,"type":"QuoteAuthorization","attributedTo":author.uri,
             "interactingObject":forged_uri,"interactionTarget":original_uri});
         let allowed = reference::Resolution {
-            notes: &[], attempted: &[ReferenceKind::QuoteAuthorization], authorization: Some(&after_create),
+            notes: &[],
+            attempted: &[ReferenceKind::QuoteAuthorization],
+            authorization: Some(&after_create),
         };
-        super::super::edits::update(&mut conn, &quoter, &update, allowed).await.unwrap();
-        let id = identity::resolve_note(&mut conn, forged_uri).await.unwrap().unwrap();
-        assert_eq!(notes::table.find(&id).select(notes::renote_of)
-            .get_result::<Option<String>>(&mut conn).await.unwrap().as_deref(), Some(original_id.as_str()));
+        super::super::edits::update(&mut conn, &quoter, &update, allowed)
+            .await
+            .unwrap();
+        let id = identity::resolve_note(&mut conn, forged_uri)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            notes::table
+                .find(&id)
+                .select(notes::renote_of)
+                .get_result::<Option<String>>(&mut conn)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(original_id.as_str())
+        );
 
         update["object"]["updated"] = json!("2025-01-03T00:00:00Z");
         let tombstone = json!({"id":new_stamp_uri,"type":"Tombstone"});
-        super::super::edits::update(&mut conn, &quoter, &update,
-            reference::Resolution { authorization: Some(&tombstone), ..allowed })
-            .await.unwrap();
-        assert_eq!(notes::table.find(id).select(notes::renote_of)
-            .get_result::<Option<String>>(&mut conn).await.unwrap(), None);
+        super::super::edits::update(
+            &mut conn,
+            &quoter,
+            &update,
+            reference::Resolution {
+                authorization: Some(&tombstone),
+                ..allowed
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            notes::table
+                .find(id)
+                .select(notes::renote_of)
+                .get_result::<Option<String>>(&mut conn)
+                .await
+                .unwrap(),
+            None
+        );
 
-        diesel::update(notes::table.find(&original_id)).set(notes::visibility.eq("followers"))
-            .execute(&mut conn).await.unwrap();
+        diesel::update(notes::table.find(&original_id))
+            .set(notes::visibility.eq("followers"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let restricted_uri = "https://quoter.example/notes/restricted";
         let mut restricted = stamped;
         restricted["id"] = json!(restricted_uri);
         let mut stamp = stamp;
         stamp["interactingObject"] = json!(restricted_uri);
         let resolved = NoteSource::Delivery(reference::Resolution {
-            notes: &[], attempted: &[ReferenceKind::QuoteAuthorization], authorization: Some(&stamp),
+            notes: &[],
+            attempted: &[ReferenceKind::QuoteAuthorization],
+            authorization: Some(&stamp),
         });
-        create_note(&mut conn, &quoter, &restricted, &restricted, resolved).await.unwrap();
-        let id = identity::resolve_note(&mut conn, restricted_uri).await.unwrap().unwrap();
-        let saved = notes::table.find(id).select((notes::renote_of, notes::text))
-            .get_result::<(Option<String>, String)>(&mut conn).await.unwrap();
+        create_note(&mut conn, &quoter, &restricted, &restricted, resolved)
+            .await
+            .unwrap();
+        let id = identity::resolve_note(&mut conn, restricted_uri)
+            .await
+            .unwrap()
+            .unwrap();
+        let saved = notes::table
+            .find(id)
+            .select((notes::renote_of, notes::text))
+            .get_result::<(Option<String>, String)>(&mut conn)
+            .await
+            .unwrap();
         assert_eq!(saved, (None, "with stamp".into()));
 
         // Finish in the same read-only mode as timeline hydration; all fixture writes roll back.
-        #[expect(clippy::disallowed_methods, reason = "exercise PostgreSQL's read-only transaction mode after setting up the fixture")]
-        diesel_async::SimpleAsyncConnection::batch_execute(&mut conn, "SET TRANSACTION READ ONLY").await.unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "exercise PostgreSQL's read-only transaction mode after setting up the fixture"
+        )]
+        diesel_async::SimpleAsyncConnection::batch_execute(&mut conn, "SET TRANSACTION READ ONLY")
+            .await
+            .unwrap();
         let allowed = local_comment().first(&mut conn).await.unwrap();
         let hidden = old().first(&mut conn).await.unwrap();
-        let cards = crate::server::posts::hydration::hydrate(&mut conn, vec![allowed, hidden], Some("quote_test_reader"))
-            .await.unwrap();
+        let cards = crate::server::posts::hydration::hydrate(
+            &mut conn,
+            vec![allowed, hidden],
+            Some("quote_test_reader"),
+        )
+        .await
+        .unwrap();
         assert_eq!(cards[0].renote.as_ref().unwrap().id, local_id);
         assert!(cards[1].renote.is_none());
-        assert_eq!(local_comment().first::<NoteRow>(&mut conn).await.unwrap().renote_of, None);
+        assert_eq!(
+            local_comment()
+                .first::<NoteRow>(&mut conn)
+                .await
+                .unwrap()
+                .renote_of,
+            None
+        );
     }
 }

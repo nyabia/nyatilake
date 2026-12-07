@@ -17,7 +17,10 @@ enum Phase {
     Saving,
     LoadFailed,
     RefreshFailed(Pending),
-    Retryable { change: DeckChange, conflict: bool },
+    Retryable {
+        change: DeckChange,
+        conflict: bool,
+    },
     Stale,
 }
 
@@ -36,7 +39,10 @@ pub(super) enum DeckAccess {
     Desktop,
 }
 
-pub(super) fn use_deck_sync(viewer: Viewer, access: DeckAccess) -> (DeckSync, Callback<()>, Callback<DeckChange>) {
+pub(super) fn use_deck_sync(
+    viewer: Viewer,
+    access: DeckAccess,
+) -> (DeckSync, Callback<()>, Callback<DeckChange>) {
     let sync = DeckSync {
         saved: use_signal(|| None),
         phase: use_signal(Phase::default),
@@ -55,7 +61,10 @@ pub(super) fn use_deck_sync(viewer: Viewer, access: DeckAccess) -> (DeckSync, Ca
     use_effect(use_reactive((&access,), move |(access,)| {
         if access == DeckAccess::Hidden {
             opened_as.set(access);
-        } else if interactive() && *opened_as.peek() != access && matches!(*sync.phase.read(), Phase::Idle) {
+        } else if interactive()
+            && *opened_as.peek() != access
+            && matches!(*sync.phase.read(), Phase::Idle)
+        {
             opened_as.set(access);
             sync.read(viewer.clone(), access == DeckAccess::Desktop);
         }
@@ -105,7 +114,9 @@ impl DeckSync {
         let proposal = {
             let receipt = self.saved.peek();
             receipt.as_ref().and_then(|receipt| {
-                change.apply(&receipt.layout).map(|layout| (receipt.revision, layout))
+                change
+                    .apply(&receipt.layout)
+                    .map(|layout| (receipt.revision, layout))
             })
         };
         let Some((expected, layout)) = proposal else {
@@ -115,7 +126,12 @@ impl DeckSync {
 
         self.phase.set(Phase::Saving);
         spawn(async move {
-            let result = api::settings::save_deck_layout(viewer.account.to_string(), expected, layout.clone()).await;
+            let result = api::settings::save_deck_layout(
+                viewer.account.to_string(),
+                expected,
+                layout.clone(),
+            )
+            .await;
             if !viewer.current() {
                 return;
             }
@@ -123,7 +139,16 @@ impl DeckSync {
                 Ok(receipt) => self.finish(receipt, change),
                 Err(error) => {
                     let conflict = matches!(error, ServerFnError::ServerError { code: 409, .. });
-                    self.refresh(viewer, Pending { change, expected, layout, conflict }).await;
+                    self.refresh(
+                        viewer,
+                        Pending {
+                            change,
+                            expected,
+                            layout,
+                            conflict,
+                        },
+                    )
+                    .await;
                 }
             }
         });
@@ -145,7 +170,10 @@ impl DeckSync {
             Ok(receipt) => {
                 let conflict = pending.conflict || receipt.revision != pending.expected;
                 self.saved.set(Some(receipt));
-                self.phase.set(Phase::Retryable { change: pending.change, conflict });
+                self.phase.set(Phase::Retryable {
+                    change: pending.change,
+                    conflict,
+                });
             }
             Err(_) => self.phase.set(Phase::RefreshFailed(pending)),
         }
@@ -182,15 +210,27 @@ pub(super) fn SyncNotice(sync: DeckSync, retry: Callback<()>) -> Element {
         Phase::Reading => (Message::DeckLoading, None, false),
         Phase::Saving => (Message::DeckSaving, None, false),
         Phase::LoadFailed => (Message::DeckLoadError, Some(Message::DeckRetry), false),
-        Phase::RefreshFailed(_) => (Message::DeckConflictLoadError, Some(Message::DeckRetry), false),
+        Phase::RefreshFailed(_) => (
+            Message::DeckConflictLoadError,
+            Some(Message::DeckRetry),
+            false,
+        ),
         Phase::Retryable { conflict, .. } => (
-            if *conflict { Message::DeckConflict } else { Message::DeckSaveError },
+            if *conflict {
+                Message::DeckConflict
+            } else {
+                Message::DeckSaveError
+            },
             Some(Message::DeckRetryEdit),
             true,
         ),
         Phase::Stale => (Message::DeckStaleEdit, None, true),
     };
-    let announcement = if retry_label.is_some() || dismiss { "alert" } else { "status" };
+    let announcement = if retry_label.is_some() || dismiss {
+        "alert"
+    } else {
+        "status"
+    };
     let mut phase = sync.phase;
     rsx! {
         div { class: "deck-sync", role: announcement,
@@ -230,7 +270,10 @@ async fn load(viewer: &Viewer, migrate_legacy: bool) -> Result<SavedDeck, Server
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-fn legacy_for(account: &str, default: &crate::models::deck::DeckLayout) -> Option<(web_sys::Storage, String, crate::models::deck::DeckLayout)> {
+fn legacy_for(
+    account: &str,
+    default: &crate::models::deck::DeckLayout,
+) -> Option<(web_sys::Storage, String, crate::models::deck::DeckLayout)> {
     let storage = web_sys::window()?.local_storage().ok()??;
     let key = format!("nyatilake:deck:{account}");
     let value = storage.get_item(&key).ok()??;
@@ -239,11 +282,16 @@ fn legacy_for(account: &str, default: &crate::models::deck::DeckLayout) -> Optio
 }
 
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
-fn legacy_layout(value: &str, mut default: crate::models::deck::DeckLayout) -> Option<crate::models::deck::DeckLayout> {
+fn legacy_layout(
+    value: &str,
+    mut default: crate::models::deck::DeckLayout,
+) -> Option<crate::models::deck::DeckLayout> {
     let mut keys = value.split(',');
     for index in 0..default.stacks.len() {
         let key = keys.next()?;
-        let offset = default.stacks[index..].iter().position(|stack| stack[0].id == key)?;
+        let offset = default.stacks[index..]
+            .iter()
+            .position(|stack| stack[0].id == key)?;
         default.stacks[index..=index + offset].rotate_right(1);
     }
     keys.next().is_none().then_some(default)
@@ -256,9 +304,17 @@ mod tests {
     #[test]
     fn only_a_complete_unambiguous_device_order_can_be_imported() {
         let deck = legacy_layout("social,local,notifications,home", Default::default()).unwrap();
-        let ids: Vec<_> = deck.stacks.iter().map(|stack| stack[0].id.as_str()).collect();
+        let ids: Vec<_> = deck
+            .stacks
+            .iter()
+            .map(|stack| stack[0].id.as_str())
+            .collect();
         assert_eq!(ids, ["social", "local", "notifications", "home"]);
-        for invalid in ["home,local,social,home", "home,local,social", "home,local,social,notifications,home"] {
+        for invalid in [
+            "home,local,social,home",
+            "home,local,social",
+            "home,local,social,notifications,home",
+        ] {
             assert!(legacy_layout(invalid, Default::default()).is_none());
         }
     }

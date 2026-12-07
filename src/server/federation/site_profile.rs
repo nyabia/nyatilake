@@ -43,7 +43,11 @@ pub(crate) async fn labels(
     let local = site_settings::table
         .filter(site_settings::id)
         .filter(site_settings::name.ne(""))
-        .select(("".into_sql::<Text>(), site_settings::name, false.into_sql::<Bool>()));
+        .select((
+            "".into_sql::<Text>(),
+            site_settings::name,
+            false.into_sql::<Bool>(),
+        ));
     let rows = peers.union_all(local).load::<Label>(conn).await?;
     Ok(rows
         .into_iter()
@@ -469,13 +473,13 @@ async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
             continue;
         }
         if remote_cache::get_or_fill(
-                "site-icons",
-                &source,
-                remote_cache::Visibility::Public,
-                fill_icon(candidate),
-            )
-            .await
-            .is_ok()
+            "site-icons",
+            &source,
+            remote_cache::Visibility::Public,
+            fill_icon(candidate),
+        )
+        .await
+        .is_ok()
         {
             icon = Some(source);
             break;

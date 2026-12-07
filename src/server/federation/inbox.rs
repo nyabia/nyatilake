@@ -58,7 +58,12 @@ pub async fn receive(request: Request) -> Response {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let mut verified = None;
-    let status = match tokio::time::timeout(std::time::Duration::from_secs(25), receive_inner(request, &mut verified)).await {
+    let status = match tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        receive_inner(request, &mut verified),
+    )
+    .await
+    {
         Ok(Ok(())) => StatusCode::ACCEPTED,
         Ok(Err(error)) if is_retryable(&error) => StatusCode::SERVICE_UNAVAILABLE,
         Ok(Err(_)) => StatusCode::BAD_REQUEST,
@@ -69,7 +74,10 @@ pub async fn receive(request: Request) -> Response {
     }
     status.into_response()
 }
-async fn receive_inner(request: Request, verified: &mut Option<peer::Authority>) -> anyhow::Result<()> {
+async fn receive_inner(
+    request: Request,
+    verified: &mut Option<peer::Authority>,
+) -> anyhow::Result<()> {
     let (parts, body) = request.into_parts();
     let mime = parts
         .headers
@@ -131,16 +139,36 @@ async fn receive_inner(request: Request, verified: &mut Option<peer::Authority>)
     let mut attempted = Vec::new();
     let mut authorization = None;
     loop {
-        let resolution = Resolution { notes: &notes, attempted: &attempted, authorization: authorization.as_ref() };
+        let resolution = Resolution {
+            notes: &notes,
+            attempted: &attempted,
+            authorization: authorization.as_ref(),
+        };
         let error = match domain::receive(&raw, &actor_uri, &activity, resolution).await {
             Ok(Some(actor)) => {
                 let kind = activity["type"].as_str();
                 let object = &activity["object"];
-                let refresh = kind == Some("Update") && matches!(object["type"].as_str(), Some("Person" | "Application" | "Service"))
+                let refresh = kind == Some("Update")
+                    && matches!(
+                        object["type"].as_str(),
+                        Some("Person" | "Application" | "Service")
+                    )
                     && object["id"].as_str() == Some(actor_uri.as_str());
                 if refresh || matches!(kind, Some("Create" | "Follow" | "Accept" | "Announce")) {
-                    if let Err(error) = super::featured::refresh(&raw, &actor, refresh, &client, &mut budget, signer).await {
-                        tracing::debug!(retryable = is_retryable(&error), "remote pins were not refreshed");
+                    if let Err(error) = super::featured::refresh(
+                        &raw,
+                        &actor,
+                        refresh,
+                        &client,
+                        &mut budget,
+                        signer,
+                    )
+                    .await
+                    {
+                        tracing::debug!(
+                            retryable = is_retryable(&error),
+                            "remote pins were not refreshed"
+                        );
                     }
                 }
                 return Ok(());
@@ -166,10 +194,17 @@ async fn receive_inner(request: Request, verified: &mut Option<peer::Authority>)
                 fetched.ok()
             };
         } else {
-            match missing.fetch(&client, &mut budget, signer, &actor_uri, &notes).await {
+            match missing
+                .fetch(&client, &mut budget, signer, &actor_uri, &notes)
+                .await
+            {
                 Ok(fetched) => notes.push(fetched),
-                Err(error) if !missing.optional()
-                    || (kind == ReferenceKind::ReplyParent && is_retryable(&error)) => return Err(error),
+                Err(error)
+                    if !missing.optional()
+                        || (kind == ReferenceKind::ReplyParent && is_retryable(&error)) =>
+                {
+                    return Err(error)
+                }
                 Err(_) => {}
             }
         }

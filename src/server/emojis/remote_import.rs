@@ -1,6 +1,9 @@
 use super::admin::{clean_license, import_metadata};
-use crate::server::{auth, federation::{attachments::direct_https_url, network::media as network_media}};
 use crate::models::emoji::{is_emoji_name, EmojiImport};
+use crate::server::{
+    auth,
+    federation::{attachments::direct_https_url, network::media as network_media},
+};
 use dioxus::prelude::ServerFnError;
 use url::{Position, Url};
 
@@ -60,7 +63,10 @@ fn matching_license(bytes: &[u8], name: &str, original: &Url) -> Option<String> 
     let item: Detail = serde_json::from_slice(bytes).ok()?;
     // Misskey's own emoji has no host field or a null host. An icon may be
     // on a CDN, but its exact URL and shortcode must match the stored row.
-    if item.host.is_some() || item.name != name || direct_https_url(&item.url).as_ref() != Some(original) {
+    if item.host.is_some()
+        || item.name != name
+        || direct_https_url(&item.url).as_ref() != Some(original)
+    {
         return None;
     }
     clean_license(item.license.as_deref()).ok().flatten()
@@ -103,14 +109,28 @@ mod tests {
     fn peer_license_requires_the_original_shortcode_and_icon() {
         // Fields from misskey.kyu.sh /api/emoji, not an assumed fallback license.
         let licensed = r#"{"name":"1000won","host":null,"url":"https://misskey.kyu.sh/files/8edc7261-60e3-4292-8dc4-c6be32d02eb0","license":"한국조폐공사 / From. YoDangang.EXpress"}"#;
-        let icon = Url::parse("https://misskey.kyu.sh/files/8edc7261-60e3-4292-8dc4-c6be32d02eb0").unwrap();
-        assert_eq!(matching_license(licensed.as_bytes(), "1000won", &icon).as_deref(), Some("한국조폐공사 / From. YoDangang.EXpress"));
-        assert_eq!(matching_license(licensed.as_bytes(), "other_code", &icon), None);
-        let other = Url::parse("https://misskey.kyu.sh/files/a5248d92-a3c0-40cd-a6dc-a50886ecbea0").unwrap();
-        assert_eq!(matching_license(licensed.as_bytes(), "1000won", &other), None);
+        let icon = Url::parse("https://misskey.kyu.sh/files/8edc7261-60e3-4292-8dc4-c6be32d02eb0")
+            .unwrap();
+        assert_eq!(
+            matching_license(licensed.as_bytes(), "1000won", &icon).as_deref(),
+            Some("한국조폐공사 / From. YoDangang.EXpress")
+        );
+        assert_eq!(
+            matching_license(licensed.as_bytes(), "other_code", &icon),
+            None
+        );
+        let other = Url::parse("https://misskey.kyu.sh/files/a5248d92-a3c0-40cd-a6dc-a50886ecbea0")
+            .unwrap();
+        assert_eq!(
+            matching_license(licensed.as_bytes(), "1000won", &other),
+            None
+        );
         let foreign = licensed.replace("\"host\":null", "\"host\":\"other.example\"");
         assert_eq!(matching_license(foreign.as_bytes(), "1000won", &icon), None);
         let unlicensed = br#"{"name":"ablobcatfloofpat","host":null,"url":"https://misskey.kyu.sh/files/a5248d92-a3c0-40cd-a6dc-a50886ecbea0","license":null}"#;
-        assert_eq!(matching_license(unlicensed, "ablobcatfloofpat", &other), None);
+        assert_eq!(
+            matching_license(unlicensed, "ablobcatfloofpat", &other),
+            None
+        );
     }
 }

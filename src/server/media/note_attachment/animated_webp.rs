@@ -1,4 +1,4 @@
-use super::{ANIMATION_ATTEMPTS, SHRINK_DEN, SHRINK_NUM, ViewerLimits, decode_limits, fit};
+use super::{decode_limits, fit, ViewerLimits, ANIMATION_ATTEMPTS, SHRINK_DEN, SHRINK_NUM};
 use crate::server::media::Upload;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat};
 use std::io::Cursor;
@@ -130,7 +130,7 @@ pub(super) fn sanitize(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::media::note_attachment::{NoteAttachmentQuality, process_note_attachment};
+    use crate::server::media::note_attachment::{process_note_attachment, NoteAttachmentQuality};
     use clap::Parser;
     use image::{Rgba, RgbaImage};
 

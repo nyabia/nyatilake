@@ -1,10 +1,15 @@
 use super::{
-    auth, db, note_row::NoteRow,
+    auth, db,
+    note_row::NoteRow,
     schema::{accounts, blocks, follows, misskey_note_recipients, notes, site_settings},
     sql::federation_has_rule,
 };
 use crate::models::note::Visibility;
-use diesel::{dsl::{exists, not}, pg::Pg, prelude::*};
+use diesel::{
+    dsl::{exists, not},
+    pg::Pg,
+    prelude::*,
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
@@ -27,17 +32,22 @@ pub(super) fn parse_visibility(value: &str) -> Visibility {
 
 #[diesel::dsl::auto_type]
 pub(super) fn guest_profile_visible() -> _ {
-    not(exists(site_settings::table.filter(site_settings::guest_content.eq("none"))))
-        .and(accounts::host.is_null().or(not(exists(
-            site_settings::table.filter(site_settings::guest_content.eq("local")),
-        ))))
+    not(exists(
+        site_settings::table.filter(site_settings::guest_content.eq("none")),
+    ))
+    .and(accounts::host.is_null().or(not(exists(
+        site_settings::table.filter(site_settings::guest_content.eq("local")),
+    ))))
 }
 
 pub(super) fn visible_to(
     viewer_id: Option<&str>,
 ) -> Box<dyn BoxableExpression<notes::table, Pg, SqlType = diesel::sql_types::Bool>> {
     let mut authors = accounts::table
-        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
+        .filter(diesel::dsl::not(federation_has_rule(
+            accounts::host,
+            "blocked",
+        )))
         .filter(accounts::is_suspended.eq(false))
         .into_boxed();
     if viewer_id.is_none() {
@@ -55,26 +65,31 @@ pub(super) fn visible_to(
     Box::new(
         notes::deleted_at
             .is_null()
-            .and(
-                notes::author_id.eq_any(
-                    authors.select(accounts::id),
-                ),
-            )
+            .and(notes::author_id.eq_any(authors.select(accounts::id)))
             .and(notes::author_id.ne_all(blocked))
             .and(notes::author_id.ne_all(blocked_by))
             .and(
-                notes::visibility.eq_any(["public","home"])
+                notes::visibility
+                    .eq_any(["public", "home"])
                     .or(notes::author_id.eq(viewer.clone()))
-                    .or(notes::visibility.eq_any(["followers","specified"]).and(
-                        exists(
+                    .or(notes::visibility
+                        .eq_any(["followers", "specified"])
+                        .and(exists(
                             misskey_note_recipients::table.filter(
-                                misskey_note_recipients::note_id.eq(notes::id)
+                                misskey_note_recipients::note_id
+                                    .eq(notes::id)
                                     .and(misskey_note_recipients::account_id.eq(viewer.clone())),
                             ),
                         )))
-                    .or(notes::visibility.eq("followers").and(notes::audience_id.eq(viewer.clone())
-                        .or(notes::audience_id.eq_any(follows::table
-                            .filter(follows::follower_id.eq(viewer)).select(follows::followee_id))))),
+                    .or(notes::visibility.eq("followers").and(
+                        notes::audience_id
+                            .eq(viewer.clone())
+                            .or(notes::audience_id.eq_any(
+                                follows::table
+                                    .filter(follows::follower_id.eq(viewer))
+                                    .select(follows::followee_id),
+                            )),
+                    )),
             ),
     )
 }

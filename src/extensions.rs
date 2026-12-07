@@ -41,13 +41,28 @@ pub struct WebDescriptor {
 
 impl WebDescriptor {
     #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
-    pub(crate) fn presents_note(&self, remote: bool, properties: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
-        self.module_url.is_some() && (remote || self.local_note_text)
-            && self.when.as_ref().is_none_or(|when| properties.get(&when.iri) == Some(&when.equals))
+    pub(crate) fn presents_note(
+        &self,
+        remote: bool,
+        properties: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> bool {
+        self.module_url.is_some()
+            && (remote || self.local_note_text)
+            && self
+                .when
+                .as_ref()
+                .is_none_or(|when| properties.get(&when.iri) == Some(&when.equals))
     }
 
-    pub(crate) fn decorates_avatar(&self, properties: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
-        self.avatar_ears && self.when.as_ref().is_some_and(|when| properties.get(&when.iri) == Some(&when.equals))
+    pub(crate) fn decorates_avatar(
+        &self,
+        properties: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> bool {
+        self.avatar_ears
+            && self
+                .when
+                .as_ref()
+                .is_some_and(|when| properties.get(&when.iri) == Some(&when.equals))
     }
 }
 
@@ -97,11 +112,16 @@ fn supported_editor(label_text: &str, icon: &str, protocol: &str, url: &str) -> 
         || !matches!(icon, "pencil" | "brush" | "palette" | "image-plus")
         || !label(label_text)
         || url.len() > 2048
-        || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
     {
         return None;
     }
-    let authority = url.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
+    let authority = url
+        .strip_prefix("https://")?
+        .split(['/', '?', '#'])
+        .next()?;
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
@@ -130,4 +150,7 @@ pub(crate) fn separate_site(app: &url::Url, editor: &url::Url) -> bool {
 #[cfg(feature = "server")]
 mod manifest;
 #[cfg(feature = "server")]
-pub(crate) use manifest::{Manifest, ADMIN_PAGE, COMPOSER, DECK_WIDGET, LINK_PREVIEW, PRESENTATION, PROFILE, SIGNUP_CAPTCHA};
+pub(crate) use manifest::{
+    Manifest, ADMIN_PAGE, COMPOSER, DECK_WIDGET, LINK_PREVIEW, PRESENTATION, PROFILE,
+    SIGNUP_CAPTCHA,
+};

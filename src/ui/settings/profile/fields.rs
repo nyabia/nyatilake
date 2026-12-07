@@ -1,12 +1,12 @@
+use super::super::{ErrorNotice, SaveSettings};
 use crate::{
     api::profile_fields,
     models::profile_fields::{
-        PROFILE_FIELD_LENGTH, PROFILE_FIELD_LIMIT, ProfileFieldInput, ProfileFieldsEditor,
+        ProfileFieldInput, ProfileFieldsEditor, PROFILE_FIELD_LENGTH, PROFILE_FIELD_LIMIT,
     },
-    ui::i18n::{Message, profile_field_row},
+    ui::i18n::{profile_field_row, Message},
 };
 use dioxus::prelude::*;
-use super::super::{ErrorNotice, SaveSettings};
 
 #[component]
 pub(super) fn ProfileFieldsEditorCard(

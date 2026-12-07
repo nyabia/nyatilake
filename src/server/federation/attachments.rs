@@ -146,7 +146,9 @@ async fn readable(id: &str, headers: &HeaderMap) -> Result<(Source, Option<Strin
 
     let source = r::table
         .inner_join(note_rows::table)
-        .inner_join(federation_actors::table.on(federation_actors::account_id.eq(note_rows::author_id)))
+        .inner_join(
+            federation_actors::table.on(federation_actors::account_id.eq(note_rows::author_id)),
+        )
         .filter(r::id.eq(id))
         .filter(r::source_url.is_not_null())
         .filter(note_rows::deleted_at.is_null())
@@ -347,11 +349,9 @@ pub async fn cleanup() -> anyhow::Result<()> {
         .filter(remote_attachments::cache_reserved_at.is_null())
         .limit(50)
         .into_boxed();
-    diesel::delete(
-        remote_attachments::table.filter(remote_attachments::id.eq_any(doomed)),
-    )
-    .execute(&mut conn)
-    .await?;
+    diesel::delete(remote_attachments::table.filter(remote_attachments::id.eq_any(doomed)))
+        .execute(&mut conn)
+        .await?;
     // Drain the per-attachment proxy objects the old inline cache wrote,
     // including orphans whose rows are already gone, capped per run.
     let listing = tokio::time::timeout(
@@ -389,8 +389,7 @@ pub async fn cleanup() -> anyhow::Result<()> {
             ),
         )
         .set((
-            remote_attachments::cache_reserved_at
-                .eq(None::<chrono::DateTime<chrono::Utc>>),
+            remote_attachments::cache_reserved_at.eq(None::<chrono::DateTime<chrono::Utc>>),
             remote_attachments::cache_bytes.eq(0_i64),
             remote_attachments::cached_mime.eq(None::<String>),
         ))

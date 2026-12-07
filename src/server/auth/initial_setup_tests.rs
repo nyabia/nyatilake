@@ -10,7 +10,10 @@ async fn first_web_signup_claims_admin_once() {
     let schema = format!("initial_setup_{}", Uuid::new_v4().simple());
     // Schema names are identifiers: PostgreSQL cannot bind them, so the
     // uuid-derived name is formatted into the DDL itself.
-    #[expect(clippy::disallowed_methods, reason = "CREATE SCHEMA takes an identifier, not a bindable value")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "CREATE SCHEMA takes an identifier, not a bindable value"
+    )]
     diesel::sql_query(format!("CREATE SCHEMA {schema}"))
         .execute(&mut fixture)
         .await
@@ -98,9 +101,22 @@ async fn first_web_signup_claims_admin_once() {
         .execute(&mut conn)
         .await
         .unwrap();
-    let stale = register(&mut conn, "stale_policy", "hash".into(), None,
-        Admission::Open("stale-policy".into()), duration).await;
-    assert!(matches!(stale, Err(db::TransactionError(ServerFnError::ServerError { code: 409, .. }))));
+    let stale = register(
+        &mut conn,
+        "stale_policy",
+        "hash".into(),
+        None,
+        Admission::Open("stale-policy".into()),
+        duration,
+    )
+    .await;
+    assert!(matches!(
+        stale,
+        Err(db::TransactionError(ServerFnError::ServerError {
+            code: 409,
+            ..
+        }))
+    ));
 
     let admission = Admission::open_fixture(&mut conn).await;
     let (member, _) = register(
@@ -115,7 +131,10 @@ async fn first_web_signup_claims_admin_once() {
     .unwrap();
     assert!(!member.is_admin);
     drop((conn, concurrent));
-    #[expect(clippy::disallowed_methods, reason = "DROP SCHEMA takes an identifier, not a bindable value")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "DROP SCHEMA takes an identifier, not a bindable value"
+    )]
     diesel::sql_query(format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&mut fixture)
         .await

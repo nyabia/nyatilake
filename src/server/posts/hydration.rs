@@ -4,19 +4,22 @@ mod previews;
 use super::reactions::{reaction_icon_route, remote_reaction_icons};
 use crate::models::{
     emoji::{is_emoji_name, local_emoji_name},
-    mentions::{html_mention_logo_hosts, mfm_mention_logo_hosts, reply_html_handles, reply_mfm_handles},
+    mentions::{
+        html_mention_logo_hosts, mfm_mention_logo_hosts, reply_html_handles, reply_mfm_handles,
+    },
     note::{Note, Reaction},
     note_id::note_path_id,
 };
 use crate::server::{
-    auth,
-    db, note_row::NoteRow, accounts::UserRow,
-    emojis, federation, feeds::global, note_history,
+    accounts::UserRow,
+    auth, db, emojis, federation,
+    feeds::global,
     note_access::{parse_visibility, visible_notes, visible_to},
+    note_history,
+    note_row::NoteRow,
     schema::{
-        accounts, blocks, follows, misskey_note_recipients as recipients, note_mentions, notes,
-        note_revisions,
-        reactions,
+        accounts, blocks, follows, misskey_note_recipients as recipients, note_mentions,
+        note_revisions, notes, reactions,
     },
 };
 use diesel::{
@@ -82,20 +85,39 @@ pub(super) async fn recipient_handles(
 
 /// Never load another actor's receipt (including for embedded renotes).
 async fn own_publish_receipts(
-    conn: &mut AsyncPgConnection, rows: &[NoteRow], viewer: Option<&str>,
+    conn: &mut AsyncPgConnection,
+    rows: &[NoteRow],
+    viewer: Option<&str>,
 ) -> diesel::QueryResult<HashMap<String, String>> {
     use crate::server::schema::note_redrafts;
-    let Some(viewer) = viewer else { return Ok(HashMap::new()) };
-    let ids: Vec<_> = rows.iter().filter(|row| row.author_id == viewer && !row.pure_renote)
-        .map(|row| &row.id).collect();
-    if ids.is_empty() { return Ok(HashMap::new()) }
+    let Some(viewer) = viewer else {
+        return Ok(HashMap::new());
+    };
+    let ids: Vec<_> = rows
+        .iter()
+        .filter(|row| row.author_id == viewer && !row.pure_renote)
+        .map(|row| &row.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
 
     let receipts = notes::table
         .left_join(note_redrafts::table.on(note_redrafts::replacement_id.eq(notes::id.nullable())))
-        .filter(notes::id.eq_any(ids)).filter(notes::author_id.eq(viewer)).filter(notes::local_author)
-        .select((notes::id, notes::request_id, note_redrafts::request_id.nullable()))
-        .load::<(String, String, Option<String>)>(conn).await?;
-    Ok(receipts.into_iter().map(|(id, create, redraft)| (id, redraft.unwrap_or(create))).collect())
+        .filter(notes::id.eq_any(ids))
+        .filter(notes::author_id.eq(viewer))
+        .filter(notes::local_author)
+        .select((
+            notes::id,
+            notes::request_id,
+            note_redrafts::request_id.nullable(),
+        ))
+        .load::<(String, String, Option<String>)>(conn)
+        .await?;
+    Ok(receipts
+        .into_iter()
+        .map(|(id, create, redraft)| (id, redraft.unwrap_or(create)))
+        .collect())
 }
 
 type ContextNotes = fn(Option<&str>) -> notes::BoxedQuery<'static, diesel::pg::Pg>;
@@ -113,7 +135,14 @@ pub(in crate::server) async fn hydrate_global(
     rows: Vec<NoteRow>,
     viewer: Option<&str>,
 ) -> Result<Vec<Note>, ServerFnError> {
-    hydrate_with_context(conn, rows, viewer, global::context_notes, global::quote_context_notes).await
+    hydrate_with_context(
+        conn,
+        rows,
+        viewer,
+        global::context_notes,
+        global::quote_context_notes,
+    )
+    .await
 }
 
 async fn hydrate_with_context(
@@ -131,8 +160,12 @@ async fn hydrate_with_context(
         .await
         .map_err(db::internal)?;
     // Recover only on rows rendered as notes, not on the immediate excerpts we fetch below.
-    federation::quotes::recover_cards(conn, &mut rows).await.map_err(db::internal)?;
-    let mut receipts = own_publish_receipts(conn, &rows, viewer).await.map_err(db::internal)?;
+    federation::quotes::recover_cards(conn, &mut rows)
+        .await
+        .map_err(db::internal)?;
+    let mut receipts = own_publish_receipts(conn, &rows, viewer)
+        .await
+        .map_err(db::internal)?;
     let ids: Vec<_> = rows.iter().map(|n| n.id.as_str()).collect();
     let parents: Vec<_> = rows
         .iter()
@@ -144,8 +177,17 @@ async fn hydrate_with_context(
     } else {
         notes::table
             .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
-            .filter(notes::id.eq_any(context_notes(viewer).filter(notes::id.eq_any(parents)).select(notes::id)))
-            .select((notes::id, concat_ws("@", accounts::username, accounts::host)))
+            .filter(
+                notes::id.eq_any(
+                    context_notes(viewer)
+                        .filter(notes::id.eq_any(parents))
+                        .select(notes::id),
+                ),
+            )
+            .select((
+                notes::id,
+                concat_ws("@", accounts::username, accounts::host),
+            ))
             .load::<(String, String)>(conn)
             .await
             .map_err(db::internal)?
@@ -159,8 +201,16 @@ async fn hydrate_with_context(
         .collect();
 
     let blocked_shares = blocked_renotes(conn, &shares).await.map_err(db::internal)?;
-    let previews = previews::load(conn, &rows, viewer, &blocked_shares, &target_positions, quote_context_notes)
-        .await.map_err(db::internal)?;
+    let previews = previews::load(
+        conn,
+        &rows,
+        viewer,
+        &blocked_shares,
+        &target_positions,
+        quote_context_notes,
+    )
+    .await
+    .map_err(db::internal)?;
 
     let history_ids: Vec<_> = rows
         .iter()
@@ -214,9 +264,15 @@ async fn hydrate_with_context(
         })
         .map(|(id, _)| id.clone())
         .collect();
-    let excerpt_documents: HashMap<_, _> = previews.iter().filter_map(|source| {
-        source.mfm_source.as_ref().map(|text| (source.id.clone(), nyatilake_mfm::parse(text)))
-    }).collect();
+    let excerpt_documents: HashMap<_, _> = previews
+        .iter()
+        .filter_map(|source| {
+            source
+                .mfm_source
+                .as_ref()
+                .map(|text| (source.id.clone(), nyatilake_mfm::parse(text)))
+        })
+        .collect();
     let mut body_emoji_names = HashMap::new();
     for row in &rows {
         if row.is_mfm && row.text.contains(':') {
@@ -246,9 +302,15 @@ async fn hydrate_with_context(
         HashSet::new()
     };
 
-    let mut authors: HashMap<_, _> = user_map.values().map(|author| {
-        (author.id.as_str(), author.account(following.contains(&author.id)))
-    }).collect();
+    let mut authors: HashMap<_, _> = user_map
+        .values()
+        .map(|author| {
+            (
+                author.id.as_str(),
+                author.account(following.contains(&author.id)),
+            )
+        })
+        .collect();
     // The same visibility-filtered batch covers full note and visible quote authors.
     federation::actor::apply_remote_avatars(conn, viewer, authors.values_mut()).await;
 
@@ -432,8 +494,14 @@ async fn hydrate_with_context(
         .filter_map(|source| {
             let id = source.id.clone();
             let author = authors.get(source.author_id.as_str())?;
-            let preview = source.project(author, excerpt_documents.get(&id), body_icons(&id),
-                remote_body_icons.get(&id), &local_domain, history.get(&id));
+            let preview = source.project(
+                author,
+                excerpt_documents.get(&id),
+                body_icons(&id),
+                remote_body_icons.get(&id),
+                &local_domain,
+                history.get(&id),
+            );
             Some((id, preview))
         })
         .collect();
@@ -453,8 +521,11 @@ async fn hydrate_with_context(
     let mut marks = batches::viewer_marks(conn, &ids, viewer)
         .await
         .map_err(db::internal)?;
-    let profile_pins = match viewer.filter(|viewer| rows.iter().any(|row| row.author_id == *viewer)) {
-        Some(viewer) => super::super::profile_pins::ordered_ids(conn, viewer).await.map_err(db::internal)?,
+    let profile_pins = match viewer.filter(|viewer| rows.iter().any(|row| row.author_id == *viewer))
+    {
+        Some(viewer) => super::super::profile_pins::ordered_ids(conn, viewer)
+            .await
+            .map_err(db::internal)?,
         None => Vec::new(),
     };
 
@@ -506,7 +577,14 @@ async fn hydrate_with_context(
                 .filter(|name| body_icons.contains(name))
                 .collect();
             let (html, html_emojis, mfm_mention_urls, aliases) = remote_body
-                .map(|body| (body.body, body.html_emojis, body.mfm_mention_urls, body.mfm_mention_aliases))
+                .map(|body| {
+                    (
+                        body.body,
+                        body.html_emojis,
+                        body.mfm_mention_urls,
+                        body.mfm_mention_aliases,
+                    )
+                })
                 .unwrap_or_default();
             let body_mention_handles = if let Some(body) = &html {
                 reply_html_handles(body)
@@ -551,7 +629,11 @@ async fn hydrate_with_context(
                 visibility: parse_visibility(&row.visibility),
                 created_at: row.created_at.to_rfc3339(),
                 edited: edited.contains(&row.id),
-                reply_to_handle: row.reply_to.as_ref().and_then(|id| visible_parents.get(id)).cloned(),
+                reply_to_handle: row
+                    .reply_to
+                    .as_ref()
+                    .and_then(|id| visible_parents.get(id))
+                    .cloned(),
                 reply_to: row.reply_to.filter(|id| visible_parents.contains_key(id)),
                 attachments: attachment_map.remove(&row.id).unwrap_or_default(),
                 reactions,

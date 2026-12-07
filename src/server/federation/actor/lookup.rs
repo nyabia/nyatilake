@@ -1,11 +1,15 @@
 //! Explicit account lookup only. Inbox and signed-object validation never use this cache.
-use crate::server::accounts::UserRow;
 use super::{store_person_in, verify_person, Person};
+use crate::server::accounts::UserRow;
 use crate::server::{
     auth, db,
     federation::{
         discovery::{authority, Handle, WebFingerFailure},
-        featured, fetch::FetchBudget, inbox, instance::InstanceActor, network,
+        featured,
+        fetch::FetchBudget,
+        inbox,
+        instance::InstanceActor,
+        network,
         outgoing::blocked_by_either,
     },
     schema::{accounts, federation_actors},
@@ -26,7 +30,10 @@ use std::{
     sync::{Arc, LazyLock, Mutex, Weak},
     time::Duration,
 };
-use tokio::{sync::Semaphore, time::{timeout, Instant}};
+use tokio::{
+    sync::Semaphore,
+    time::{timeout, Instant},
+};
 use url::Url;
 
 diesel::table! {
@@ -57,7 +64,10 @@ impl From<Failure> for ServerFnError {
     }
 }
 type LookupResult<T> = Result<T, Failure>;
-const BUSY: Failure = Failure(503, "원격 계정 조회가 많습니다. 잠시 후 다시 시도해 주세요.");
+const BUSY: Failure = Failure(
+    503,
+    "원격 계정 조회가 많습니다. 잠시 후 다시 시도해 주세요.",
+);
 const TIMED_OUT: Failure = Failure(503, "원격 계정 조회 시간이 초과되었습니다.");
 const RETRY: Failure = Failure(503, "원격 계정 조회를 다시 시도해 주세요.");
 const BAD_ADDRESS: Failure = Failure(400, "원격 계정 주소를 확인할 수 없습니다.");
@@ -141,7 +151,10 @@ impl Drop for Flight {
         // The registry does not retain the work: dropping the last waiter cancels it and
         // releases any network slot. A replacement may already have registered this key.
         let mut entries = self.registry.0.lock().unwrap();
-        if entries.get(&self.target).is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self)) {
+        if entries
+            .get(&self.target)
+            .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
+        {
             entries.remove(&self.target);
         }
     }
@@ -156,7 +169,10 @@ pub(super) async fn discover(input: &str, user: &UserRow) -> Result<UserRow, Ser
     if input.len() > 2048 {
         return Err(auth::error(400, "원격 계정 주소가 너무 깁니다."));
     }
-    let target = Arc::new(Target::parse(input.trim(), &config.federation_test_origins)?);
+    let target = Arc::new(Target::parse(
+        input.trim(),
+        &config.federation_test_origins,
+    )?);
     let local = Url::parse(&super::super::origin())
         .map_err(|_| auth::error(500, "서버 주소가 올바르지 않습니다."))?;
     verify_destination(target.source(), &local, &config.federation_test_origins)?;
@@ -170,10 +186,17 @@ pub(super) async fn discover(input: &str, user: &UserRow) -> Result<UserRow, Ser
         }
         None => {
             drop(conn);
-            let flight = FLIGHTS.join(Arc::clone(&target), |target| async move {
-                timeout(MAX_LOOKUP_TIME, lookup(&target, &local, &config.federation_test_origins))
-                    .await.map_err(|_| TIMED_OUT)?
-            }.boxed())?;
+            let flight = FLIGHTS.join(Arc::clone(&target), |target| {
+                async move {
+                    timeout(
+                        MAX_LOOKUP_TIME,
+                        lookup(&target, &local, &config.federation_test_origins),
+                    )
+                    .await
+                    .map_err(|_| TIMED_OUT)?
+                }
+                .boxed()
+            })?;
             let actor = flight.wait().await?;
             conn = db::connection().await?;
             actor
@@ -181,14 +204,18 @@ pub(super) async fn discover(input: &str, user: &UserRow) -> Result<UserRow, Ser
     };
     // Every caller (including every waiter) checks their own visibility and current
     // moderation rules. The shared future returns only a canonical actor identity.
-    visible(&mut conn, &target, &actor, &user.id).await.map_err(Into::into)
+    visible(&mut conn, &target, &actor, &user.id)
+        .await
+        .map_err(Into::into)
 }
 
 fn verify_destination(url: &Url, local: &Url, fixture_origins: &[String]) -> LookupResult<()> {
     if url.origin() == local.origin() || url.fragment().is_some() || url.as_str().len() > 2048 {
         return Err(BAD_ADDRESS);
     }
-    if !network::allowed_url(url, |origin| fixture_origins.iter().any(|item| item == origin)) {
+    if !network::allowed_url(url, |origin| {
+        fixture_origins.iter().any(|item| item == origin)
+    }) {
         return Err(DENIED);
     }
     Ok(())
@@ -209,7 +236,10 @@ struct CachedActor {
     name: String,
 }
 
-async fn cached(conn: &mut AsyncPgConnection, target: &Target) -> anyhow::Result<Option<ActorIdentity>> {
+async fn cached(
+    conn: &mut AsyncPgConnection,
+    target: &Target,
+) -> anyhow::Result<Option<ActorIdentity>> {
     let key = match target {
         Target::Url(url) => CacheKey::Url(url),
         Target::Handle(handle) => CacheKey::Handle(handle),
@@ -217,33 +247,54 @@ async fn cached(conn: &mut AsyncPgConnection, target: &Target) -> anyhow::Result
     Ok(cached_document(conn, key).await?.map(|entry| entry.actor))
 }
 
-async fn cached_document(conn: &mut AsyncPgConnection, target: CacheKey<'_>) -> anyhow::Result<Option<CachedActor>> {
+async fn cached_document(
+    conn: &mut AsyncPgConnection,
+    target: CacheKey<'_>,
+) -> anyhow::Result<Option<CachedActor>> {
     let raw = federation_actors::raw_json;
-    let candidates = federation_actors::table.inner_join(accounts::table)
+    let candidates = federation_actors::table
+        .inner_join(accounts::table)
         .filter(accounts::host.is_not_null())
-        .filter(federation_actors::fetched_at.gt(now.into_sql::<Timestamptz>() - FRESH_HOURS.hours()));
+        .filter(
+            federation_actors::fetched_at.gt(now.into_sql::<Timestamptz>() - FRESH_HOURS.hours()),
+        );
     let selection = (
-        federation_actors::account_id, federation_actors::actor_uri,
-        raw.retrieve_as_text("id").nullable(), raw.retrieve_as_text("preferredUsername").nullable(),
+        federation_actors::account_id,
+        federation_actors::actor_uri,
+        raw.retrieve_as_text("id").nullable(),
+        raw.retrieve_as_text("preferredUsername").nullable(),
     );
     type Row = (String, String, Option<String>, Option<String>);
     let row = match target {
-        CacheKey::Url(url) => candidates.filter(federation_actors::actor_uri.eq(url.as_str()))
+        CacheKey::Url(url) => candidates
+            .filter(federation_actors::actor_uri.eq(url.as_str()))
             .select(selection)
-            .first::<Row>(conn).await.optional()?,
-        CacheKey::Handle(handle) => candidates.inner_join(
-            handles::table.on(handles::actor_uri.eq(federation_actors::actor_uri)),
-        )
+            .first::<Row>(conn)
+            .await
+            .optional()?,
+        CacheKey::Handle(handle) => candidates
+            .inner_join(handles::table.on(handles::actor_uri.eq(federation_actors::actor_uri)))
             .filter(handles::handle_key.eq(handle_key(handle)))
             .filter(handles::verified_at.gt(now.into_sql::<Timestamptz>() - FRESH_HOURS.hours()))
-            .filter(raw.retrieve_as_text("preferredUsername").nullable().eq(handles::actor_name.nullable()))
+            .filter(
+                raw.retrieve_as_text("preferredUsername")
+                    .nullable()
+                    .eq(handles::actor_name.nullable()),
+            )
             .select(selection)
-            .first::<Row>(conn).await.optional()?,
+            .first::<Row>(conn)
+            .await
+            .optional()?,
     };
-    let Some((account_id, uri, Some(document_id), Some(name))) = row else { return Ok(None); };
+    let Some((account_id, uri, Some(document_id), Some(name))) = row else {
+        return Ok(None);
+    };
     // Imports store an incomplete profile, and their fetched_at may be recent. Only
     // the canonical document writer stores the Person ID in raw_json.
-    let actor = ActorIdentity { account_id, uri: uri.parse()? };
+    let actor = ActorIdentity {
+        account_id,
+        uri: uri.parse()?,
+    };
     if Url::parse(&document_id).ok().as_ref() != Some(&actor.uri) {
         return Ok(None);
     }
@@ -259,12 +310,16 @@ async fn visible(
     let allowed = federation_contact_allowed(authority(target.source()), false)
         .and(federation_contact_allowed(authority(&actor.uri), false))
         .and(not(federation_has_rule(accounts::host, "blocked")));
-    let row = accounts::table.find(&actor.account_id)
+    let row = accounts::table
+        .find(&actor.account_id)
         .filter(accounts::host.is_not_null())
         .filter(not(accounts::is_suspended))
         .filter(not(blocked_by_either(viewer)))
         .select((UserRow::as_select(), allowed))
-        .first::<(UserRow, bool)>(conn).await.optional().map_err(|_| RETRY)?;
+        .first::<(UserRow, bool)>(conn)
+        .await
+        .optional()
+        .map_err(|_| RETRY)?;
     match row {
         Some((user, true)) => Ok(user),
         Some((_, false)) => Err(DENIED),
@@ -290,8 +345,10 @@ async fn lookup(target: &Target, local: &Url, fixture_origins: &[String]) -> Fli
         Target::Url(uri) => (uri, None),
         Target::Handle(handle) => {
             let start = Instant::now();
-            discovered = timeout(webfinger_remaining, handle.actor_url(&client)).await
-                .map_err(|_| TIMED_OUT)?.map_err(webfinger_failure)?;
+            discovered = timeout(webfinger_remaining, handle.actor_url(&client))
+                .await
+                .map_err(|_| TIMED_OUT)?
+                .map_err(webfinger_failure)?;
             webfinger_remaining = webfinger_remaining.saturating_sub(start.elapsed());
             (&discovered, Some(handle))
         }
@@ -302,43 +359,75 @@ async fn lookup(target: &Target, local: &Url, fixture_origins: &[String]) -> Fli
             // A fresh canonical document can finish a same-origin WebFinger lookup
             // without a second HTTP hop. Cross-origin aliases require actor-side proof.
             let mut conn = db::connection().await.map_err(|_| RETRY)?;
-            if let Some(CachedActor { actor, name }) = cached_document(&mut conn, CacheKey::Url(uri)).await.map_err(|_| RETRY)? {
+            if let Some(CachedActor { actor, name }) =
+                cached_document(&mut conn, CacheKey::Url(uri))
+                    .await
+                    .map_err(|_| RETRY)?
+            {
                 if name.eq_ignore_ascii_case(&handle.name) {
-                    remember_handle(&mut conn, handle, uri, &name).await.map_err(|_| RETRY)?;
+                    remember_handle(&mut conn, handle, uri, &name)
+                        .await
+                        .map_err(|_| RETRY)?;
                     return Ok(Arc::new(actor));
                 }
             }
         }
     }
     let mut budget = FetchBudget::default();
-    let signer = InstanceActor::get().await
+    let signer = InstanceActor::get()
+        .await
         .map_err(|_| Failure(503, "인스턴스 서명 키를 사용할 수 없습니다."))?;
-    let raw = budget.canonical(&client, uri, 0, signer).await
-        .map_err(|error| if inbox::is_retryable(&error) { RETRY } else { BAD_ACTOR })?;
+    let raw = budget
+        .canonical(&client, uri, 0, signer)
+        .await
+        .map_err(|error| {
+            if inbox::is_retryable(&error) {
+                RETRY
+            } else {
+                BAD_ACTOR
+            }
+        })?;
     let person = Person::deserialize(&raw)
         .map_err(|_| Failure(400, "원격 actor 형식이 올바르지 않습니다."))?;
     verify_person(&person, uri).map_err(|_| BAD_ACTOR)?;
     if let Some(handle) = handle {
         if !person.preferred_username.eq_ignore_ascii_case(&handle.name) {
-            return Err(Failure(400, "계정 주소와 원격 프로필 이름이 일치하지 않습니다."));
+            return Err(Failure(
+                400,
+                "계정 주소와 원격 프로필 이름이 일치하지 않습니다.",
+            ));
         }
         if handle.origin.origin() != uri.origin() && !handle.claimed_by(&raw) {
-            timeout(webfinger_remaining, handle.confirm_alias(&client, uri, &person.preferred_username))
-                .await.map_err(|_| TIMED_OUT)?.map_err(|error| {
-                    match webfinger_failure(error) {
-                        DENIED => DENIED,
-                        RETRY => RETRY,
-                        _ => Failure(400, "원격 서버에서 계정 주소를 확인하지 못했습니다."),
-                    }
-                })?;
+            timeout(
+                webfinger_remaining,
+                handle.confirm_alias(&client, uri, &person.preferred_username),
+            )
+            .await
+            .map_err(|_| TIMED_OUT)?
+            .map_err(|error| match webfinger_failure(error) {
+                DENIED => DENIED,
+                RETRY => RETRY,
+                _ => Failure(400, "원격 서버에서 계정 주소를 확인하지 못했습니다."),
+            })?;
         }
     }
-    let actor = persist(&raw, uri, handle.map(|h| (h, person.preferred_username.as_str()))).await
-        .map_err(|_| Failure(503, "원격 계정을 저장할 수 없습니다."))?;
+    let actor = persist(
+        &raw,
+        uri,
+        handle.map(|h| (h, person.preferred_username.as_str())),
+    )
+    .await
+    .map_err(|_| Failure(503, "원격 계정을 저장할 수 없습니다."))?;
     if let Err(error) = featured::refresh(&raw, &actor, true, &client, &mut budget, signer).await {
-        tracing::debug!(retryable = inbox::is_retryable(&error), "remote pins were not refreshed");
+        tracing::debug!(
+            retryable = inbox::is_retryable(&error),
+            "remote pins were not refreshed"
+        );
     }
-    Ok(Arc::new(ActorIdentity { account_id: actor.account_id, uri: actor.uri }))
+    Ok(Arc::new(ActorIdentity {
+        account_id: actor.account_id,
+        uri: actor.uri,
+    }))
 }
 
 fn webfinger_failure(error: anyhow::Error) -> Failure {
@@ -362,7 +451,8 @@ async fn persist(
             remember_handle(conn, handle, &actor.uri, verified_name).await?;
         }
         Ok(actor)
-    }).await
+    })
+    .await
 }
 
 async fn remember_handle(
@@ -371,23 +461,38 @@ async fn remember_handle(
     actor_uri: &Url,
     actor_name: &str,
 ) -> QueryResult<usize> {
-    diesel::insert_into(handles::table).values((
-        handles::handle_key.eq(handle_key(handle)),
-        handles::actor_uri.eq(actor_uri.as_str()),
-        handles::actor_name.eq(actor_name),
-    )).on_conflict(handles::handle_key).do_update().set((
-        handles::actor_uri.eq(excluded(handles::actor_uri)),
-        handles::actor_name.eq(excluded(handles::actor_name)),
-        handles::verified_at.eq(now),
-    )).execute(conn).await
+    diesel::insert_into(handles::table)
+        .values((
+            handles::handle_key.eq(handle_key(handle)),
+            handles::actor_uri.eq(actor_uri.as_str()),
+            handles::actor_name.eq(actor_name),
+        ))
+        .on_conflict(handles::handle_key)
+        .do_update()
+        .set((
+            handles::actor_uri.eq(excluded(handles::actor_uri)),
+            handles::actor_name.eq(excluded(handles::actor_name)),
+            handles::verified_at.eq(now),
+        ))
+        .execute(conn)
+        .await
 }
 
 pub(super) async fn expire_handles(conn: &mut AsyncPgConnection) -> QueryResult<usize> {
     let old = diesel::alias!(handles as expired_lookup);
-    let expired = old.select(old.field(handles::handle_key))
-        .filter(old.field(handles::verified_at).le(now.into_sql::<Timestamptz>() - FRESH_HOURS.hours()))
-        .order(old.field(handles::verified_at)).limit(256).for_update().skip_locked();
-    diesel::delete(handles::table.filter(handles::handle_key.eq_any(expired))).execute(conn).await
+    let expired = old
+        .select(old.field(handles::handle_key))
+        .filter(
+            old.field(handles::verified_at)
+                .le(now.into_sql::<Timestamptz>() - FRESH_HOURS.hours()),
+        )
+        .order(old.field(handles::verified_at))
+        .limit(256)
+        .for_update()
+        .skip_locked();
+    diesel::delete(handles::table.filter(handles::handle_key.eq_any(expired)))
+        .execute(conn)
+        .await
 }
 
 #[cfg(test)]

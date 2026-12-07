@@ -26,11 +26,11 @@ mod display_name;
 mod emoji;
 mod emoji_picker;
 mod mobile_navigation;
-pub(super) use mobile_navigation::{LogoutButton, MobileColumn, MobileColumns, use_mobile_columns};
-mod note_heading;
+pub(super) use mobile_navigation::{use_mobile_columns, LogoutButton, MobileColumn, MobileColumns};
+mod image_viewer;
 mod note_attachments;
 mod note_fold;
-mod image_viewer;
+mod note_heading;
 pub(super) use image_viewer::{focus_image_opener, ImageViewer};
 mod concealed_attachment;
 pub(super) use concealed_attachment::ConcealedAttachment;
@@ -42,7 +42,6 @@ pub(super) use search_select::SearchSelect;
 mod settings_navigation;
 pub(super) use settings_navigation::{SettingsNavigation, SettingsNavigationLink};
 mod shortcut_guide;
-pub(super) use shortcut_guide::ShortcutGuide;
 pub use disclosure::{Disclosure, NativeDisclosure};
 pub(super) use display_name::DisplayName;
 pub(super) use emoji::{grouped_unicode, unicode_matches};
@@ -54,6 +53,7 @@ pub(super) use emoji_picker::{
 pub(super) use note_heading::{
     use_note_header_context, NoteHeading, RenoteAttribution, UnavailableRenote, VisibilityIcon,
 };
+pub(super) use shortcut_guide::ShortcutGuide;
 
 fn hide_popover(id: &str) {
     let eval = document::eval(
@@ -64,15 +64,28 @@ fn hide_popover(id: &str) {
 }
 
 #[component]
-fn SidebarMore(notifications_active: bool, #[props(default)] close_drawer: Option<EventHandler<()>>) -> Element {
+fn SidebarMore(
+    notifications_active: bool,
+    #[props(default)] close_drawer: Option<EventHandler<()>>,
+) -> Element {
     let (menu, trigger, guide_return) = if close_drawer.is_some() {
-        ("drawer-more-menu", "drawer-more-trigger", mobile_navigation::TRIGGER_ID)
+        (
+            "drawer-more-menu",
+            "drawer-more-trigger",
+            mobile_navigation::TRIGGER_ID,
+        )
     } else {
-        ("sidebar-more-menu", "sidebar-more-trigger", "sidebar-more-trigger")
+        (
+            "sidebar-more-menu",
+            "sidebar-more-trigger",
+            "sidebar-more-trigger",
+        )
     };
     let leave = move |_| {
         hide_popover(menu);
-        if let Some(close) = close_drawer { close.call(()); }
+        if let Some(close) = close_drawer {
+            close.call(());
+        }
     };
     let label = Message::NavigationMore.text();
 
@@ -91,7 +104,10 @@ fn SidebarMore(notifications_active: bool, #[props(default)] close_drawer: Optio
 }
 
 #[component]
-fn SidebarAccount(account: Account, #[props(default)] close_drawer: Option<EventHandler<()>>) -> Element {
+fn SidebarAccount(
+    account: Account,
+    #[props(default)] close_drawer: Option<EventHandler<()>>,
+) -> Element {
     let (menu, trigger) = if close_drawer.is_some() {
         ("drawer-account-menu", "drawer-account-trigger")
     } else {
@@ -99,7 +115,9 @@ fn SidebarAccount(account: Account, #[props(default)] close_drawer: Option<Event
     };
     let label = Message::NavigationAccount.text();
     let opener_label = format!("{label} · @{}", account.username);
-    let profile = Route::AppProfile { username: account.username.clone() };
+    let profile = Route::AppProfile {
+        username: account.username.clone(),
+    };
     let identity = rsx! {
         span { class: "account-label", strong { "{account.display_name}" } small { "@{account.username}" } }
     };
@@ -182,7 +200,8 @@ pub fn NoteBody(
     #[props(default)] body_emojis: Vec<String>,
     #[props(default)] html_emojis: Vec<EmojiOccurrence>,
     /// Compact preview inside an existing note link: no links, inspectors or source-link extraction.
-    #[props(default)] preview: bool,
+    #[props(default)]
+    preview: bool,
     #[props(default)] html: Option<HtmlBody>,
     #[props(default)] embeds: bool,
     #[props(default)] link_card: Option<LinkCard>,
@@ -212,10 +231,8 @@ pub fn NoteBody(
     if let Some((len, _)) = &source_link {
         text.truncate(*len);
     }
-    let replacements = super::cat_display::use_text(
-        &note_id, remote,
-        &extension_properties,
-        || {
+    let replacements =
+        super::cat_display::use_text(&note_id, remote, &extension_properties, || {
             let mut fragments = Vec::new();
             super::cat_display::rewrite(
                 &mut text,
@@ -228,8 +245,7 @@ pub fn NoteBody(
                 },
             );
             fragments
-        },
-    );
+        });
     if let Some(replacements) = replacements {
         let mut replacements = replacements.into_iter();
         super::cat_display::rewrite(
@@ -468,14 +484,18 @@ fn poll_results(choices: &[PollChoice], total: i64) -> Element {
 #[component]
 pub fn SharedNote(preview: Option<RenotePreview>) -> Element {
     let state = try_use_context::<AppState>();
-    match preview.filter(|p| {
-        !state
-            .as_ref()
-            .is_some_and(|app| app.deleted_notes.read().contains(&p.id))
-    }).map(|mut note| {
-        if let Some(html) = &mut note.html { html.restore_quote_literals(&note.literal_leaves); }
-        note
-    }) {
+    match preview
+        .filter(|p| {
+            !state
+                .as_ref()
+                .is_some_and(|app| app.deleted_notes.read().contains(&p.id))
+        })
+        .map(|mut note| {
+            if let Some(html) = &mut note.html {
+                html.restore_quote_literals(&note.literal_leaves);
+            }
+            note
+        }) {
         Some(note) => rsx! {
             div { class: "shared-note",
                 div { class: "shared-note-author",
@@ -552,10 +572,17 @@ pub fn Brand(
 #[component]
 pub fn Avatar(account: Account, #[props(default)] large: bool) -> Element {
     let subject = AvatarSubject::new(
-        &account.username, &account.display_name, account.avatar_url,
-        account.host, account.extension_properties,
+        &account.username,
+        &account.display_name,
+        account.avatar_url,
+        account.host,
+        account.extension_properties,
     );
-    let size = if large { AvatarSize::Large } else { AvatarSize::Normal };
+    let size = if large {
+        AvatarSize::Large
+    } else {
+        AvatarSize::Normal
+    };
     rsx! { AvatarView { subject, size } }
 }
 
@@ -568,7 +595,13 @@ enum AvatarSize {
 
 #[component]
 fn AvatarView(subject: AvatarSubject, size: AvatarSize) -> Element {
-    let AvatarSubject { avatar_url, initial, tone, extension_properties, .. } = subject;
+    let AvatarSubject {
+        avatar_url,
+        initial,
+        tone,
+        extension_properties,
+        ..
+    } = subject;
     let class = match size {
         AvatarSize::Normal => "avatar",
         AvatarSize::Large => "avatar avatar-large",
@@ -640,8 +673,12 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
     let account = (state.account)();
     let site = use_site_info();
     let site = site.read();
-    let short_name = site.as_ref().and_then(|info| info.as_ref().ok())
-        .map(|info| info.short_name.trim()).filter(|name| !name.is_empty()).unwrap_or("NyatiLake");
+    let short_name = site
+        .as_ref()
+        .and_then(|info| info.as_ref().ok())
+        .map(|info| info.short_name.trim())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("NyatiLake");
     let expanded = (state.sidebar_expanded)();
     let mut expand_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let mut collapse_button = use_signal(|| None::<std::rc::Rc<MountedData>>);
@@ -674,7 +711,9 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
         let mut sidebar_expanded = state.sidebar_expanded;
         sidebar_expanded.set(Some(expanded));
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        if let Some(store) = web_sys::window().and_then(|window| window.local_storage().ok().flatten()) {
+        if let Some(store) =
+            web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+        {
             let _ = store.set_item(SIDEBAR_STORAGE_KEY, if expanded { "true" } else { "false" });
         }
         if let Some(button) = button {
@@ -728,9 +767,9 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
     });
 
     let revision = (state.viewer_revision)();
-    let viewer = account.as_ref().map(|account| {
-        super::deck_order::Viewer::new(state, revision, &account.id)
-    });
+    let viewer = account
+        .as_ref()
+        .map(|account| super::deck_order::Viewer::new(state, revision, &account.id));
     let route = use_route::<Route>();
     let desktop_visible = (state.mode)() == DisplayMode::Deck
         && matches!(route, Route::Timeline {} | Route::AppNote { .. });

@@ -2,10 +2,10 @@ use crate::{
     api,
     models::emoji::{EmojiImport, EmojiMetadataUpdate},
     ui::{
-        AppState, Route,
         i18n::{self, Message},
         route_query::search_term,
         shared::{ErrorNotice, QuerySearchForm},
+        AppState, Route,
     },
 };
 use dioxus::prelude::*;
@@ -34,14 +34,21 @@ pub(super) struct EmojiQuery {
 impl EmojiQuery {
     pub(super) fn set_field(&mut self, key: &str, value: &str) {
         match key {
-            "tab" => self.tab = match value {
-                "remote" => Section::Remote,
-                "upload" => Section::Upload,
-                "manual" => Section::Manual,
-                _ => Section::Local,
-            },
+            "tab" => {
+                self.tab = match value {
+                    "remote" => Section::Remote,
+                    "upload" => Section::Upload,
+                    "manual" => Section::Manual,
+                    _ => Section::Local,
+                }
+            }
             "q" => self.q = search_term(value),
-            "group" if value == "u" || value.strip_prefix("c:").is_some_and(|name| !name.is_empty()) => {
+            "group"
+                if value == "u"
+                    || value
+                        .strip_prefix("c:")
+                        .is_some_and(|name| !name.is_empty()) =>
+            {
                 self.group = value.to_owned();
             }
             _ => {}
@@ -49,8 +56,12 @@ impl EmojiQuery {
     }
 
     pub(super) fn normalize(&mut self) {
-        if self.tab != Section::Local { self.group.clear(); }
-        if matches!(self.tab, Section::Upload | Section::Manual) { self.q.clear(); }
+        if self.tab != Section::Local {
+            self.group.clear();
+        }
+        if matches!(self.tab, Section::Upload | Section::Manual) {
+            self.q.clear();
+        }
     }
 
     pub(super) fn fields(&self) -> [&str; 3] {
@@ -64,7 +75,13 @@ impl EmojiQuery {
     }
 
     fn route(self) -> Route {
-        Route::Admin { query: super::AdminQuery { section: super::AdminSection::Emojis, emoji: self, ..Default::default() } }
+        Route::Admin {
+            query: super::AdminQuery {
+                section: super::AdminSection::Emojis,
+                emoji: self,
+                ..Default::default()
+            },
+        }
     }
 
     fn local_params(&self) -> (Option<String>, Option<String>, Option<bool>) {
@@ -111,7 +128,6 @@ pub(super) fn EmojiAdmin() -> Element {
         }
     }
 }
-
 
 #[component]
 fn EmojiRegistration() -> Element {

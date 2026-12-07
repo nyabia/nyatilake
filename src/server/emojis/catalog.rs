@@ -3,7 +3,9 @@ use crate::{
     models::emoji::{is_emoji_name, EmojiPage, EmojiPickerGroup},
     server::{
         auth, db,
-        schema::{custom_emojis, local_emoji_admin as a, misskey_emoji_assets, misskey_public_emojis},
+        schema::{
+            custom_emojis, local_emoji_admin as a, misskey_emoji_assets, misskey_public_emojis,
+        },
         sql::{lower, strpos},
     },
 };
@@ -23,15 +25,19 @@ pub(super) fn available() -> _ {
                 .filter(misskey_emoji_assets::host.is_null())
                 .filter(misskey_emoji_assets::name.eq(custom_emojis::name)),
         )))
-        .or(exists(
-            misskey_public_emojis::table.filter(misskey_public_emojis::name.eq(custom_emojis::name)),
-        ))
+        .or(exists(misskey_public_emojis::table.filter(
+            misskey_public_emojis::name.eq(custom_emojis::name),
+        )))
 }
 
 pub async fn list(after: Option<String>, q: Option<String>) -> Result<EmojiPage, ServerFnError> {
     let term = q.as_deref().map(str::trim).filter(|term| !term.is_empty());
     if term.is_some_and(|term| term.chars().count() > 100) {
-        return Ok(EmojiPage { names: vec![], categories: Default::default(), next_cursor: None });
+        return Ok(EmojiPage {
+            names: vec![],
+            categories: Default::default(),
+            next_cursor: None,
+        });
     }
     let mut conn = db::connection().await?;
     load_page(&mut conn, after.as_deref().unwrap_or_default(), term)
@@ -58,12 +64,26 @@ async fn load_groups(conn: &mut AsyncPgConnection) -> QueryResult<Vec<EmojiPicke
         .order(a::category.asc().nulls_last())
         .load::<(Option<String>, String)>(conn)
         .await?;
-    Ok(rows.into_iter().map(|(category, first_name)| EmojiPickerGroup { category, first_name }).collect())
+    Ok(rows
+        .into_iter()
+        .map(|(category, first_name)| EmojiPickerGroup {
+            category,
+            first_name,
+        })
+        .collect())
 }
 
-pub async fn picker_group(category: Option<String>, after: Option<String>) -> Result<EmojiPage, ServerFnError> {
+pub async fn picker_group(
+    category: Option<String>,
+    after: Option<String>,
+) -> Result<EmojiPage, ServerFnError> {
     let mut conn = db::connection().await?;
-    load_group(&mut conn, category.as_deref(), after.as_deref().unwrap_or_default()).await
+    load_group(
+        &mut conn,
+        category.as_deref(),
+        after.as_deref().unwrap_or_default(),
+    )
+    .await
 }
 
 async fn load_group(
@@ -82,7 +102,10 @@ async fn load_group(
     load_rows(conn, rows, after).await.map_err(db::internal)
 }
 
-async fn validate_category(conn: &mut AsyncPgConnection, category: &str) -> Result<(), ServerFnError> {
+async fn validate_category(
+    conn: &mut AsyncPgConnection,
+    category: &str,
+) -> Result<(), ServerFnError> {
     // Imported names can exceed the editor's limit. Accept those exact values
     // only when they still identify an available group.
     if category.contains('\0')
@@ -97,12 +120,17 @@ async fn validate_category(conn: &mut AsyncPgConnection, category: &str) -> Resu
     Ok(())
 }
 
-async fn load_page(conn: &mut AsyncPgConnection, after: &str, term: Option<&str>) -> QueryResult<EmojiPage> {
+async fn load_page(
+    conn: &mut AsyncPgConnection,
+    after: &str,
+    term: Option<&str>,
+) -> QueryResult<EmojiPage> {
     let mut rows = catalog_rows().into_boxed();
     if let Some(term) = term {
         // Match literal substrings inside individual aliases, never across array elements.
         rows = rows.filter(
-            strpos(lower(a::name), lower(term)).gt(0)
+            strpos(lower(a::name), lower(term))
+                .gt(0)
                 .or(emoji_alias_matches(a::aliases, lower(term)))
                 .or(emoji_alias_matches(a::legacy_aliases, lower(term))),
         );
@@ -139,10 +167,17 @@ async fn load_rows<'a>(
             name
         })
         .collect();
-    Ok(EmojiPage { names, categories, next_cursor })
+    Ok(EmojiPage {
+        names,
+        categories,
+        next_cursor,
+    })
 }
 
-pub async fn matching_names(conn: &mut AsyncPgConnection, names: &[&str]) -> QueryResult<Vec<String>> {
+pub async fn matching_names(
+    conn: &mut AsyncPgConnection,
+    names: &[&str],
+) -> QueryResult<Vec<String>> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
@@ -159,11 +194,16 @@ pub async fn find_matches(names: String) -> Result<Vec<String>, ServerFnError> {
     if names.len() > 5000 {
         return Err(auth::error(400, "이모지 이름 목록이 너무 깁니다."));
     }
-    let mut names: Vec<_> = names.split(',').filter(|name| is_emoji_name(name)).collect();
+    let mut names: Vec<_> = names
+        .split(',')
+        .filter(|name| is_emoji_name(name))
+        .collect();
     names.sort_unstable();
     names.dedup();
     let mut conn = db::connection().await?;
-    matching_names(&mut conn, &names).await.map_err(db::internal)
+    matching_names(&mut conn, &names)
+        .await
+        .map_err(db::internal)
 }
 
 pub async fn registered(conn: &mut AsyncPgConnection, name: &str) -> QueryResult<bool> {

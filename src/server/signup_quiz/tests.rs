@@ -204,9 +204,11 @@ async fn postgres_challenges_resume_replace_burn_and_expire_atomically() {
     assert_eq!(current.remaining_refreshes, 1);
 
     let mut check = AsyncPgConnection::establish(&url).await.unwrap();
-    assert!(verify_for_test(&mut check, policy_revision, &initial.id, "café", &session)
-        .await
-        .is_err());
+    assert!(
+        verify_for_test(&mut check, policy_revision, &initial.id, "café", &session)
+            .await
+            .is_err()
+    );
     assert!(verify_for_test(
         &mut check,
         policy_revision,
@@ -221,9 +223,11 @@ async fn postgres_challenges_resume_replace_burn_and_expire_atomically() {
         .await
         .unwrap();
     assert!(wrong.is_none());
-    assert!(verify_for_test(&mut check, policy_revision, &current.id, "café", &session)
-        .await
-        .is_err());
+    assert!(
+        verify_for_test(&mut check, policy_revision, &current.id, "café", &session)
+            .await
+            .is_err()
+    );
 
     let replacement = redraw_on(
         &mut check,
@@ -249,30 +253,54 @@ async fn postgres_challenges_resume_replace_burn_and_expire_atomically() {
         other => panic!("expected 429, got {other:?}"),
     }
 
-    let proof =
-        verify_for_test(&mut check, policy_revision, &replacement.id, " cafe\u{301} ", &session)
-            .await
-            .unwrap()
-            .unwrap();
-    assert!(verify_for_test(&mut check, policy_revision, &replacement.id, "café", &session)
-        .await
-        .is_err());
+    let proof = verify_for_test(
+        &mut check,
+        policy_revision,
+        &replacement.id,
+        " cafe\u{301} ",
+        &session,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(verify_for_test(
+        &mut check,
+        policy_revision,
+        &replacement.id,
+        "café",
+        &session
+    )
+    .await
+    .is_err());
 
     let continuation = continuation_for_test(&proof, &session);
-    assert!(continuation.check(&mut check, policy_revision, false).await.is_ok());
-    assert!(continuation.check(&mut check, "new-revision", false).await.is_err());
+    assert!(continuation
+        .check(&mut check, policy_revision, false)
+        .await
+        .is_ok());
+    assert!(continuation
+        .check(&mut check, "new-revision", false)
+        .await
+        .is_err());
     assert!(continuation_for_test(&proof, &other_session)
         .check(&mut check, policy_revision, false)
         .await
         .is_err());
     let mut wrong_challenge = continuation_for_test(&proof, &session);
     wrong_challenge.challenge_id = current.id;
-    assert!(wrong_challenge.check(&mut check, policy_revision, false).await.is_err());
+    assert!(wrong_challenge
+        .check(&mut check, policy_revision, false)
+        .await
+        .is_err());
 
     let mut competing = AsyncPgConnection::establish(&url).await.unwrap();
     let (left, right) = tokio::join!(
         confirm_for_test(&mut check, policy_revision, continuation),
-        confirm_for_test(&mut competing, policy_revision, continuation_for_test(&proof, &session)),
+        confirm_for_test(
+            &mut competing,
+            policy_revision,
+            continuation_for_test(&proof, &session)
+        ),
     );
     assert_ne!(left.is_ok(), right.is_ok());
     assert!(continuation_for_test(&proof, &session)
@@ -280,18 +308,36 @@ async fn postgres_challenges_resume_replace_burn_and_expire_atomically() {
         .await
         .is_err());
 
-    let redrawable = insert_challenge(&mut check, policy_revision, &session, 1).await.unwrap();
-    let proof = verify_for_test(&mut check, policy_revision, &redrawable.id, "café", &session)
+    let redrawable = insert_challenge(&mut check, policy_revision, &session, 1)
         .await
-        .unwrap()
         .unwrap();
-    let continuation = continuation_for_test(&proof, &session);
-    check.transaction::<_, db::TransactionError, _>(async |conn| {
-        redraw_on(conn, policy_revision, &redrawable.id, &session, "quiz-rate-proved").await
-    })
+    let proof = verify_for_test(
+        &mut check,
+        policy_revision,
+        &redrawable.id,
+        "café",
+        &session,
+    )
     .await
+    .unwrap()
     .unwrap();
-    assert!(confirm_for_test(&mut check, policy_revision, continuation).await.is_err());
+    let continuation = continuation_for_test(&proof, &session);
+    check
+        .transaction::<_, db::TransactionError, _>(async |conn| {
+            redraw_on(
+                conn,
+                policy_revision,
+                &redrawable.id,
+                &session,
+                "quiz-rate-proved",
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(confirm_for_test(&mut check, policy_revision, continuation)
+        .await
+        .is_err());
 
     let expired = insert_challenge(&mut check, policy_revision, &session, 0)
         .await
@@ -301,13 +347,18 @@ async fn postgres_challenges_resume_replace_burn_and_expire_atomically() {
         .unwrap()
         .unwrap();
     let continuation = continuation_for_test(&proof, &session);
-    continuation.check(&mut check, policy_revision, false).await.unwrap();
+    continuation
+        .check(&mut check, policy_revision, false)
+        .await
+        .unwrap();
     diesel::update(signup_quiz_challenges::table.find(&expired.id))
         .set(signup_quiz_challenges::expires_at.eq(Utc::now() - Duration::seconds(1)))
         .execute(&mut check)
         .await
         .unwrap();
-    assert!(confirm_for_test(&mut check, policy_revision, continuation).await.is_err());
+    assert!(confirm_for_test(&mut check, policy_revision, continuation)
+        .await
+        .is_err());
 
     diesel::delete(
         signup_quiz_challenges::table.filter(signup_quiz_challenges::session_hash.eq(&session)),
@@ -420,9 +471,7 @@ async fn http_quiz_first_step_and_one_use_signup_continuation() {
         get().send().await.unwrap().json::<Value>().await.unwrap(),
         first
     );
-    let answers = |q: &Value, answer: &str| {
-        json!({"revision":q["revision"],"challenge_id":q["challenge_id"],"answers":[answer]})
-    };
+    let answers = |q: &Value, answer: &str| json!({"revision":q["revision"],"challenge_id":q["challenge_id"],"answers":[answer]});
     let verify = |cookie: &str, q: &Value, answer: &str| {
         http.post(format!("{endpoint}/verify"))
             .header("cookie", cookie)
@@ -444,7 +493,11 @@ async fn http_quiz_first_step_and_one_use_signup_continuation() {
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        verify(cookie, quiz, "fixture-answer").send().await.unwrap().status(),
+        verify(cookie, quiz, "fixture-answer")
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(
@@ -516,15 +569,26 @@ async fn http_quiz_first_step_and_one_use_signup_continuation() {
     assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
     assert!(has_captcha_error(rejected).await);
 
-    let duplicate = submit(cookie, "quiz_existing", &proof).send().await.unwrap();
+    let duplicate = submit(cookie, "quiz_existing", &proof)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(duplicate.status(), StatusCode::CONFLICT);
     assert!(!has_captcha_error(duplicate).await);
     assert_eq!(
-        submit(cookie, "quiz_fixture", &proof).send().await.unwrap().status(),
+        submit(cookie, "quiz_fixture", &proof)
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::OK
     );
     assert_eq!(
-        submit(cookie, "quiz_replayed", &proof).send().await.unwrap().status(),
+        submit(cookie, "quiz_replayed", &proof)
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::FORBIDDEN
     );
 
@@ -548,12 +612,15 @@ async fn http_quiz_first_step_and_one_use_signup_continuation() {
     diesel::sql_query(
         "UPDATE extension_admin_settings SET revision=revision+1 WHERE package_id=$1",
     )
-        .bind::<Text, _>(PACKAGE_ID)
-        .execute(&mut conn)
+    .bind::<Text, _>(PACKAGE_ID)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    drop(conn);
+    let changed = submit(&fresh_cookie, "quiz_changed", &fresh_proof)
+        .send()
         .await
         .unwrap();
-    drop(conn);
-    let changed = submit(&fresh_cookie, "quiz_changed", &fresh_proof).send().await.unwrap();
     assert_eq!(changed.status(), StatusCode::CONFLICT);
     assert!(has_captcha_error(changed).await);
     server.abort();

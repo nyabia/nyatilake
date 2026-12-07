@@ -1,5 +1,8 @@
-use super::{audience::Recipient, blocked_by_either, html_text, identity, internal, origin, NoteChange, OutNote};
 use super::super::{ap_media_url, context, note_content, quotes};
+use super::{
+    audience::Recipient, blocked_by_either, html_text, identity, internal, origin, NoteChange,
+    OutNote,
+};
 use crate::models::media_blurhash::valid_media_blurhash;
 use crate::server::{
     auth, emojis, note_history, polls,
@@ -11,7 +14,10 @@ use dioxus::prelude::ServerFnError;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-async fn followers_uri(conn: &mut AsyncPgConnection, account_id: &str) -> Result<String, ServerFnError> {
+async fn followers_uri(
+    conn: &mut AsyncPgConnection,
+    account_id: &str,
+) -> Result<String, ServerFnError> {
     use crate::server::schema::federation_actors;
 
     let (host, followers_uri) = accounts::table
@@ -22,7 +28,13 @@ async fn followers_uri(conn: &mut AsyncPgConnection, account_id: &str) -> Result
         .await
         .map_err(internal)?;
     if host.is_none() {
-        Ok(format!("{}/followers", identity::actor(conn, account_id).await.map_err(internal)?.uri))
+        Ok(format!(
+            "{}/followers",
+            identity::actor(conn, account_id)
+                .await
+                .map_err(internal)?
+                .uri
+        ))
     } else {
         followers_uri.ok_or_else(|| auth::error(409, "팔로워 공개 범위를 확인할 수 없습니다."))
     }
@@ -32,15 +44,28 @@ async fn shared_parent<'a>(
     conn: &mut AsyncPgConnection,
     note: &'a OutNote,
 ) -> Result<Option<&'a str>, ServerFnError> {
-    let Some(parent) = note.reply_to.as_deref() else { return Ok(None) };
+    let Some(parent) = note.reply_to.as_deref() else {
+        return Ok(None);
+    };
     // Private thread URIs can travel only inside the original audience.
-    let allowed = notes::table.find(parent)
+    let allowed = notes::table
+        .find(parent)
         .filter(notes::deleted_at.is_null())
-        .filter(notes::visibility.eq_any(["public", "home"])
-            .or(notes::visibility.eq("followers").and(notes::visibility.eq(&note.visibility))
-                .and(notes::audience_id.eq(&note.audience_id)))
-            .or(notes::visibility.eq("specified").and(notes::visibility.eq(&note.visibility))));
-    let shared = diesel::select(diesel::dsl::exists(allowed)).get_result::<bool>(conn).await.map_err(internal)?;
+        .filter(
+            notes::visibility
+                .eq_any(["public", "home"])
+                .or(notes::visibility
+                    .eq("followers")
+                    .and(notes::visibility.eq(&note.visibility))
+                    .and(notes::audience_id.eq(&note.audience_id)))
+                .or(notes::visibility
+                    .eq("specified")
+                    .and(notes::visibility.eq(&note.visibility))),
+        );
+    let shared = diesel::select(diesel::dsl::exists(allowed))
+        .get_result::<bool>(conn)
+        .await
+        .map_err(internal)?;
     Ok(shared.then_some(parent))
 }
 
@@ -87,15 +112,23 @@ pub(super) async fn compose(
         }
     }
 
-    let actor = identity::actor(conn, &note.author_id).await.map_err(internal)?.uri;
+    let actor = identity::actor(conn, &note.author_id)
+        .await
+        .map_err(internal)?
+        .uri;
     let id = match change {
-        NoteChange::Create => identity::activity_uri(note_id, note.misskey_id.as_deref(), note.pure_renote),
+        NoteChange::Create => {
+            identity::activity_uri(note_id, note.misskey_id.as_deref(), note.pure_renote)
+        }
         NoteChange::Poll => format!("{}/ap/activities/poll-update/{}", origin(), Uuid::now_v7()),
         NoteChange::Edit(_) => format!("{}/ap/activities/note-update/{}", origin(), Uuid::now_v7()),
     };
 
     let payload = if note.pure_renote {
-        let target = note.renote_of.as_deref().ok_or_else(|| auth::error(500, "리노트 원문이 없습니다."))?;
+        let target = note
+            .renote_of
+            .as_deref()
+            .ok_or_else(|| auth::error(500, "리노트 원문이 없습니다."))?;
         json!({"@context":"https://www.w3.org/ns/activitystreams","id":id,"type":"Announce","actor":actor,
                "object":identity::object_uri(conn,target).await.map_err(internal)?,
                "published":note.created_at.to_rfc3339(),"to":to,"cc":cc})
@@ -117,17 +150,29 @@ pub(super) async fn compose(
             "@context":context,"summary":note.cw.as_deref().map(html_text),"inReplyTo":reply,"attachment":attachments,"sensitive":sensitive});
         note_content::set(&mut object, &note.text, document.as_ref());
         if note.visibility == "specified" {
-            object["tag"] = json!(to.iter().map(|uri| json!({"type":"Mention","href":uri})).collect::<Vec<_>>());
+            object["tag"] = json!(to
+                .iter()
+                .map(|uri| json!({"type":"Mention","href":uri}))
+                .collect::<Vec<_>>());
         } else {
-            let followers_of = (note.visibility == "followers").then_some(note.audience_id.as_str());
+            let followers_of =
+                (note.visibility == "followers").then_some(note.audience_id.as_str());
             note_content::set_mentions(
-                conn, &mut object, note_id, &note.author_id, shared_parent,
-                note.reply_recipient_ids.as_deref(), followers_of,
+                conn,
+                &mut object,
+                note_id,
+                &note.author_id,
+                shared_parent,
+                note.reply_recipient_ids.as_deref(),
+                followers_of,
             )
-                .await.map_err(internal)?;
+            .await
+            .map_err(internal)?;
         }
 
-        let mut history = note_history::read(conn, &[note_id.to_owned()], None).await.map_err(internal)?;
+        let mut history = note_history::read(conn, &[note_id.to_owned()], None)
+            .await
+            .map_err(internal)?;
         if let Some(content) = history.remove(note_id) {
             if let Some(title) = content.title {
                 object["name"] = json!(title);
@@ -137,18 +182,31 @@ pub(super) async fn compose(
             }
         }
         quotes::advertise(&mut object, &actor, &note.visibility, note.allow_quotes);
-        quotes::decorate(conn, note_id, &note.author_id, note.renote_of.as_deref(), &note.visibility, &mut object)
-            .await.map_err(internal)?;
+        quotes::decorate(
+            conn,
+            note_id,
+            &note.author_id,
+            note.renote_of.as_deref(),
+            &note.visibility,
+            &mut object,
+        )
+        .await
+        .map_err(internal)?;
         if let Some(document) = &document {
             emojis::add_note_tags(conn, document, &mut object)
-                .await.map_err(|_| auth::error(500, "본문 이모지 주소를 만들 수 없습니다."))?;
+                .await
+                .map_err(|_| auth::error(500, "본문 이모지 주소를 만들 수 없습니다."))?;
         }
         match change {
             NoteChange::Edit(at) => object["updated"] = json!(at.to_rfc3339()),
             NoteChange::Poll => object["updated"] = json!(chrono::Utc::now().to_rfc3339()),
             NoteChange::Create => {}
         }
-        let kind = if matches!(change, NoteChange::Create) { "Create" } else { "Update" };
+        let kind = if matches!(change, NoteChange::Create) {
+            "Create"
+        } else {
+            "Update"
+        };
         let context = object.as_object_mut().unwrap().remove("@context").unwrap();
         json!({"@context":context,"id":id,"type":kind,"actor":actor,"to":object["to"],"cc":object["cc"],"object":object})
     };
@@ -161,12 +219,33 @@ pub(in crate::server::federation) async fn attachments(
     visibility: &str,
 ) -> Result<(Vec<Value>, bool), ServerFnError> {
     let files = media::table
-        .left_join(misskey_note_attachments::table.on(misskey_note_attachments::media_id.eq(media::id)
-            .and(misskey_note_attachments::note_id.nullable().eq(media::note_id))))
+        .left_join(
+            misskey_note_attachments::table.on(misskey_note_attachments::media_id
+                .eq(media::id)
+                .and(
+                    misskey_note_attachments::note_id
+                        .nullable()
+                        .eq(media::note_id),
+                )),
+        )
         .filter(media::note_id.eq(note_id))
-        .order((media::note_position.asc().nulls_last(), misskey_note_attachments::position.nullable().asc().nulls_last(),
-            media::created_at, media::id))
-        .select((media::id, media::mime_type, media::alt, media::sensitive, media::storage_key, media::blurhash))
+        .order((
+            media::note_position.asc().nulls_last(),
+            misskey_note_attachments::position
+                .nullable()
+                .asc()
+                .nulls_last(),
+            media::created_at,
+            media::id,
+        ))
+        .select((
+            media::id,
+            media::mime_type,
+            media::alt,
+            media::sensitive,
+            media::storage_key,
+            media::blurhash,
+        ))
         .load::<(String, String, String, bool, String, Option<String>)>(conn)
         .await
         .map_err(internal)?;
@@ -177,12 +256,15 @@ pub(in crate::server::federation) async fn attachments(
     for (id, mime, alt, file_sensitive, storage_key, blurhash) in files {
         sensitive |= file_sensitive;
         let url = if open {
-            ap_media_url(&id, &storage_key).map_err(|_| auth::error(500, "첨부 주소를 만들 수 없습니다."))?
+            ap_media_url(&id, &storage_key)
+                .map_err(|_| auth::error(500, "첨부 주소를 만들 수 없습니다."))?
         } else {
             format!("{}/media/{id}", origin())
         };
         let mut file = json!({"type":"Document","mediaType":mime,"url":url,"name":alt,"sensitive":file_sensitive});
-        if let Some(hash) = blurhash.filter(|hash| mime.starts_with("image/") && valid_media_blurhash(hash)) {
+        if let Some(hash) =
+            blurhash.filter(|hash| mime.starts_with("image/") && valid_media_blurhash(hash))
+        {
             file["blurhash"] = Value::String(hash);
         }
         attachments.push(file);

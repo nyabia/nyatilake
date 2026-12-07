@@ -40,7 +40,9 @@ fn ModuleView(module: Rc<WidgetModule>) -> Element {
 
 fn shortcut_route(destination: WidgetDestination) -> Route {
     match destination {
-        WidgetDestination::Search => Route::SearchPage { query: Default::default() },
+        WidgetDestination::Search => Route::SearchPage {
+            query: Default::default(),
+        },
         WidgetDestination::Bookmarks => Route::Bookmarks {},
         WidgetDestination::Notifications => Route::Notifications {},
     }
@@ -82,11 +84,16 @@ fn MonthGrid(today: NaiveDate) -> Element {
 
 fn month_weeks(date: NaiveDate) -> impl Iterator<Item = [Option<u32>; 7]> {
     let first_column = date.with_day(1).unwrap().weekday().num_days_from_sunday();
-    let last_day = (28..=31).rev().find(|&day| date.with_day(day).is_some()).unwrap();
+    let last_day = (28..=31)
+        .rev()
+        .find(|&day| date.with_day(day).is_some())
+        .unwrap();
     (0..(first_column + last_day).div_ceil(7)).map(move |week| {
         std::array::from_fn(|column| {
             let cell = week * 7 + column as u32 + 1;
-            ((first_column + 1)..=(first_column + last_day)).contains(&cell).then(|| cell - first_column)
+            ((first_column + 1)..=(first_column + last_day))
+                .contains(&cell)
+                .then(|| cell - first_column)
         })
     })
 }
@@ -98,7 +105,8 @@ mod tests {
 
     #[test]
     fn packaged_clock_rolls_the_browser_local_date_at_midnight() {
-        let module = serde_json::from_slice(include_bytes!("../../plugins/deck-clock/clock.json")).unwrap();
+        let module =
+            serde_json::from_slice(include_bytes!("../../plugins/deck-clock/clock.json")).unwrap();
         let (_, render) = prepare_clock(&module).unwrap();
         let before = DateTime::parse_from_rfc3339("2026-11-30T23:59:59+09:00").unwrap();
         let after = DateTime::parse_from_rfc3339("2026-12-01T00:00:00+09:00").unwrap();
@@ -109,16 +117,27 @@ mod tests {
 
     #[test]
     fn calendar_uses_the_local_day_and_places_leap_and_six_week_months() {
-        let module = serde_json::from_slice(include_bytes!("../../plugins/deck-clock/calendar.json")).unwrap();
+        let module =
+            serde_json::from_slice(include_bytes!("../../plugins/deck-clock/calendar.json"))
+                .unwrap();
         let (_, render) = prepare_clock(&module).unwrap();
         let local = DateTime::parse_from_rfc3339("2024-02-29T00:00:00+09:00").unwrap();
         let date = render(local).date.unwrap();
         assert_eq!(date.day(), 29);
 
         let weeks: Vec<_> = month_weeks(date).collect();
-        assert_eq!(weeks[0], [None, None, None, None, Some(1), Some(2), Some(3)]);
-        assert_eq!(weeks[4], [Some(25), Some(26), Some(27), Some(28), Some(29), None, None]);
+        assert_eq!(
+            weeks[0],
+            [None, None, None, None, Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(
+            weeks[4],
+            [Some(25), Some(26), Some(27), Some(28), Some(29), None, None]
+        );
         let august = NaiveDate::from_ymd_opt(2026, 8, 30).unwrap();
-        assert_eq!(month_weeks(august).nth(5), Some([Some(30), Some(31), None, None, None, None, None]));
+        assert_eq!(
+            month_weeks(august).nth(5),
+            Some([Some(30), Some(31), None, None, None, None, None])
+        );
     }
 }

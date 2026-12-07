@@ -39,7 +39,9 @@ fn push_text(out: &mut String, source: &str, display: bool) {
             // Only word substitutions emit a final n before a previously
             // unrelated `a`. `morning` emits `mornyan`; `everyone` emits at
             // least `verynyan` (its leading e may overlap a preceding `one`).
-            'a' | 'A' if suffix(b"n") && !(display && (suffix(b"mornyan") || suffix(b"verynyan"))) => {
+            'a' | 'A'
+                if suffix(b"n") && !(display && (suffix(b"mornyan") || suffix(b"verynyan"))) =>
+            {
                 out.push_str(if ch == 'A' { "YA" } else { "ya" })
             }
             'i' | 'I' if suffix(b"morn") && prefix(b"ing") => {
@@ -123,10 +125,23 @@ mod tests {
     fn display_is_a_fixed_point_for_composed_and_bare_word_boundaries() {
         let source = "morninga everyONEA naNA MORNINGa everyoneana 나다. な ナ ﾅ 야?";
         let canonical = super::compose(source);
-        assert_eq!(canonical, "mornyana everyNYANA nyaNYA MORNYANa everynyananya 냐다냥. にゃ ニャ ﾆｬ 냥?");
+        assert_eq!(
+            canonical,
+            "mornyana everyNYANA nyaNYA MORNYANa everynyananya 냐다냥. にゃ ニャ ﾆｬ 냥?"
+        );
         assert_eq!(super::text(source), canonical);
         assert_eq!(super::text(&canonical), canonical);
-        for a in ["morning", "EVERYONE", "everyoneveryone", "mornyan", "everynyan", "다", "나", "な", "na"] {
+        for a in [
+            "morning",
+            "EVERYONE",
+            "everyoneveryone",
+            "mornyan",
+            "everynyan",
+            "다",
+            "나",
+            "な",
+            "na",
+        ] {
             for b in ["a", "ANa", "ing", "morning", "everyonea", ".", "나", "야?"] {
                 let raw = format!("{a}{b}");
                 let rendered = super::text(&raw);

@@ -1,5 +1,5 @@
 use crate::ui::{
-    i18n::{Message, column_info_label},
+    i18n::{column_info_label, Message},
     note_navigation::Column,
 };
 use dioxus::prelude::*;

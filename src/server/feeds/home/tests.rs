@@ -109,13 +109,19 @@ async fn sparse_pages_find_older_visible_notes_across_the_window() {
     .await
     .unwrap();
     diesel::insert_into(blocks::table)
-        .values((blocks::blocker_id.eq("outside"), blocks::blocked_id.eq("reader")))
+        .values((
+            blocks::blocker_id.eq("outside"),
+            blocks::blocked_id.eq("reader"),
+        ))
         .execute(&mut conn)
         .await
         .unwrap();
     assert_eq!(page_ids(&mut conn, None, None).await, &["302", "025"]);
 
-    #[expect(clippy::disallowed_methods, reason = "one static fixture: generate_series and LATERAL windows have no DSL form")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "one static fixture: generate_series and LATERAL windows have no DSL form"
+    )]
     conn.batch_execute(
         "
         INSERT INTO accounts(id,username,display_name,password_hash)

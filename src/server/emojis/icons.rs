@@ -1,7 +1,12 @@
-use super::{storage::{archive, local_asset}, IconQuery};
+use super::{
+    storage::{archive, local_asset},
+    IconQuery,
+};
 use crate::{
     models::emoji::is_emoji_name,
-    server::{config, db, federation, media, remote_cache, schema::remote_reaction_emojis as remote},
+    server::{
+        config, db, federation, media, remote_cache, schema::remote_reaction_emojis as remote,
+    },
 };
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
@@ -25,17 +30,16 @@ fn icon_cache(etag: Option<&str>) -> &'static str {
 
 fn not_modified(headers: &HeaderMap, etag: Option<&str>) -> Option<Response> {
     let etag = etag?;
-    media::revalidate::matches(headers, etag)
-        .then(|| {
-            (
-                StatusCode::NOT_MODIFIED,
-                [
-                    (header::CACHE_CONTROL, VERSIONED_ICON_CACHE),
-                    (header::ETAG, etag),
-                ],
-            )
-                .into_response()
-        })
+    media::revalidate::matches(headers, etag).then(|| {
+        (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::CACHE_CONTROL, VERSIONED_ICON_CACHE),
+                (header::ETAG, etag),
+            ],
+        )
+            .into_response()
+    })
 }
 
 fn with_icon_etag(mut response: Response, etag: Option<&str>) -> Result<Response, StatusCode> {
@@ -374,9 +378,7 @@ pub async fn remote_icon(
     if !deliverable {
         return Err(StatusCode::NOT_FOUND);
     }
-    cached
-        .respond(&headers, config().uses_public_media())
-        .await
+    cached.respond(&headers, config().uses_public_media()).await
 }
 
 // Fill future shared by every remote emoji proxy route: capped peer fetch
@@ -433,13 +435,7 @@ fn sanitize_emoji(
     max_dimension: u32,
     limit: usize,
 ) -> Result<media::Upload, StatusCode> {
-    federation::attachment_format::sanitize_image(
-        bytes,
-        "image/*",
-        http,
-        max_dimension,
-        limit,
-    )
+    federation::attachment_format::sanitize_image(bytes, "image/*", http, max_dimension, limit)
 }
 
 #[cfg(test)]

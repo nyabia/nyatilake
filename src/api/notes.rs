@@ -21,7 +21,10 @@ pub async fn note_replies(id: String, before: Option<String>) -> Result<FeedPage
 }
 
 #[post("/api/notes")]
-pub async fn create_note(input: CreateNote, expected_account_id: Option<String>) -> Result<Note, ServerFnError> {
+pub async fn create_note(
+    input: CreateNote,
+    expected_account_id: Option<String>,
+) -> Result<Note, ServerFnError> {
     crate::server::posts::commands::create(input, expected_account_id.as_deref()).await
 }
 
@@ -46,7 +49,12 @@ pub async fn delete_redraft_original(
     request_id: String,
     expected_account_id: Option<String>,
 ) -> Result<(), ServerFnError> {
-    crate::server::posts::redraft::delete_original(original_id, request_id, expected_account_id.as_deref()).await
+    crate::server::posts::redraft::delete_original(
+        original_id,
+        request_id,
+        expected_account_id.as_deref(),
+    )
+    .await
 }
 
 #[post("/api/notes/redraft")]
@@ -56,17 +64,30 @@ pub async fn publish_redraft(
     original_deleted: bool,
     expected_account_id: Option<String>,
 ) -> Result<Note, ServerFnError> {
-    crate::server::posts::redraft::publish(original_id, input, original_deleted, expected_account_id.as_deref()).await
+    crate::server::posts::redraft::publish(
+        original_id,
+        input,
+        original_deleted,
+        expected_account_id.as_deref(),
+    )
+    .await
 }
 
 #[get("/api/notes/{id}/history?before")]
-pub async fn note_revisions(id: String, before: Option<i32>) -> Result<NoteRevisions, ServerFnError> {
+pub async fn note_revisions(
+    id: String,
+    before: Option<i32>,
+) -> Result<NoteRevisions, ServerFnError> {
     crate::server::posts::revisions::history(id, before).await
 }
 
 #[post("/api/notes/{id}/edit")]
 pub async fn edit_note(
-    id: String, expected_revision: i32, body: String, cw: Option<String>, allow_quotes: Option<bool>,
+    id: String,
+    expected_revision: i32,
+    body: String,
+    cw: Option<String>,
+    allow_quotes: Option<bool>,
 ) -> Result<(), ServerFnError> {
     crate::server::posts::revisions::edit(id, expected_revision, body, cw, allow_quotes).await
 }

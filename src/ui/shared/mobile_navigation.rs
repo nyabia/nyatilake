@@ -3,15 +3,15 @@ use crate::{
     api,
     models::preferences::DisplayMode,
     ui::{
-        AppState, Route, SettingsSection,
-        deck_order::{MobileOtherColumns, MobilePrimary, use_global_publication_origin},
+        deck_order::{use_global_publication_origin, MobileOtherColumns, MobilePrimary},
         note_navigation::Column,
+        AppState, Route, SettingsSection,
     },
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{
-    Activity, ArrowLeft, Bell, Bookmark, Columns3, House, LogOut, Menu, PanelTop, PencilLine, Search,
-    Settings2, ShieldCheck, X,
+    Activity, ArrowLeft, Bell, Bookmark, Columns3, House, LogOut, Menu, PanelTop, PencilLine,
+    Search, Settings2, ShieldCheck, X,
 };
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -43,7 +43,8 @@ pub(in crate::ui) fn use_mobile_columns() -> MobileColumns {
     });
 
     let state = use_context::<AppState>();
-    let selected = use_signal(|| MobileColumn::Feed(Column::from(*state.mobile_primary_feed.peek())));
+    let selected =
+        use_signal(|| MobileColumn::Feed(Column::from(*state.mobile_primary_feed.peek())));
     MobileColumns { narrow, selected }
 }
 
@@ -140,7 +141,10 @@ pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
 }
 
 #[component]
-pub(super) fn TimelineLink(active: bool, #[props(default)] on_navigate: Option<EventHandler<()>>) -> Element {
+pub(super) fn TimelineLink(
+    active: bool,
+    #[props(default)] on_navigate: Option<EventHandler<()>>,
+) -> Element {
     rsx! {
         Link { to: Route::Timeline {}, aria_label: "타임라인", title: "타임라인",
             onclick: move |_| { if let Some(close) = on_navigate { close.call(()); } },
@@ -149,7 +153,10 @@ pub(super) fn TimelineLink(active: bool, #[props(default)] on_navigate: Option<E
 }
 
 #[component]
-pub(super) fn NotificationsLink(active: bool, #[props(default)] on_navigate: Option<EventHandler<()>>) -> Element {
+pub(super) fn NotificationsLink(
+    active: bool,
+    #[props(default)] on_navigate: Option<EventHandler<()>>,
+) -> Element {
     rsx! {
         Link { to: Route::Notifications {}, aria_label: "알림", title: "알림",
             onclick: move |_| { if let Some(close) = on_navigate { close.call(()); } },
@@ -159,14 +166,19 @@ pub(super) fn NotificationsLink(active: bool, #[props(default)] on_navigate: Opt
 
 #[component]
 pub(super) fn SidebarLinks(
-    active: String, #[props(default)] on_navigate: Option<EventHandler<()>>,
+    active: String,
+    #[props(default)] on_navigate: Option<EventHandler<()>>,
     menu_trigger: Option<Signal<Option<std::rc::Rc<MountedData>>>>,
 ) -> Element {
     let state = use_context::<AppState>();
     let route = use_route::<Route>();
     let nav = navigator();
     let account = state.account.read();
-    let follow = move |_| { if let Some(on_navigate) = on_navigate { on_navigate.call(()); } };
+    let follow = move |_| {
+        if let Some(on_navigate) = on_navigate {
+            on_navigate.call(());
+        }
+    };
     rsx! {
         if account.is_some() {
             if let Some(close) = on_navigate.filter(|_| matches!(route, Route::AppNote { .. })) {
@@ -188,7 +200,11 @@ pub(super) fn SidebarLinks(
 #[component]
 pub(super) fn AdminLink(#[props(default)] on_navigate: Option<EventHandler<()>>) -> Element {
     let state = use_context::<AppState>();
-    let follow = move |_| { if let Some(close) = on_navigate { close.call(()); } };
+    let follow = move |_| {
+        if let Some(close) = on_navigate {
+            close.call(());
+        }
+    };
     rsx! {
         if state.account.read().as_ref().is_some_and(|account| account.is_admin) {
             Link { to: Route::Admin { query: Default::default() }, aria_label: "서버 관리", title: "서버 관리",
@@ -198,7 +214,10 @@ pub(super) fn AdminLink(#[props(default)] on_navigate: Option<EventHandler<()>>)
 }
 
 #[component]
-pub(super) fn SettingsLink(active: bool, #[props(default)] on_navigate: Option<EventHandler<()>>) -> Element {
+pub(super) fn SettingsLink(
+    active: bool,
+    #[props(default)] on_navigate: Option<EventHandler<()>>,
+) -> Element {
     let settings_label = Message::SettingsHeading.text();
     rsx! {
         Link { to: Route::Settings { section: SettingsSection::Profile }, aria_label: &settings_label, title: &settings_label,
@@ -209,7 +228,11 @@ pub(super) fn SettingsLink(active: bool, #[props(default)] on_navigate: Option<E
 }
 
 fn nav_class(active: bool) -> &'static str {
-    if active { "nav-item active" } else { "nav-item" }
+    if active {
+        "nav-item active"
+    } else {
+        "nav-item"
+    }
 }
 
 #[component]
@@ -263,7 +286,10 @@ pub(super) fn ComposeLauncher() -> Element {
 }
 
 #[component]
-pub(in crate::ui) fn LogoutButton(#[props(default)] navigation: bool, #[props(default)] confirm: bool) -> Element {
+pub(in crate::ui) fn LogoutButton(
+    #[props(default)] navigation: bool,
+    #[props(default)] confirm: bool,
+) -> Element {
     let state = use_context::<AppState>();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -293,9 +319,13 @@ fn confirm_logout() -> bool {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
         web_sys::window().is_some_and(|window| {
-            window.confirm_with_message(&Message::LogoutConfirm.text()).unwrap_or(false)
+            window
+                .confirm_with_message(&Message::LogoutConfirm.text())
+                .unwrap_or(false)
         })
     }
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    { false }
+    {
+        false
+    }
 }

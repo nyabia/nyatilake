@@ -1,7 +1,7 @@
 use super::super::{commit_api_error, ErrorNotice, Loading, Message, QuerySearchForm};
 use crate::api::monitoring;
 use crate::models::federation_peers::{
-    MAX_AUTHORITY_BYTES, Observation, Outcome, PeerStatus, valid_prefix,
+    valid_prefix, Observation, Outcome, PeerStatus, MAX_AUTHORITY_BYTES,
 };
 use crate::ui::time::DetailTime;
 use chrono::{DateTime, Utc};
@@ -22,8 +22,11 @@ pub(super) fn Peers() -> Element {
     let loading = matches!(page.state().cloned(), UseResourceState::Pending);
     let page_state = page;
     let response = page_state.read();
-    let next_after = response.as_ref().and_then(|result| result.as_ref().ok())
-        .and_then(|page| page.next_after.as_deref()).map(str::to_owned);
+    let next_after = response
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|page| page.next_after.as_deref())
+        .map(str::to_owned);
     let has_previous = !cursors.read().is_empty();
 
     rsx! {
@@ -105,8 +108,14 @@ pub(super) fn Peers() -> Element {
 
 #[component]
 fn PeerRow(peer: PeerStatus) -> Element {
-    let outbound = peer.outbound.as_ref().map(|o| (o.last_result, o.last_attempt_at));
-    let inbound = peer.inbound.as_ref().map(|o| (o.last_result, o.last_attempt_at));
+    let outbound = peer
+        .outbound
+        .as_ref()
+        .map(|o| (o.last_result, o.last_attempt_at));
+    let inbound = peer
+        .inbound
+        .as_ref()
+        .map(|o| (o.last_result, o.last_attempt_at));
     rsx! {
         li {
             details { class: "peer-status-row",

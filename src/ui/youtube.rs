@@ -64,4 +64,3 @@ fn YoutubeEmbed(video_id: String) -> Element {
         }
     }
 }
-

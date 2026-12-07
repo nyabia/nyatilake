@@ -16,7 +16,9 @@ impl HtmlBody {
     }
 
     pub(crate) fn restore_quote_literals(&mut self, indices: &[usize]) {
-        if indices.is_empty() { return; }
+        if indices.is_empty() {
+            return;
+        }
         let mut indices = indices.iter().copied().peekable();
         self.visit_quote_text(|index, node| {
             if indices.next_if_eq(&index).is_some() {
@@ -32,8 +34,11 @@ impl HtmlBody {
             for node in nodes {
                 match node {
                     HtmlInline::Text(_) | HtmlInline::Verbatim(_) => visit(node),
-                    HtmlInline::Bold(children) | HtmlInline::Italic(children) | HtmlInline::Strike(children)
-                    | HtmlInline::Link { children, .. } | HtmlInline::Mention { children, .. } => inline(children, visit),
+                    HtmlInline::Bold(children)
+                    | HtmlInline::Italic(children)
+                    | HtmlInline::Strike(children)
+                    | HtmlInline::Link { children, .. }
+                    | HtmlInline::Mention { children, .. } => inline(children, visit),
                     HtmlInline::Break | HtmlInline::Code(_) | HtmlInline::Emoji { .. } => {}
                 }
             }
@@ -43,12 +48,17 @@ impl HtmlBody {
                 match node {
                     HtmlBlock::Paragraph { children } => inline(children, visit),
                     HtmlBlock::Quote { children } => blocks(children, visit),
-                    HtmlBlock::List { items, .. } => items.iter_mut().for_each(|item| blocks(item, visit)),
+                    HtmlBlock::List { items, .. } => {
+                        items.iter_mut().for_each(|item| blocks(item, visit))
+                    }
                     HtmlBlock::Code { .. } | HtmlBlock::Source { .. } => {}
                 }
             }
         }
         let mut index = 0;
-        blocks(&mut self.blocks, &mut |node| { visit(index, node); index += 1; });
+        blocks(&mut self.blocks, &mut |node| {
+            visit(index, node);
+            index += 1;
+        });
     }
 }

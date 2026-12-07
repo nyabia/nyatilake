@@ -195,8 +195,13 @@ fn still(
     // (including the orientation tag) never reaches a browser.
     image.apply_orientation(orientation);
 
-    let (viewer_bytes, viewer_w, viewer_h) =
-        encode_capped(&image, limits.edge, limits.pixels, limits.bytes, limits.lossy_quality)?;
+    let (viewer_bytes, viewer_w, viewer_h) = encode_capped(
+        &image,
+        limits.edge,
+        limits.pixels,
+        limits.bytes,
+        limits.lossy_quality,
+    )?;
     let viewer_len = viewer_bytes.len();
     let viewer = AttachmentRendition {
         bytes: viewer_bytes,
@@ -209,7 +214,13 @@ fn still(
     let preview = if viewer_w.max(viewer_h) <= preview_edge && viewer_len <= preview_bytes {
         None
     } else {
-        let (bytes, width, height) = encode_capped(&image, preview_edge, u64::MAX, preview_bytes, Some(PREVIEW_QUALITY))?;
+        let (bytes, width, height) = encode_capped(
+            &image,
+            preview_edge,
+            u64::MAX,
+            preview_bytes,
+            Some(PREVIEW_QUALITY),
+        )?;
         debug_assert!(bytes.len() <= preview_bytes);
         Some(AttachmentRendition {
             bytes,
@@ -412,13 +423,17 @@ fn encode_capped(
                     webp::Encoder::from_rgba(&converted, width, height)
                 }
             };
-            let output = encoder.encode_simple(false, quality).map_err(|_| invalid())?;
+            let output = encoder
+                .encode_simple(false, quality)
+                .map_err(|_| invalid())?;
             if output.len() <= byte_cap {
                 return Ok((output.to_vec(), width, height));
             }
         } else {
             let mut output = Cursor::new(Vec::new());
-            target.write_to(&mut output, ImageFormat::WebP).map_err(|_| invalid())?;
+            target
+                .write_to(&mut output, ImageFormat::WebP)
+                .map_err(|_| invalid())?;
             if output.get_ref().len() <= byte_cap {
                 return Ok((output.into_inner(), width, height));
             }
@@ -540,7 +555,11 @@ mod tests {
         config();
         let make_image = |hidden| {
             let pixels = RgbaImage::from_fn(80, 48, |x, _| {
-                Rgba(if x % 2 == 0 { hidden } else { [0, 190, 40, 255] })
+                Rgba(if x % 2 == 0 {
+                    hidden
+                } else {
+                    [0, 190, 40, 255]
+                })
             });
             process_note_attachment(
                 png(&DynamicImage::ImageRgba8(pixels)),
@@ -599,8 +618,8 @@ mod tests {
         encoder.encode_image(&image).unwrap();
         let decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&jpeg)).unwrap();
         let rotated = DynamicImage::from_decoder(decoder).unwrap().rotate90();
-        let upright = process_note_attachment(png(&rotated), NoteAttachmentQuality::Standard)
-            .unwrap();
+        let upright =
+            process_note_attachment(png(&rotated), NoteAttachmentQuality::Standard).unwrap();
 
         let processed = process_note_attachment(jpeg, NoteAttachmentQuality::Standard).unwrap();
         assert_eq!(processed.viewer.dimensions, Some((20, 40)));
@@ -660,8 +679,7 @@ mod tests {
     fn small_but_byte_heavy_still_gets_a_capped_preview() {
         config();
         let processed =
-            process_note_attachment(png(&noise(900, 900)), NoteAttachmentQuality::High)
-                .unwrap();
+            process_note_attachment(png(&noise(900, 900)), NoteAttachmentQuality::High).unwrap();
         let (w, h) = processed.viewer.dimensions.unwrap();
         assert!(w.max(h) <= crate::server::config().note_attachment_preview_edge);
         assert!(
@@ -686,16 +704,30 @@ mod tests {
         }
         let image = DynamicImage::ImageRgba8(source);
         let input = png(&image);
-        let standard = process_note_attachment(input.clone(), NoteAttachmentQuality::Standard).unwrap().viewer.bytes;
-        let high = process_note_attachment(input, NoteAttachmentQuality::High).unwrap().viewer.bytes;
-        assert!(standard.len() < high.len(), "standard={} high={}", standard.len(), high.len());
+        let standard = process_note_attachment(input.clone(), NoteAttachmentQuality::Standard)
+            .unwrap()
+            .viewer
+            .bytes;
+        let high = process_note_attachment(input, NoteAttachmentQuality::High)
+            .unwrap()
+            .viewer
+            .bytes;
+        assert!(
+            standard.len() < high.len(),
+            "standard={} high={}",
+            standard.len(),
+            high.len()
+        );
 
         let lossy = image::load_from_memory(&standard).unwrap().into_rgba8();
         let lossless = image::load_from_memory(&high).unwrap().into_rgba8();
         let original = image.into_rgba8();
         assert_eq!(lossless, original);
         assert_eq!(lossy.dimensions(), original.dimensions());
-        assert!(lossy.pixels().zip(original.pixels()).all(|(a, b)| a[3] == b[3]));
+        assert!(lossy
+            .pixels()
+            .zip(original.pixels())
+            .all(|(a, b)| a[3] == b[3]));
     }
 
     #[test]

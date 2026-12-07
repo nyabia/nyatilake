@@ -2,7 +2,7 @@ use super::{ErrorNotice, Message};
 use crate::{
     api, media_api,
     models::site::SITE_ICON_UPLOAD_LIMIT,
-    ui::{AppState, i18n, preview_url::PreviewUrl, shared::use_site_info, site_icon},
+    ui::{i18n, preview_url::PreviewUrl, shared::use_site_info, site_icon, AppState},
 };
 use dioxus::{html::FileData, prelude::*};
 use std::rc::Rc;
@@ -17,13 +17,21 @@ pub(super) fn SiteIconEditor() -> Element {
     let mut result = use_signal(|| None::<Result<Message, String>>);
 
     let change = use_callback(move |file: Option<FileData>| {
-        if busy() { return; }
+        if busy() {
+            return;
+        }
         busy.set(true);
         result.set(None);
         spawn(async move {
             let (response, success) = match file {
-                Some(file) => (media_api::upload_site_icon(file.into()).await, Message::AdminIconSaved),
-                None => (api::site::reset_site_icon().await, Message::AdminIconRestored),
+                Some(file) => (
+                    media_api::upload_site_icon(file.into()).await,
+                    Message::AdminIconSaved,
+                ),
+                None => (
+                    api::site::reset_site_icon().await,
+                    Message::AdminIconRestored,
+                ),
             };
             match response {
                 Ok(updated) => {
@@ -104,8 +112,12 @@ fn pick_file(event: FormEvent) -> Option<FileData> {
     {
         use dioxus::web::WebEventExt;
         use web_sys::wasm_bindgen::JsCast;
-        if let Some(input) = event.data().try_as_web_event().and_then(|e| e.target())
-            .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+        if let Some(input) = event
+            .data()
+            .try_as_web_event()
+            .and_then(|e| e.target())
+            .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+        {
             input.set_value("");
         }
     }

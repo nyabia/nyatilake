@@ -2,10 +2,16 @@ use super::{live, FederatedActor};
 use crate::server::{
     federation::{identity, inbox, origin, outgoing, policy},
     notifications, relationships,
-    schema::{accounts, blocks, federation_follows, federation_local_keys, federation_receipts, follows},
+    schema::{
+        accounts, blocks, federation_follows, federation_local_keys, federation_receipts, follows,
+    },
 };
 use anyhow::{anyhow, ensure, Context};
-use diesel::{dsl::{exists, not}, prelude::*, sql_types::{Bool, Nullable, Text}};
+use diesel::{
+    dsl::{exists, not},
+    prelude::*,
+    sql_types::{Bool, Nullable, Text},
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::{json, Value};
 use url::Url;
@@ -122,7 +128,10 @@ pub(super) async fn follow(
             federation_follows::follow_uri.eq(id),
             federation_follows::state.eq("accepted"),
         ))
-        .on_conflict((federation_follows::follower_id, federation_follows::followee_id))
+        .on_conflict((
+            federation_follows::follower_id,
+            federation_follows::followee_id,
+        ))
         .do_update()
         .set((
             federation_follows::state.eq("accepted"),
@@ -209,7 +218,8 @@ pub(super) async fn accept(
         .execute(conn)
         .await?;
     notifications::write::welcome_follower(conn, &follower_id, &actor.account_id)
-        .await.map_err(|_| anyhow!(inbox::Retryable))?;
+        .await
+        .map_err(|_| anyhow!(inbox::Retryable))?;
     live(
         conn,
         "follow.changed",
@@ -278,7 +288,14 @@ pub(super) async fn undo(
         Some(uri) => Some(local_id(conn, uri).await?),
         None => None,
     };
-    let row = revoke_follow_request(conn, &actor.account_id, undone, followee.as_deref(), pair_undo).await?;
+    let row = revoke_follow_request(
+        conn,
+        &actor.account_id,
+        undone,
+        followee.as_deref(),
+        pair_undo,
+    )
+    .await?;
     if row.is_none() && pair_undo {
         return Ok(());
     }
@@ -286,9 +303,13 @@ pub(super) async fn undo(
     diesel::delete(follows::table.find((&actor.account_id, &followee)))
         .execute(conn)
         .await?;
-    live(conn, "follow.changed", &followee,
+    live(
+        conn,
+        "follow.changed",
+        &followee,
         json!({"actor_id":actor.account_id,"target_id":followee,"following":false}),
-    ).await
+    )
+    .await
 }
 
 async fn revoke_follow_request(
@@ -305,16 +326,27 @@ async fn revoke_follow_request(
     let known_receipt = federation_receipts::table.find(undone);
     let followee = followee.into_sql::<Nullable<Text>>();
     let same_target = f::followee_id.nullable().eq(followee);
-    let exact = f::follow_uri.eq(undone).and(followee.is_null().or(same_target));
+    let exact = f::follow_uri
+        .eq(undone)
+        .and(followee.is_null().or(same_target));
     let legacy = same_target
-        .and(f::follow_uri.is_null().and(f::state.eq("accepted")).or(pair_undo.into_sql::<Bool>()))
+        .and(
+            f::follow_uri
+                .is_null()
+                .and(f::state.eq("accepted"))
+                .or(pair_undo.into_sql::<Bool>()),
+        )
         .and(not(exists(known_follow)))
         .and(not(exists(known_receipt)));
-    diesel::delete(f::table.filter(f::follower_id.eq(follower)).filter(exact.or(legacy)))
-        .returning(f::followee_id)
-        .get_result(conn)
-        .await
-        .optional()
+    diesel::delete(
+        f::table
+            .filter(f::follower_id.eq(follower))
+            .filter(exact.or(legacy)),
+    )
+    .returning(f::followee_id)
+    .get_result(conn)
+    .await
+    .optional()
 }
 
 #[cfg(test)]
@@ -343,23 +375,25 @@ mod follow_tests {
         conn.begin_test_transaction().await.unwrap();
 
         diesel::insert_into(accounts::table)
-            .values([
-                ("follower", "Follower", Some("peer.test")),
-                ("target", "Target", None),
-                ("legacy", "Legacy", None),
-                ("imported", "Imported", None),
-            ]
-            .iter()
-            .map(|(id, name, host)| {
-                (
-                    accounts::id.eq(*id),
-                    accounts::username.eq(*id),
-                    accounts::display_name.eq(*name),
-                    accounts::password_hash.eq("!"),
-                    accounts::host.eq(host.map(str::to_owned)),
-                )
-            })
-            .collect::<Vec<_>>())
+            .values(
+                [
+                    ("follower", "Follower", Some("peer.test")),
+                    ("target", "Target", None),
+                    ("legacy", "Legacy", None),
+                    ("imported", "Imported", None),
+                ]
+                .iter()
+                .map(|(id, name, host)| {
+                    (
+                        accounts::id.eq(*id),
+                        accounts::username.eq(*id),
+                        accounts::display_name.eq(*name),
+                        accounts::password_hash.eq("!"),
+                        accounts::host.eq(host.map(str::to_owned)),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            )
             .execute(&mut conn)
             .await
             .unwrap();
@@ -368,13 +402,15 @@ mod follow_tests {
                 (
                     federation_follows::follower_id.eq("follower"),
                     federation_follows::followee_id.eq("target"),
-                    federation_follows::follow_uri.eq(Some("https://peer.test/log;revision=9".to_owned())),
+                    federation_follows::follow_uri
+                        .eq(Some("https://peer.test/log;revision=9".to_owned())),
                     federation_follows::state.eq("accepted"),
                 ),
                 (
                     federation_follows::follower_id.eq("follower"),
                     federation_follows::followee_id.eq("legacy"),
-                    federation_follows::follow_uri.eq(Some("https://peer.test/?event=current".to_owned())),
+                    federation_follows::follow_uri
+                        .eq(Some("https://peer.test/?event=current".to_owned())),
                     federation_follows::state.eq("pending"),
                 ),
                 (
@@ -444,12 +480,14 @@ mod follow_tests {
         let mut first = AsyncPgConnection::establish(&database).await.unwrap();
         let mut second = AsyncPgConnection::establish(&database).await.unwrap();
         diesel::insert_into(accounts::table)
-            .values(["race_follower", "race_target"].map(|id| (
-                accounts::id.eq(id),
-                accounts::username.eq(id),
-                accounts::display_name.eq(id),
-                accounts::password_hash.eq("!"),
-            )))
+            .values(["race_follower", "race_target"].map(|id| {
+                (
+                    accounts::id.eq(id),
+                    accounts::username.eq(id),
+                    accounts::display_name.eq(id),
+                    accounts::password_hash.eq("!"),
+                )
+            }))
             .execute(&mut first)
             .await
             .unwrap();
@@ -470,9 +508,11 @@ mod follow_tests {
         );
         let revoked = a.unwrap().into_iter().chain(b.unwrap()).collect::<Vec<_>>();
         assert_eq!(revoked, ["race_target"]);
-        diesel::delete(accounts::table.filter(accounts::id.eq_any(["race_follower", "race_target"])))
-            .execute(&mut first)
-            .await
-            .unwrap();
+        diesel::delete(
+            accounts::table.filter(accounts::id.eq_any(["race_follower", "race_target"])),
+        )
+        .execute(&mut first)
+        .await
+        .unwrap();
     }
 }

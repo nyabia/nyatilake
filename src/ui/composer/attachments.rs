@@ -134,10 +134,18 @@ impl AttachmentGallery {
                 start = Some(images.len());
             }
 
-            let alt = if file.alt.trim().is_empty() { file.name() } else { file.alt.clone() };
+            let alt = if file.alt.trim().is_empty() {
+                file.name()
+            } else {
+                file.alt.clone()
+            };
             images.push((source, alt));
         }
-        Some(Self { images, index: start?, opener })
+        Some(Self {
+            images,
+            index: start?,
+            opener,
+        })
     }
 }
 
@@ -185,13 +193,16 @@ impl PendingFile {
     }
 
     fn can_view_image(&self) -> bool {
-        self.kind == PreviewKind::Image && match &self.source {
-            PendingSource::Local { .. } => self.preview.is_some(),
-            PendingSource::Stored(attachment) => {
-                !attachment.unavailable && !attachment.url.is_empty()
-                    && PreviewKind::for_media(&attachment.mime_type, &attachment.url) == Some(PreviewKind::Image)
+        self.kind == PreviewKind::Image
+            && match &self.source {
+                PendingSource::Local { .. } => self.preview.is_some(),
+                PendingSource::Stored(attachment) => {
+                    !attachment.unavailable
+                        && !attachment.url.is_empty()
+                        && PreviewKind::for_media(&attachment.mime_type, &attachment.url)
+                            == Some(PreviewKind::Image)
+                }
             }
-        }
     }
 
     fn viewer_url(&self) -> Option<Rc<PreviewUrl>> {
@@ -231,7 +242,8 @@ impl PendingFile {
     }
 
     pub(super) fn unavailable(&self) -> bool {
-        self.stored_attachment().is_some_and(|file| file.unavailable)
+        self.stored_attachment()
+            .is_some_and(|file| file.unavailable)
     }
 
     pub(super) fn supports_high_quality(&self) -> bool {
@@ -258,15 +270,22 @@ impl PendingFile {
         }
         match &self.source {
             PendingSource::Local { .. } => true,
-            PendingSource::Stored(file) => allow_stored && !file.unavailable
-                && stored_image_id(&file.url) == Some(file.id.as_str())
-                && PreviewKind::for_media(&file.mime_type, &file.url) == Some(PreviewKind::Image),
+            PendingSource::Stored(file) => {
+                allow_stored
+                    && !file.unavailable
+                    && stored_image_id(&file.url) == Some(file.id.as_str())
+                    && PreviewKind::for_media(&file.mime_type, &file.url)
+                        == Some(PreviewKind::Image)
+            }
         }
     }
 
     pub(super) fn replace_with_crop(&mut self, file: FileData) {
         self.preview = PreviewUrl::for_file(&file);
-        self.source = PendingSource::Local { file, uploaded: None };
+        self.source = PendingSource::Local {
+            file,
+            uploaded: None,
+        };
     }
 
     #[cfg(all(feature = "web", target_arch = "wasm32"))]

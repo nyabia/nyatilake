@@ -1,4 +1,9 @@
-use super::{i18n::{server_rule_permalink, Message}, pages::commit_api_error, shared::*, Route};
+use super::{
+    i18n::{server_rule_permalink, Message},
+    pages::commit_api_error,
+    shared::*,
+    Route,
+};
 use crate::{api, models::site::PolicyKind};
 use dioxus::prelude::*;
 

@@ -11,13 +11,15 @@ use crate::{
     models::{
         membership::AccountMediaQuota,
         site::{
-            DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SITE_SHORT_NAME, DEFAULT_SOFTWARE_URL, SiteInfo,
-            SiteSettings, SiteSettingsGroup, display_site_short_name,
+            display_site_short_name, SiteInfo, SiteSettings, SiteSettingsGroup,
+            DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SITE_SHORT_NAME, DEFAULT_SOFTWARE_URL,
         },
     },
 };
 use dioxus::prelude::*;
-use lucide_dioxus::{Activity, Archive, ArrowLeft, Check, Package, ScrollText, Settings2, Sticker, Ticket, Users};
+use lucide_dioxus::{
+    Activity, Archive, ArrowLeft, Check, Package, ScrollText, Settings2, Sticker, Ticket, Users,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AdminSection {
@@ -45,7 +47,12 @@ impl AdminSection {
     ];
 
     fn route(self) -> Route {
-        Route::Admin { query: AdminQuery { section: self, ..Default::default() } }
+        Route::Admin {
+            query: AdminQuery {
+                section: self,
+                ..Default::default()
+            },
+        }
     }
 
     fn slug(self) -> &'static str {
@@ -141,13 +148,21 @@ impl From<&str> for AdminQuery {
 impl std::fmt::Display for AdminQuery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let [tab, q, group] = self.emoji.fields();
-        route_query::write_pairs(f, [("section", self.section.slug()), ("addin", self.addin.as_str()), ("tab", tab), ("q", q), ("group", group)])
+        route_query::write_pairs(
+            f,
+            [
+                ("section", self.section.slug()),
+                ("addin", self.addin.as_str()),
+                ("tab", tab),
+                ("q", q),
+                ("group", group),
+            ],
+        )
     }
 }
 
 #[component]
 pub fn Admin(section: AdminSection) -> Element {
-
     let can_administer = use_context::<AppState>()
         .account
         .read()
@@ -169,7 +184,13 @@ pub fn Admin(section: AdminSection) -> Element {
 }
 
 fn addin_route(id: &str) -> Route {
-    Route::Admin { query: AdminQuery { section: AdminSection::Extensions, addin: id.to_owned(), ..Default::default() } }
+    Route::Admin {
+        query: AdminQuery {
+            section: AdminSection::Extensions,
+            addin: id.to_owned(),
+            ..Default::default()
+        },
+    }
 }
 
 fn tab_icon(icon: crate::contracts::extension_admin::AdminTabIcon) -> Element {
@@ -194,7 +215,11 @@ fn AdminWorkspace(section: AdminSection) -> Element {
         _ => String::new(),
     };
     let catalog = packages.read();
-    let tabs = catalog.as_ref().and_then(|v| v.as_ref().ok()).into_iter().flatten()
+    let tabs = catalog
+        .as_ref()
+        .and_then(|v| v.as_ref().ok())
+        .into_iter()
+        .flatten()
         .filter_map(|item| item.admin_page.as_ref().map(|page| (item, page)));
     let selected = tabs.clone().find(|(item, _)| item.id == id);
     let title = selected.map_or_else(|| section.title(), |(_, p)| p.label.clone());
@@ -275,7 +300,11 @@ fn SiteSettingsForm(section: AdminSection) -> Element {
     let resource = use_server_future(api::site::site_settings)?;
     match resource() {
         Some(Ok(settings)) => match section {
-            AdminSection::Emojis | AdminSection::Extensions | AdminSection::Members | AdminSection::Invitations | AdminSection::Monitoring => rsx! {},
+            AdminSection::Emojis
+            | AdminSection::Extensions
+            | AdminSection::Members
+            | AdminSection::Invitations
+            | AdminSection::Monitoring => rsx! {},
             AdminSection::Storage => rsx! {
                 SiteEditor { key: "{section}", initial: settings, group: SiteSettingsGroup::Storage }
                 AccountQuotaForm {}
@@ -490,7 +519,10 @@ fn SiteEditor(initial: SiteSettings, group: SiteSettingsGroup) -> Element {
     }
 }
 
-async fn apply_saved_settings(mut site: Signal<Option<Result<SiteInfo, ServerFnError>>>, settings: &SiteSettings) {
+async fn apply_saved_settings(
+    mut site: Signal<Option<Result<SiteInfo, ServerFnError>>>,
+    settings: &SiteSettings,
+) {
     let fresh = api::site::site_info().await;
     if !site.peek().as_ref().is_some_and(Result::is_ok) {
         site.set(Some(fresh));
@@ -504,15 +536,27 @@ async fn apply_saved_settings(mut site: Signal<Option<Result<SiteInfo, ServerFnE
         current.name.clone_from(&settings.name);
         current.short_name = display_site_short_name(settings.short_name.clone());
         current.description.clone_from(&settings.description);
-        current.software_url = settings.software_url.clone().unwrap_or_else(|| DEFAULT_SOFTWARE_URL.to_owned());
-        current.display_timezone = settings.display_timezone.clone().unwrap_or_else(|| DEFAULT_DISPLAY_TIMEZONE.to_owned());
+        current.software_url = settings
+            .software_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_SOFTWARE_URL.to_owned());
+        current.display_timezone = settings
+            .display_timezone
+            .clone()
+            .unwrap_or_else(|| DEFAULT_DISPLAY_TIMEZONE.to_owned());
 
         current.has_rules = !settings.rules.trim().is_empty()
-            || settings.rule_entries.as_ref().is_some_and(|entries| !entries.is_empty());
+            || settings
+                .rule_entries
+                .as_ref()
+                .is_some_and(|entries| !entries.is_empty());
         current.has_terms = !settings.terms.is_empty();
         current.has_privacy = !settings.privacy.is_empty();
-        if let Ok(fresh) = fresh { current.registration_open = fresh.registration_open; }
-        else if settings.registration_open == Some(false) { current.registration_open = false; }
+        if let Ok(fresh) = fresh {
+            current.registration_open = fresh.registration_open;
+        } else if settings.registration_open == Some(false) {
+            current.registration_open = false;
+        }
         current.initial_setup = false;
     }
 }
@@ -521,16 +565,35 @@ fn display_timezone_choices((query, limit): (String, usize)) -> Vec<String> {
     let seoul = chrono_tz::Asia::Seoul.name();
     let query = query.trim().replace(' ', "_");
     if query.is_empty() {
-        return [DEFAULT_DISPLAY_TIMEZONE, seoul].into_iter().take(limit).map(str::to_owned).collect();
+        return [DEFAULT_DISPLAY_TIMEZONE, seoul]
+            .into_iter()
+            .take(limit)
+            .map(str::to_owned)
+            .collect();
     }
 
-    let zones = chrono_tz::TZ_VARIANTS.iter().copied().map(chrono_tz::Tz::name);
-    let exact = if "서울".starts_with(query.as_str()) { Some(seoul) }
-        else { zones.clone().find(|zone| zone.eq_ignore_ascii_case(&query)) };
+    let zones = chrono_tz::TZ_VARIANTS
+        .iter()
+        .copied()
+        .map(chrono_tz::Tz::name);
+    let exact = if "서울".starts_with(query.as_str()) {
+        Some(seoul)
+    } else {
+        zones.clone().find(|zone| zone.eq_ignore_ascii_case(&query))
+    };
     let query = query.as_bytes();
-    exact.into_iter().chain(zones.filter(|zone| {
-        Some(*zone) != exact && zone.as_bytes().windows(query.len()).any(|window| window.eq_ignore_ascii_case(query))
-    })).take(limit).map(str::to_owned).collect()
+    exact
+        .into_iter()
+        .chain(zones.filter(|zone| {
+            Some(*zone) != exact
+                && zone
+                    .as_bytes()
+                    .windows(query.len())
+                    .any(|window| window.eq_ignore_ascii_case(query))
+        }))
+        .take(limit)
+        .map(str::to_owned)
+        .collect()
 }
 
 #[component]

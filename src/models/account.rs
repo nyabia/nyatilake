@@ -1,4 +1,7 @@
-use super::{feed::FeedPage, note::Note, profile_fields::ProfileField, relationships::Relationship, site::ShareMetadata};
+use super::{
+    feed::FeedPage, note::Note, profile_fields::ProfileField, relationships::Relationship,
+    site::ShareMetadata,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -45,7 +48,9 @@ pub struct Account {
 pub(crate) const FOLLOW_WELCOME: &str = "https://misskey-hub.net/ns#_misskey_followedMessage";
 
 pub(crate) fn follow_welcome(value: &serde_json::Value) -> Option<&str> {
-    value.as_str().filter(|text| !text.trim().is_empty() && !text.contains('\0') && text.chars().count() <= 256)
+    value.as_str().filter(|text| {
+        !text.trim().is_empty() && !text.contains('\0') && text.chars().count() <= 256
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -84,9 +89,19 @@ impl AvatarSubject {
         host: Option<String>,
         extension_properties: BTreeMap<String, serde_json::Value>,
     ) -> Self {
-        let initial = display_name.chars().next().or_else(|| username.chars().next()).unwrap_or('N');
+        let initial = display_name
+            .chars()
+            .next()
+            .or_else(|| username.chars().next())
+            .unwrap_or('N');
         let tone = username.bytes().map(usize::from).sum::<usize>() % 5;
-        Self { avatar_url, initial, tone, host, extension_properties }
+        Self {
+            avatar_url,
+            initial,
+            tone,
+            host,
+            extension_properties,
+        }
     }
 }
 

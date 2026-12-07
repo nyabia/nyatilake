@@ -56,8 +56,20 @@ impl From<crate::models::feed::FeedKind> for Column {
 impl Column {
     // Browser history stores the enum ordinal; append new columns here.
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    const HISTORY: [Self; 5] = [Self::Home, Self::Local, Self::Social, Self::Notifications, Self::Global];
-    pub const ALL: [Self; 5] = [Self::Home, Self::Local, Self::Social, Self::Global, Self::Notifications];
+    const HISTORY: [Self; 5] = [
+        Self::Home,
+        Self::Local,
+        Self::Social,
+        Self::Notifications,
+        Self::Global,
+    ];
+    pub const ALL: [Self; 5] = [
+        Self::Home,
+        Self::Local,
+        Self::Social,
+        Self::Global,
+        Self::Notifications,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -171,8 +183,15 @@ mod browser {
     }
 
     fn is_app(path: &str) -> bool {
-        matches!(path.parse::<Route>(), Ok(Route::Timeline {} | Route::SearchPage { .. } | Route::Bookmarks {}
-            | Route::Notifications {} | Route::AppNote { .. } | Route::AppProfile { .. }))
+        matches!(
+            path.parse::<Route>(),
+            Ok(Route::Timeline {}
+                | Route::SearchPage { .. }
+                | Route::Bookmarks {}
+                | Route::Notifications {}
+                | Route::AppNote { .. }
+                | Route::AppProfile { .. })
+        )
     }
 
     pub(super) struct NoteHistory {
@@ -210,7 +229,12 @@ mod browser {
         }
 
         fn append_placement(&self, state: &js_sys::Array, placement: Option<NotePlacement>) {
-            if let Some(NotePlacement { column, deck_cell, from }) = placement {
+            if let Some(NotePlacement {
+                column,
+                deck_cell,
+                from,
+            }) = placement
+            {
                 state.push(&JsValue::from(self.session));
                 state.push(&JsValue::from(column as u32));
                 let kind = match &from {
@@ -221,8 +245,12 @@ mod browser {
                 };
                 state.push(&JsValue::from(kind));
                 match from {
-                    Workspace::Profile(username) => { state.push(&JsValue::from(username)); }
-                    Workspace::Search(query) => { state.push(&JsValue::from(Route::SearchPage { query }.to_string())); }
+                    Workspace::Profile(username) => {
+                        state.push(&JsValue::from(username));
+                    }
+                    Workspace::Search(query) => {
+                        state.push(&JsValue::from(Route::SearchPage { query }.to_string()));
+                    }
                     _ => {}
                 }
                 if let Some(cell) = deck_cell {
@@ -236,11 +264,16 @@ mod browser {
             if state.get(2).as_f64()? != self.session {
                 return None;
             }
-            let column = Column::HISTORY.get(state.get(3).as_f64()? as usize).copied()?;
+            let column = Column::HISTORY
+                .get(state.get(3).as_f64()? as usize)
+                .copied()?;
             let from = match state.get(4).as_f64()? as u32 {
                 0 => Workspace::Timeline,
                 1 => {
-                    let Route::SearchPage { query } = state.get(5).as_string()?.parse().ok()? else { return None };
+                    let Route::SearchPage { query } = state.get(5).as_string()?.parse().ok()?
+                    else {
+                        return None;
+                    };
                     Workspace::Search(query)
                 }
                 2 => Workspace::Bookmarks,
@@ -303,16 +336,26 @@ mod browser {
             let current = self.inner.current_route();
             let to_settings = is_settings(&path);
             if to_settings && is_settings(&current) {
-                if path != current { self.replace(path); }
+                if path != current {
+                    self.replace(path);
+                }
                 return;
             }
 
-            if path == current && placement.as_ref().is_none_or(|next| *next == self.placement().unwrap_or_default()) {
+            if path == current
+                && placement
+                    .as_ref()
+                    .is_none_or(|next| *next == self.placement().unwrap_or_default())
+            {
                 return;
             }
             let settings_from_app = to_settings && is_app(&current);
             let preserving_settings_entry = is_settings(&current) && self.settings_from_app();
-            if !settings_from_app && !preserving_settings_entry && placement.is_none() && self.placement().is_none() {
+            if !settings_from_app
+                && !preserving_settings_entry
+                && placement.is_none()
+                && self.placement().is_none()
+            {
                 self.inner.push(path);
                 return;
             }
@@ -326,7 +369,9 @@ mod browser {
             let _ = history.replace_state_with_url(&previous, "", None);
             let next = js_sys::Array::of2(&JsValue::from(0), &JsValue::from(0));
             self.append_placement(&next, placement);
-            if settings_from_app { self.stamp_settings_entry(&next); }
+            if settings_from_app {
+                self.stamp_settings_entry(&next);
+            }
             let url = self.current_prefix().unwrap_or_default() + &path;
             if history.push_state_with_url(&next, "", Some(&url)).is_ok() {
                 self.window.scroll_to_with_x_and_y(0.0, 0.0);

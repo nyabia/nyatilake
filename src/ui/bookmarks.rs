@@ -15,7 +15,9 @@ use std::rc::Rc;
 #[component]
 pub(super) fn SavedNotes() -> Element {
     let state = use_context::<AppState>();
-    let Some(owner) = state.account.read().as_ref().map(|a| a.id.clone()) else { return rsx! {}; };
+    let Some(owner) = state.account.read().as_ref().map(|a| a.id.clone()) else {
+        return rsx! {};
+    };
     rsx! { SavedByOwner { key: "{owner}", owner: owner.clone() } }
 }
 
@@ -34,7 +36,11 @@ fn SavedByOwner(owner: String) -> Element {
     let has_folders = items.is_some_and(|items| !items.is_empty());
     let current = filter.read();
     let selected = items
-        .and_then(|items| items.iter().find(|folder| folder.id.as_str() == current.as_str()))
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|folder| folder.id.as_str() == current.as_str())
+        })
         .map(|folder| folder.id.clone());
 
     rsx! {

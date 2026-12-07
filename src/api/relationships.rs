@@ -1,4 +1,7 @@
-use crate::models::{account::Account, relationships::{FollowRequestPage, Relationship}};
+use crate::models::{
+    account::Account,
+    relationships::{FollowRequestPage, Relationship},
+};
 use dioxus::prelude::*;
 
 #[post("/api/follow")]

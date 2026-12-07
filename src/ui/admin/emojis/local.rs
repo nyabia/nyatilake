@@ -35,7 +35,12 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
         let (q, category, uncategorized) = requested.local_params();
         let after = state.cursors.last().cloned();
         let version = state.version;
-        async move { (version, api::emojis::admin_emojis(after, q, category, uncategorized).await) }
+        async move {
+            (
+                version,
+                api::emojis::admin_emojis(after, q, category, uncategorized).await,
+            )
+        }
     });
     let mut counts = use_resource(move || {
         counts_version();
@@ -48,7 +53,9 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
         }
         let mut state = view.write();
         match action {
-            Navigate::Previous => { state.cursors.pop(); }
+            Navigate::Previous => {
+                state.cursors.pop();
+            }
             Navigate::Next(next) => state.cursors.push(next),
             Navigate::Reload => {}
         }
@@ -78,7 +85,9 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
                 }
             }
             if mutating.try_peek().is_err() {
-                if let Ok(mut value) = busy.try_write() { *value = false; }
+                if let Ok(mut value) = busy.try_write() {
+                    *value = false;
+                }
                 return;
             }
             match result {
@@ -129,12 +138,26 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
     let search = Message::EmojiLocalSearch.text();
     let uncategorized = Message::EmojiUncategorized.text();
     let counts_state = counts.read();
-    let groups = counts_state.as_ref().and_then(|result| result.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
-    let uncategorized_count = groups.iter().find(|item| item.category.is_none()).map_or(0, |item| item.count);
+    let groups = counts_state
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let uncategorized_count = groups
+        .iter()
+        .find(|item| item.category.is_none())
+        .map_or(0, |item| item.count);
     let selected_group = group.strip_prefix("c:");
-    let current_group_known = selected_group.is_some_and(|name| groups.iter().any(|item| item.category.as_deref() == Some(name)));
+    let current_group_known = selected_group.is_some_and(|name| {
+        groups
+            .iter()
+            .any(|item| item.category.as_deref() == Some(name))
+    });
     let page_state = page.read();
-    let current = page_state.as_ref().filter(|(loaded, _)| *loaded == version).map(|(_, result)| result);
+    let current = page_state
+        .as_ref()
+        .filter(|(loaded, _)| *loaded == version)
+        .map(|(_, result)| result);
     let disabled = busy();
 
     rsx! {
@@ -289,7 +312,12 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
 
 type CheckNames = (Vec<String>, bool);
 
-fn page_selection(page: &EmojiAdminPage, selected: usize, disabled: bool, check: impl FnMut(CheckNames) + Copy + 'static) -> Element {
+fn page_selection(
+    page: &EmojiAdminPage,
+    selected: usize,
+    disabled: bool,
+    check: impl FnMut(CheckNames) + Copy + 'static,
+) -> Element {
     let names: Vec<_> = page.emojis.iter().map(|item| item.name.clone()).collect();
     let all = selected == names.len();
     let mut select = check;
@@ -310,7 +338,9 @@ fn grouped_rows(
     edit: impl FnMut(String) + Copy + 'static,
 ) -> Element {
     let mut groups = BTreeMap::<Option<&str>, Vec<&EmojiMetadata>>::new();
-    for row in rows { groups.entry(row.category.as_deref()).or_default().push(row); }
+    for row in rows {
+        groups.entry(row.category.as_deref()).or_default().push(row);
+    }
     let uncategorized = groups.remove(&None);
     rsx! {
         for (category, rows) in groups.into_iter().chain(uncategorized.map(|rows| (None, rows))) {

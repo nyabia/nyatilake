@@ -3,7 +3,8 @@ pub(super) mod revalidate;
 pub(crate) mod row;
 
 use super::{
-    accounts::UserRow, auth, db, note_access, outbox as event_outbox,
+    accounts::UserRow,
+    auth, db, note_access, outbox as event_outbox,
     schema::{
         accounts, media, misskey_media_files, misskey_note_attachments, note_redrafts, notes,
         outbox, remote_attachments, sessions,
@@ -11,8 +12,6 @@ use super::{
     sql::coalesce_text,
 };
 use crate::models::note::Attachment;
-use note_attachment::{NoteAttachmentQuality, process_note_attachment};
-use row::MediaRow;
 use chrono::{Duration as ChronoDuration, Utc};
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -28,7 +27,9 @@ use dioxus::{
 };
 use futures_util::StreamExt;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use note_attachment::{process_note_attachment, NoteAttachmentQuality};
 use opendal::{services, Operator};
+use row::MediaRow;
 use std::{
     io::Cursor,
     sync::{Arc, OnceLock},
@@ -120,7 +121,10 @@ pub async fn append_imported(
     ids: Vec<&str>,
     attachments: &mut std::collections::HashMap<String, Vec<Attachment>>,
 ) -> Result<(), ServerFnError> {
-    use diesel::{dsl::case_when, sql_types::{Nullable, SmallInt, Text}};
+    use diesel::{
+        dsl::case_when,
+        sql_types::{Nullable, SmallInt, Text},
+    };
 
     use misskey_media_files as legacy;
     use misskey_note_attachments as attachment;
@@ -153,17 +157,22 @@ pub async fn append_imported(
         .left_join(legacy::table.on(legacy::old_id.eq(attachment::file_id)))
         .inner_join(notes::table.on(notes::id.eq(attachment::note_id)))
         .left_join(media::table.on(media::id.eq(attachment::media_id)))
-        .left_join(proxy::table.on(
-            proxy::note_id.eq(attachment::note_id)
+        .left_join(
+            proxy::table.on(proxy::note_id
+                .eq(attachment::note_id)
                 .and(widen_position(proxy::position).eq(attachment::position))
-                .and(proxy::source_url.is_not_null()),
-        ))
+                .and(proxy::source_url.is_not_null())),
+        )
         .filter(attachment::note_id.eq_any(ids))
         .order((attachment::note_id, attachment::position))
         .select((
             legacy::sensitive.nullable().is_not_distinct_from(true),
             attachment::note_id,
-            attachment_id(media::id.nullable(), proxy::id.nullable(), attachment::media_id),
+            attachment_id(
+                media::id.nullable(),
+                proxy::id.nullable(),
+                attachment::media_id,
+            ),
             proxy::id.nullable(),
             case_when(
                 legacy::owner_id.nullable().eq(notes::author_id.nullable()),
@@ -253,12 +262,19 @@ fn file_rejection(mut error: ServerFnError) -> ServerFnError {
     error
 }
 
-fn check_upload_quota(limit: i64, used: i64, size: i64, preview: Option<i64>) -> Result<(), ServerFnError> {
+fn check_upload_quota(
+    limit: i64,
+    used: i64,
+    size: i64,
+    preview: Option<i64>,
+) -> Result<(), ServerFnError> {
     if size + preview.unwrap_or_default() > limit.saturating_sub(used) {
         return Err(ServerFnError::ServerError {
             code: 413,
             message: "계정의 첨부 저장 공간이 부족합니다.".into(),
-            details: Some(serde_json::json!(crate::media_api::UploadRejection::QuotaFull)),
+            details: Some(serde_json::json!(
+                crate::media_api::UploadRejection::QuotaFull
+            )),
         });
     }
     Ok(())
@@ -288,7 +304,9 @@ pub async fn upload(
 
     let id = Uuid::new_v4().to_string();
     let key = format!("attachments/{}", download_name(&id, viewer.mime));
-    let preview_key = preview.as_ref().map(|_| format!("attachments/{id}-preview.webp"));
+    let preview_key = preview
+        .as_ref()
+        .map(|_| format!("attachments/{id}-preview.webp"));
     let size = viewer.bytes.len() as i64;
     let preview_size = preview.as_ref().map(|p| p.bytes.len() as i64);
     let row = MediaRow {
@@ -379,7 +397,9 @@ pub async fn upload(
         }
     }
     if let (Some(preview), Some(preview_key)) = (preview, preview_key) {
-        let write = storage().write_with(&preview_key, preview.bytes).content_type("image/webp");
+        let write = storage()
+            .write_with(&preview_key, preview.bytes)
+            .content_type("image/webp");
         match tokio::time::timeout(Duration::from_secs(60), write).await {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
@@ -435,10 +455,12 @@ pub(super) fn decode_still_image(bytes: &[u8]) -> Result<DynamicImage, ServerFnE
     }
 
     let animated = match format {
-        ImageFormat::Png => image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), image_limits())
-            .map_err(fail)?
-            .is_apng()
-            .map_err(fail)?,
+        ImageFormat::Png => {
+            image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), image_limits())
+                .map_err(fail)?
+                .is_apng()
+                .map_err(fail)?
+        }
         ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
             .map_err(fail)?
             .has_animation(),
@@ -569,7 +591,9 @@ async fn load(id: String, headers: &HeaderMap) -> Result<(MediaRow, bool, bool),
                         .find(note)
                         .filter(notes::author_id.eq(&row.owner_id))
                         .filter(notes::deleted_at.is_not_null())
-                        .filter(notes::id.eq_any(active_redrafts().select(note_redrafts::source_id))),
+                        .filter(
+                            notes::id.eq_any(active_redrafts().select(note_redrafts::source_id)),
+                        ),
                 ))
                 .get_result::<bool>(&mut conn)
                 .await
@@ -630,7 +654,13 @@ async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnEr
         }
     }
     if profile {
-        return revalidate::stored(&row.storage_key, &row.mime_type, row.size_bytes as u64, &headers).await;
+        return revalidate::stored(
+            &row.storage_key,
+            &row.mime_type,
+            row.size_bytes as u64,
+            &headers,
+        )
+        .await;
     }
     let mut response = stream(&row, &headers).await?;
     let name = download_name(&row.id, &row.mime_type);
@@ -808,7 +838,9 @@ async fn schedule_removal(id: &str) -> Result<(), ServerFnError> {
             .map_err(db::internal)?;
 
             if let Some(row) = row {
-                for key in std::iter::once(row.storage_key.clone()).chain(row.preview_storage_key.clone()) {
+                for key in
+                    std::iter::once(row.storage_key.clone()).chain(row.preview_storage_key.clone())
+                {
                     event_outbox::emit_event(
                         conn,
                         "media.delete",
@@ -840,8 +872,8 @@ fn attachment_id_from_key(key: &str) -> Option<&str> {
 }
 
 pub async fn delete_object(key: &str) -> anyhow::Result<()> {
-    let id = attachment_id_from_key(key)
-        .ok_or_else(|| anyhow::anyhow!("invalid attachment key"))?;
+    let id =
+        attachment_id_from_key(key).ok_or_else(|| anyhow::anyhow!("invalid attachment key"))?;
     Uuid::parse_str(id)?;
     storage().delete(key).await?;
     Ok(())
@@ -859,8 +891,11 @@ fn active_redrafts() -> _ {
 pub(super) fn collectible_note_media() -> _ {
     notes::table
         .filter(notes::deleted_at.is_not_null())
-        .filter(notes::author_id.ne(media::owner_id)
-            .or(notes::id.ne_all(active_redrafts().select(note_redrafts::source_id))))
+        .filter(
+            notes::author_id
+                .ne(media::owner_id)
+                .or(notes::id.ne_all(active_redrafts().select(note_redrafts::source_id))),
+        )
         .select(notes::id.nullable())
 }
 
@@ -909,16 +944,19 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
             .transaction::<(), db::TransactionError, _>(async |conn| {
                 event_outbox::ensure_outbox_budget(conn).await?;
                 if diesel::delete(
-                    media::table.find(&row.id)
+                    media::table
+                        .find(&row.id)
                         .filter(media::note_id.eq(row.note_id.as_deref()))
                         .filter(media::note_id.eq_any(collectible_note_media())),
                 )
-                    .execute(conn)
-                    .await
-                    .map_err(db::internal)?
+                .execute(conn)
+                .await
+                .map_err(db::internal)?
                     > 0
                 {
-                    for key in std::iter::once(row.storage_key.clone()).chain(row.preview_storage_key.clone()) {
+                    for key in std::iter::once(row.storage_key.clone())
+                        .chain(row.preview_storage_key.clone())
+                    {
                         event_outbox::emit_event(
                             conn,
                             "media.delete",
@@ -1113,7 +1151,9 @@ mod tests {
         for (error, reason) in [(size, "file_too_large"), (quota, "quota_full")] {
             let response = (&&&decoder).make_axum_error(Err(error));
             assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-            let bytes = dioxus::server::axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let bytes = dioxus::server::axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
             let envelope: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(envelope["data"]["ServerError"]["details"], reason);
         }

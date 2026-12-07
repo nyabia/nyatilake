@@ -89,7 +89,8 @@ impl FetchBudget {
         depth: usize,
         signer: &super::instance::InstanceActor,
     ) -> anyhow::Result<Value> {
-        self.canonical_within(client, url, depth, signer, MAX_FETCHES, MAX_DEPTH).await
+        self.canonical_within(client, url, depth, signer, MAX_FETCHES, MAX_DEPTH)
+            .await
     }
 
     pub(super) async fn canonical_featured(
@@ -103,7 +104,8 @@ impl FetchBudget {
         if self.visited.len() >= MAX_FETCHES + 2 || self.consumed_bytes >= MAX_TOTAL_BYTES {
             return Err(Temporary.into());
         }
-        self.canonical_within(client, url, depth, signer, MAX_FETCHES + 2, MAX_DEPTH + 1).await
+        self.canonical_within(client, url, depth, signer, MAX_FETCHES + 2, MAX_DEPTH + 1)
+            .await
     }
 
     async fn canonical_within(

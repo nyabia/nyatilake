@@ -47,10 +47,17 @@ pub(crate) enum WidgetStyle {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum WidgetValue {
-    Text { text: String },
-    LocalTime { format: String },
+    Text {
+        text: String,
+    },
+    LocalTime {
+        format: String,
+    },
     MonthGrid {},
-    Shortcut { label: String, destination: WidgetDestination },
+    Shortcut {
+        label: String,
+        destination: WidgetDestination,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,22 +87,38 @@ impl WidgetModule {
         use chrono::{format::StrftimeItems, DateTime};
         use std::fmt::Write;
 
-        ensure!(bytes.len() <= Self::MAX_BYTES, "widget module exceeds 4 KiB");
+        ensure!(
+            bytes.len() <= Self::MAX_BYTES,
+            "widget module exceeds 4 KiB"
+        );
         let module: Self = serde_json::from_slice(bytes).context("invalid widget module")?;
-        ensure!((1..=8).contains(&module.rows.len()), "expected 1 to 8 widget rows");
+        ensure!(
+            (1..=8).contains(&module.rows.len()),
+            "expected 1 to 8 widget rows"
+        );
         let mut uses_local_date = false;
         for row in &module.rows {
             match &row.value {
                 WidgetValue::Text { text } => ensure!(widget_text(text), "invalid widget text"),
                 WidgetValue::MonthGrid {} => uses_local_date = true,
-                WidgetValue::Shortcut { label, .. } => ensure!(widget_text(label), "invalid shortcut label"),
+                WidgetValue::Shortcut { label, .. } => {
+                    ensure!(widget_text(label), "invalid shortcut label")
+                }
                 WidgetValue::LocalTime { format } => {
-                    ensure!(format.len() <= 100 && widget_text(format), "invalid local time format");
-                    let items = StrftimeItems::new(format).parse().context("invalid local time format")?;
+                    ensure!(
+                        format.len() <= 100 && widget_text(format),
+                        "invalid local time format"
+                    );
+                    let items = StrftimeItems::new(format)
+                        .parse()
+                        .context("invalid local time format")?;
                     let formatted = DateTime::UNIX_EPOCH.format_with_items(items.iter());
                     let mut sample = String::new();
                     write!(sample, "{formatted}").context("invalid local time format")?;
-                    ensure!(widget_text(&sample), "local time format must produce visible text");
+                    ensure!(
+                        widget_text(&sample),
+                        "local time format must produce visible text"
+                    );
                     uses_local_date = true;
                 }
             }
@@ -124,12 +147,21 @@ mod tests {
             ("refresh", json!("static")),
             ("protocol", json!("deck-widget/v2")),
             ("script", json!("outside.js")),
-            ("rows", json!([{ "style": "primary", "value": { "kind": "local-time", "format": "%Q" } }])),
-            ("rows", json!([{ "style": "primary", "value": { "kind": "local-time", "format": "%H%n%M" } }])),
+            (
+                "rows",
+                json!([{ "style": "primary", "value": { "kind": "local-time", "format": "%Q" } }]),
+            ),
+            (
+                "rows",
+                json!([{ "style": "primary", "value": { "kind": "local-time", "format": "%H%n%M" } }]),
+            ),
         ] {
             let mut invalid = bundled.clone();
             invalid[field] = value;
-            assert!(WidgetModule::parse(invalid.to_string().as_bytes()).is_err(), "accepted {invalid}");
+            assert!(
+                WidgetModule::parse(invalid.to_string().as_bytes()).is_err(),
+                "accepted {invalid}"
+            );
         }
     }
 
@@ -156,7 +188,10 @@ mod tests {
         ] {
             let mut invalid = shortcuts.clone();
             invalid["rows"][0]["value"][field] = value;
-            assert!(WidgetModule::parse(invalid.to_string().as_bytes()).is_err(), "accepted {invalid}");
+            assert!(
+                WidgetModule::parse(invalid.to_string().as_bytes()).is_err(),
+                "accepted {invalid}"
+            );
         }
     }
 }

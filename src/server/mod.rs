@@ -9,28 +9,28 @@ pub mod emojis;
 pub mod events;
 pub(crate) mod extensions;
 pub mod federation;
+pub mod feeds;
 mod link_cards;
 pub mod media;
 mod media_restore;
 pub mod membership;
-mod note_history;
-pub(crate) mod note_row;
-pub mod feeds;
 pub mod note_access;
-pub mod notifications;
-pub mod outbox;
-pub mod profiles;
-pub(crate) mod operations;
-mod original_media;
+mod note_history;
 #[cfg(test)]
 mod note_routes_tests;
+pub(crate) mod note_row;
+pub mod notifications;
+pub(crate) mod operations;
+mod original_media;
+pub mod outbox;
 mod polls;
 pub mod posts;
 pub(crate) mod profile_fields;
 pub(crate) mod profile_images;
 pub(crate) mod profile_pins;
-mod remote_cache;
+pub mod profiles;
 pub mod relationships;
+mod remote_cache;
 pub mod schema;
 pub mod search;
 pub mod settings;
@@ -97,8 +97,14 @@ pub fn launch() {
         let router = dioxus::server::router(crate::ui::App)
             .route("/launch", get(launch_page))
             .route("/extensions/wasm/{digest}", get(extensions::serve_web))
-            .route("/admin/addins/{id}/{digest}/{*path}", get(extensions::serve_admin_asset))
-            .route("/extensions/attachment-editor/{id}/{session}", get(attachment_editor::frame))
+            .route(
+                "/admin/addins/{id}/{digest}/{*path}",
+                get(extensions::serve_admin_asset),
+            )
+            .route(
+                "/extensions/attachment-editor/{id}/{session}",
+                get(attachment_editor::frame),
+            )
             .route("/media/{id}", get(media::serve))
             .route("/media/{id}/download", get(media::serve_download))
             .route("/media/{id}/preview", get(media::serve_preview))
@@ -135,11 +141,20 @@ pub fn launch() {
             router
                 .route("/emojis/{name}", get(emojis::object))
                 .route("/ap/media/{id}", get(federation::private_media::serve))
-                .route(federation::instance::ACTOR_PATH, get(federation::instance::actor))
-                .route(federation::instance::OUTBOX_PATH, get(federation::instance::outbox))
+                .route(
+                    federation::instance::ACTOR_PATH,
+                    get(federation::instance::actor),
+                )
+                .route(
+                    federation::instance::OUTBOX_PATH,
+                    get(federation::instance::outbox),
+                )
                 .route("/ap/actors/{id}", get(federation::actor))
                 .route("/.well-known/webfinger", get(federation::webfinger))
-                .route("/.well-known/nodeinfo", get(federation::nodeinfo::discovery))
+                .route(
+                    "/.well-known/nodeinfo",
+                    get(federation::nodeinfo::discovery),
+                )
                 .route("/nodeinfo/2.0", get(federation::nodeinfo::schema_2_0))
                 .route("/nodeinfo/2.1", get(federation::nodeinfo::schema_2_1))
                 .route(
@@ -151,14 +166,19 @@ pub fn launch() {
                     get(federation::public::followers),
                 )
                 .route("/ap/actors/{id}/outbox", get(federation::public::outbox))
-                .route("/ap/actors/{id}/collections/featured", get(federation::featured::collection))
+                .route(
+                    "/ap/actors/{id}/collections/featured",
+                    get(federation::featured::collection),
+                )
                 .route("/inbox", post(federation::inbox::receive))
                 .route("/users/{id}/inbox", post(federation::inbox::receive))
-
                 .route("/users/{id}/publickey", get(federation::legacy::key))
                 .route("/users/{id}/followers", get(federation::legacy::followers))
                 .route("/users/{id}/outbox", get(federation::legacy::outbox))
-                .route("/users/{id}/collections/featured", get(federation::featured::legacy_collection))
+                .route(
+                    "/users/{id}/collections/featured",
+                    get(federation::featured::legacy_collection),
+                )
                 .route("/ap/inbox", post(federation::inbox::receive))
                 .route("/ap/actors/{id}/inbox", post(federation::inbox::receive))
         } else {
@@ -182,13 +202,22 @@ fn note_routes(
     let router = if federation_enabled {
         router
             .route("/ap/notes/{id}", get(federation::public::note))
-            .route("/ap/activities/create/{id}", get(federation::public::create_activity))
-            .route("/ap/activities/announce/{id}", get(federation::public::announce_activity))
+            .route(
+                "/ap/activities/create/{id}",
+                get(federation::public::create_activity),
+            )
+            .route(
+                "/ap/activities/announce/{id}",
+                get(federation::public::announce_activity),
+            )
             .route("/notes/{id}/activity", get(federation::legacy::create))
     } else {
         router
     };
-    router.layer(middleware::from_fn_with_state(federation_enabled, federation::legacy::negotiate))
+    router.layer(middleware::from_fn_with_state(
+        federation_enabled,
+        federation::legacy::negotiate,
+    ))
 }
 
 async fn launch_page(
@@ -219,7 +248,9 @@ async fn launch_page(
 fn request_limit(path: &str) -> usize {
     let ap_document = path.starts_with("/ap/")
         || path == "/inbox"
-        || path.strip_prefix("/users/").is_some_and(|rest| rest.ends_with("/inbox"));
+        || path
+            .strip_prefix("/users/")
+            .is_some_and(|rest| rest.ends_with("/inbox"));
     if ap_document {
         federation::context::MAX_DOCUMENT_BYTES
     } else if path == "/api/admin/site/icon" {
@@ -400,7 +431,10 @@ mod tests {
             request_limit("/api/media/upload"),
             config().upload_limit_bytes as usize
         );
-        assert_eq!(request_limit("/api/admin/emojis/cat"), config().upload_limit_bytes as usize);
+        assert_eq!(
+            request_limit("/api/admin/emojis/cat"),
+            config().upload_limit_bytes as usize
+        );
         assert_eq!(request_limit("/api/notes"), 128 * 1024);
         assert_eq!(request_limit("/media/abc"), 128 * 1024);
         assert_eq!(request_limit("/api/users/alice/inbox"), 128 * 1024);

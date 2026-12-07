@@ -18,8 +18,7 @@ struct NoteHeaderContext {
 }
 
 pub(in crate::ui) fn use_note_header_context() {
-    let (domain, initial_now) =
-        use_server_cached(|| (local_domain(), Utc::now().timestamp()));
+    let (domain, initial_now) = use_server_cached(|| (local_domain(), Utc::now().timestamp()));
     let now = use_signal(|| initial_now);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     use_future(move || async move {
@@ -94,13 +93,17 @@ pub(in crate::ui) fn NoteHeading(
     };
     let display_timezone = crate::ui::time::use_display_timezone();
     let now = (context.now)();
-    let (time_label, full_time) = if let Some(local) = crate::ui::time::local_instant(&created_at, &display_timezone) {
+    let (time_label, full_time) = if let Some(local) =
+        crate::ui::time::local_instant(&created_at, &display_timezone)
+    {
         let elapsed = now - local.timestamp();
         let label = if detailed {
             let stamp = local.format("%Y-%m-%d %H:%M");
             note_age(elapsed).map_or_else(|| stamp.to_string(), |age| format!("{stamp} ({age})"))
         } else {
-            (elapsed < 604800).then(|| note_age(elapsed)).flatten()
+            (elapsed < 604800)
+                .then(|| note_age(elapsed))
+                .flatten()
                 .unwrap_or_else(|| local.format("%Y.%m.%d").to_string())
         };
         (label, crate::ui::time::hover_time(&local))

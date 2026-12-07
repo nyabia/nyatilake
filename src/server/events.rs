@@ -176,8 +176,11 @@ pub(super) async fn signal_login_limited() {
     if let Some(events) = EVENTS.get() {
         let _ = tokio::time::timeout(
             Duration::from_millis(50),
-            events.client.publish("nyatilake.auth.login.limited", Bytes::new()),
-        ).await;
+            events
+                .client
+                .publish("nyatilake.auth.login.limited", Bytes::new()),
+        )
+        .await;
     }
 }
 
@@ -386,7 +389,8 @@ fn scoped(change: &Change, account: &str, interests: &Interests) -> LiveEvent {
                     || change.visibility == "specified" && addressed
                     || following.contains(&change.author_id) && reply_allowed);
             event.local = timeline_allowed && change.visibility == "public" && change.author_local;
-            event.global = timeline_allowed && change.visibility == "public" && change.global_candidate;
+            event.global =
+                timeline_allowed && change.visibility == "public" && change.global_candidate;
         }
 
         if change.kind == "note.deleted" {
@@ -702,7 +706,10 @@ async fn consume() -> anyhow::Result<()> {
                         .filter(notes::id.eq(parent))
                         .filter(notes::deleted_at.is_null())
                         .filter(accounts::is_suspended.eq(false))
-                        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
+                        .filter(diesel::dsl::not(federation_has_rule(
+                            accounts::host,
+                            "blocked",
+                        )))
                         .select((notes::author_id, notes::visibility))
                         .first::<(String, String)>(&mut conn)
                         .await
@@ -732,8 +739,10 @@ async fn consume() -> anyhow::Result<()> {
             }
         }
 
-        if change.visibility == "public" && !change.pure_renote
-            && matches!(change.kind.as_str(), "note.created" | "note.edited") {
+        if change.visibility == "public"
+            && !change.pure_renote
+            && matches!(change.kind.as_str(), "note.created" | "note.edited")
+        {
             super::link_cards::published(&change.note_id);
         }
         publish_change(&events.revision, &events.client, change, &message).await?;
@@ -855,7 +864,9 @@ pub async fn stream() -> Result<ServerEvents<LiveEvent>, ServerFnError> {
             yield Ok::<_, dioxus::server::axum::BoxError>(event);
         }
     };
-    Ok(ServerEvents::from_stream(stream_metrics::connection(&account, stream)))
+    Ok(ServerEvents::from_stream(stream_metrics::connection(
+        &account, stream,
+    )))
 }
 
 #[cfg(test)]
@@ -943,17 +954,41 @@ mod tests {
         let event = scoped(&change, "viewer", &viewer);
         assert!(event.global && !event.home && !event.local);
         assert!(event.note_ids.is_empty() && event.deleted_ids.is_empty());
-        assert!(!scoped(&change, "viewer", &Interests {
-            muted: HashSet::from(["stranger".into()]), ..Default::default()
-        }).global);
-        assert!(!scoped(&change, "viewer", &Interests {
-            blocked: HashSet::from(["stranger".into()]), ..Default::default()
-        }).global);
+        assert!(
+            !scoped(
+                &change,
+                "viewer",
+                &Interests {
+                    muted: HashSet::from(["stranger".into()]),
+                    ..Default::default()
+                }
+            )
+            .global
+        );
+        assert!(
+            !scoped(
+                &change,
+                "viewer",
+                &Interests {
+                    blocked: HashSet::from(["stranger".into()]),
+                    ..Default::default()
+                }
+            )
+            .global
+        );
         change.pure_renote = true;
         change.renote_author = Some("original".into());
-        assert!(!scoped(&change, "viewer", &Interests {
-            muted: HashSet::from(["original".into()]), ..Default::default()
-        }).global);
+        assert!(
+            !scoped(
+                &change,
+                "viewer",
+                &Interests {
+                    muted: HashSet::from(["original".into()]),
+                    ..Default::default()
+                }
+            )
+            .global
+        );
         for visibility in ["home", "followers", "specified"] {
             change.visibility = visibility.into();
             assert!(!scoped(&change, "stranger", &viewer).global);

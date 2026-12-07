@@ -17,7 +17,9 @@ enum Source {
 impl Source {
     fn matches(&self, file: &PendingFile) -> bool {
         match self {
-            Self::Local(original) => file.local_file().is_some_and(|current| same_file(current, original)),
+            Self::Local(original) => file
+                .local_file()
+                .is_some_and(|current| same_file(current, original)),
             Self::Stored { id, url } => file.stored_attachment().is_some_and(|current| {
                 !current.unavailable && &current.id == id && &current.url == url
             }),
@@ -51,10 +53,11 @@ impl Session {
     fn is_current(&self, state: AppState, open: Option<Signal<bool>>) -> bool {
         let account = state.account.peek();
         let owner = self.draft.owner.peek();
-        let same_owner = account.as_ref().is_some_and(|account| {
-            account.host.is_none() && owner.as_ref() == Some(&account.id)
-        });
-        if !same_owner || self.viewer != *state.viewer_revision.peek()
+        let same_owner = account
+            .as_ref()
+            .is_some_and(|account| account.host.is_none() && owner.as_ref() == Some(&account.id));
+        if !same_owner
+            || self.viewer != *state.viewer_revision.peek()
             || self.generation != *self.draft.generation.peek()
         {
             return false;
@@ -76,10 +79,13 @@ impl Session {
         }
         if let Source::Stored { id, url } = &self.source {
             return state.redraft.peek().as_ref().is_some_and(|session| {
-                !session.deleting && session.ready()
-                    && session.seed.as_ref().is_some_and(|seed| seed.attachments.iter().any(|file| {
-                        &file.id == id && &file.url == url && !file.unavailable
-                    }))
+                !session.deleting
+                    && session.ready()
+                    && session.seed.as_ref().is_some_and(|seed| {
+                        seed.attachments
+                            .iter()
+                            .any(|file| &file.id == id && &file.url == url && !file.unavailable)
+                    })
             });
         }
         true
@@ -99,19 +105,35 @@ impl AttachmentCrop {
     }
 
     pub(super) fn is_open(self) -> bool {
-        self.active.peek().as_ref().is_some_and(|session| session.file().is_some())
+        self.active
+            .peek()
+            .as_ref()
+            .is_some_and(|session| session.file().is_some())
     }
 
     pub(super) fn loading(self) -> bool {
-        self.active.read().as_ref().is_some_and(|session| session.file().is_none())
+        self.active
+            .read()
+            .as_ref()
+            .is_some_and(|session| session.file().is_none())
     }
 
-    pub(super) fn editor(self, state: AppState, modal: Option<Signal<bool>>, max_bytes: u64) -> Element {
+    pub(super) fn editor(
+        self,
+        state: AppState,
+        modal: Option<Signal<bool>>,
+        max_bytes: u64,
+    ) -> Element {
         let session = self.active.read();
-        let Some(session) = session.as_ref().filter(|session| session.is_current(state, modal)) else {
+        let Some(session) = session
+            .as_ref()
+            .filter(|session| session.is_current(state, modal))
+        else {
             return VNode::empty();
         };
-        let Some(file) = session.file().cloned() else { return VNode::empty(); };
+        let Some(file) = session.file().cloned() else {
+            return VNode::empty();
+        };
         let id = session.id;
         let mut active = self.active;
         rsx! {
@@ -155,10 +177,17 @@ pub(super) fn use_attachment_crop(
             active.set(Some(session));
             spawn(async move {
                 let file = load_owned_image(&url, max_bytes).await;
-                let Some(mut session) = active.peek().as_ref().filter(|session| session.id == id).cloned() else {
+                let Some(mut session) = active
+                    .peek()
+                    .as_ref()
+                    .filter(|session| session.id == id)
+                    .cloned()
+                else {
                     return;
                 };
-                if !session.is_current(state, modal) || !draft.files.peek().iter().any(|f| session.matches(f)) {
+                if !session.is_current(state, modal)
+                    || !draft.files.peek().iter().any(|f| session.matches(f))
+                {
                     active.set(None);
                 } else if let Some(file) = file {
                     session.downloaded = Some(file);
@@ -182,7 +211,13 @@ pub(super) fn use_attachment_crop(
         let _ = modal.map(|open| open());
         let stale = active.read().as_ref().is_some_and(|session| {
             let _ = (session.draft.generation)();
-            !session.is_current(state, modal) || !session.draft.files.read().iter().any(|f| session.matches(f))
+            !session.is_current(state, modal)
+                || !session
+                    .draft
+                    .files
+                    .read()
+                    .iter()
+                    .any(|f| session.matches(f))
         });
         if stale {
             active.set(None);
@@ -190,12 +225,20 @@ pub(super) fn use_attachment_crop(
     });
 
     let apply = use_callback(move |(id, result): (Uuid, FileData)| {
-        let Some(session) = active.peek().as_ref().filter(|session| session.id == id).cloned() else {
+        let Some(session) = active
+            .peek()
+            .as_ref()
+            .filter(|session| session.id == id)
+            .cloned()
+        else {
             return;
         };
         active.set(None);
-        if draft != session.draft || !session.is_current(state, modal)
-            || session.file().is_none_or(|original| same_file(original, &result))
+        if draft != session.draft
+            || !session.is_current(state, modal)
+            || session
+                .file()
+                .is_none_or(|original| same_file(original, &result))
         {
             return;
         }
@@ -208,7 +251,11 @@ pub(super) fn use_attachment_crop(
         drop(pending);
         invalidate.call(());
     });
-    AttachmentCrop { active, open, apply }
+    AttachmentCrop {
+        active,
+        open,
+        apply,
+    }
 }
 
 fn start(draft: DraftState, key: Uuid, viewer: u64) -> Option<Session> {
@@ -221,7 +268,18 @@ fn start(draft: DraftState, key: Uuid, viewer: u64) -> Option<Session> {
         Source::Local(file.clone())
     } else {
         let file = file.stored_attachment()?;
-        Source::Stored { id: file.id.clone(), url: file.url.clone() }
+        Source::Stored {
+            id: file.id.clone(),
+            url: file.url.clone(),
+        }
     };
-    Some(Session { id: Uuid::new_v4(), key, draft, generation: *draft.generation.peek(), viewer, source, downloaded: None })
+    Some(Session {
+        id: Uuid::new_v4(),
+        key,
+        draft,
+        generation: *draft.generation.peek(),
+        viewer,
+        source,
+        downloaded: None,
+    })
 }

@@ -3,8 +3,8 @@ use super::super::schema::{
     accounts, blocks, federation_actors, federation_deliveries, federation_follows,
     federation_object_recipients, follows, notes,
 };
-use super::super::{auth, db};
 use super::super::sql::federation_contact_allowed;
+use super::super::{auth, db};
 use super::{identity, origin};
 use diesel::{
     dsl::{exists, not},
@@ -20,10 +20,10 @@ mod activity;
 mod audience;
 mod profile_pins;
 mod reactions;
-pub(crate) use reactions::enqueue_reaction;
-pub(in crate::server) use profile_pins::enqueue_profile_pin;
-pub(super) use reactions::{reaction_destinations, record_reaction_attempt};
 pub(super) use activity::attachments;
+pub(in crate::server) use profile_pins::enqueue_profile_pin;
+pub(crate) use reactions::enqueue_reaction;
+pub(super) use reactions::{reaction_destinations, record_reaction_attempt};
 
 #[derive(Queryable)]
 struct Remote {
@@ -33,10 +33,16 @@ struct Remote {
 #[diesel::dsl::auto_type]
 pub(super) fn blocked_by_either<'a>(author: &'a str) -> _ {
     exists(
-        blocks::table.filter(
-            blocks::blocker_id.eq(author).and(blocks::blocked_id.eq(accounts::id))
-                .or(blocks::blocker_id.eq(accounts::id).and(blocks::blocked_id.eq(author))),
-        ).select(blocks::blocker_id),
+        blocks::table
+            .filter(
+                blocks::blocker_id
+                    .eq(author)
+                    .and(blocks::blocked_id.eq(accounts::id))
+                    .or(blocks::blocker_id
+                        .eq(accounts::id)
+                        .and(blocks::blocked_id.eq(author))),
+            )
+            .select(blocks::blocker_id),
     )
 }
 
@@ -47,7 +53,9 @@ async fn budget(conn: &mut AsyncPgConnection, requested: usize) -> Result<(), Se
     if requested == 0 {
         return Ok(());
     }
-    db::advisory_lock(conn, 564365314525310).await.map_err(internal)?;
+    db::advisory_lock(conn, 564365314525310)
+        .await
+        .map_err(internal)?;
     let pending: i64 = federation_deliveries::table
         .filter(federation_deliveries::delivered_at.is_null())
         .filter(federation_deliveries::failed_at.is_null())
@@ -192,11 +200,17 @@ pub async fn follow_response(
     use federation_follows as request;
 
     let original = request::table
-        .inner_join(federation_actors::table.on(federation_actors::account_id.eq(request::follower_id)))
+        .inner_join(
+            federation_actors::table.on(federation_actors::account_id.eq(request::follower_id)),
+        )
         .filter(request::follower_id.eq(follower))
         .filter(request::followee_id.eq(followee))
         .filter(request::follow_uri.is_not_null())
-        .select((request::follow_uri.assume_not_null(), federation_actors::actor_uri, federation_actors::inbox_uri))
+        .select((
+            request::follow_uri.assume_not_null(),
+            federation_actors::actor_uri,
+            federation_actors::inbox_uri,
+        ))
         .get_result::<(String, String, String)>(conn)
         .await
         .optional()
@@ -271,7 +285,9 @@ pub(crate) async fn enqueue_actor_updated(
         return Ok(0);
     }
     let recipients = follows::table
-        .inner_join(federation_actors::table.on(federation_actors::account_id.eq(follows::follower_id)))
+        .inner_join(
+            federation_actors::table.on(federation_actors::account_id.eq(follows::follower_id)),
+        )
         .inner_join(accounts::table.on(accounts::id.eq(follows::follower_id)))
         .filter(follows::followee_id.eq(account))
         .filter(not(accounts::is_suspended))
@@ -356,9 +372,17 @@ pub(crate) async fn enqueue_ballot(
 }
 
 #[derive(Clone, Copy)]
-enum NoteChange { Create, Poll, Edit(chrono::DateTime<chrono::Utc>) }
+enum NoteChange {
+    Create,
+    Poll,
+    Edit(chrono::DateTime<chrono::Utc>),
+}
 
-pub(crate) async fn enqueue_edited(conn: &mut AsyncPgConnection, id: &str, at: chrono::DateTime<chrono::Utc>) -> Result<(), ServerFnError> {
+pub(crate) async fn enqueue_edited(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), ServerFnError> {
     enqueue_note(conn, id, NoteChange::Edit(at)).await
 }
 
@@ -377,9 +401,17 @@ async fn enqueue_note(
     }
 
     let (id, payload) = activity::compose(conn, note_id, &note, &recipients, change).await?;
-    if matches!(change, NoteChange::Create) && !note.pure_renote && matches!(note.visibility.as_str(), "public" | "home") {
-        if let Some(target) = note.renote_of.as_deref().filter(|_| payload["object"]["quote"].is_string()) {
-            super::quote_handshake::enqueue(conn, note_id, &note.author_id, target, &payload).await?;
+    if matches!(change, NoteChange::Create)
+        && !note.pure_renote
+        && matches!(note.visibility.as_str(), "public" | "home")
+    {
+        if let Some(target) = note
+            .renote_of
+            .as_deref()
+            .filter(|_| payload["object"]["quote"].is_string())
+        {
+            super::quote_handshake::enqueue(conn, note_id, &note.author_id, target, &payload)
+                .await?;
         }
     }
     let use_shared = matches!(change, NoteChange::Create)
@@ -398,11 +430,16 @@ async fn enqueue_note(
     for batch in grants.chunks(INSERT_BATCH) {
         use federation_object_recipients as sent;
 
-        let rows: Vec<_> = batch.iter().map(|&(account, inbox)| (
-            sent::note_id.eq(note_id),
-            sent::account_id.eq(account),
-            sent::inbox_uri.eq(inbox),
-        )).collect();
+        let rows: Vec<_> = batch
+            .iter()
+            .map(|&(account, inbox)| {
+                (
+                    sent::note_id.eq(note_id),
+                    sent::account_id.eq(account),
+                    sent::inbox_uri.eq(inbox),
+                )
+            })
+            .collect();
         diesel::insert_into(sent::table)
             .values(rows)
             .on_conflict_do_nothing()
@@ -433,7 +470,10 @@ pub async fn enqueue_note_deleted(
     }
     let note = read_note(conn, note_id).await?;
     if note.misskey_id.is_some() {
-        #[expect(clippy::disallowed_methods, reason = "historical recipient UNION reuses one original-row snapshot across all indexed branches and inserts missing grants in that same statement")]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "historical recipient UNION reuses one original-row snapshot across all indexed branches and inserts missing grants in that same statement"
+        )]
         let _inserted = diesel::sql_query(include_str!("imported_delete_recipients.sql"))
             .bind::<Text, _>(note_id)
             .execute(conn)

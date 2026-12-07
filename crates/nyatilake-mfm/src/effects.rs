@@ -20,7 +20,15 @@ impl Effect {
     pub fn is_animated(&self) -> bool {
         matches!(
             self.name.as_str(),
-            "tada" | "jelly" | "twitch" | "shake" | "spin" | "jump" | "bounce" | "rainbow" | "sparkle"
+            "tada"
+                | "jelly"
+                | "twitch"
+                | "shake"
+                | "spin"
+                | "jump"
+                | "bounce"
+                | "rainbow"
+                | "sparkle"
         )
     }
 }
@@ -156,8 +164,15 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
                 Some(Some(value))
                     if matches!(
                         value,
-                        "hidden" | "dotted" | "dashed" | "solid" | "double" | "groove"
-                            | "ridge" | "inset" | "outset"
+                        "hidden"
+                            | "dotted"
+                            | "dashed"
+                            | "solid"
+                            | "double"
+                            | "groove"
+                            | "ridge"
+                            | "inset"
+                            | "outset"
                     ) =>
                 {
                     value

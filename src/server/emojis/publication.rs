@@ -1,7 +1,14 @@
-use super::{catalog::available, storage::{archive, native_asset, Archive}, tag, EMOJI_CONTEXT};
+use super::{
+    catalog::available,
+    storage::{archive, native_asset, Archive},
+    tag, EMOJI_CONTEXT,
+};
 use crate::{
     models::emoji::is_emoji_name,
-    server::{config, db, media, schema::{custom_emojis, misskey_public_emojis}},
+    server::{
+        config, db, media,
+        schema::{custom_emojis, misskey_public_emojis},
+    },
 };
 use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -201,14 +208,28 @@ async fn tags_for_names(
             misskey_public_emojis::license,
             misskey_public_emojis::updated_at,
         ))
-        .load::<(String, String, String, Option<String>, Option<chrono::DateTime<chrono::Utc>>)>(conn)
+        .load::<(
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<chrono::DateTime<chrono::Utc>>,
+        )>(conn)
         .await?;
 
     let mut archives: std::collections::HashMap<_, _> = archives
         .into_iter()
         .filter(|(_, icon_url, ..)| nyatilake_mfm::is_safe_url(icon_url))
         .map(|(name, icon_url, mime, license, updated_at)| {
-            (name, Archive { icon_url, mime, license, updated_at })
+            (
+                name,
+                Archive {
+                    icon_url,
+                    mime,
+                    license,
+                    updated_at,
+                },
+            )
         })
         .collect();
 
@@ -216,8 +237,8 @@ async fn tags_for_names(
     local
         .into_iter()
         .filter(|(_, _, _, _, local_only, _, _)| !*local_only)
-        .map(|(name, mime, storage_key, license, _, _, updated)| {
-            match archives.remove(&name) {
+        .map(
+            |(name, mime, storage_key, license, _, _, updated)| match archives.remove(&name) {
                 Some(archive) if license.is_none() => Ok(archived_tag(&name, base, archive)),
                 _ => local_tag(
                     &name,
@@ -227,8 +248,8 @@ async fn tags_for_names(
                     license.as_deref(),
                     Some(updated),
                 ),
-            }
-        })
+            },
+        )
         .collect::<anyhow::Result<Vec<_>>>()
 }
 
@@ -264,7 +285,10 @@ mod tests {
     #[test]
     fn profile_names_cover_display_shortcodes_and_bio_mfm_only() {
         assert_eq!(
-            profile_emoji_names("냥봇 :cat:", &nyatilake_mfm::parse("안녕 :cat: :dog: `:ghost:`")),
+            profile_emoji_names(
+                "냥봇 :cat:",
+                &nyatilake_mfm::parse("안녕 :cat: :dog: `:ghost:`")
+            ),
             ["cat", "dog"]
         );
         assert!(profile_emoji_names("plain", &nyatilake_mfm::parse("")).is_empty());

@@ -9,8 +9,9 @@ use crate::{
         EmojiMetadataUpdate, EMOJI_CATEGORY_BATCH_LIMIT,
     },
     server::{
-        auth, config, db, media,
+        auth, config, db,
         federation::{attachments::direct_https_url, network::media as network_media},
+        media,
         schema::{custom_emojis, local_emoji_admin as a, misskey_emoji_assets as e},
         sql::{coalesce_text, lower, strpos},
     },
@@ -53,9 +54,17 @@ impl From<MetadataRow> for EmojiMetadata {
     }
 }
 
-async fn metadata_for(conn: &mut AsyncPgConnection, name: &str) -> QueryResult<Option<EmojiMetadata>> {
-    a::table.find(name).select(MetadataRow::as_select()).first(conn)
-        .await.optional().map(|row| row.map(EmojiMetadata::from))
+async fn metadata_for(
+    conn: &mut AsyncPgConnection,
+    name: &str,
+) -> QueryResult<Option<EmojiMetadata>> {
+    a::table
+        .find(name)
+        .select(MetadataRow::as_select())
+        .first(conn)
+        .await
+        .optional()
+        .map(|row| row.map(EmojiMetadata::from))
 }
 
 pub async fn admin_list(
@@ -65,19 +74,32 @@ pub async fn admin_list(
     uncategorized: bool,
 ) -> Result<EmojiAdminPage, ServerFnError> {
     if !auth::require_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이모지 메타데이터를 볼 수 있습니다."));
+        return Err(auth::error(
+            403,
+            "관리자만 이모지 메타데이터를 볼 수 있습니다.",
+        ));
     }
     let term = q.as_deref().map(str::trim).filter(|term| !term.is_empty());
     if term.is_some_and(|term| term.chars().count() > 100) {
         return Ok(EmojiAdminPage::default());
     }
     let mut conn = db::connection().await?;
-    load_page(&mut conn, after.as_deref().unwrap_or_default(), term, category.as_deref(), uncategorized)
-        .await
-        .map_err(db::internal)
+    load_page(
+        &mut conn,
+        after.as_deref().unwrap_or_default(),
+        term,
+        category.as_deref(),
+        uncategorized,
+    )
+    .await
+    .map_err(db::internal)
 }
 
-fn filtered_rows<'a>(term: Option<&'a str>, category: Option<&'a str>, uncategorized: bool) -> a::BoxedQuery<'a, Pg> {
+fn filtered_rows<'a>(
+    term: Option<&'a str>,
+    category: Option<&'a str>,
+    uncategorized: bool,
+) -> a::BoxedQuery<'a, Pg> {
     let mut query = a::table.into_boxed();
     if uncategorized {
         query = query.filter(a::category.is_null());
@@ -86,7 +108,8 @@ fn filtered_rows<'a>(term: Option<&'a str>, category: Option<&'a str>, uncategor
     }
     if let Some(term) = term {
         query = query.filter(
-            strpos(lower(a::name), lower(term)).gt(0)
+            strpos(lower(a::name), lower(term))
+                .gt(0)
                 .or(strpos(lower(coalesce_text(a::category, "")), lower(term)).gt(0))
                 .or(emoji_alias_matches(a::aliases, lower(term)))
                 .or(emoji_alias_matches(a::legacy_aliases, lower(term))),
@@ -116,7 +139,10 @@ pub(super) async fn load_page(
     } else {
         None
     };
-    Ok(EmojiAdminPage { emojis: rows.into_iter().map(EmojiMetadata::from).collect(), next_cursor })
+    Ok(EmojiAdminPage {
+        emojis: rows.into_iter().map(EmojiMetadata::from).collect(),
+        next_cursor,
+    })
 }
 
 pub async fn category_counts() -> Result<Vec<EmojiCategoryCount>, ServerFnError> {
@@ -127,14 +153,19 @@ pub async fn category_counts() -> Result<Vec<EmojiCategoryCount>, ServerFnError>
     load_category_counts(&mut conn).await.map_err(db::internal)
 }
 
-pub(super) async fn load_category_counts(conn: &mut AsyncPgConnection) -> QueryResult<Vec<EmojiCategoryCount>> {
+pub(super) async fn load_category_counts(
+    conn: &mut AsyncPgConnection,
+) -> QueryResult<Vec<EmojiCategoryCount>> {
     let counts = a::table
         .group_by(a::category)
         .select((a::category, count_star()))
         .order(a::category.asc())
         .load::<(Option<String>, i64)>(conn)
         .await?;
-    Ok(counts.into_iter().map(|(category, count)| EmojiCategoryCount { category, count }).collect())
+    Ok(counts
+        .into_iter()
+        .map(|(category, count)| EmojiCategoryCount { category, count })
+        .collect())
 }
 
 pub async fn category_members(
@@ -161,14 +192,20 @@ pub async fn category_members(
         .await
         .map_err(db::internal)?;
     if names.len() > EMOJI_CATEGORY_BATCH_LIMIT {
-        return Err(auth::error(400, "분류가 너무 큽니다. 검색으로 범위를 좁히거나 한 페이지씩 선택해 주세요."));
+        return Err(auth::error(
+            400,
+            "분류가 너무 큽니다. 검색으로 범위를 좁히거나 한 페이지씩 선택해 주세요.",
+        ));
     }
     Ok(names)
 }
 
 pub(crate) async fn admin_metadata(name: String) -> Result<EmojiMetadata, ServerFnError> {
     if !auth::require_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이모지 메타데이터를 볼 수 있습니다."));
+        return Err(auth::error(
+            403,
+            "관리자만 이모지 메타데이터를 볼 수 있습니다.",
+        ));
     }
     let mut conn = db::connection().await?;
     metadata_for(&mut conn, &name)
@@ -233,7 +270,10 @@ pub async fn update_metadata(
     input: EmojiMetadataUpdate,
 ) -> Result<EmojiMetadata, ServerFnError> {
     if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이모지 메타데이터를 바꿀 수 있습니다."));
+        return Err(auth::error(
+            403,
+            "관리자만 이모지 메타데이터를 바꿀 수 있습니다.",
+        ));
     }
     if !is_emoji_name(&name) {
         return Err(auth::error(
@@ -283,7 +323,10 @@ pub async fn update_metadata(
     .map_err(|error| error.0)
 }
 
-pub async fn update_categories(names: Vec<String>, category: Option<String>) -> Result<usize, ServerFnError> {
+pub async fn update_categories(
+    names: Vec<String>,
+    category: Option<String>,
+) -> Result<usize, ServerFnError> {
     if !auth::mutation_user().await?.is_admin {
         return Err(auth::error(403, "관리자만 이모지 분류를 바꿀 수 있습니다."));
     }
@@ -297,7 +340,10 @@ pub(super) async fn apply_categories(
     category: Option<&str>,
 ) -> Result<usize, ServerFnError> {
     if names.is_empty() || names.len() > EMOJI_CATEGORY_BATCH_LIMIT {
-        return Err(auth::error(400, format!("이모지를 1~{EMOJI_CATEGORY_BATCH_LIMIT}개 선택해 주세요.")));
+        return Err(auth::error(
+            400,
+            format!("이모지를 1~{EMOJI_CATEGORY_BATCH_LIMIT}개 선택해 주세요."),
+        ));
     }
     if !names.iter().all(|name| is_emoji_name(name)) {
         return Err(auth::error(400, "로컬 이모지 코드만 선택할 수 있습니다."));
@@ -313,7 +359,10 @@ pub(super) async fn apply_categories(
         }
         lock_legacy_names(conn, &names).await?;
         let native = diesel::update(c::table.filter(c::name.eq_any(&names)))
-            .set((c::category.eq(target.as_deref()), c::category_explicit.eq(true)))
+            .set((
+                c::category.eq(target.as_deref()),
+                c::category_explicit.eq(true),
+            ))
             .returning(c::name)
             .load::<String>(conn)
             .await?;
@@ -321,7 +370,8 @@ pub(super) async fn apply_categories(
             0
         } else {
             diesel::update(
-                e::table.filter(e::host.is_null())
+                e::table
+                    .filter(e::host.is_null())
                     .filter(e::name.eq_any(&names))
                     .filter(e::name.ne_all(&native)),
             )
@@ -330,7 +380,11 @@ pub(super) async fn apply_categories(
             .await?
         };
         if native.len() + legacy_count != names.len() {
-            return Err(auth::error(409, "일부 이모지가 목록에서 사라졌습니다. 목록을 새로 고친 뒤 다시 선택해 주세요.").into());
+            return Err(auth::error(
+                409,
+                "일부 이모지가 목록에서 사라졌습니다. 목록을 새로 고친 뒤 다시 선택해 주세요.",
+            )
+            .into());
         }
         Ok(names.len())
     })
@@ -389,7 +443,8 @@ async fn resolve_category(
         if !value.trim().is_empty()
             && cleaned.as_ref().ok().and_then(|text| text.as_deref()) != Some(value)
             && diesel::select(diesel::dsl::exists(a::table.filter(a::category.eq(value))))
-                .get_result::<bool>(conn).await?
+                .get_result::<bool>(conn)
+                .await?
         {
             return Ok(Some(value.to_owned()));
         }
@@ -482,7 +537,10 @@ pub(super) fn import_metadata(input: &EmojiImport) -> Result<MetadataInput, Serv
     })
 }
 
-#[expect(clippy::too_many_arguments, reason = "one parameter per upload query-string field")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per upload query-string field"
+)]
 pub async fn upload(
     name: String,
     category: Option<String>,
@@ -530,7 +588,10 @@ mod tests {
 
     #[test]
     fn metadata_normalization_keeps_limits_and_deduplicates() {
-        assert_eq!(clean_category(Some("  pets  ")).unwrap().as_deref(), Some("pets"));
+        assert_eq!(
+            clean_category(Some("  pets  ")).unwrap().as_deref(),
+            Some("pets")
+        );
         assert_eq!(clean_category(Some("   ")).unwrap(), None);
         assert_eq!(
             clean_license(Some(" CC-BY 4.0 ")).unwrap().as_deref(),

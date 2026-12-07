@@ -38,12 +38,28 @@ pub(super) fn AttachmentBlurhash(#[props(!optional)] blurhash: Option<String>) -
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 fn paint(mounted: &MountedData, hash: &str) {
-    use web_sys::{wasm_bindgen::{Clamped, JsCast}, CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
-    let Some(element) = mounted.downcast::<web_sys::Element>() else { return };
-    let Some(canvas) = element.dyn_ref::<HtmlCanvasElement>() else { return };
-    let Some(ctx) = canvas.get_context("2d").ok().flatten().and_then(|ctx| ctx.dyn_into::<CanvasRenderingContext2d>().ok()) else { return };
+    use web_sys::{
+        wasm_bindgen::{Clamped, JsCast},
+        CanvasRenderingContext2d, HtmlCanvasElement, ImageData,
+    };
+    let Some(element) = mounted.downcast::<web_sys::Element>() else {
+        return;
+    };
+    let Some(canvas) = element.dyn_ref::<HtmlCanvasElement>() else {
+        return;
+    };
+    let Some(ctx) = canvas
+        .get_context("2d")
+        .ok()
+        .flatten()
+        .and_then(|ctx| ctx.dyn_into::<CanvasRenderingContext2d>().ok())
+    else {
+        return;
+    };
 
-    let Ok(rgba) = blurhash::decode(hash, 24, 18, 1.0) else { return };
+    let Ok(rgba) = blurhash::decode(hash, 24, 18, 1.0) else {
+        return;
+    };
     if let Ok(pixels) = ImageData::new_with_u8_clamped_array(Clamped(&rgba), 24) {
         let _ = ctx.put_image_data(&pixels, 0.0, 0.0);
     }

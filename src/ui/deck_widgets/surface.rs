@@ -54,20 +54,27 @@ pub(super) fn text_row(style: WidgetStyle, text: &str) -> Element {
     rsx! { span { class, "{text}" } }
 }
 
-pub(super) fn prepare_clock(module: &WidgetModule) -> Option<(u32, impl Fn(DateTime<FixedOffset>) -> WidgetSample)> {
+pub(super) fn prepare_clock(
+    module: &WidgetModule,
+) -> Option<(u32, impl Fn(DateTime<FixedOffset>) -> WidgetSample)> {
     let period = module.period_ms()?;
     let mut formats = Vec::new();
     let mut needs_date = false;
     for row in &module.rows {
         match &row.value {
-            WidgetValue::LocalTime { format } => formats.push(StrftimeItems::new(format).parse_to_owned().ok()?),
+            WidgetValue::LocalTime { format } => {
+                formats.push(StrftimeItems::new(format).parse_to_owned().ok()?)
+            }
             WidgetValue::MonthGrid {} => needs_date = true,
             _ => {}
         }
     }
 
     Some((period, move |now: DateTime<FixedOffset>| WidgetSample {
-        times: formats.iter().map(|format| now.format_with_items(format.iter()).to_string()).collect(),
+        times: formats
+            .iter()
+            .map(|format| now.format_with_items(format.iter()).to_string())
+            .collect(),
         date: needs_date.then(|| now.date_naive()),
     }))
 }

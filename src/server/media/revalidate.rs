@@ -9,7 +9,9 @@ use dioxus::{
 use sha2::{Digest, Sha256};
 
 pub(in crate::server) fn matches(headers: &HeaderMap, etag: &str) -> bool {
-    headers.get_all(header::IF_NONE_MATCH).iter()
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
         .map(str::trim)
@@ -32,8 +34,14 @@ pub(in crate::server) async fn stored(
         stream_body(key, mime, size, headers).await?
     };
     let values = response.headers_mut();
-    values.insert(header::ETAG, HeaderValue::from_bytes(&tag).expect("quoted hex digest"));
-    values.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    values.insert(
+        header::ETAG,
+        HeaderValue::from_bytes(&tag).expect("quoted hex digest"),
+    );
+    values.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
     values.insert(header::VARY, HeaderValue::from_static("Cookie"));
     Ok(response)
 }

@@ -35,12 +35,7 @@ impl<'v> Visit<'v> for Bodies {
     }
 
     fn visit_macro(&mut self, node: &'v syn::Macro) {
-        if node
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| s.ident == "rsx")
-        {
+        if node.path.segments.last().is_some_and(|s| s.ident == "rsx") {
             let span = match &node.delimiter {
                 syn::MacroDelimiter::Paren(t) => t.span.join(),
                 syn::MacroDelimiter::Brace(t) => t.span.join(),
@@ -78,7 +73,12 @@ fn collect_files(path: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 /// 본문 라인(0-기반 인덱스)에서 주석 줄을 건너뛰며, 빈 줄 리셋 없는 연속 RUN_LIMIT 도달 지점을 수집한다.
 /// 3줄 이상 넘는 rsx 트리는 그 자체로 Markup의 숨구멍(중첩 구조)으로, 빈 줄과 같이 리셋으로 취급한다.
-fn breath_runs(lines: &[&str], body_start: usize, body_end: usize, rsx: &[(usize, usize)]) -> Vec<usize> {
+fn breath_runs(
+    lines: &[&str],
+    body_start: usize,
+    body_end: usize,
+    rsx: &[(usize, usize)],
+) -> Vec<usize> {
     let mut found = Vec::new();
     let mut run = 0usize;
     let mut emitted = false;
@@ -137,7 +137,10 @@ fn lint_file(path: &Path, workspace: &Path, server_api: &mut server_api::ServerA
         return Vec::new();
     };
     let Ok(file) = syn::parse_file(&source) else {
-        println!("{}:1: note: {RULE} — syn이 해석하지 못해 이 파일은 검사하지 않았습니다.", path.display());
+        println!(
+            "{}:1: note: {RULE} — syn이 해석하지 못해 이 파일은 검사하지 않았습니다.",
+            path.display()
+        );
         return Vec::new();
     };
     server_api.inspect(workspace, path, &file);
@@ -178,7 +181,11 @@ fn main() -> ExitCode {
     for path in &files {
         for index in lint_file(path, &workspace, &mut server_api) {
             total += 1;
-            println!("{}: {}: warning: {RULE} — {MESSAGE}", path.display(), index + 1);
+            println!(
+                "{}: {}: warning: {RULE} — {MESSAGE}",
+                path.display(),
+                index + 1
+            );
         }
     }
     println!("nyatilake-lints: {total} warnings ({RULE}, {RUN_LIMIT}줄)");
@@ -190,4 +197,3 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     }
 }
-

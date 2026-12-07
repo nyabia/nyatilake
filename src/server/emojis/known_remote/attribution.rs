@@ -1,14 +1,21 @@
 use super::Stored;
 use crate::server::{
     emojis::admin,
-    schema::{federation_actors, federation_objects, known_remote_emoji_licenses, known_remote_emoji_sources, misskey_emoji_assets},
+    schema::{
+        federation_actors, federation_objects, known_remote_emoji_licenses,
+        known_remote_emoji_sources, misskey_emoji_assets,
+    },
     sql::{coalesce_text, lower},
 };
 use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use futures_util::TryStreamExt;
 
-pub(super) async fn legacy_original(conn: &mut AsyncPgConnection, host: &str, row: &Stored) -> QueryResult<Option<String>> {
+pub(super) async fn legacy_original(
+    conn: &mut AsyncPgConnection,
+    host: &str,
+    row: &Stored,
+) -> QueryResult<Option<String>> {
     if row.source_rank != 0 {
         return Ok(None);
     }
@@ -23,9 +30,18 @@ pub(super) async fn legacy_original(conn: &mut AsyncPgConnection, host: &str, ro
         .optional()
 }
 
-pub(super) async fn cached_license(conn: &mut AsyncPgConnection, key: &str, icon: &str) -> QueryResult<Option<String>> {
+pub(super) async fn cached_license(
+    conn: &mut AsyncPgConnection,
+    key: &str,
+    icon: &str,
+) -> QueryResult<Option<String>> {
     use known_remote_emoji_licenses as l;
-    l::table.find((key, icon)).select(l::license).first(conn).await.optional()
+    l::table
+        .find((key, icon))
+        .select(l::license)
+        .first(conn)
+        .await
+        .optional()
 }
 
 pub(super) async fn retain_license(
@@ -36,14 +52,22 @@ pub(super) async fn retain_license(
 ) -> QueryResult<String> {
     use known_remote_emoji_licenses as l;
     let inserted = diesel::insert_into(l::table)
-        .values((l::page_key.eq(key), l::icon_url.eq(icon), l::license.eq(&license)))
+        .values((
+            l::page_key.eq(key),
+            l::icon_url.eq(icon),
+            l::license.eq(&license),
+        ))
         .on_conflict_do_nothing()
         .execute(conn)
         .await?;
     if inserted == 1 {
         Ok(license)
     } else {
-        l::table.find((key, icon)).select(l::license).first(conn).await
+        l::table
+            .find((key, icon))
+            .select(l::license)
+            .first(conn)
+            .await
     }
 }
 
@@ -65,7 +89,11 @@ pub(super) async fn observed_license(
     if cached.as_deref() != Some(license.as_str()) {
         use known_remote_emoji_licenses as l;
         diesel::insert_into(l::table)
-            .values((l::page_key.eq(key), l::icon_url.eq(original), l::license.eq(&license)))
+            .values((
+                l::page_key.eq(key),
+                l::icon_url.eq(original),
+                l::license.eq(&license),
+            ))
             .on_conflict((l::page_key, l::icon_url))
             .do_update()
             .set(l::license.eq(&license))
@@ -96,7 +124,9 @@ async fn ap_observation(
             .optional()?,
         _ => return alternate_ap_license(conn, host, &row.name, original).await,
     };
-    Ok(document.as_ref().and_then(|doc| ap_license(doc, &row.name, original)))
+    Ok(document
+        .as_ref()
+        .and_then(|doc| ap_license(doc, &row.name, original)))
 }
 
 async fn alternate_ap_license(
@@ -121,27 +151,46 @@ async fn alternate_ap_license(
         .await?;
     futures_util::pin_mut!(documents);
     while let Some((note, actor)) = documents.try_next().await? {
-        if let Some(license) = note.or(actor).as_ref().and_then(|doc| ap_license(doc, name, original)) {
+        if let Some(license) = note
+            .or(actor)
+            .as_ref()
+            .and_then(|doc| ap_license(doc, name, original))
+        {
             return Ok(Some(license));
         }
     }
     Ok(None)
 }
 
-pub(super) fn ap_license(document: &serde_json::Value, name: &str, original: &str) -> Option<String> {
+pub(super) fn ap_license(
+    document: &serde_json::Value,
+    name: &str,
+    original: &str,
+) -> Option<String> {
     let tags = document.get("tag")?;
-    let tags = tags.as_array().map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
+    let tags = tags
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
     let tag = tags.iter().take(256).find(|tag| {
         tag.get("type").and_then(serde_json::Value::as_str) == Some("Emoji")
-            && tag.get("name").and_then(serde_json::Value::as_str)
+            && tag
+                .get("name")
+                .and_then(serde_json::Value::as_str)
                 .is_some_and(|candidate| candidate.trim_matches(':') == name)
-            && tag.pointer("/icon/type").and_then(serde_json::Value::as_str) == Some("Image")
-            && tag.pointer("/icon/url").and_then(serde_json::Value::as_str)
+            && tag
+                .pointer("/icon/type")
+                .and_then(serde_json::Value::as_str)
+                == Some("Image")
+            && tag
+                .pointer("/icon/url")
+                .and_then(serde_json::Value::as_str)
                 .is_some_and(|url| url.starts_with("https://") || url.starts_with("http://"))
     })?;
     if tag.pointer("/icon/url").and_then(serde_json::Value::as_str) != Some(original) {
         return None;
     }
-    let value = tag.pointer("/_misskey_license/freeText").and_then(serde_json::Value::as_str);
+    let value = tag
+        .pointer("/_misskey_license/freeText")
+        .and_then(serde_json::Value::as_str);
     admin::clean_license(value).ok().flatten()
 }

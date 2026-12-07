@@ -4,7 +4,10 @@ pub(super) fn pairs(query: &str) -> impl Iterator<Item = (Cow<'_, str>, Cow<'_, 
     url::form_urlencoded::parse(query.as_bytes())
 }
 
-pub(super) fn write_pairs<const N: usize>(f: &mut fmt::Formatter<'_>, fields: [(&str, &str); N]) -> fmt::Result {
+pub(super) fn write_pairs<const N: usize>(
+    f: &mut fmt::Formatter<'_>,
+    fields: [(&str, &str); N],
+) -> fmt::Result {
     let mut separator = "";
     for (key, value) in fields.into_iter().filter(|(_, value)| !value.is_empty()) {
         write!(f, "{separator}{key}=")?;
@@ -23,7 +26,10 @@ pub(super) fn search_term(value: &str) -> String {
 
 pub(super) fn bounded_search_term(value: &str, max_chars: usize) -> String {
     let term = value.trim();
-    let end = term.char_indices().nth(max_chars).map_or(term.len(), |(end, _)| end);
+    let end = term
+        .char_indices()
+        .nth(max_chars)
+        .map_or(term.len(), |(end, _)| end);
     term[..end].trim_end().to_owned()
 }
 
@@ -45,12 +51,20 @@ mod tests {
 
     #[test]
     fn note_search_url_survives_query_parsing_past_the_keyword_limit() {
-        let url = format!("https://social.example/notes/{}?p=a%26b&index=2", "n".repeat(110));
+        let url = format!(
+            "https://social.example/notes/{}?p=a%26b&index=2",
+            "n".repeat(110)
+        );
         let encoded = url::form_urlencoded::byte_serialize(url.as_bytes()).collect::<String>();
-        let route = format!("/search?q={encoded}&tab=notes").parse::<Route>().unwrap();
+        let route = format!("/search?q={encoded}&tab=notes")
+            .parse::<Route>()
+            .unwrap();
 
         let output = route.to_string();
         let query = output.split_once('?').unwrap().1;
-        assert_eq!(super::pairs(query).find(|(key, _)| key == "q").unwrap().1, url);
+        assert_eq!(
+            super::pairs(query).find(|(key, _)| key == "q").unwrap().1,
+            url
+        );
     }
 }

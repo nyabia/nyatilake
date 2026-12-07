@@ -67,12 +67,7 @@ async fn oversized_direct_event_recovers_its_audience_and_acks() {
         .values(
             account_ids[1..]
                 .iter()
-                .map(|id| {
-                    (
-                        recipients::note_id.eq(&note),
-                        recipients::account_id.eq(id),
-                    )
-                })
+                .map(|id| (recipients::note_id.eq(&note), recipients::account_id.eq(id)))
                 .collect::<Vec<_>>(),
         )
         .execute(&mut conn)

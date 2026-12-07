@@ -596,11 +596,7 @@ fn mention(i: &mut Input<'_, '_>) -> ModalResult<Node> {
     if !i.state.links || previous(i).is_some_and(|c| c.is_ascii_alphanumeric()) {
         return mismatch();
     }
-    (
-        '@',
-        acct,
-        winnow::combinator::not('@'),
-    )
+    ('@', acct, winnow::combinator::not('@'))
         .take()
         .map(|s: &str| Node::Mention(s.into()))
         .parse_next(i)
@@ -661,7 +657,6 @@ fn raw_text(i: &mut Input<'_, '_>) -> ModalResult<Node> {
                         | '>'
                         | '`'
                         | '\\'
-
                         | '$'
                         | '*'
                         | '_'
@@ -670,11 +665,9 @@ fn raw_text(i: &mut Input<'_, '_>) -> ModalResult<Node> {
                         | ']'
                         | '?'
                         | 'h'
-
                         | '@'
                         | '#'
                         | ':'
-
                         | '0'..='9'
                 )
         }),

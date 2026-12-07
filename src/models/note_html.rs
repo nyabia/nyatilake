@@ -10,13 +10,13 @@
 
 #[cfg(feature = "server")]
 pub(crate) mod mentions;
-mod quote_literals;
 #[cfg(feature = "server")]
 mod quote_excerpt;
-#[cfg(feature = "server")]
-use mentions::MentionTags;
+mod quote_literals;
 #[cfg(feature = "server")]
 use super::emoji::{is_emoji_name, local_emoji_name, visit_emoji_shortcodes};
+#[cfg(feature = "server")]
+use mentions::MentionTags;
 
 use serde::{Deserialize, Serialize};
 
@@ -175,7 +175,11 @@ impl HtmlInline {
             // A mention routes inside the app, not to an external destination.
             Self::Mention { children, .. } => children,
             Self::Bold(children) | Self::Italic(children) | Self::Strike(children) => children,
-            Self::Text(_) | Self::Verbatim(_) | Self::Break | Self::Code(_) | Self::Emoji { .. } => return,
+            Self::Text(_)
+            | Self::Verbatim(_)
+            | Self::Break
+            | Self::Code(_)
+            | Self::Emoji { .. } => return,
         };
         for child in children {
             child.collect_links(urls);
@@ -505,10 +509,22 @@ impl Projector<'_> {
         Some(output)
     }
 
-    fn anchor(&self, node: NodeRef<'_, Node>, url: url::Url, children: Vec<HtmlInline>) -> HtmlInline {
+    fn anchor(
+        &self,
+        node: NodeRef<'_, Node>,
+        url: url::Url,
+        children: Vec<HtmlInline>,
+    ) -> HtmlInline {
         // Misskey emits a profile URL here, but an opaque actor ID in tag.href.
-        let marked = node.value().as_element().and_then(|el| el.attr("class"))
-            .is_some_and(|classes| classes.split_ascii_whitespace().any(|class| class == "mention"));
+        let marked = node
+            .value()
+            .as_element()
+            .and_then(|el| el.attr("class"))
+            .is_some_and(|classes| {
+                classes
+                    .split_ascii_whitespace()
+                    .any(|class| class == "mention")
+            });
         self.mentions.project(url, children, marked)
     }
 
@@ -605,7 +621,9 @@ fn collect_text(blocks: &[HtmlBlock], output: &mut String) {
 fn collect_inline_text(children: &[HtmlInline], output: &mut String) {
     for child in children {
         match child {
-            HtmlInline::Text(value) | HtmlInline::Verbatim(value) | HtmlInline::Code(value) => output.push_str(value),
+            HtmlInline::Text(value) | HtmlInline::Verbatim(value) | HtmlInline::Code(value) => {
+                output.push_str(value)
+            }
             HtmlInline::Break => output.push('\n'),
             HtmlInline::Emoji { name } => {
                 output.push(':');
@@ -733,7 +751,11 @@ mod tests {
             if !suffix.is_empty() {
                 children.push(HtmlInline::Text(suffix.into()));
             }
-            assert_eq!(body.blocks, [HtmlBlock::Paragraph { children }], "{source:?}");
+            assert_eq!(
+                body.blocks,
+                [HtmlBlock::Paragraph { children }],
+                "{source:?}"
+            );
         }
     }
 
@@ -970,18 +992,29 @@ mod tests {
                <a class="mention" href="https://lake.test/@local">@local@lake.test</a>
                <a class="mention" href="https://unrelated.test/path">@other</a></p>"#,
             r#"[{"type":"Mention","href":"https://remote.example/users/opaque-id","name":"@cat"}]"#,
-        ).unwrap();
-        let HtmlBlock::Paragraph { children } = &body.blocks[0] else { panic!("paragraph") };
-        let handles: Vec<_> = children.iter().filter_map(|node| match node {
-            HtmlInline::Mention { acct: Some(acct), external_url, .. } => {
-                Some((acct.as_str(), external_url.as_deref()))
-            }
-            _ => None,
-        }).collect();
-        assert_eq!(handles, [
-            ("cat@remote.example", Some("https://remote.example/@cat")),
-            ("local", None),
-        ]);
+        )
+        .unwrap();
+        let HtmlBlock::Paragraph { children } = &body.blocks[0] else {
+            panic!("paragraph")
+        };
+        let handles: Vec<_> = children
+            .iter()
+            .filter_map(|node| match node {
+                HtmlInline::Mention {
+                    acct: Some(acct),
+                    external_url,
+                    ..
+                } => Some((acct.as_str(), external_url.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            handles,
+            [
+                ("cat@remote.example", Some("https://remote.example/@cat")),
+                ("local", None),
+            ]
+        );
         assert_eq!(body.link_urls(), ["https://unrelated.test/path"]);
     }
 
@@ -1070,9 +1103,9 @@ mod tests {
         let accts = children
             .iter()
             .filter_map(|child| match child {
-                HtmlInline::Mention { acct, external_url, .. } => {
-                    Some((acct.as_deref(), external_url.as_deref()))
-                }
+                HtmlInline::Mention {
+                    acct, external_url, ..
+                } => Some((acct.as_deref(), external_url.as_deref())),
                 _ => None,
             })
             .collect::<Vec<_>>();

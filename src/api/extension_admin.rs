@@ -45,5 +45,13 @@ pub async fn update_settings(
         return Err(auth::error(403, "관리자만 이용할 수 있습니다."));
     }
     let mut conn = db::connection().await?;
-    extensions::update_admin_settings(&mut conn, &id, &digest, revision, schema_version.unwrap_or(1), value).await
+    extensions::update_admin_settings(
+        &mut conn,
+        &id,
+        &digest,
+        revision,
+        schema_version.unwrap_or(1),
+        value,
+    )
+    .await
 }

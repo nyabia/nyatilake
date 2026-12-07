@@ -16,11 +16,15 @@ pub(super) fn ProfileSettings() -> Element {
     let mut data = use_server_future(profile_extensions::editor)?;
     let mut generation = use_signal(|| 0_u64);
     match data() {
-        Some(Ok(editor)) => rsx! { Form { key: "{generation}-{editor.account.id}-{editor.account.extension_revision}", initial: editor, reload: move |_| {
-            generation += 1;
-            data.restart();
-        } } },
-        Some(Err(err)) => rsx! { ErrorNotice { message: err.to_string() } button { onclick: move |_| data.restart(), {Message::ProfileReload.text()} } },
+        Some(Ok(editor)) => {
+            rsx! { Form { key: "{generation}-{editor.account.id}-{editor.account.extension_revision}", initial: editor, reload: move |_| {
+                generation += 1;
+                data.restart();
+            } } }
+        }
+        Some(Err(err)) => {
+            rsx! { ErrorNotice { message: err.to_string() } button { onclick: move |_| data.restart(), {Message::ProfileReload.text()} } }
+        }
         None => rsx! { Loading {} },
     }
 }
@@ -126,7 +130,11 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
 }
 
 #[component]
-fn PropertyInput(field: Field, value: Option<Value>, onchange: EventHandler<Option<Value>>) -> Element {
+fn PropertyInput(
+    field: Field,
+    value: Option<Value>,
+    onchange: EventHandler<Option<Value>>,
+) -> Element {
     match field.kind {
         PropertyKind::Boolean => rsx! {
             label { class: "profile-field-check",

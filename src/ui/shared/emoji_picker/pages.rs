@@ -7,8 +7,8 @@ use super::{
 use crate::{
     models::emoji::EmojiPage,
     ui::{
-        AppState,
         shared::{grouped_unicode, unicode_matches},
+        AppState,
     },
 };
 use dioxus::prelude::*;
@@ -43,7 +43,10 @@ pub(super) fn EmojiPages(
 ) -> Element {
     let cache = use_context::<AppState>().emoji_catalog;
     let mut cursors = use_signal(Vec::<String>::new);
-    let key = use_memo(use_reactive((&list,), move |(list,)| PageKey { list, after: cursors.read().last().cloned() }));
+    let key = use_memo(use_reactive((&list,), move |(list,)| PageKey {
+        list,
+        after: cursors.read().last().cloned(),
+    }));
     let page = use_memo(move || cache.read().page(&key.read()));
     let missing = use_memo(move || page.read().is_none());
     use_effect(move || {
@@ -95,10 +98,15 @@ pub(super) fn EmojiPages(
 fn search_groups(page: &EmojiPage, choices: Choices) -> Element {
     let mut groups = BTreeMap::<Option<&str>, Vec<&String>>::new();
     for name in &page.names {
-        groups.entry(page.categories.get(name).map(String::as_str)).or_default().push(name);
+        groups
+            .entry(page.categories.get(name).map(String::as_str))
+            .or_default()
+            .push(name);
     }
     let uncategorized = groups.remove(&None);
-    let groups = groups.into_iter().chain(uncategorized.map(|names| (None, names)));
+    let groups = groups
+        .into_iter()
+        .chain(uncategorized.map(|names| (None, names)));
     rsx! {
         for (category, names) in groups {
             section { key: "{category:?}", class: "emoji-catalog-group", aria_label: custom_label(category),
@@ -109,12 +117,18 @@ fn search_groups(page: &EmojiPage, choices: Choices) -> Element {
     }
 }
 
-pub(super) fn load_status(message: Option<&str>, disabled: bool, retry: impl FnMut(MouseEvent) + 'static) -> Element {
+pub(super) fn load_status(
+    message: Option<&str>,
+    disabled: bool,
+    retry: impl FnMut(MouseEvent) + 'static,
+) -> Element {
     match message {
         Some(message) => rsx! {
             ErrorNotice { message: message.to_owned() }
             button { class: "action-popover-option", r#type: "button", disabled, onclick: retry, {Message::EmojiRetry.text()} }
         },
-        None => rsx! { p { class: "emoji-catalog-status", role: "status", {Message::EmojiLoading.text()} } },
+        None => {
+            rsx! { p { class: "emoji-catalog-status", role: "status", {Message::EmojiLoading.text()} } }
+        }
     }
 }

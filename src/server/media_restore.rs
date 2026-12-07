@@ -1,5 +1,5 @@
-use crate::server::accounts::UserRow;
 use super::{db, emojis, media, original_media::Original, schema, settings};
+use crate::server::accounts::UserRow;
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use std::{collections::BTreeMap, path::Path, time::Duration};
@@ -32,101 +32,156 @@ async fn activate(
 
     // One table per target kind; the kind decides which typed update runs.
     let reserved = match profile {
-        Some(_) => diesel::update(
-            schema::misskey_profile_assets::table
-                .filter(schema::misskey_profile_assets::media_id.eq(&t.target_id))
-                .filter(diesel::dsl::not(schema::misskey_profile_assets::replaced)),
-        )
-        .set(schema::misskey_profile_assets::restore_started.eq(diesel::dsl::now))
-        .execute(conn)
-        .await?,
-        None if t.shortcode.is_some() => diesel::update(
-            schema::misskey_emoji_assets::table
-                .filter(schema::misskey_emoji_assets::old_id.eq(&t.target_id)),
-        )
-        .set(schema::misskey_emoji_assets::restore_started.eq(diesel::dsl::now))
-        .execute(conn)
-        .await?,
-        None => diesel::update(
-            schema::misskey_note_attachments::table
-                .filter(schema::misskey_note_attachments::media_id.eq(&t.target_id)),
-        )
-        .set(schema::misskey_note_attachments::restore_started.eq(diesel::dsl::now))
-        .execute(conn)
-        .await?,
-    };
-    anyhow::ensure!(reserved <= 1, "restore reservation matched several rows");
-
-    conn.transaction::<_, anyhow::Error, _>(async |conn| {
-        if profile.is_some(){
-            schema::accounts::table.find(t.owner_id.as_deref().unwrap_or_default()).for_update()
-                .select(schema::accounts::id).first::<String>(conn).await?;
-        }
-
-        let reserved = match profile {
-            Some(_) => diesel::update(
+        Some(_) => {
+            diesel::update(
                 schema::misskey_profile_assets::table
                     .filter(schema::misskey_profile_assets::media_id.eq(&t.target_id))
                     .filter(diesel::dsl::not(schema::misskey_profile_assets::replaced)),
             )
             .set(schema::misskey_profile_assets::restore_started.eq(diesel::dsl::now))
             .execute(conn)
-            .await?,
-            None if t.shortcode.is_some() => diesel::update(
+            .await?
+        }
+        None if t.shortcode.is_some() => {
+            diesel::update(
                 schema::misskey_emoji_assets::table
                     .filter(schema::misskey_emoji_assets::old_id.eq(&t.target_id)),
             )
             .set(schema::misskey_emoji_assets::restore_started.eq(diesel::dsl::now))
             .execute(conn)
-            .await?,
-            None => diesel::update(
+            .await?
+        }
+        None => {
+            diesel::update(
                 schema::misskey_note_attachments::table
                     .filter(schema::misskey_note_attachments::media_id.eq(&t.target_id)),
             )
             .set(schema::misskey_note_attachments::restore_started.eq(diesel::dsl::now))
             .execute(conn)
-            .await?,
+            .await?
+        }
+    };
+    anyhow::ensure!(reserved <= 1, "restore reservation matched several rows");
+
+    conn.transaction::<_, anyhow::Error, _>(async |conn| {
+        if profile.is_some() {
+            schema::accounts::table
+                .find(t.owner_id.as_deref().unwrap_or_default())
+                .for_update()
+                .select(schema::accounts::id)
+                .first::<String>(conn)
+                .await?;
+        }
+
+        let reserved = match profile {
+            Some(_) => {
+                diesel::update(
+                    schema::misskey_profile_assets::table
+                        .filter(schema::misskey_profile_assets::media_id.eq(&t.target_id))
+                        .filter(diesel::dsl::not(schema::misskey_profile_assets::replaced)),
+                )
+                .set(schema::misskey_profile_assets::restore_started.eq(diesel::dsl::now))
+                .execute(conn)
+                .await?
+            }
+            None if t.shortcode.is_some() => {
+                diesel::update(
+                    schema::misskey_emoji_assets::table
+                        .filter(schema::misskey_emoji_assets::old_id.eq(&t.target_id)),
+                )
+                .set(schema::misskey_emoji_assets::restore_started.eq(diesel::dsl::now))
+                .execute(conn)
+                .await?
+            }
+            None => {
+                diesel::update(
+                    schema::misskey_note_attachments::table
+                        .filter(schema::misskey_note_attachments::media_id.eq(&t.target_id)),
+                )
+                .set(schema::misskey_note_attachments::restore_started.eq(diesel::dsl::now))
+                .execute(conn)
+                .await?
+            }
         };
         if reserved == 0 {
             return Ok("removed");
         }
 
         if let Some(name) = &t.shortcode {
-            emojis::lock_name(conn,name).await?;
+            emojis::lock_name(conn, name).await?;
             if emojis::registered(conn, name).await? {
                 return Ok("already_present");
             }
-            let mime=original.mime;
+            let mime = original.mime;
             original.store(&format!("emojis/{name}.webp")).await?;
-            diesel::insert_into(schema::custom_emojis::table).values((schema::custom_emojis::name.eq(name),schema::custom_emojis::mime_type.eq(mime))).execute(conn).await?;
+            diesel::insert_into(schema::custom_emojis::table)
+                .values((
+                    schema::custom_emojis::name.eq(name),
+                    schema::custom_emojis::mime_type.eq(mime),
+                ))
+                .execute(conn)
+                .await?;
         } else {
-            let owner = t.owner_id.as_ref().ok_or_else(||anyhow::anyhow!("Missing file owner"))?;
+            let owner = t
+                .owner_id
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Missing file owner"))?;
 
-            let account = schema::accounts::table.find(owner)
-                .for_update().select(UserRow::as_select()).first(conn).await?;
-            if let Some(slot)=profile{
-                let active=match slot {crate::models::account::ProfileImage::Avatar=>&account.avatar_media_id,crate::models::account::ProfileImage::Banner=>&account.banner_media_id};
-                if active.is_some() || account.host.is_some() || account.is_suspended || t.sensitive || !original.mime.starts_with("image/") {return Ok("removed");}
-            }else{
-                let note=t.note_id.as_ref().ok_or_else(||anyhow::anyhow!("Missing attachment note"))?;
-                let active=schema::notes::table.find(note).filter(schema::notes::author_id.eq(owner)).filter(schema::notes::deleted_at.is_null()).for_share().select(schema::notes::id).first::<String>(conn).await.optional()?;
-                if active.is_none(){return Ok("removed");}
+            let account = schema::accounts::table
+                .find(owner)
+                .for_update()
+                .select(UserRow::as_select())
+                .first(conn)
+                .await?;
+            if let Some(slot) = profile {
+                let active = match slot {
+                    crate::models::account::ProfileImage::Avatar => &account.avatar_media_id,
+                    crate::models::account::ProfileImage::Banner => &account.banner_media_id,
+                };
+                if active.is_some()
+                    || account.host.is_some()
+                    || account.is_suspended
+                    || t.sensitive
+                    || !original.mime.starts_with("image/")
+                {
+                    return Ok("removed");
+                }
+            } else {
+                let note = t
+                    .note_id
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("Missing attachment note"))?;
+                let active = schema::notes::table
+                    .find(note)
+                    .filter(schema::notes::author_id.eq(owner))
+                    .filter(schema::notes::deleted_at.is_null())
+                    .for_share()
+                    .select(schema::notes::id)
+                    .first::<String>(conn)
+                    .await
+                    .optional()?;
+                if active.is_none() {
+                    return Ok("removed");
+                }
             }
 
-            if diesel::select(diesel::dsl::exists(schema::media::table.find(&t.target_id))).get_result(conn).await? {
+            if diesel::select(diesel::dsl::exists(schema::media::table.find(&t.target_id)))
+                .get_result(conn)
+                .await?
+            {
                 return Ok("already_present");
             }
             let size = t.size_bytes;
-            if let Some(limit) = settings::effective_quota(conn,&account).await? {
+            if let Some(limit) = settings::effective_quota(conn, &account).await? {
                 if size > limit.saturating_sub(settings::used_bytes(conn, owner).await?) {
                     return Ok("quota");
                 }
             }
 
-            let key = format!("attachments/{}.webp",t.target_id);
-            let mime=original.mime;
-            let width=original.dimensions.map(|(w,_)|w);
-            let height=original.dimensions.map(|(_,h)|h);
+            let key = format!("attachments/{}.webp", t.target_id);
+            let mime = original.mime;
+            let width = original.dimensions.map(|(w, _)| w);
+            let height = original.dimensions.map(|(_, h)| h);
             original.store(&key).await?;
             // A restored original is not reprocessed; it doubles as the viewer
             // and the timeline preview until a fresh upload creates both.
@@ -143,36 +198,55 @@ async fn activate(
                     schema::media::alt.eq(&t.alt),
                     schema::media::sensitive.eq(t.sensitive),
                 ))
-                .execute(conn).await?;
-            if let Some(slot)=profile {super::profile_images::assign(conn,owner,slot,Some(&t.target_id)).await?;}
+                .execute(conn)
+                .await?;
+            if let Some(slot) = profile {
+                super::profile_images::assign(conn, owner, slot, Some(&t.target_id)).await?;
+            }
         }
 
         match profile {
-            Some(_) => diesel::update(
-                schema::misskey_profile_assets::table
-                    .filter(schema::misskey_profile_assets::media_id.eq(&t.target_id)),
-            )
-            .set(schema::misskey_profile_assets::restore_started.eq(Option::<chrono::DateTime<chrono::Utc>>::None))
-            .execute(conn)
-            .await?,
-            None if t.shortcode.is_some() => diesel::update(
-                schema::misskey_emoji_assets::table
-                    .filter(schema::misskey_emoji_assets::old_id.eq(&t.target_id)),
-            )
-            .set(schema::misskey_emoji_assets::restore_started.eq(Option::<chrono::DateTime<chrono::Utc>>::None))
-            .execute(conn)
-            .await?,
-            None => diesel::update(
-                schema::misskey_note_attachments::table
-                    .filter(schema::misskey_note_attachments::media_id.eq(&t.target_id)),
-            )
-            .set(schema::misskey_note_attachments::restore_started.eq(Option::<chrono::DateTime<chrono::Utc>>::None))
-            .execute(conn)
-            .await?,
+            Some(_) => {
+                diesel::update(
+                    schema::misskey_profile_assets::table
+                        .filter(schema::misskey_profile_assets::media_id.eq(&t.target_id)),
+                )
+                .set(
+                    schema::misskey_profile_assets::restore_started
+                        .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
+                )
+                .execute(conn)
+                .await?
+            }
+            None if t.shortcode.is_some() => {
+                diesel::update(
+                    schema::misskey_emoji_assets::table
+                        .filter(schema::misskey_emoji_assets::old_id.eq(&t.target_id)),
+                )
+                .set(
+                    schema::misskey_emoji_assets::restore_started
+                        .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
+                )
+                .execute(conn)
+                .await?
+            }
+            None => {
+                diesel::update(
+                    schema::misskey_note_attachments::table
+                        .filter(schema::misskey_note_attachments::media_id.eq(&t.target_id)),
+                )
+                .set(
+                    schema::misskey_note_attachments::restore_started
+                        .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
+                )
+                .execute(conn)
+                .await?
+            }
         };
 
         Ok("activated")
-    }).await
+    })
+    .await
 }
 
 pub async fn restore(root: &Path, check_only: bool) -> anyhow::Result<()> {
@@ -207,8 +281,8 @@ pub async fn restore(root: &Path, check_only: bool) -> anyhow::Result<()> {
                     targets::alt,
                     targets::shortcode,
                 ))
-            .load::<Target>(&mut conn)
-            .await?;
+                .load::<Target>(&mut conn)
+                .await?;
             if batch.is_empty() {
                 break;
             }
@@ -317,9 +391,10 @@ pub async fn cleanup() -> anyhow::Result<()> {
                     schema::misskey_profile_assets::table
                         .filter(schema::misskey_profile_assets::media_id.eq(&id)),
                 )
-                .set(schema::misskey_profile_assets::restore_started.eq(
-                    Option::<chrono::DateTime<chrono::Utc>>::None,
-                ))
+                .set(
+                    schema::misskey_profile_assets::restore_started
+                        .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
+                )
                 .execute(conn)
                 .await?;
             } else if emoji {
@@ -327,9 +402,10 @@ pub async fn cleanup() -> anyhow::Result<()> {
                     schema::misskey_emoji_assets::table
                         .filter(schema::misskey_emoji_assets::old_id.eq(&id)),
                 )
-                .set(schema::misskey_emoji_assets::restore_started.eq(
-                    Option::<chrono::DateTime<chrono::Utc>>::None,
-                ))
+                .set(
+                    schema::misskey_emoji_assets::restore_started
+                        .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
+                )
                 .execute(conn)
                 .await?;
             } else {
@@ -337,9 +413,10 @@ pub async fn cleanup() -> anyhow::Result<()> {
                     schema::misskey_note_attachments::table
                         .filter(schema::misskey_note_attachments::media_id.eq(&id)),
                 )
-                .set(schema::misskey_note_attachments::restore_started.eq(
-                    Option::<chrono::DateTime<chrono::Utc>>::None,
-                ))
+                .set(
+                    schema::misskey_note_attachments::restore_started
+                        .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
+                )
                 .execute(conn)
                 .await?;
             }

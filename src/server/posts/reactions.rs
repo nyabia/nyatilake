@@ -1,9 +1,19 @@
 use super::hydration::hydrate;
-use crate::models::{emoji::{REACTION_CHOICES, local_emoji_name}, note::Note};
+use crate::models::{
+    emoji::{local_emoji_name, REACTION_CHOICES},
+    note::Note,
+};
 use crate::server::{
-    auth, db::{self, TransactionError}, note_row::NoteRow, accounts::UserRow, emojis, federation::outgoing,
-    note_access::{can_view_note_with, visible_row}, notifications::write::notify,
-    outbox::{emit_event, ensure_outbox_budget}, schema::{accounts, notes, reactions, remote_reaction_emojis},
+    accounts::UserRow,
+    auth,
+    db::{self, TransactionError},
+    emojis,
+    federation::outgoing,
+    note_access::{can_view_note_with, visible_row},
+    note_row::NoteRow,
+    notifications::write::notify,
+    outbox::{emit_event, ensure_outbox_budget},
+    schema::{accounts, notes, reactions, remote_reaction_emojis},
 };
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};

@@ -102,7 +102,9 @@ pub fn AccountForm(joining: bool) -> Element {
         let settings_epochs = state.settings_epochs();
         spawn(async move {
             if let Ok(settings) = api::settings::settings().await {
-                if settings.account.id == account_id && viewer_revision == *state.viewer_revision.peek() {
+                if settings.account.id == account_id
+                    && viewer_revision == *state.viewer_revision.peek()
+                {
                     state.apply_settings(settings, settings_epochs);
                 }
             }
@@ -123,7 +125,13 @@ pub fn AccountForm(joining: bool) -> Element {
         .flatten();
     let bootstrap = joining && initial_setup && token.is_none();
     let checking_captcha = joining && !bootstrap;
-    let action = if bootstrap { Message::InitialSetup } else if joining { Message::Signup } else { Message::Login };
+    let action = if bootstrap {
+        Message::InitialSetup
+    } else if joining {
+        Message::Signup
+    } else {
+        Message::Login
+    };
     let heading = action.text();
 
     if joining && signed_in {
@@ -167,7 +175,11 @@ pub fn AccountForm(joining: bool) -> Element {
         };
     }
     let signup_link = (!joining && !signed_in && (initial_setup || site.registration_open))
-        .then_some(if initial_setup { Message::InitialSetup } else { Message::Signup });
+        .then_some(if initial_setup {
+            Message::InitialSetup
+        } else {
+            Message::Signup
+        });
     rsx! {
         main { class: if joining { "login-main signup-main" } else { "login-main" },
             AccountCredentials { action, error, signup_link, on_account, children: rsx! {} }
@@ -207,7 +219,11 @@ pub(super) fn AccountCredentials(
     let challenge = needs_code();
     let submitting = busy();
     let captcha_blocked = captcha_pass.is_some_and(|pass| pass.read().is_none());
-    let submit_label = if challenge { Message::LoginOtpSubmit.text() } else { heading.clone() };
+    let submit_label = if challenge {
+        Message::LoginOtpSubmit.text()
+    } else {
+        heading.clone()
+    };
 
     rsx! {
         form { class: "login-card login-account-form", method: "post",
@@ -358,8 +374,11 @@ pub(super) fn AccountCredentials(
 
 fn login_error(error: &ServerFnError, challenge: bool) -> String {
     match error {
-        ServerFnError::ServerError { code: 429, details, .. } => {
-            let seconds = details.as_ref()
+        ServerFnError::ServerError {
+            code: 429, details, ..
+        } => {
+            let seconds = details
+                .as_ref()
                 .and_then(|details| details.get("retry_after_seconds"))
                 .and_then(serde_json::Value::as_u64)
                 .filter(|seconds| (1..=60).contains(seconds));
@@ -368,7 +387,9 @@ fn login_error(error: &ServerFnError, challenge: bool) -> String {
                 None => Message::LoginThrottled.text(),
             }
         }
-        ServerFnError::ServerError { code: 401, .. } if challenge => Message::LoginOtpInvalid.text(),
+        ServerFnError::ServerError { code: 401, .. } if challenge => {
+            Message::LoginOtpInvalid.text()
+        }
         ServerFnError::ServerError { code: 401, .. } => Message::LoginInvalid.text(),
         _ => Message::LoginUnavailable.text(),
     }
@@ -379,7 +400,9 @@ fn account_form_values(event: &FormEvent) -> (String, String, Option<String>) {
     let mut password = String::new();
     let mut code = None;
     for (name, value) in event.values() {
-        let dioxus::html::FormValue::Text(value) = value else { continue; };
+        let dioxus::html::FormValue::Text(value) = value else {
+            continue;
+        };
         match name.as_str() {
             "username" => username = value.trim().trim_start_matches('@').to_owned(),
             "password" => password = value,
@@ -394,7 +417,10 @@ fn clear_account_code(_field: &MountedData) {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
         use web_sys::{wasm_bindgen::JsCast, Element, HtmlInputElement};
-        if let Some(input) = _field.downcast::<Element>().and_then(Element::dyn_ref::<HtmlInputElement>) {
+        if let Some(input) = _field
+            .downcast::<Element>()
+            .and_then(Element::dyn_ref::<HtmlInputElement>)
+        {
             input.set_value("");
         }
     }
@@ -405,4 +431,3 @@ fn focus_account_field(field: Rc<MountedData>) {
         let _ = field.set_focus(true).await;
     });
 }
-

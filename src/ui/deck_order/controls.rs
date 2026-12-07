@@ -1,4 +1,6 @@
-use super::{CellEdit, DeckChange, Direction, WidgetPresentation, Widgets, kind_icon, kind_key, kind_label};
+use super::{
+    kind_icon, kind_key, kind_label, CellEdit, DeckChange, Direction, WidgetPresentation, Widgets,
+};
 use crate::{
     models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
     ui::{i18n::Message, shared::popover_open},
@@ -19,10 +21,18 @@ struct Draft {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum WidthMode { Auto, Fill, Fixed }
+enum WidthMode {
+    Auto,
+    Fill,
+    Fixed,
+}
 
 #[derive(Clone, Copy, PartialEq)]
-enum HeightMode { Fill, Fit, Fixed }
+enum HeightMode {
+    Fill,
+    Fit,
+    Fixed,
+}
 
 impl Draft {
     fn new(cell: &DeckCell) -> Self {
@@ -89,7 +99,9 @@ struct WidgetDraft {
 impl WidgetDraft {
     fn name_error(&self, layout: Option<&DeckLayout>, id: &str) -> Option<Message> {
         let name = self.name.trim();
-        if name.is_empty() { return None; }
+        if name.is_empty() {
+            return None;
+        }
         if name.chars().count() > DeckLayout::MAX_WIDGET_NAME || name.contains('\0') {
             return Some(Message::DeckWidgetInvalidName);
         }
@@ -100,7 +112,9 @@ impl WidgetDraft {
     }
 
     fn automatic_name(&self, layout: Option<&DeckLayout>, id: &str) -> String {
-        if !self.name.trim().is_empty() { return String::new(); }
+        if !self.name.trim().is_empty() {
+            return String::new();
+        }
         let base = Message::DeckWidget.text();
         if let Some(layout) = layout {
             layout.next_widget_name(&base, id)
@@ -111,12 +125,19 @@ impl WidgetDraft {
 
     fn display_name<'a>(&'a self, automatic: &'a str) -> &'a str {
         let name = self.name.trim();
-        if name.is_empty() { automatic } else { name }
+        if name.is_empty() {
+            automatic
+        } else {
+            name
+        }
     }
 
     fn kind(&self) -> DeckKind {
         let name = self.name.trim();
-        DeckKind::Widgets { name: (!name.is_empty()).then(|| name.to_owned()), widgets: self.ids.clone() }
+        DeckKind::Widgets {
+            name: (!name.is_empty()).then(|| name.to_owned()),
+            widgets: self.ids.clone(),
+        }
     }
 }
 
@@ -126,7 +147,10 @@ fn pixel_value(text: &str, range: std::ops::RangeInclusive<u16>) -> Option<u16> 
 }
 
 fn widget_kind() -> DeckKind {
-    DeckKind::Widgets { name: None, widgets: Vec::new() }
+    DeckKind::Widgets {
+        name: None,
+        widgets: Vec::new(),
+    }
 }
 
 fn matches_search(query: &str, label: &str, key: &str) -> bool {
@@ -173,14 +197,22 @@ fn KindPicker(group: String, draft: Signal<Draft>) -> Element {
     let normalized = query.read().trim().to_lowercase();
     let selected = kind_key(&draft.read().kind);
     let choices = [
-        DeckKind::Empty, DeckKind::Home, DeckKind::Local, DeckKind::Social,
-        DeckKind::Global, DeckKind::Notifications, widget_kind(),
+        DeckKind::Empty,
+        DeckKind::Home,
+        DeckKind::Local,
+        DeckKind::Social,
+        DeckKind::Global,
+        DeckKind::Notifications,
+        widget_kind(),
     ];
-    let mut matches = choices.into_iter().filter_map(|kind| {
-        let value = kind_key(&kind);
-        let label = kind_label(&kind);
-        matches_search(&normalized, &label, value).then_some((kind, value, label))
-    }).peekable();
+    let mut matches = choices
+        .into_iter()
+        .filter_map(|kind| {
+            let value = kind_key(&kind);
+            let label = kind_label(&kind);
+            matches_search(&normalized, &label, value).then_some((kind, value, label))
+        })
+        .peekable();
     let empty = matches.peek().is_none();
 
     rsx! {
@@ -205,11 +237,19 @@ fn KindPicker(group: String, draft: Signal<Draft>) -> Element {
 }
 
 fn width_mode_value(mode: WidthMode) -> &'static str {
-    match mode { WidthMode::Auto => "auto", WidthMode::Fill => "fill", WidthMode::Fixed => "fixed" }
+    match mode {
+        WidthMode::Auto => "auto",
+        WidthMode::Fill => "fill",
+        WidthMode::Fixed => "fixed",
+    }
 }
 
 fn height_mode_value(mode: HeightMode) -> &'static str {
-    match mode { HeightMode::Fill => "fill", HeightMode::Fit => "fit", HeightMode::Fixed => "fixed" }
+    match mode {
+        HeightMode::Fill => "fill",
+        HeightMode::Fit => "fit",
+        HeightMode::Fixed => "fixed",
+    }
 }
 
 #[component]
@@ -243,7 +283,10 @@ pub(super) fn Gear(
 
     let is_open = open();
     let form = draft.read();
-    let dirty = is_open && (form.kind_changed(&cell) || form.width() != Some(cell.width) || form.height() != Some(cell.height));
+    let dirty = is_open
+        && (form.kind_changed(&cell)
+            || form.width() != Some(cell.width)
+            || form.height() != Some(cell.height));
     let can_arrange = editable && !dirty;
 
     rsx! {
@@ -324,7 +367,10 @@ pub(super) fn WidgetEditor(
     on_finish: EventHandler<()>,
     retry_widgets: EventHandler<()>,
 ) -> Element {
-    let draft = use_signal(|| WidgetDraft { name: saved_name.clone(), ids: ids.clone() });
+    let draft = use_signal(|| WidgetDraft {
+        name: saved_name.clone(),
+        ids: ids.clone(),
+    });
     let mut submitted = use_signal(|| false);
     let form = draft.read();
     let saved = deck.read();
@@ -333,12 +379,17 @@ pub(super) fn WidgetEditor(
     let automatic_name = form.automatic_name(layout, &id);
     let dirty = form.display_name(&automatic_name) != saved_name || form.ids != ids;
 
-    use_effect(use_reactive((&editable, &dirty), move |(editable, dirty)| {
-        if editable && *submitted.peek() {
-            submitted.set(false);
-            if !dirty { on_finish.call(()); }
-        }
-    }));
+    use_effect(use_reactive(
+        (&editable, &dirty),
+        move |(editable, dirty)| {
+            if editable && *submitted.peek() {
+                submitted.set(false);
+                if !dirty {
+                    on_finish.call(());
+                }
+            }
+        },
+    ));
 
     rsx! {
         form { class: "deck-widget-editor", aria_label: Message::DeckWidgetOptions.text(),
@@ -462,7 +513,12 @@ fn WidgetSettings(
 }
 
 #[component]
-fn WidgetPicker(draft: Signal<WidgetDraft>, widgets: Widgets, full: bool, retry_widgets: EventHandler<()>) -> Element {
+fn WidgetPicker(
+    draft: Signal<WidgetDraft>,
+    widgets: Widgets,
+    full: bool,
+    retry_widgets: EventHandler<()>,
+) -> Element {
     let mut draft = draft;
     let query = use_signal(String::new);
     let normalized = query.read().trim().to_lowercase();
@@ -608,7 +664,12 @@ fn SizeFields(group: String, draft: Signal<Draft>, invalid_size: Signal<bool>) -
 }
 
 #[component]
-fn DirectionButtons(label: String, popup: String, enabled: [bool; 4], on_direction: EventHandler<Direction>) -> Element {
+fn DirectionButtons(
+    label: String,
+    popup: String,
+    enabled: [bool; 4],
+    on_direction: EventHandler<Direction>,
+) -> Element {
     rsx! {
         fieldset { class: "deck-direction",
             legend { "{label}" }
@@ -633,7 +694,8 @@ fn DirectionButtons(label: String, popup: String, enabled: [bool; 4], on_directi
 
 fn mount_gear_positioner(id: &str) -> document::Eval {
     // Anchor positioning translates on scroll; recompute the viewport limits as the deck moves.
-    let eval = document::eval(r#"
+    let eval = document::eval(
+        r#"
         const panel = document.getElementById(await dioxus.recv());
         const trigger = panel?.previousElementSibling;
         if (!trigger) return;
@@ -708,7 +770,8 @@ fn mount_gear_positioner(id: &str) -> document::Eval {
             panel.removeEventListener('beforetoggle', beforeToggle);
             stopWatching?.();
         }
-    "#);
+    "#,
+    );
     let _ = eval.send(id);
     eval
 }

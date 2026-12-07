@@ -2,11 +2,11 @@
 use super::context::extensions::{
     absolute_http, declared_namespace, independent_property_iri, independent_property_term,
 };
+use crate::models::account::{follow_welcome, FOLLOW_WELCOME};
 use crate::{
     extensions::PropertyKind,
     server::{db, extensions::active_manifests},
 };
-use crate::models::account::{follow_welcome, FOLLOW_WELCOME};
 use diesel_async::AsyncPgConnection;
 use dioxus::prelude::ServerFnError;
 use serde_json::{json, Map, Value};
@@ -20,7 +20,8 @@ pub(crate) const CAT_IRI: &str = "https://misskey-hub.net/ns#isCat";
 pub(super) type Declarations = BTreeMap<String, (PropertyKind, Option<String>)>;
 
 pub(super) async fn active(conn: &mut AsyncPgConnection) -> Result<Declarations, ServerFnError> {
-    let mut declared = Declarations::from([(FOLLOW_WELCOME.to_owned(), (PropertyKind::String, None))]);
+    let mut declared =
+        Declarations::from([(FOLLOW_WELCOME.to_owned(), (PropertyKind::String, None))]);
     for property in active_manifests(conn)
         .await?
         .into_iter()
@@ -38,7 +39,9 @@ pub(super) async fn active(conn: &mut AsyncPgConnection) -> Result<Declarations,
             Entry::Occupied(mut entry) => {
                 let (kind, term) = entry.get_mut();
                 if *kind != property.kind {
-                    return Err(db::internal("conflicting active Person property declarations"));
+                    return Err(db::internal(
+                        "conflicting active Person property declarations",
+                    ));
                 }
                 // Compatible declarations share values. If they disagree on
                 // spelling, the absolute IRI has no installation-order tie.
@@ -71,16 +74,21 @@ pub(crate) fn public_projection(stored: &Value) -> BTreeMap<String, Value> {
         .into_iter()
         .flatten()
         .filter(|(iri, value)| {
-            if iri.as_str() == FOLLOW_WELCOME { return follow_welcome(value).is_some(); }
-            public_iri(iri) && (valid_value(PropertyKind::Boolean, value)
-                || (iri.as_str() != CAT_IRI && valid_value(PropertyKind::String, value)))
+            if iri.as_str() == FOLLOW_WELCOME {
+                return follow_welcome(value).is_some();
+            }
+            public_iri(iri)
+                && (valid_value(PropertyKind::Boolean, value)
+                    || (iri.as_str() != CAT_IRI && valid_value(PropertyKind::String, value)))
         })
         .map(|(iri, value)| (iri.clone(), value.clone()))
         .collect()
 }
 
 fn context_entries(context: &Value) -> &[Value] {
-    context.as_array().map_or_else(|| std::slice::from_ref(context), Vec::as_slice)
+    context
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(context), Vec::as_slice)
 }
 
 /// Only invoked after the profile's context and the canonical actor have been
@@ -93,9 +101,14 @@ fn extract(raw: &Value, declared: &Declarations) -> Map<String, Value> {
         return Map::new();
     }
     let entries = context_entries(&raw["@context"]);
-    let person_scope = entries.iter().rev().find_map(|entry| entry.get("Person"))
+    let person_scope = entries
+        .iter()
+        .rev()
+        .find_map(|entry| entry.get("Person"))
         .and_then(|definition| definition.get("@context"));
-    let maps = entries.iter().chain(person_scope.into_iter().flat_map(context_entries));
+    let maps = entries
+        .iter()
+        .chain(person_scope.into_iter().flat_map(context_entries));
     let mut definitions = HashMap::new();
     for map in maps.filter_map(Value::as_object) {
         for (term, value) in map {
@@ -127,7 +140,11 @@ fn extract(raw: &Value, declared: &Declarations) -> Map<String, Value> {
         else {
             continue;
         };
-        let valid = if iri == FOLLOW_WELCOME { follow_welcome(value).is_some() } else { valid_value(*kind, value) };
+        let valid = if iri == FOLLOW_WELCOME {
+            follow_welcome(value).is_some()
+        } else {
+            valid_value(*kind, value)
+        };
         let candidate = valid.then_some(value);
         match seen.entry(iri) {
             Entry::Vacant(entry) => {
@@ -154,7 +171,10 @@ fn scalar_target(definition: &Value) -> Option<&str> {
     }
 }
 
-fn expand<'a>(key: &'a str, namespace: impl FnOnce(&str) -> Option<&'a str>) -> Option<Cow<'a, str>> {
+fn expand<'a>(
+    key: &'a str,
+    namespace: impl FnOnce(&str) -> Option<&'a str>,
+) -> Option<Cow<'a, str>> {
     if absolute_http(key) {
         return Some(Cow::Borrowed(key));
     }
@@ -188,7 +208,10 @@ pub(super) fn emit(person: &mut Value, stored: &Value, declared: &Declarations) 
         if iri == FOLLOW_WELCOME {
             if follow_welcome(value).is_some() {
                 person["_misskey_followedMessage"] = value.clone();
-                definitions.insert("_misskey_followedMessage".into(), Value::String(FOLLOW_WELCOME.into()));
+                definitions.insert(
+                    "_misskey_followedMessage".into(),
+                    Value::String(FOLLOW_WELCOME.into()),
+                );
             }
             continue;
         }

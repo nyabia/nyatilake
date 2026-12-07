@@ -19,19 +19,24 @@ pub(in crate::server) async fn enqueue_profile_pin(
     if !config().federation_enabled {
         return Ok(());
     }
-    let followers = || follows::table
-        .inner_join(federation_actors::table.on(federation_actors::account_id.eq(follows::follower_id)))
-        .inner_join(accounts::table.on(accounts::id.eq(follows::follower_id)))
-        .filter(follows::followee_id.eq(owner))
-        .filter(not(accounts::is_suspended))
-        .filter(federation_contact_allowed(accounts::host, true))
-        .filter(not(blocked_by_either(owner)));
+    let followers = || {
+        follows::table
+            .inner_join(
+                federation_actors::table.on(federation_actors::account_id.eq(follows::follower_id)),
+            )
+            .inner_join(accounts::table.on(accounts::id.eq(follows::follower_id)))
+            .filter(follows::followee_id.eq(owner))
+            .filter(not(accounts::is_suspended))
+            .filter(federation_contact_allowed(accounts::host, true))
+            .filter(not(blocked_by_either(owner)))
+    };
     let recipients = followers()
         .select(federation_actors::inbox_uri)
         .distinct()
         .limit(config().outbox_limit.saturating_add(1))
         .load::<String>(conn)
-        .await.map_err(internal)?;
+        .await
+        .map_err(internal)?;
     if recipients.is_empty() {
         return Ok(());
     }
@@ -41,11 +46,20 @@ pub(in crate::server) async fn enqueue_profile_pin(
         // A current follower can discover an old note through Add even if they
         // never received its Create. Its eventual Delete must reach them too.
         diesel::insert_into(sent::table)
-            .values(followers().filter(federation_actors::inbox_uri.eq_any(&recipients))
-                .select((note.into_sql::<diesel::sql_types::Text>(), follows::follower_id, federation_actors::inbox_uri)))
+            .values(
+                followers()
+                    .filter(federation_actors::inbox_uri.eq_any(&recipients))
+                    .select((
+                        note.into_sql::<diesel::sql_types::Text>(),
+                        follows::follower_id,
+                        federation_actors::inbox_uri,
+                    )),
+            )
             .into_columns((sent::note_id, sent::account_id, sent::inbox_uri))
             .on_conflict_do_nothing()
-            .execute(conn).await.map_err(internal)?;
+            .execute(conn)
+            .await
+            .map_err(internal)?;
     }
 
     let actor = identity::actor(conn, owner).await.map_err(internal)?.uri;

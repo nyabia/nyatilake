@@ -14,6 +14,6 @@ pub(crate) mod profile_fields;
 pub(crate) mod relationships;
 pub(crate) mod search;
 pub(crate) mod settings;
-pub(crate) mod site;
 pub(crate) mod signup_captcha;
+pub(crate) mod site;
 pub(crate) mod timeline;

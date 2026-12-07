@@ -101,7 +101,8 @@ async fn consumer(
         Ok(Err(_)) => return (None, Some("stream_unavailable".to_owned())),
         Err(_) => return (None, Some("timeout".to_owned())),
     };
-    let info = match tokio::time::timeout(Duration::from_secs(3), stream.consumer_info(name)).await {
+    let info = match tokio::time::timeout(Duration::from_secs(3), stream.consumer_info(name)).await
+    {
         Ok(Ok(info)) => info,
         Ok(Err(_)) => return (None, Some("consumer_unavailable".to_owned())),
         Err(_) => return (None, Some("timeout".to_owned())),

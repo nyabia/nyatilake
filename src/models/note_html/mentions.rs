@@ -1,4 +1,6 @@
-use super::{collect_inline_text, mention_acct, HtmlInline, MAX_HTML_BYTES, MAX_LINK_BYTES, MAX_NODES};
+use super::{
+    collect_inline_text, mention_acct, HtmlInline, MAX_HTML_BYTES, MAX_LINK_BYTES, MAX_NODES,
+};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
@@ -18,10 +20,17 @@ impl Binding {
     fn into_inline(self, url: url::Url, children: Vec<HtmlInline>) -> HtmlInline {
         let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
         let external_url = (!self.indexed
-            && self.acct.as_deref().and_then(|acct| acct.split_once('@'))
+            && self
+                .acct
+                .as_deref()
+                .and_then(|acct| acct.split_once('@'))
                 .is_some_and(|(_, host)| host.eq_ignore_ascii_case(authority)))
-            .then(|| url.into());
-        HtmlInline::Mention { acct: self.acct, external_url, children }
+        .then(|| url.into());
+        HtmlInline::Mention {
+            acct: self.acct,
+            external_url,
+            children,
+        }
     }
 }
 
@@ -66,7 +75,10 @@ impl MentionTags {
         let mut entries = std::collections::BTreeMap::new();
         for (href, name) in declared {
             let entry = match known.get(href) {
-                Some(acct) => Binding { acct: acct.clone(), indexed: true },
+                Some(acct) => Binding {
+                    acct: acct.clone(),
+                    indexed: true,
+                },
                 None => Binding {
                     acct: name
                         .as_deref()
@@ -116,21 +128,28 @@ impl MentionTags {
                 continue;
             };
             let label: String = anchor.text().collect();
-            let Some(acct) = mention_acct(&label, self.author_host.as_deref(), &self.local_domain) else {
+            let Some(acct) = mention_acct(&label, self.author_host.as_deref(), &self.local_domain)
+            else {
                 continue;
             };
             let Some(slot @ Some(_)) = candidates.get_mut(&acct) else {
                 continue;
             };
-            let Some(href) = anchor.value().attr("href").filter(|href| href.len() <= MAX_LINK_BYTES
-                && nyatilake_mfm::is_safe_url(href)) else {
+            let Some(href) = anchor
+                .value()
+                .attr("href")
+                .filter(|href| href.len() <= MAX_LINK_BYTES && nyatilake_mfm::is_safe_url(href))
+            else {
                 continue;
             };
             let Ok(url) = url::Url::parse(href) else {
                 continue;
             };
             let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
-            if !acct.split_once('@').is_some_and(|(_, host)| host.eq_ignore_ascii_case(authority)) {
+            if !acct
+                .split_once('@')
+                .is_some_and(|(_, host)| host.eq_ignore_ascii_case(authority))
+            {
                 continue;
             }
             match slot {
@@ -139,7 +158,10 @@ impl MentionTags {
                 _ => {}
             }
         }
-        candidates.into_iter().filter_map(|(acct, url)| Some((acct, url.flatten()?.into()))).collect()
+        candidates
+            .into_iter()
+            .filter_map(|(acct, url)| Some((acct, url.flatten()?.into())))
+            .collect()
     }
 
     fn marked(&self, profile: &url::Url, children: &[HtmlInline]) -> Option<Binding> {
@@ -150,8 +172,15 @@ impl MentionTags {
         // an unrecognized third-party URL alone is not evidence of an account.
         let name = label.split_whitespace().next()?;
         let candidate = mention_acct(name, Some(authority), &self.local_domain)?;
-        if let Some(entry) = self.entries.values()
-            .filter(|entry| entry.acct.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&candidate)))
+        if let Some(entry) = self
+            .entries
+            .values()
+            .filter(|entry| {
+                entry
+                    .acct
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&candidate))
+            })
             .max_by_key(|entry| entry.indexed)
         {
             return Some(entry.clone());
@@ -162,9 +191,15 @@ impl MentionTags {
         let name = path
             .strip_prefix("/@")
             .or_else(|| path.strip_prefix("/users/"))?;
-        let (user, domain) = candidate.split_once('@').unwrap_or((&candidate, &self.local_domain));
-        (authority.eq_ignore_ascii_case(domain) && name.eq_ignore_ascii_case(user))
-            .then_some(Binding { acct: Some(candidate), indexed: false })
+        let (user, domain) = candidate
+            .split_once('@')
+            .unwrap_or((&candidate, &self.local_domain));
+        (authority.eq_ignore_ascii_case(domain) && name.eq_ignore_ascii_case(user)).then_some(
+            Binding {
+                acct: Some(candidate),
+                indexed: false,
+            },
+        )
     }
 
     pub(super) fn project(
@@ -181,7 +216,10 @@ impl MentionTags {
                 return binding.into_inline(url, children);
             }
         }
-        HtmlInline::Link { url: url.into(), children }
+        HtmlInline::Link {
+            url: url.into(),
+            children,
+        }
     }
 }
 
@@ -198,11 +236,20 @@ mod tests {
             "name": "@haru@peer.example",
         });
         let declared = MentionTags::declared(&tag);
-        let tags = MentionTags::bind(&declared, &BTreeMap::new(), Some("author.example"), "local.example");
-        let good = r#"<a href="https://peer.example/@haru" class="u-url mention">@Haru@Peer.Example</a>"#;
+        let tags = MentionTags::bind(
+            &declared,
+            &BTreeMap::new(),
+            Some("author.example"),
+            "local.example",
+        );
+        let good =
+            r#"<a href="https://peer.example/@haru" class="u-url mention">@Haru@Peer.Example</a>"#;
         assert_eq!(
             tags.mfm_profile_urls(good),
-            BTreeMap::from([("haru@peer.example".into(), "https://peer.example/@haru".into())])
+            BTreeMap::from([(
+                "haru@peer.example".into(),
+                "https://peer.example/@haru".into()
+            )])
         );
         for html in [
             "",
@@ -213,12 +260,17 @@ mod tests {
         ] {
             assert!(tags.mfm_profile_urls(html).is_empty(), "{html}");
         }
-        let conflict = r#"<a class="mention" href="https://peer.example/other">@haru@peer.example</a>"#;
-        assert!(tags.mfm_profile_urls(&format!("{good}{conflict}")).is_empty());
+        let conflict =
+            r#"<a class="mention" href="https://peer.example/other">@haru@peer.example</a>"#;
+        assert!(tags
+            .mfm_profile_urls(&format!("{good}{conflict}"))
+            .is_empty());
         assert!(MentionTags::default().mfm_profile_urls(good).is_empty());
         let known = BTreeMap::from([(declared[0].0.clone(), Some("Haru@peer.example".into()))]);
-        assert!(MentionTags::bind(&declared, &known, Some("author.example"), "local.example")
-            .mfm_profile_urls(good)
-            .is_empty());
+        assert!(
+            MentionTags::bind(&declared, &known, Some("author.example"), "local.example")
+                .mfm_profile_urls(good)
+                .is_empty()
+        );
     }
 }

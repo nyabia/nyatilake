@@ -45,18 +45,30 @@ fn local_note_text_requires_a_presentation_module_and_capability() {
 #[test]
 fn manifest_rejects_unapproved_surface_and_path_escape() {
     for (field, value) in [
-        ("id", json!("org.Example")), ("id", json!("example.-test")),
-        ("version", json!("01.2.3")), ("version", json!("1.0")),
-        ("capabilities", json!(["profile", "profile"])), ("capabilities", json!(["profile", "network"])),
+        ("id", json!("org.Example")),
+        ("id", json!("example.-test")),
+        ("version", json!("01.2.3")),
+        ("version", json!("1.0")),
+        ("capabilities", json!(["profile", "profile"])),
+        ("capabilities", json!(["profile", "network"])),
         ("capabilities", json!([])),
         ("license", json!("not-an-spdx-license")),
         ("webapp", json!({"script": "pack.js"})),
     ] {
         let mut manifest = fixture();
         manifest[field] = value;
-        assert!(parse(&manifest).is_err(), "accepted invalid {field}: {manifest}");
+        assert!(
+            parse(&manifest).is_err(),
+            "accepted invalid {field}: {manifest}"
+        );
     }
-    for path in ["../pack.wasm", "bin/../pack.wasm", "\\pack.wasm", "/pack.wasm", "pack.js"] {
+    for path in [
+        "../pack.wasm",
+        "bin/../pack.wasm",
+        "\\pack.wasm",
+        "/pack.wasm",
+        "pack.js",
+    ] {
         let mut manifest = fixture();
         manifest["capabilities"] = json!(["profile", "presentation"]);
         manifest["webapp"] = json!({"module": path});
@@ -67,7 +79,8 @@ fn manifest_rejects_unapproved_surface_and_path_escape() {
 
 #[test]
 fn attachment_action_requires_a_supported_point_capability_and_editor() {
-    let bundled: Value = serde_json::from_slice(include_bytes!("../../../plugins/nyatidraw/manifest.json")).unwrap();
+    let bundled: Value =
+        serde_json::from_slice(include_bytes!("../../../plugins/nyatidraw/manifest.json")).unwrap();
     let manifest = parse(&bundled).unwrap();
     assert!(manifest.server.is_none());
     assert!(manifest.webapp.as_ref().unwrap().module.is_none());
@@ -86,7 +99,10 @@ fn attachment_action_requires_a_supported_point_capability_and_editor() {
     ] {
         let mut invalid = bundled.clone();
         invalid["webapp"]["actions"][0][field] = value;
-        assert!(parse(&invalid).is_err(), "accepted invalid {field}: {invalid}");
+        assert!(
+            parse(&invalid).is_err(),
+            "accepted invalid {field}: {invalid}"
+        );
     }
 
     let mut invalid = bundled.clone();
@@ -100,12 +116,19 @@ fn attachment_action_requires_a_supported_point_capability_and_editor() {
 
 #[test]
 fn deck_widget_declarations_require_the_capability_and_unique_local_assets() {
-    let bundled: Value = serde_json::from_slice(include_bytes!("../../../plugins/deck-clock/manifest.json")).unwrap();
+    let bundled: Value =
+        serde_json::from_slice(include_bytes!("../../../plugins/deck-clock/manifest.json"))
+            .unwrap();
     let valid = parse(&bundled).unwrap();
     let web = valid.webapp.unwrap();
     assert!(web.module.is_none());
-    assert_eq!(web.widgets.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
-        ["local-clock", "monthly-calendar", "app-shortcuts"]);
+    assert_eq!(
+        web.widgets
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        ["local-clock", "monthly-calendar", "app-shortcuts"]
+    );
     let mut missing_grant = bundled.clone();
     missing_grant["capabilities"] = json!(["presentation"]);
     assert!(parse(&missing_grant).is_err());
@@ -115,7 +138,11 @@ fn deck_widget_declarations_require_the_capability_and_unique_local_assets() {
     widgets.push(widgets[0].clone());
     assert!(parse(&duplicate).is_err());
 
-    for path in ["https://example.org/widget.json", "../clock.json", "script.js"] {
+    for path in [
+        "https://example.org/widget.json",
+        "../clock.json",
+        "script.js",
+    ] {
         let mut outside = bundled.clone();
         outside["webapp"]["widgets"][0]["module"] = json!(path);
         assert!(parse(&outside).is_err(), "accepted {path}");
@@ -128,17 +155,41 @@ fn site_separation_uses_icann_and_private_suffixes() {
     use url::Url;
 
     for (app, editor, separate) in [
-        ("https://app.example.co.uk", "https://draw.example.co.uk:8443", false),
-        ("https://app.example.co.uk", "https://draw.other.co.uk", true),
-        ("https://app.example.co.uk", "https://APP.example.co.uk.", false),
-        ("https://app.alice.github.io", "https://draw.alice.github.io", false),
+        (
+            "https://app.example.co.uk",
+            "https://draw.example.co.uk:8443",
+            false,
+        ),
+        (
+            "https://app.example.co.uk",
+            "https://draw.other.co.uk",
+            true,
+        ),
+        (
+            "https://app.example.co.uk",
+            "https://APP.example.co.uk.",
+            false,
+        ),
+        (
+            "https://app.alice.github.io",
+            "https://draw.alice.github.io",
+            false,
+        ),
         ("https://app.alice.github.io", "https://bob.github.io", true),
         ("https://app.alice.github.io", "https://github.io", false),
         ("http://localhost:8080", "https://bob.github.io", true),
         ("https://app.example.org", "http://draw.example.net", false),
-        ("https://app.example.org", "https://user@draw.example.net", false),
+        (
+            "https://app.example.org",
+            "https://user@draw.example.net",
+            false,
+        ),
     ] {
-        assert_eq!(separate_site(&Url::parse(app).unwrap(), &Url::parse(editor).unwrap()), separate, "{app}: {editor}");
+        assert_eq!(
+            separate_site(&Url::parse(app).unwrap(), &Url::parse(editor).unwrap()),
+            separate,
+            "{app}: {editor}"
+        );
     }
 }
 
@@ -158,7 +209,10 @@ fn properties_cannot_claim_fixed_activitypub_meanings() {
         let property = &mut manifest["federation"]["properties"][0];
         property["iri"] = json!(iri);
         property["term"] = json!(term);
-        assert!(parse(&manifest).is_err(), "accepted protected meaning {iri} / {term:?}");
+        assert!(
+            parse(&manifest).is_err(),
+            "accepted protected meaning {iri} / {term:?}"
+        );
     }
     let mut manifest = fixture();
     manifest["federation"]["properties"] = json!([
@@ -187,13 +241,20 @@ fn declaration_cannot_repeat_an_iri_or_a_legacy_term() {
 fn admin_page_requires_capability_and_rejects_service_workers_or_external_paths() {
     let mut manifest = fixture();
     manifest["capabilities"] = json!(["profile", "admin-page"]);
-    manifest["admin_page"] = json!({"entry": "admin/index.html", "assets": ["admin/main.js", "admin/main.css"]});
+    manifest["admin_page"] =
+        json!({"entry": "admin/index.html", "assets": ["admin/main.js", "admin/main.css"]});
     assert!(parse(&manifest).is_ok());
 
     manifest["capabilities"] = json!(["profile"]);
     assert!(parse(&manifest).is_err());
     manifest["capabilities"] = json!(["profile", "admin-page"]);
-    for path in ["https://example.test/admin.js", "../admin.js", "admin/sw.js", "admin/service-worker.js", "admin/main.json"] {
+    for path in [
+        "https://example.test/admin.js",
+        "../admin.js",
+        "admin/sw.js",
+        "admin/service-worker.js",
+        "admin/main.json",
+    ] {
         manifest["admin_page"]["entry"] = json!(path);
         assert!(parse(&manifest).is_err(), "accepted admin page path {path}");
     }

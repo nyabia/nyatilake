@@ -6,7 +6,7 @@ use crate::{
         note::{Note, Reaction, ReactionParticipantPage},
     },
     ui::{
-        i18n::{Message, reaction_chip_label},
+        i18n::{reaction_chip_label, Message},
         note_navigation::{local_domain, profile_link},
         shared::{Avatar, DisplayName, ReactionLabel},
     },
@@ -14,7 +14,10 @@ use crate::{
 use dioxus::{core::current_scope_id, prelude::*};
 use lucide_dioxus::{Minus, Plus, Users, X};
 
-const REACTION_POPOVER: Asset = asset!("/assets/reaction-people.js", AssetOptions::js().with_minify(false));
+const REACTION_POPOVER: Asset = asset!(
+    "/assets/reaction-people.js",
+    AssetOptions::js().with_minify(false)
+);
 
 pub(in crate::ui) fn reaction_people_id(note: &Note) -> Option<String> {
     (!note.reactions.is_empty()).then(|| format!("reaction-people-{}", current_scope_id().0))
@@ -24,7 +27,13 @@ pub(in crate::ui) fn reaction_people_id(note: &Note) -> Option<String> {
 enum View {
     #[default]
     Closed,
-    #[cfg_attr(not(all(feature = "web", target_arch = "wasm32")), expect(dead_code, reason = "Only a browser popover event identifies the inspected emoji"))]
+    #[cfg_attr(
+        not(all(feature = "web", target_arch = "wasm32")),
+        expect(
+            dead_code,
+            reason = "Only a browser popover event identifies the inspected emoji"
+        )
+    )]
     Chip(String),
     All(Option<String>),
 }
@@ -43,7 +52,9 @@ pub(in crate::ui) fn ReactionPeople(
     let active = match &*current {
         View::Closed => None,
         View::Chip(emoji) => reactions.iter().find(|r| &r.emoji == emoji),
-        View::All(emoji) => emoji.as_ref().and_then(|emoji| reactions.iter().find(|r| &r.emoji == emoji))
+        View::All(emoji) => emoji
+            .as_ref()
+            .and_then(|emoji| reactions.iter().find(|r| &r.emoji == emoji))
             .or_else(|| reactions.first()),
     };
     let people = Message::ReactionPeople.text();
@@ -110,7 +121,8 @@ pub(in crate::ui) fn ReactionPeople(
 }
 
 fn can_toggle(reaction: &Reaction) -> bool {
-    reaction.mine || nyatilake_mfm::is_display_emoji(&reaction.emoji)
+    reaction.mine
+        || nyatilake_mfm::is_display_emoji(&reaction.emoji)
         || (local_emoji_name(&reaction.emoji).is_some() && reaction.icon_url.is_some())
 }
 
@@ -126,8 +138,11 @@ fn ReactionContent(reaction: Reaction) -> Element {
 
 #[component]
 fn ReactionPreview(emoji: String, icon_url: Option<String>) -> Element {
-    let label = local_emoji_name(&emoji).map(|_| local_domain()).filter(|host| !host.is_empty())
-        .map(|host| format!("{emoji} · {host}")).unwrap_or_else(|| emoji.clone());
+    let label = local_emoji_name(&emoji)
+        .map(|_| local_domain())
+        .filter(|host| !host.is_empty())
+        .map(|host| format!("{emoji} · {host}"))
+        .unwrap_or_else(|| emoji.clone());
     rsx! {
         EmojiInfo { label, glyph: rsx! { ReactionLabel { emoji, icon_url } } }
     }
@@ -139,13 +154,18 @@ fn popover_view(event: ToggleEvent) -> View {
         use dioxus::web::WebEventExt;
         use web_sys::{wasm_bindgen::JsCast, Element};
 
-        let Some(event) = event.data().try_as_web_event().and_then(|event| event.dyn_into::<web_sys::ToggleEvent>().ok()) else {
+        let Some(event) = event
+            .data()
+            .try_as_web_event()
+            .and_then(|event| event.dyn_into::<web_sys::ToggleEvent>().ok())
+        else {
             return View::Closed;
         };
         if event.new_state() != "open" {
             return View::Closed;
         }
-        event.target()
+        event
+            .target()
             .and_then(|target| target.dyn_into::<Element>().ok())
             .and_then(|element| element.get_attribute("data-inspect-emoji"))
             .map_or(View::All(None), View::Chip)
@@ -163,7 +183,9 @@ fn PeoplePage(note_id: String, emoji: String) -> Element {
     let mut busy = use_signal(|| false);
     let mut failed = use_signal(|| false);
     let fetch = use_callback(move |before: Option<String>| {
-        if *busy.peek() { return; }
+        if *busy.peek() {
+            return;
+        }
         let note_id = note_id.clone();
         let emoji = emoji.clone();
         busy.set(true);

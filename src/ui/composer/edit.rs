@@ -21,7 +21,10 @@ pub(in crate::ui) struct EditSession {
     pub(super) revision: Option<i32>,
     pub(super) working: bool,
     pub(super) conflict: bool,
-    pub(super) latest: Option<(NoteRevision, std::collections::BTreeMap<String, serde_json::Value>)>,
+    pub(super) latest: Option<(
+        NoteRevision,
+        std::collections::BTreeMap<String, serde_json::Value>,
+    )>,
     pub(super) preview_files: Option<Vec<PendingFile>>,
     pub(super) error: Option<String>,
 }
@@ -45,7 +48,10 @@ impl AppState {
     pub(in crate::ui) fn suspend_edit(mut self) {
         if let Some(id) = self.composer_edit.write().take() {
             let mut sessions = self.edit_sessions.write();
-            if sessions.get(&id).is_some_and(|s| !s.dirty() && !s.working && s.error.is_none()) {
+            if sessions
+                .get(&id)
+                .is_some_and(|s| !s.dirty() && !s.working && s.error.is_none())
+            {
                 sessions.remove(&id);
             }
         }
@@ -72,9 +78,12 @@ impl AppState {
         let session = sessions.entry(id.clone()).or_default();
         session.public_id = public_id;
         if let Some(attachments) = attachments {
-            session.preview_files = Some(attachments.into_iter().map(PendingFile::stored).collect());
+            session.preview_files =
+                Some(attachments.into_iter().map(PendingFile::stored).collect());
         }
-        let load = !session.dirty() && !session.working && !session.conflict
+        let load = !session.dirty()
+            && !session.working
+            && !session.conflict
             && (session.revision.is_none() || session.error.is_none());
         drop(sessions);
         if load {
@@ -137,13 +146,19 @@ impl AppState {
                         }
                     }
                     Ok(_) => session.error = Some(Message::EditUnavailable.text()),
-                    Err(err) => session.error = Some(format!("{} {err}", Message::EditLoadFailed.text())),
+                    Err(err) => {
+                        session.error = Some(format!("{} {err}", Message::EditLoadFailed.text()))
+                    }
                 }
             });
 
             if missing_media {
                 if let Some(note) = lookup_note(id.clone(), generation, viewer).await {
-                    let files = note.attachments.into_iter().map(PendingFile::stored).collect();
+                    let files = note
+                        .attachments
+                        .into_iter()
+                        .map(PendingFile::stored)
+                        .collect();
                     self.update_edit(&id, |session| session.preview_files = Some(files));
                 }
             }
@@ -164,8 +179,15 @@ impl AppState {
             }
             session.error = None;
             session.working = true;
-            (revision, session.text.clone(), session.cw_open.then(|| session.cw.clone()),
-                session.allow_quotes_dirty.then_some(session.allow_quotes).flatten())
+            (
+                revision,
+                session.text.clone(),
+                session.cw_open.then(|| session.cw.clone()),
+                session
+                    .allow_quotes_dirty
+                    .then_some(session.allow_quotes)
+                    .flatten(),
+            )
         };
         let generation = self.composer_draft.generation;
         let viewer = *generation.peek();
@@ -177,7 +199,8 @@ impl AppState {
             match result {
                 Ok(()) => {
                     self.edit_sessions.write().remove(&id);
-                    if *self.composer_open.peek() && self.composer_edit.peek().as_ref() == Some(&id) {
+                    if *self.composer_open.peek() && self.composer_edit.peek().as_ref() == Some(&id)
+                    {
                         self.close_composer();
                     }
                     // Editing can transform source or mentions on the server.

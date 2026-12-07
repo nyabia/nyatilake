@@ -21,7 +21,11 @@ pub(in crate::ui) fn SearchSelect(
     let list_id = format!("{id}-list");
     let current_id = format!("{id}-current");
     let results = use_memo(move || {
-        if open() { search.call((query(), RESULT_LIMIT)) } else { Vec::new() }
+        if open() {
+            search.call((query(), RESULT_LIMIT))
+        } else {
+            Vec::new()
+        }
     });
     let begin = use_callback(move |()| {
         if !open() {
@@ -51,7 +55,11 @@ pub(in crate::ui) fn SearchSelect(
     let previous = value.clone();
     let options = results.read();
     let highlighted = active().filter(|&index| index < options.len());
-    let descriptions = if expanded { format!("{described_by} {current_id}") } else { described_by };
+    let descriptions = if expanded {
+        format!("{described_by} {current_id}")
+    } else {
+        described_by
+    };
     rsx! {
         div { class: "search-select",
             input { id, r#type: "text", role: "combobox", autocomplete: "off", spellcheck: "false",

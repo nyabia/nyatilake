@@ -32,7 +32,10 @@ pub(crate) async fn failures(before: Option<i64>) -> Result<QueueFailurePage, Se
     page(&mut conn, before).await
 }
 
-async fn page(conn: &mut AsyncPgConnection, before: Option<i64>) -> Result<QueueFailurePage, ServerFnError> {
+async fn page(
+    conn: &mut AsyncPgConnection,
+    before: Option<i64>,
+) -> Result<QueueFailurePage, ServerFnError> {
     let rows = load(conn, before).await?;
     let has_more = rows.len() > PAGE_SIZE as usize;
     let now = Utc::now();
@@ -41,7 +44,9 @@ async fn page(conn: &mut AsyncPgConnection, before: Option<i64>) -> Result<Queue
         .take(PAGE_SIZE as usize)
         .map(|row| present(row, now))
         .collect();
-    let next_before = has_more.then(|| items.last().map(|item| item.sequence)).flatten();
+    let next_before = has_more
+        .then(|| items.last().map(|item| item.sequence))
+        .flatten();
     Ok(QueueFailurePage { items, next_before })
 }
 
@@ -54,9 +59,9 @@ pub(crate) async fn failure(sequence: i64) -> Result<QueueFailure, ServerFnError
 }
 
 async fn one(conn: &mut AsyncPgConnection, sequence: i64) -> Result<QueueFailure, ServerFnError> {
-    let row = single(conn, sequence).await?.ok_or_else(|| {
-        auth::error(404, "발송 기록이 없거나 보관 기간이 지났습니다.")
-    })?;
+    let row = single(conn, sequence)
+        .await?
+        .ok_or_else(|| auth::error(404, "발송 기록이 없거나 보관 기간이 지났습니다."))?;
     Ok(present(row, Utc::now()))
 }
 
@@ -139,7 +144,13 @@ fn present(row: FailureRow, now: DateTime<Utc>) -> QueueFailure {
         peer_host: peer_host(&inbox),
         activity_kind: activity_kind(activity.as_deref()),
         reason: safe_reason(last_error.as_deref()),
-        state: state(delivered_at, failed_at, leased_until, last_error.as_deref(), now),
+        state: state(
+            delivered_at,
+            failed_at,
+            leased_until,
+            last_error.as_deref(),
+            now,
+        ),
         failed_at,
         next_attempt_at: (delivered_at.is_none() && failed_at.is_none()).then_some(next_attempt_at),
         can_retry: can_retry(
@@ -204,8 +215,10 @@ fn peer_host(inbox: &str) -> Option<String> {
 
 fn activity_kind(kind: Option<&str>) -> String {
     match kind {
-        Some(kind @ ("Create" | "Update" | "Delete" | "Announce" | "Follow" | "Accept"
-        | "Reject" | "Undo" | "Like" | "EmojiReact" | "Add" | "Remove")) => kind.to_owned(),
+        Some(
+            kind @ ("Create" | "Update" | "Delete" | "Announce" | "Follow" | "Accept" | "Reject"
+            | "Undo" | "Like" | "EmojiReact" | "Add" | "Remove"),
+        ) => kind.to_owned(),
         _ => "Other".to_owned(),
     }
 }
@@ -238,12 +251,18 @@ mod tests {
         assert_eq!(safe_reason(None), "");
         assert_eq!(safe_reason(Some("HTTP 503")), "HTTP 503");
         assert_eq!(safe_reason(Some("HTTP 429")), "HTTP 429");
-        assert_eq!(safe_reason(Some("delivery unavailable")), "delivery unavailable");
+        assert_eq!(
+            safe_reason(Some("delivery unavailable")),
+            "delivery unavailable"
+        );
         assert_eq!(
             safe_reason(Some("recipient no longer permitted")),
             "recipient no longer permitted"
         );
-        assert_eq!(safe_reason(Some("connection refused by 10.0.0.2:443")), "delivery error");
+        assert_eq!(
+            safe_reason(Some("connection refused by 10.0.0.2:443")),
+            "delivery error"
+        );
         assert_eq!(safe_reason(Some("HTTP 5000")), "delivery error");
         assert_eq!(safe_reason(Some("HTTP abc")), "delivery error");
     }
@@ -258,8 +277,14 @@ mod tests {
 
     #[test]
     fn peer_host_keeps_only_the_hostname() {
-        assert_eq!(peer_host("https://peer.example/users/a/inbox"), Some("peer.example".to_owned()));
-        assert_eq!(peer_host("https://peer.example:8443/inbox?x=1"), Some("peer.example".to_owned()));
+        assert_eq!(
+            peer_host("https://peer.example/users/a/inbox"),
+            Some("peer.example".to_owned())
+        );
+        assert_eq!(
+            peer_host("https://peer.example:8443/inbox?x=1"),
+            Some("peer.example".to_owned())
+        );
         assert_eq!(peer_host("not a url"), None);
     }
 
@@ -267,9 +292,30 @@ mod tests {
     fn states_are_stable_tokens() {
         let now = Utc::now();
         assert_eq!(state(Some(now), None, None, None, now), "delivered");
-        assert_eq!(state(None, Some(now), None, Some("recipient no longer permitted"), now), "cancelled");
-        assert_eq!(state(None, Some(now), None, Some("HTTP 500"), now), "failed");
-        assert_eq!(state(None, None, Some(now + TimeDelta::minutes(1)), Some("HTTP 500"), now), "leased");
+        assert_eq!(
+            state(
+                None,
+                Some(now),
+                None,
+                Some("recipient no longer permitted"),
+                now
+            ),
+            "cancelled"
+        );
+        assert_eq!(
+            state(None, Some(now), None, Some("HTTP 500"), now),
+            "failed"
+        );
+        assert_eq!(
+            state(
+                None,
+                None,
+                Some(now + TimeDelta::minutes(1)),
+                Some("HTTP 500"),
+                now
+            ),
+            "leased"
+        );
         assert_eq!(state(None, None, None, Some("HTTP 500"), now), "retrying");
         assert_eq!(state(None, None, None, None, now), "queued");
     }
@@ -277,20 +323,79 @@ mod tests {
     #[test]
     fn retry_eligibility_matches_the_endpoint() {
         let now = Utc::now();
-        assert!(can_retry(None, Some(now), None, None, Some("HTTP 500"), false, now));
-        assert!(!can_retry(None, Some(now), None, None, Some("recipient no longer permitted"), false, now));
-        assert!(!can_retry(Some(now), Some(now), None, None, Some("HTTP 500"), false, now));
-        assert!(!can_retry(None, Some(now), Some(now + TimeDelta::minutes(1)), None, Some("HTTP 500"), false, now));
-        assert!(!can_retry(None, Some(now), None, Some(now + TimeDelta::seconds(30)), Some("HTTP 500"), false, now));
-        assert!(!can_retry(None, Some(now), None, None, Some("HTTP 500"), true, now));
-        assert!(!can_retry(None, Some(now - TimeDelta::days(8)), None, None, Some("HTTP 500"), false, now));
+        assert!(can_retry(
+            None,
+            Some(now),
+            None,
+            None,
+            Some("HTTP 500"),
+            false,
+            now
+        ));
+        assert!(!can_retry(
+            None,
+            Some(now),
+            None,
+            None,
+            Some("recipient no longer permitted"),
+            false,
+            now
+        ));
+        assert!(!can_retry(
+            Some(now),
+            Some(now),
+            None,
+            None,
+            Some("HTTP 500"),
+            false,
+            now
+        ));
+        assert!(!can_retry(
+            None,
+            Some(now),
+            Some(now + TimeDelta::minutes(1)),
+            None,
+            Some("HTTP 500"),
+            false,
+            now
+        ));
+        assert!(!can_retry(
+            None,
+            Some(now),
+            None,
+            Some(now + TimeDelta::seconds(30)),
+            Some("HTTP 500"),
+            false,
+            now
+        ));
+        assert!(!can_retry(
+            None,
+            Some(now),
+            None,
+            None,
+            Some("HTTP 500"),
+            true,
+            now
+        ));
+        assert!(!can_retry(
+            None,
+            Some(now - TimeDelta::days(8)),
+            None,
+            None,
+            Some("HTTP 500"),
+            false,
+            now
+        ));
         assert!(!can_retry(None, None, None, None, None, false, now));
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn page_is_keyset_ordered_and_hides_payload_and_uris() {
-        use crate::server::{db, schema::{accounts, federation_deliveries as d}};
+        use crate::server::{
+            db,
+            schema::{accounts, federation_deliveries as d},
+        };
         use diesel_async::{AsyncConnection, AsyncPgConnection};
 
         let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
@@ -311,9 +416,24 @@ mod tests {
         let now = Utc::now();
         let mut sequences = Vec::new();
         for (id, inbox, error, failed) in [
-            ("older", "https://old.example:8443/users/a/inbox?x=1", "HTTP 500", Some(now)),
-            ("cancelled", "https://gone.example/inbox", "recipient no longer permitted", Some(now)),
-            ("retryable", "https://peer.example/inbox", "connection refused by 10.0.0.2", Some(now)),
+            (
+                "older",
+                "https://old.example:8443/users/a/inbox?x=1",
+                "HTTP 500",
+                Some(now),
+            ),
+            (
+                "cancelled",
+                "https://gone.example/inbox",
+                "recipient no longer permitted",
+                Some(now),
+            ),
+            (
+                "retryable",
+                "https://peer.example/inbox",
+                "connection refused by 10.0.0.2",
+                Some(now),
+            ),
             ("later", "https://peer.example/inbox", "HTTP 502", None),
         ] {
             let seq = diesel::insert_into(d::table)
@@ -322,7 +442,8 @@ mod tests {
                     d::actor_id.eq("failure_actor"),
                     d::inbox_uri.eq(inbox),
                     d::activity_uri.eq(id),
-                    d::activity.eq(serde_json::json!({"type": "Create", "object": {"content": "x"}})),
+                    d::activity
+                        .eq(serde_json::json!({"type": "Create", "object": {"content": "x"}})),
                     d::last_error.eq(error),
                     d::failed_at.eq(failed),
                     d::attempt_count.eq(2),
@@ -336,7 +457,12 @@ mod tests {
 
         let first_page = page(&mut conn, None).await.unwrap();
         assert_eq!(
-            first_page.items.iter().take(4).map(|item| item.sequence).collect::<Vec<_>>(),
+            first_page
+                .items
+                .iter()
+                .take(4)
+                .map(|item| item.sequence)
+                .collect::<Vec<_>>(),
             vec![sequences[3], sequences[2], sequences[1], sequences[0]],
         );
         assert_eq!(first_page.items[0].state, "retrying");
@@ -363,7 +489,10 @@ mod tests {
 
         // After a retry clears the marker, the live state is still readable.
         diesel::update(d::table.find("retryable"))
-            .set((d::failed_at.eq(None::<DateTime<Utc>>), d::last_error.eq("HTTP 503")))
+            .set((
+                d::failed_at.eq(None::<DateTime<Utc>>),
+                d::last_error.eq("HTTP 503"),
+            ))
             .execute(&mut conn)
             .await
             .unwrap();

@@ -1,7 +1,8 @@
 pub mod follows;
 
 use super::{
-    accounts::UserRow, auth, db, notifications, outbox,
+    accounts::UserRow,
+    auth, db, notifications, outbox,
     schema::{
         account_follow_policies, accounts, blocks, federation_actors,
         federation_follows as requests_table, follows as follow_rows, mutes,
@@ -51,8 +52,11 @@ pub async fn relationship(
     let actor_locked = diesel::select(diesel::dsl::exists(
         federation_actors::table
             .filter(federation_actors::account_id.eq(target))
-            .filter(federation_actors::raw_json.retrieve_as_object("manuallyApprovesFollowers")
-                .eq(serde_json::Value::Bool(true))),
+            .filter(
+                federation_actors::raw_json
+                    .retrieve_as_object("manuallyApprovesFollowers")
+                    .eq(serde_json::Value::Bool(true)),
+            ),
     ))
     .get_result::<bool>(conn)
     .await
@@ -88,49 +92,109 @@ pub async fn set_as(
     }
     let mut conn = db::connection().await?;
 
-    (*conn).transaction::<(), db::TransactionError, _>(async |conn| {
-        follows::lock_relationship(conn, &current.id, &target).await?;
-        outbox::ensure_outbox_budget(conn).await?;
+    (*conn)
+        .transaction::<(), db::TransactionError, _>(async |conn| {
+            follows::lock_relationship(conn, &current.id, &target).await?;
+            outbox::ensure_outbox_budget(conn).await?;
 
-        if let Some(blocked) = blocked {
-            if blocked {
-                if super::config().federation_enabled {
-                    super::federation::outgoing::enqueue_follow(conn, &current.id, &target, false).await?;
-                    super::federation::outgoing::follow_response(conn,&target,&current.id,false).await?;
+            if let Some(blocked) = blocked {
+                if blocked {
+                    if super::config().federation_enabled {
+                        super::federation::outgoing::enqueue_follow(
+                            conn,
+                            &current.id,
+                            &target,
+                            false,
+                        )
+                        .await?;
+                        super::federation::outgoing::follow_response(
+                            conn,
+                            &target,
+                            &current.id,
+                            false,
+                        )
+                        .await?;
+                    }
+                    diesel::insert_into(blocks::table)
+                        .values((
+                            blocks::blocker_id.eq(&current.id),
+                            blocks::blocked_id.eq(&target),
+                        ))
+                        .on_conflict_do_nothing()
+                        .execute(conn)
+                        .await
+                        .map_err(db::internal)?;
+                    diesel::delete(
+                        follow_rows::table.filter(
+                            follow_rows::follower_id
+                                .eq(&current.id)
+                                .and(follow_rows::followee_id.eq(&target))
+                                .or(follow_rows::follower_id
+                                    .eq(&target)
+                                    .and(follow_rows::followee_id.eq(&current.id))),
+                        ),
+                    )
+                    .execute(conn)
+                    .await
+                    .map_err(db::internal)?;
+                    diesel::delete(
+                        requests_table::table.filter(
+                            requests_table::follower_id
+                                .eq(&current.id)
+                                .and(requests_table::followee_id.eq(&target))
+                                .or(requests_table::follower_id
+                                    .eq(&target)
+                                    .and(requests_table::followee_id.eq(&current.id))),
+                        ),
+                    )
+                    .execute(conn)
+                    .await
+                    .map_err(db::internal)?;
+                } else {
+                    diesel::delete(blocks::table.find((&current.id, &target)))
+                        .execute(conn)
+                        .await
+                        .map_err(db::internal)?;
                 }
-                diesel::insert_into(blocks::table)
-                    .values((blocks::blocker_id.eq(&current.id), blocks::blocked_id.eq(&target)))
-                    .on_conflict_do_nothing().execute(conn).await.map_err(db::internal)?;
-                diesel::delete(follow_rows::table.filter(
-                    follow_rows::follower_id.eq(&current.id).and(follow_rows::followee_id.eq(&target))
-                        .or(follow_rows::follower_id.eq(&target).and(follow_rows::followee_id.eq(&current.id))),
-                )).execute(conn).await.map_err(db::internal)?;
-                diesel::delete(requests_table::table.filter(
-                    requests_table::follower_id.eq(&current.id).and(requests_table::followee_id.eq(&target))
-                        .or(requests_table::follower_id.eq(&target).and(requests_table::followee_id.eq(&current.id))),
-                )).execute(conn).await.map_err(db::internal)?;
-            } else {
-                diesel::delete(blocks::table.find((&current.id, &target))).execute(conn).await.map_err(db::internal)?;
+                outbox::emit_event(
+                    conn,
+                    "relationship.changed",
+                    &target,
+                    1,
+                    serde_json::json!({"account_id":target,"target_id":current.id}),
+                )
+                .await?;
             }
-            outbox::emit_event(conn, "relationship.changed", &target, 1,
-                serde_json::json!({"account_id":target,"target_id":current.id})).await?;
-        }
 
-        if let Some(muted) = muted {
-            if muted {
-                diesel::insert_into(mutes::table)
-                    .values((mutes::muter_id.eq(&current.id), mutes::muted_id.eq(&target)))
-                    .on_conflict_do_nothing().execute(conn).await.map_err(db::internal)?;
-            } else {
-                diesel::delete(mutes::table.find((&current.id, &target))).execute(conn).await.map_err(db::internal)?;
+            if let Some(muted) = muted {
+                if muted {
+                    diesel::insert_into(mutes::table)
+                        .values((mutes::muter_id.eq(&current.id), mutes::muted_id.eq(&target)))
+                        .on_conflict_do_nothing()
+                        .execute(conn)
+                        .await
+                        .map_err(db::internal)?;
+                } else {
+                    diesel::delete(mutes::table.find((&current.id, &target)))
+                        .execute(conn)
+                        .await
+                        .map_err(db::internal)?;
+                }
             }
-        }
-        // A block removes old subscriptions. Unblocking never recreates them.
+            // A block removes old subscriptions. Unblocking never recreates them.
 
-        outbox::emit_event(conn, "relationship.changed", &current.id, 1,
-            serde_json::json!({"account_id":current.id,"target_id":target})).await?;
-        Ok(())
-    }).await.map_err(|e| e.0)?;
+            outbox::emit_event(
+                conn,
+                "relationship.changed",
+                &current.id,
+                1,
+                serde_json::json!({"account_id":current.id,"target_id":target}),
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.0)?;
 
     drop(conn);
     get_as(&current.id, &target).await
@@ -140,22 +204,44 @@ pub async fn set_locked(locked: bool) -> Result<bool, ServerFnError> {
     let user = auth::mutation_user().await?;
     auth::ensure_local_actor(&user)?;
     let mut conn = db::connection().await?;
-    (*conn).transaction::<_, db::TransactionError, _>(async |conn| {
-        accounts::table.find(&user.id).for_update().select(accounts::id).first::<String>(conn).await.map_err(db::internal)?;
-        outbox::ensure_outbox_budget(conn).await?;
-        diesel::insert_into(account_follow_policies::table)
-            .values((
-                account_follow_policies::account_id.eq(&user.id),
-                account_follow_policies::approval_required.eq(locked),
-                account_follow_policies::public_followers.eq(true),
-            ))
-            .on_conflict(account_follow_policies::account_id)
-            .do_update()
-            .set(account_follow_policies::approval_required.eq(diesel::upsert::excluded(account_follow_policies::approval_required)))
-            .execute(conn).await.map_err(db::internal)?;
-        outbox::emit_event(conn,"settings.updated",&user.id,1,serde_json::json!({"account_id":user.id})).await?;
-        Ok(locked)
-    }).await.map_err(|e| e.0)
+    (*conn)
+        .transaction::<_, db::TransactionError, _>(async |conn| {
+            accounts::table
+                .find(&user.id)
+                .for_update()
+                .select(accounts::id)
+                .first::<String>(conn)
+                .await
+                .map_err(db::internal)?;
+            outbox::ensure_outbox_budget(conn).await?;
+            diesel::insert_into(account_follow_policies::table)
+                .values((
+                    account_follow_policies::account_id.eq(&user.id),
+                    account_follow_policies::approval_required.eq(locked),
+                    account_follow_policies::public_followers.eq(true),
+                ))
+                .on_conflict(account_follow_policies::account_id)
+                .do_update()
+                .set(
+                    account_follow_policies::approval_required.eq(diesel::upsert::excluded(
+                        account_follow_policies::approval_required,
+                    )),
+                )
+                .execute(conn)
+                .await
+                .map_err(db::internal)?;
+            outbox::emit_event(
+                conn,
+                "settings.updated",
+                &user.id,
+                1,
+                serde_json::json!({"account_id":user.id}),
+            )
+            .await?;
+            Ok(locked)
+        })
+        .await
+        .map_err(|e| e.0)
 }
 
 pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, ServerFnError> {
@@ -167,7 +253,10 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
         .filter(requests_table::followee_id.eq(&user.id))
         .filter(requests_table::state.eq("pending"))
         .filter(accounts::is_suspended.eq(false))
-        .filter(diesel::dsl::not(federation_has_rule(accounts::host, "blocked")))
+        .filter(diesel::dsl::not(federation_has_rule(
+            accounts::host,
+            "blocked",
+        )))
         .into_boxed();
 
     if let Some(cursor) = before {
@@ -235,7 +324,6 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {
-
             let request = || {
                 requests_table::table
                     .filter(requests_table::request_id.eq(&request_id))
@@ -299,7 +387,9 @@ pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnEr
                     .await
                     .map_err(db::internal)?;
                 notifications::write::notify(conn, &user.id, &follower, "follow", None, "").await?;
-                if remote.0.is_none() { notifications::write::welcome_follower(conn, &follower, &user.id).await?; }
+                if remote.0.is_none() {
+                    notifications::write::welcome_follower(conn, &follower, &user.id).await?;
+                }
             }
 
             if approve && remote.0.is_some() {

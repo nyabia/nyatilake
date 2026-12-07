@@ -85,7 +85,10 @@ pub async fn import_known_emoji(
 }
 
 #[post("/api/admin/emojis/remote-detail")]
-pub async fn remote_emoji_detail(origin: String, name: String) -> Result<EmojiImport, ServerFnError> {
+pub async fn remote_emoji_detail(
+    origin: String,
+    name: String,
+) -> Result<EmojiImport, ServerFnError> {
     crate::server::emojis::from_misskey(origin, name).await
 }
 

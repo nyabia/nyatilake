@@ -33,7 +33,9 @@ const REJECTED: &str = "unsupported or redefined context term";
 pub(super) fn structured_term(key: &str) -> bool {
     // Scalar blurhash and the legacy move alias are not embedded objects.
     !matches!(key, "blurhash" | "movedToUri")
-        && (TABLE.reserved.contains(key) || TABLE.terms.contains_key(key) || TABLE.protects_iri(key))
+        && (TABLE.reserved.contains(key)
+            || TABLE.terms.contains_key(key)
+            || TABLE.protects_iri(key))
 }
 
 pub(super) fn check_entry(
@@ -58,7 +60,9 @@ pub(super) fn check_entry(
                     Some(definitions) if definitions.contains(value) => {}
                     Some(definitions) => {
                         ensure!(
-                            definitions.iter().any(|fixed| equivalent_definition(fixed, value, map)),
+                            definitions
+                                .iter()
+                                .any(|fixed| equivalent_definition(fixed, value, map)),
                             "{REJECTED}"
                         )
                     }
@@ -97,14 +101,21 @@ fn equivalent_definition(fixed: &Value, value: &Value, map: &Map<String, Value>)
                 return false;
             };
             if fixed.len() != value.len()
-                || fixed.iter().any(|(key, field)| key != "@id" && value.get(key) != Some(field))
+                || fixed
+                    .iter()
+                    .any(|(key, field)| key != "@id" && value.get(key) != Some(field))
             {
                 return false;
             }
             // A bundled compact IRI uses its fixed namespace, never an
             // incoming prefix declaration, when compared to a full IRI.
             if matches_iri(value_id, fixed_id, |prefix| {
-                TABLE.terms.get(prefix)?.first()?.as_str().and_then(absolute_namespace)
+                TABLE
+                    .terms
+                    .get(prefix)?
+                    .first()?
+                    .as_str()
+                    .and_then(absolute_namespace)
             }) {
                 return true;
             }
@@ -114,7 +125,9 @@ fn equivalent_definition(fixed: &Value, value: &Value, map: &Map<String, Value>)
     };
     matches_iri(full, compact, |prefix| {
         let namespace = declared_namespace(map, prefix)?;
-        TABLE.terms.get(prefix)?
+        TABLE
+            .terms
+            .get(prefix)?
             .iter()
             .any(|form| form.as_str() == Some(namespace))
             .then_some(namespace)
@@ -138,7 +151,9 @@ fn check_extension(value: &Value, map: &Map<String, Value>) -> anyhow::Result<()
         Value::Null => return Ok(()),
         Value::Object(entry) => match (entry.get("@id"), entry.get("@reverse")) {
             (None, None) | (Some(Value::Null), None) => return Ok(()),
-            (Some(target), None) | (None, Some(target)) => target.as_str().ok_or_else(|| anyhow!(REJECTED))?,
+            (Some(target), None) | (None, Some(target)) => {
+                target.as_str().ok_or_else(|| anyhow!(REJECTED))?
+            }
             _ => bail!("{REJECTED}"),
         },
         _ => bail!("{REJECTED}"),
@@ -197,7 +212,9 @@ pub(in crate::server::federation) fn declared_namespace<'a>(
     let definition = map.get(prefix)?;
     let value = match definition {
         Value::String(value) => value.as_str(),
-        Value::Object(entry) if entry.get("@prefix") == Some(&Value::Bool(true)) => entry.get("@id")?.as_str()?,
+        Value::Object(entry) if entry.get("@prefix") == Some(&Value::Bool(true)) => {
+            entry.get("@id")?.as_str()?
+        }
         _ => return None,
     };
     absolute_namespace(value)
@@ -271,9 +288,9 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
         .iter()
         .filter(|(_, definitions)| {
             !definitions.is_empty()
-                && definitions.iter().all(|definition| {
-                    definition.as_str().and_then(absolute_namespace).is_some()
-                })
+                && definitions
+                    .iter()
+                    .all(|definition| definition.as_str().and_then(absolute_namespace).is_some())
         })
         .map(|(name, definitions)| (name.as_str(), definitions[0].as_str().unwrap()))
         .collect();

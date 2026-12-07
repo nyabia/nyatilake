@@ -41,7 +41,11 @@ pub async fn deck_layout(expected_account: String) -> Result<SavedDeck, ServerFn
 }
 
 #[post("/api/settings/deck")]
-pub async fn save_deck_layout(expected_account: String, expected_revision: i64, layout: DeckLayout) -> Result<SavedDeck, ServerFnError> {
+pub async fn save_deck_layout(
+    expected_account: String,
+    expected_revision: i64,
+    layout: DeckLayout,
+) -> Result<SavedDeck, ServerFnError> {
     crate::server::settings::deck::save(&expected_account, expected_revision, layout).await
 }
 

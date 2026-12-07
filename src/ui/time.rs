@@ -1,4 +1,4 @@
-use crate::models::site::{DEFAULT_DISPLAY_TIMEZONE, SiteInfo};
+use crate::models::site::{SiteInfo, DEFAULT_DISPLAY_TIMEZONE};
 use chrono::DateTime;
 use dioxus::prelude::*;
 
@@ -33,7 +33,11 @@ pub(super) fn local_instant(value: &str, timezone: &str) -> Option<DateTime<chro
 }
 
 pub(super) fn hover_time(local: &DateTime<chrono_tz::Tz>) -> String {
-    format!("{} ({})", local.format("%Y-%m-%d %H:%M:%S %:z"), local.timezone().name())
+    format!(
+        "{} ({})",
+        local.format("%Y-%m-%d %H:%M:%S %:z"),
+        local.timezone().name()
+    )
 }
 
 pub fn format_in_timezone(value: &str, timezone: &str) -> Option<String> {
@@ -51,7 +55,10 @@ pub fn format_in_timezone(value: &str, timezone: &str) -> Option<String> {
 pub fn DetailTime(value: String, #[props(default)] class: String) -> Element {
     let timezone = use_display_timezone();
     let (shown, full) = match local_instant(&value, &timezone) {
-        Some(local) => (local.format("%Y-%m-%d %H:%M").to_string(), hover_time(&local)),
+        Some(local) => (
+            local.format("%Y-%m-%d %H:%M").to_string(),
+            hover_time(&local),
+        ),
         None => (value.clone(), value.clone()),
     };
     rsx! {
@@ -62,8 +69,10 @@ pub fn DetailTime(value: String, #[props(default)] class: String) -> Element {
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 pub fn browser_timezone() -> Option<String> {
     static TIMEZONE: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
-        let formatter =
-            web_sys::js_sys::Intl::DateTimeFormat::new(&web_sys::js_sys::Array::new(), &web_sys::js_sys::Object::new());
+        let formatter = web_sys::js_sys::Intl::DateTimeFormat::new(
+            &web_sys::js_sys::Array::new(),
+            &web_sys::js_sys::Object::new(),
+        );
         let resolved = formatter.resolved_options();
         let timezone = web_sys::js_sys::Reflect::get(
             &resolved,
@@ -99,9 +108,16 @@ mod tests {
 
     #[test]
     fn hover_distinguishes_the_two_local_times_during_the_fall_back() {
-        let hover = |utc| super::hover_time(&super::local_instant(utc, "America/New_York").unwrap());
-        assert_eq!(hover("2026-11-01T05:30:15Z"), "2026-11-01 01:30:15 -04:00 (America/New_York)");
-        assert_eq!(hover("2026-11-01T06:30:15Z"), "2026-11-01 01:30:15 -05:00 (America/New_York)");
+        let hover =
+            |utc| super::hover_time(&super::local_instant(utc, "America/New_York").unwrap());
+        assert_eq!(
+            hover("2026-11-01T05:30:15Z"),
+            "2026-11-01 01:30:15 -04:00 (America/New_York)"
+        );
+        assert_eq!(
+            hover("2026-11-01T06:30:15Z"),
+            "2026-11-01 01:30:15 -05:00 (America/New_York)"
+        );
     }
 
     #[test]

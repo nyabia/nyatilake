@@ -83,9 +83,10 @@ fn quote_warning_visible(requested: bool, checked: bool, dismissed: Option<bool>
     requested && !checked && dismissed == Some(false)
 }
 
-
-const QUOTE_SCOPE_REQUIRED: &str = "인용은 공개 또는 홈으로만 게시할 수 있어요. 공개 범위를 직접 골라 주세요.";
-const NEW_SCOPE_REQUIRED: &str = "기본 공개 범위를 확인하지 못했어요. 게시하려면 공개 범위를 직접 골라 주세요.";
+const QUOTE_SCOPE_REQUIRED: &str =
+    "인용은 공개 또는 홈으로만 게시할 수 있어요. 공개 범위를 직접 골라 주세요.";
+const NEW_SCOPE_REQUIRED: &str =
+    "기본 공개 범위를 확인하지 못했어요. 게시하려면 공개 범위를 직접 골라 주세요.";
 
 #[component]
 pub fn Composer(
@@ -120,12 +121,14 @@ pub fn Composer(
     let replying = reply_to.is_some();
     let mut reply_target = state.reply_draft_target;
 
-    let parent_visibility = redraft_session
-        .as_ref()
-        .map_or_else(
-            || parent.as_ref().map_or(Visibility::Public, |note| note.visibility),
-            |session| session.original.visibility,
-        );
+    let parent_visibility = redraft_session.as_ref().map_or_else(
+        || {
+            parent
+                .as_ref()
+                .map_or(Visibility::Public, |note| note.visibility)
+        },
+        |session| session.original.visibility,
+    );
     let local = use_hook(|| DraftState::new(parent_visibility));
     let draft = match (modal_open, &parent) {
         _ if edit_active => local,
@@ -135,7 +138,13 @@ pub fn Composer(
         (None, _) => local,
     };
     let quote_id = quote_id.or_else(|| (draft.restored_quote)());
-    let quote_label = quote_label.or_else(|| draft.restored_quote.read().as_ref().map(|_| Message::PublishQuote.text()));
+    let quote_label = quote_label.or_else(|| {
+        draft
+            .restored_quote
+            .read()
+            .as_ref()
+            .map(|_| Message::PublishQuote.text())
+    });
     let quoting = quote_id.is_some();
     let standalone = !replying && !quoting && !redraft_active && !edit_active;
     let DraftState {
@@ -183,9 +192,18 @@ pub fn Composer(
         }
     };
     let display_scope = current_scope();
-    let scope_message = if quoting { QUOTE_SCOPE_REQUIRED } else { NEW_SCOPE_REQUIRED };
-    let private_scope_change = replying && private_reply_scope_changed(parent_visibility, visibility());
-    let reply_mention_count = if replying { reply.read().recipients(&text.read()).len() } else { 0 };
+    let scope_message = if quoting {
+        QUOTE_SCOPE_REQUIRED
+    } else {
+        NEW_SCOPE_REQUIRED
+    };
+    let private_scope_change =
+        replying && private_reply_scope_changed(parent_visibility, visibility());
+    let reply_mention_count = if replying {
+        reply.read().recipients(&text.read()).len()
+    } else {
+        0
+    };
 
     let mut error = use_signal(|| None::<String>);
     let mut confirm = use_signal(|| None::<RedraftConfirm>);
@@ -274,12 +292,17 @@ pub fn Composer(
     let redraft_deleting = redraft_session
         .as_ref()
         .is_some_and(|session| session.deleting);
-    let input_disabled = redraft_not_ready || redraft_deleting
-        || edit_working || (edit_active && !edit_loaded);
+    let input_disabled =
+        redraft_not_ready || redraft_deleting || edit_working || (edit_active && !edit_loaded);
     let crop = crop::use_attachment_crop(
-        draft, modal_open,
-        !edit_active && !input_disabled && attachment_actions.active.read().is_none() && image_viewer.read().is_none(),
-        error, invalidate_request,
+        draft,
+        modal_open,
+        !edit_active
+            && !input_disabled
+            && attachment_actions.active.read().is_none()
+            && image_viewer.read().is_none(),
+        error,
+        invalidate_request,
     );
     let crop_loading = crop.loading();
     let input_disabled = input_disabled || crop_loading;
@@ -338,13 +361,16 @@ pub fn Composer(
             let _ = storage.set_item(PREVIEW_STORAGE_KEY, if next { "true" } else { "false" });
         }
     });
-    use_effect(use_reactive((&editor_cw_open, &editor_cw.trim().is_empty()), move |(cw_open, cw_empty)| {
-        if (!preview() || (cw_open && !cw_empty && !preview_revealed()))
-            && !revealed_media.peek().is_empty()
-        {
-            revealed_media.write().clear();
-        }
-    }));
+    use_effect(use_reactive(
+        (&editor_cw_open, &editor_cw.trim().is_empty()),
+        move |(cw_open, cw_empty)| {
+            if (!preview() || (cw_open && !cw_empty && !preview_revealed()))
+                && !revealed_media.peek().is_empty()
+            {
+                revealed_media.write().clear();
+            }
+        },
+    ));
 
     let mut dragging = use_signal(|| false);
     let completion_id = format!("composer-suggestions-{}", current_scope_id().0);
@@ -432,7 +458,10 @@ pub fn Composer(
     // Publishing a redraft atomically replaces the original. The seed request
     // id is the replay/deletion receipt; never regenerate it.
     let publish = use_callback(move |()| {
-        if modal_open.is_some_and(|open| !*open.peek()) || crop.is_active() || attachment_actions.active.peek().is_some() {
+        if modal_open.is_some_and(|open| !*open.peek())
+            || crop.is_active()
+            || attachment_actions.active.peek().is_some()
+        {
             return;
         }
         let redraft = if *draft.redraft.peek() {
@@ -441,7 +470,10 @@ pub fn Composer(
             None
         };
         if let Some(session) = &redraft {
-            if !session.ready() || session.deleting || state.has_queued_redraft(&session.original.id) {
+            if !session.ready()
+                || session.deleting
+                || state.has_queued_redraft(&session.original.id)
+            {
                 return;
             }
         }
@@ -451,13 +483,26 @@ pub fn Composer(
         if Some(draft_visibility) != display_scope {
             return;
         }
-        let Some(expected_account_id) = owner.peek().as_ref().filter(|id| {
-            state.account.peek().as_ref().is_some_and(|account| &account.id == *id)
-        }).cloned() else {
+        let Some(expected_account_id) = owner
+            .peek()
+            .as_ref()
+            .filter(|id| {
+                state
+                    .account
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|account| &account.id == *id)
+            })
+            .cloned()
+        else {
             return;
         };
         let origin = if modal_open.is_some() {
-            state.composer_origin.peek().clone().expect("publishing modal has an origin")
+            state
+                .composer_origin
+                .peek()
+                .clone()
+                .expect("publishing modal has an origin")
         } else {
             inline_origin.clone()
         };
@@ -465,13 +510,22 @@ pub fn Composer(
         let (recipient_handles, reply_recipient_handles) = if let Some(session) = &redraft {
             let seed = session.seed.as_ref().map(|seed| &seed.input);
             if draft_visibility == Visibility::Specified {
-                (seed.map(|input| input.recipient_handles.clone()).unwrap_or_default(), None)
+                (
+                    seed.map(|input| input.recipient_handles.clone())
+                        .unwrap_or_default(),
+                    None,
+                )
             } else {
-                (Vec::new(), seed.and_then(|input| input.reply_recipient_handles.clone()))
+                (
+                    Vec::new(),
+                    seed.and_then(|input| input.reply_recipient_handles.clone()),
+                )
             }
         } else if submit_reply.is_some() {
             let Some(fields) = reply.peek().manual_recipient_fields(draft_visibility) else {
-                error.set(Some("본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into()));
+                error.set(Some(
+                    "본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into(),
+                ));
                 return;
             };
             if private_scope_change
@@ -487,7 +541,9 @@ pub fn Composer(
         };
         let draft_text = text.peek().clone();
         let draft_poll = poll.peek().clone();
-        let draft_cw = cw_open().then(|| cw.peek().clone()).filter(|value| !value.trim().is_empty());
+        let draft_cw = cw_open()
+            .then(|| cw.peek().clone())
+            .filter(|value| !value.trim().is_empty());
         let id = match &redraft {
             Some(session) => match session.request_id() {
                 Some(id) => id.to_owned(),
@@ -501,14 +557,15 @@ pub fn Composer(
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         };
-        if draft_visibility.supports_quotes() && allow_quotes.peek().is_none()
-            && (state.quote_settings.peek().is_none() || *state.quote_settings_pending.peek()
+        if draft_visibility.supports_quotes()
+            && allow_quotes.peek().is_none()
+            && (state.quote_settings.peek().is_none()
+                || *state.quote_settings_pending.peek()
                 || *state.quote_settings_failed.peek())
         {
             error.set(Some(Message::QuoteSettingsLoadFailed.text()));
             return;
         }
-
 
         let seed = redraft.as_ref().and_then(|session| session.seed.as_ref());
         let input = CreateNote {
@@ -517,7 +574,10 @@ pub fn Composer(
             text: draft_text,
             quote_id: seed.map_or_else(|| submit_quote.clone(), |seed| seed.input.quote_id.clone()),
             allow_quotes: draft_visibility.supports_quotes().then(|| {
-                quote_choice(*allow_quotes.peek(), (*state.quote_settings.peek()).map(|settings| settings.0))
+                quote_choice(
+                    *allow_quotes.peek(),
+                    (*state.quote_settings.peek()).map(|settings| settings.0),
+                )
             }),
             poll: draft_poll,
             cw: draft_cw,
@@ -527,17 +587,23 @@ pub fn Composer(
             ..Default::default()
         };
         quote_warning.set(false);
-        let target = redraft.map_or_else(|| publishing::Target::Create {
-            standalone, reply: submit_parent.as_ref().map(|note| (note.clone(), reply.peek().clone())),
-        }, |session| {
-            let original_deleted = session.deleted
-                || state.redraft_already_deleted(&session.original.id, &input.request_id);
-            publishing::Target::Redraft {
-                id: session.original.id,
-                public_id: session.original.public_id,
-                original_deleted,
-            }
-        });
+        let target = redraft.map_or_else(
+            || publishing::Target::Create {
+                standalone,
+                reply: submit_parent
+                    .as_ref()
+                    .map(|note| (note.clone(), reply.peek().clone())),
+            },
+            |session| {
+                let original_deleted = session.deleted
+                    || state.redraft_already_deleted(&session.original.id, &input.request_id);
+                publishing::Target::Redraft {
+                    id: session.original.id,
+                    public_id: session.original.public_id,
+                    original_deleted,
+                }
+            },
+        );
 
         let redrafting = matches!(&target, publishing::Target::Redraft { .. });
         let selected_files = if redrafting {
@@ -546,7 +612,14 @@ pub fn Composer(
         } else {
             std::mem::take(&mut *files.write())
         };
-        state.enqueue_publish(input, selected_files, target, origin, router, expected_account_id);
+        state.enqueue_publish(
+            input,
+            selected_files,
+            target,
+            origin,
+            router,
+            expected_account_id,
+        );
         error.set(None);
 
         if redrafting {
@@ -598,7 +671,10 @@ pub fn Composer(
         if redraft.as_ref().is_some_and(|session| session.deleting) {
             return;
         }
-        if redraft.as_ref().is_some_and(|session| session.error.is_some()) {
+        if redraft
+            .as_ref()
+            .is_some_and(|session| session.error.is_some())
+        {
             error.set(Some(
                 "원글을 아직 불러오지 못했어요. 위의 '다시 불러오기'를 눌러 주세요.".into(),
             ));
@@ -617,10 +693,7 @@ pub fn Composer(
         }
         let draft_text = text.peek().clone();
         let draft_poll = poll.peek().clone();
-        let usable_files = files
-            .peek()
-            .iter()
-            .any(|file| !file.unavailable());
+        let usable_files = files.peek().iter().any(|file| !file.unavailable());
         if !reply.peek().has_body(&draft_text) && !usable_files && draft_poll.is_none() {
             error.set(Some("글을 쓰거나 파일을 첨부해 주세요.".into()));
             return;
@@ -637,8 +710,13 @@ pub fn Composer(
             error.set(Some("투표 선택지를 모두 입력해 주세요.".into()));
             return;
         }
-        if draft_visibility == Visibility::Specified && replying && reply.peek().recipients(&draft_text).is_empty() {
-            error.set(Some("본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into()));
+        if draft_visibility == Visibility::Specified
+            && replying
+            && reply.peek().recipients(&draft_text).is_empty()
+        {
+            error.set(Some(
+                "본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into(),
+            ));
             return;
         }
         // A redraft keeps the original visibility, so its direct recipients
@@ -697,7 +775,12 @@ pub fn Composer(
         let generation = state.composer_draft.generation;
         let owner_epoch = *generation.peek();
         dioxus::core::spawn_forever(async move {
-            let result = api::notes::delete_redraft_original(original_id.clone(), request_id.clone(), Some(expected_account_id)).await;
+            let result = api::notes::delete_redraft_original(
+                original_id.clone(),
+                request_id.clone(),
+                Some(expected_account_id),
+            )
+            .await;
             if *generation.peek() != owner_epoch {
                 return;
             }
@@ -710,7 +793,9 @@ pub fn Composer(
                     }
                     state.fail_redraft_delete(
                         &original_id,
-                        format!("원글을 지우지 못했어요. 작성한 내용은 그대로 남아 있어요. {message}"),
+                        format!(
+                            "원글을 지우지 못했어요. 작성한 내용은 그대로 남아 있어요. {message}"
+                        ),
                     );
                 }
             }
@@ -807,30 +892,39 @@ pub fn Composer(
     };
 
     let view_target = edit_target.clone();
-    let open_image = use_callback(move |(index, compact, opener): (usize, bool, Rc<MountedData>)| {
-        if crop.is_active() {
-            return;
-        }
-        let revealed = (!compact).then(|| revealed_media.peek());
-        let gallery = if let Some(id) = &view_target {
-            let sessions = state.edit_sessions.peek();
-            sessions.get(id).and_then(|session| {
-                AttachmentGallery::open(session.preview_files.as_deref()?, index, revealed.as_deref(), opener)
-            })
-        } else {
-            AttachmentGallery::open(&files.peek(), index, revealed.as_deref(), opener)
-        };
-        if let Some(gallery) = gallery {
-            image_viewer.set(Some(gallery));
-        }
-    });
+    let open_image = use_callback(
+        move |(index, compact, opener): (usize, bool, Rc<MountedData>)| {
+            if crop.is_active() {
+                return;
+            }
+            let revealed = (!compact).then(|| revealed_media.peek());
+            let gallery = if let Some(id) = &view_target {
+                let sessions = state.edit_sessions.peek();
+                sessions.get(id).and_then(|session| {
+                    AttachmentGallery::open(
+                        session.preview_files.as_deref()?,
+                        index,
+                        revealed.as_deref(),
+                        opener,
+                    )
+                })
+            } else {
+                AttachmentGallery::open(&files.peek(), index, revealed.as_deref(), opener)
+            };
+            if let Some(gallery) = gallery {
+                image_viewer.set(Some(gallery));
+            }
+        },
+    );
 
     if (state.account)().is_none() {
         return rsx! { SignInPrompt {} };
     }
     let draft_files = files.read();
     let preview_files = if edit_active {
-        edit_session.and_then(|session| session.preview_files.as_deref()).unwrap_or_default()
+        edit_session
+            .and_then(|session| session.preview_files.as_deref())
+            .unwrap_or_default()
     } else {
         draft_files.as_slice()
     };
@@ -843,11 +937,11 @@ pub fn Composer(
     let editor_allow_quotes = if edit_active {
         edit_session.and_then(|session| session.allow_quotes)
     } else {
-        display_scope.filter(|scope| scope.supports_quotes())
+        display_scope
+            .filter(|scope| scope.supports_quotes())
             .map(|_| quote_choice(allow_quotes(), quote_settings.map(|settings| settings.0)))
     };
     let quote_target = edit_target.clone();
-
 
     let edit_notice = edit_session.zip(edit_target).map(|(session, id)| rsx! {
         p { class: "composer-direct-hint", {Message::RevisionHint.text()} }
@@ -1507,7 +1601,11 @@ fn VisibilityPicker(
             &[Visibility::Public, Visibility::Home]
         }
     } else if no_public {
-        &[Visibility::Home, Visibility::Followers, Visibility::Specified]
+        &[
+            Visibility::Home,
+            Visibility::Followers,
+            Visibility::Specified,
+        ]
     } else {
         &[
             Visibility::Public,

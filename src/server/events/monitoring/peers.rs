@@ -2,7 +2,11 @@ use super::require_admin;
 use crate::models::federation_peers::{valid_prefix, Observation, Outcome, PeerPage, PeerStatus};
 use crate::server::{auth, db};
 use chrono::{DateTime, Utc};
-use diesel::{sql_query, sql_types::{BigInt, Integer, Nullable, Text, Timestamptz}, QueryableByName};
+use diesel::{
+    sql_query,
+    sql_types::{BigInt, Integer, Nullable, Text, Timestamptz},
+    QueryableByName,
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::fullstack::FullstackContext;
 use dioxus::prelude::ServerFnError;
@@ -13,15 +17,24 @@ const PAGE_SIZE: usize = 30;
 // display name or an address with credentials, path, query or fragment.
 const AUTHORITY: &str = r"^([a-z0-9._-]*[a-z0-9_-]|\[[0-9a-f:]+\])(:[0-9]{1,5})?$";
 
-pub(crate) async fn page(after: Option<&str>, query: Option<&str>) -> Result<PeerPage, ServerFnError> {
+pub(crate) async fn page(
+    after: Option<&str>,
+    query: Option<&str>,
+) -> Result<PeerPage, ServerFnError> {
     if let Some(context) = FullstackContext::current() {
-        context.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+        context.add_response_header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
     }
     require_admin().await?;
     let after = after.unwrap_or_default();
     let query = query.unwrap_or_default().trim();
     if !valid_prefix(after) || !valid_prefix(query) {
-        return Err(auth::error(400, "서버 이름이나 페이지 위치가 올바르지 않습니다."));
+        return Err(auth::error(
+            400,
+            "서버 이름이나 페이지 위치가 올바르지 않습니다.",
+        ));
     }
     let mut conn = db::connection().await?;
     load_page(&mut conn, after, &query.to_ascii_lowercase()).await
@@ -51,7 +64,11 @@ struct Row {
     next_outbound_retry_at: Option<DateTime<Utc>>,
 }
 
-async fn load_page(conn: &mut AsyncPgConnection, after: &str, query: &str) -> Result<PeerPage, ServerFnError> {
+async fn load_page(
+    conn: &mut AsyncPgConnection,
+    after: &str,
+    query: &str,
+) -> Result<PeerPage, ServerFnError> {
     // Each source yields at most one page plus a lookahead authority. Joining
     // observations after pagination keeps both directions together on a page.
     #[expect(clippy::disallowed_methods, reason = "per-source keysets feed a limited UNION and observation join in one snapshot; all parameters are bound")]
@@ -99,7 +116,10 @@ async fn load_page(conn: &mut AsyncPgConnection, after: &str, query: &str) -> Re
     let mut items: Vec<PeerStatus> = Vec::with_capacity(rows.len().min(PAGE_SIZE));
     let mut next_after = None;
     for row in rows {
-        if items.last().is_none_or(|peer| peer.authority != row.authority) {
+        if items
+            .last()
+            .is_none_or(|peer| peer.authority != row.authority)
+        {
             if items.len() == PAGE_SIZE {
                 next_after = items.last().map(|peer| peer.authority.clone());
                 break;
@@ -111,8 +131,12 @@ async fn load_page(conn: &mut AsyncPgConnection, after: &str, query: &str) -> Re
                 next_outbound_retry_at: None,
             });
         }
-        let peer = items.last_mut().expect("authority precedes its observations");
-        let Some(direction) = row.direction.as_deref() else { continue };
+        let peer = items
+            .last_mut()
+            .expect("authority precedes its observations");
+        let Some(direction) = row.direction.as_deref() else {
+            continue;
+        };
         let last_result = match row.last_result.as_deref() {
             Some("success") => Outcome::Success,
             Some("temporary") => Outcome::Temporary,
@@ -123,7 +147,9 @@ async fn load_page(conn: &mut AsyncPgConnection, after: &str, query: &str) -> Re
             success_count: row.success_count,
             temporary_count: row.temporary_count,
             rejected_count: row.rejected_count,
-            last_attempt_at: row.last_attempt_at.ok_or_else(|| db::internal("peer observation time missing"))?,
+            last_attempt_at: row
+                .last_attempt_at
+                .ok_or_else(|| db::internal("peer observation time missing"))?,
             last_success_at: row.last_success_at,
             last_result,
             last_status: row.last_status,

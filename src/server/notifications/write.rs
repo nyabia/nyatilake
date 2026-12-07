@@ -1,5 +1,8 @@
 use crate::server::{
-    auth, db::{self, TransactionError}, accounts::UserRow, outbox::{emit_event, ensure_outbox_budget},
+    accounts::UserRow,
+    auth,
+    db::{self, TransactionError},
+    outbox::{emit_event, ensure_outbox_budget},
     relationships::follows::relationship_blocked,
     schema::{accounts, mutes, notes, notifications as notices, renote_mutes},
 };
@@ -10,10 +13,21 @@ use dioxus::prelude::ServerFnError;
 use serde_json::json;
 use uuid::Uuid;
 
-pub(crate) async fn welcome_follower(conn: &mut AsyncPgConnection, follower: &str, author: &str) -> Result<(), ServerFnError> {
-    let props: serde_json::Value = accounts::table.find(author).select(accounts::extension_properties)
-        .first(conn).await.map_err(db::internal)?;
-    if let Some(message) = props.get(crate::models::account::FOLLOW_WELCOME).and_then(crate::models::account::follow_welcome) {
+pub(crate) async fn welcome_follower(
+    conn: &mut AsyncPgConnection,
+    follower: &str,
+    author: &str,
+) -> Result<(), ServerFnError> {
+    let props: serde_json::Value = accounts::table
+        .find(author)
+        .select(accounts::extension_properties)
+        .first(conn)
+        .await
+        .map_err(db::internal)?;
+    if let Some(message) = props
+        .get(crate::models::account::FOLLOW_WELCOME)
+        .and_then(crate::models::account::follow_welcome)
+    {
         notify(conn, follower, author, "follow_welcome", None, message).await?;
     }
     Ok(())
@@ -80,7 +94,10 @@ pub(crate) async fn notify(
     } else {
         insert
             .do_update()
-            .set((notices::detail.eq(detail), notices::read_at.eq(None::<DateTime<Utc>>)))
+            .set((
+                notices::detail.eq(detail),
+                notices::read_at.eq(None::<DateTime<Utc>>),
+            ))
             .returning(notices::id)
             .get_result::<String>(conn)
             .await
@@ -138,9 +155,9 @@ pub(crate) async fn retract_share_notice(
     };
     let removed = diesel::delete(
         notices::table
-            .filter(notices::account_id.eq_any(
-                notes::table.find(original).select(notes::author_id),
-            ))
+            .filter(
+                notices::account_id.eq_any(notes::table.find(original).select(notes::author_id)),
+            )
             .filter(notices::actor_id.eq(actor))
             .filter(notices::kind.eq(kind))
             .filter(notices::note_id.eq(subject)),

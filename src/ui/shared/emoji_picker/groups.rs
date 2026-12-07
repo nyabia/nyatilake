@@ -1,15 +1,21 @@
 use super::{cache::List, pages::EmojiPages, Message, PickerPreferences};
-use crate::models::emoji::{EmojiPickerGroup, local_emoji_name};
+use crate::models::emoji::{local_emoji_name, EmojiPickerGroup};
 use crate::ui::shared::{emoji::UnicodeEmoji, grouped_unicode, unicode_matches, Twemoji};
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronDown, ChevronLeft, ChevronRight};
 use std::{fmt::Write, sync::LazyLock};
 
 static UNICODE: LazyLock<Vec<Section>> = LazyLock::new(|| {
-    grouped_unicode(unicode_matches("")).into_iter().map(|(group, entries)| Section {
-        key: format!("u-{group:?}"),
-        members: Members::Unicode { label: group.label(), entries },
-    }).collect()
+    grouped_unicode(unicode_matches(""))
+        .into_iter()
+        .map(|(group, entries)| Section {
+            key: format!("u-{group:?}"),
+            members: Members::Unicode {
+                label: group.label(),
+                entries,
+            },
+        })
+        .collect()
 });
 
 pub(super) struct Section {
@@ -19,7 +25,10 @@ pub(super) struct Section {
 
 enum Members {
     Local(EmojiPickerGroup),
-    Unicode { label: String, entries: Vec<&'static UnicodeEmoji> },
+    Unicode {
+        label: String,
+        entries: Vec<&'static UnicodeEmoji>,
+    },
 }
 
 pub(super) fn custom_label(category: Option<&str>) -> &str {
@@ -41,7 +50,10 @@ impl Section {
             }
             None => "n".to_owned(),
         };
-        Self { key, members: Members::Local(group) }
+        Self {
+            key,
+            members: Members::Local(group),
+        }
     }
 
     fn label(&self) -> &str {
@@ -72,7 +84,8 @@ pub(super) struct Choices {
 
 impl Choices {
     fn pressed(&self, value: &str) -> Option<bool> {
-        self.editing_pins.map(|preferences| preferences.read().pins.iter().any(|pin| pin == value))
+        self.editing_pins
+            .map(|preferences| preferences.read().pins.iter().any(|pin| pin == value))
     }
 }
 
@@ -100,7 +113,10 @@ pub(super) fn personal_group<'a>(
     }
 }
 
-pub(super) fn custom_grid<'a>(names: impl IntoIterator<Item = &'a String>, choices: Choices) -> Element {
+pub(super) fn custom_grid<'a>(
+    names: impl IntoIterator<Item = &'a String>,
+    choices: Choices,
+) -> Element {
     rsx! {
         div { class: "emoji-catalog-grid",
             for name in names {
@@ -169,8 +185,12 @@ pub(super) fn category_footer(
 ) -> Element {
     let groups = local.iter().chain(UNICODE.iter());
     let active = active.read();
-    let index = groups.clone().position(|group| Some(group.key.as_str()) == active.as_deref());
-    let previous = index.and_then(|i| i.checked_sub(1)).and_then(|i| groups.clone().nth(i));
+    let index = groups
+        .clone()
+        .position(|group| Some(group.key.as_str()) == active.as_deref());
+    let previous = index
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| groups.clone().nth(i));
     let next = groups.clone().nth(index.map_or(0, |i| i + 1));
 
     let previous_label = Message::EmojiCategoryPrevious.text();
@@ -241,8 +261,11 @@ fn focus_category(_scope: usize, _key: &str) {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
         use web_sys::{wasm_bindgen::JsCast, HtmlElement};
-        let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
-        if let Some(button) = document.get_element_by_id(&category_button_id(_scope, _key))
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        if let Some(button) = document
+            .get_element_by_id(&category_button_id(_scope, _key))
             .and_then(|node| node.dyn_into::<HtmlElement>().ok())
         {
             let _ = button.focus();
@@ -253,19 +276,31 @@ fn focus_category(_scope: usize, _key: &str) {
 pub(super) fn scroll_to_group(_scope: usize, _key: &str) {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
-        let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
-        let Some(group) = document.get_element_by_id(&group_id(_scope, _key)) else { return; };
-        let Ok(Some(content)) = group.closest(".emoji-catalog-content") else { return; };
-        let offset = group.get_bounding_client_rect().top() - content.get_bounding_client_rect().top()
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        let Some(group) = document.get_element_by_id(&group_id(_scope, _key)) else {
+            return;
+        };
+        let Ok(Some(content)) = group.closest(".emoji-catalog-content") else {
+            return;
+        };
+        let offset = group.get_bounding_client_rect().top()
+            - content.get_bounding_client_rect().top()
             - f64::from(content.client_top());
         content.set_scroll_top(content.scroll_top() + offset.round() as i32);
 
         // Heading activation should reveal the corresponding tab without stealing focus.
-        let Some(button) = document.get_element_by_id(&category_button_id(_scope, _key)) else { return; };
-        let Some(strip) = button.parent_element() else { return; };
+        let Some(button) = document.get_element_by_id(&category_button_id(_scope, _key)) else {
+            return;
+        };
+        let Some(strip) = button.parent_element() else {
+            return;
+        };
         let rect = button.get_bounding_client_rect();
         let bounds = strip.get_bounding_client_rect();
-        let offset = (rect.left() - bounds.left()).min(0.0) + (rect.right() - bounds.right()).max(0.0);
+        let offset =
+            (rect.left() - bounds.left()).min(0.0) + (rect.right() - bounds.right()).max(0.0);
         strip.set_scroll_left(strip.scroll_left() + offset.round() as i32);
     }
 }
@@ -312,7 +347,13 @@ mod tests {
         let label = Message::EmojiUncategorized.text();
         assert_ne!(target(4, None, "a"), target(4, Some(&label), "b"));
         assert_ne!(target(4, Some("a b"), "a"), target(4, Some("a-b"), "b"));
-        assert_ne!(target(4, Some("고양이"), "a"), target(5, Some("고양이"), "a"));
-        assert_eq!(target(4, Some("고양이"), "a"), target(4, Some("고양이"), "z"));
+        assert_ne!(
+            target(4, Some("고양이"), "a"),
+            target(5, Some("고양이"), "a")
+        );
+        assert_eq!(
+            target(4, Some("고양이"), "a"),
+            target(4, Some("고양이"), "z")
+        );
     }
 }

@@ -6,12 +6,18 @@ use crate::{
         note::{Note, Visibility},
     },
     server::{
+        accounts::UserRow,
         auth,
-        db::{self, TransactionError}, media::row::MediaRow, note_row::NoteRow, accounts::UserRow,
-        direct, federation, note_history, polls, profile_images,
+        db::{self, TransactionError},
+        direct, federation,
+        media::row::MediaRow,
         note_access::{can_view_note_with, visibility_name, visible_row},
+        note_history,
+        note_row::NoteRow,
         notifications::write::{notify, retract_share_notice},
-        outbox::{emit_event, ensure_outbox_budget}, relationships::follows::relationship_blocked,
+        outbox::{emit_event, ensure_outbox_budget},
+        polls, profile_images,
+        relationships::follows::relationship_blocked,
         schema::{accounts, media, note_mentions, notes, reactions},
         text_plugin,
     },
@@ -38,7 +44,9 @@ pub async fn create_as(input: CreateNote, user: UserRow) -> Result<Note, ServerF
 }
 
 pub(super) async fn create_prepared_locked(
-    conn: &mut AsyncPgConnection, user_id: &str, prepared: Prepared,
+    conn: &mut AsyncPgConnection,
+    user_id: &str,
+    prepared: Prepared,
 ) -> Result<String, TransactionError> {
     lock_author(conn, user_id).await?;
     if let Some((id, deleted_at)) = notes::table
@@ -58,22 +66,43 @@ pub(super) async fn create_prepared_locked(
 }
 
 async fn quote_preference(conn: &mut AsyncPgConnection, user_id: &str) -> QueryResult<bool> {
-    accounts::table.find(user_id).select(accounts::last_allow_quotes).first(conn).await
+    accounts::table
+        .find(user_id)
+        .select(accounts::last_allow_quotes)
+        .first(conn)
+        .await
 }
 
-pub(super) async fn quote_composer_settings(conn: &mut AsyncPgConnection, user_id: &str) -> QueryResult<QuoteComposerSettings> {
-    let (allow_quotes, notice_dismissed) = accounts::table.find(user_id)
-        .select((accounts::last_allow_quotes, accounts::quote_notice_dismissed))
+pub(super) async fn quote_composer_settings(
+    conn: &mut AsyncPgConnection,
+    user_id: &str,
+) -> QueryResult<QuoteComposerSettings> {
+    let (allow_quotes, notice_dismissed) = accounts::table
+        .find(user_id)
+        .select((
+            accounts::last_allow_quotes,
+            accounts::quote_notice_dismissed,
+        ))
         .first(conn)
         .await?;
-    Ok(QuoteComposerSettings { allow_quotes, notice_dismissed })
+    Ok(QuoteComposerSettings {
+        allow_quotes,
+        notice_dismissed,
+    })
 }
 
-pub(super) async fn dismiss_quote_notice(conn: &mut AsyncPgConnection, user_id: &str) -> QueryResult<()> {
-    diesel::update(accounts::table.find(user_id).filter(accounts::quote_notice_dismissed.eq(false)))
-        .set(accounts::quote_notice_dismissed.eq(true))
-        .execute(conn)
-        .await?;
+pub(super) async fn dismiss_quote_notice(
+    conn: &mut AsyncPgConnection,
+    user_id: &str,
+) -> QueryResult<()> {
+    diesel::update(
+        accounts::table
+            .find(user_id)
+            .filter(accounts::quote_notice_dismissed.eq(false)),
+    )
+    .set(accounts::quote_notice_dismissed.eq(true))
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
@@ -89,11 +118,18 @@ pub(super) async fn prepare(
 ) -> Result<Prepared, ServerFnError> {
     validate_note(&input)?;
     let execution = text_plugin::prepare(user, &mut input.text).await?;
-    if execution.as_ref().is_some_and(text_plugin::Execution::applied) {
+    if execution
+        .as_ref()
+        .is_some_and(text_plugin::Execution::applied)
+    {
         validate_note(&input)?;
     }
     let mentions = prepare_recipients(&mut input, user).await?;
-    Ok(Prepared { input, mentions, execution })
+    Ok(Prepared {
+        input,
+        mentions,
+        execution,
+    })
 }
 
 pub(super) async fn prepare_recipients(
@@ -101,7 +137,11 @@ pub(super) async fn prepare_recipients(
     user: &UserRow,
 ) -> Result<Vec<String>, ServerFnError> {
     let is_reply = input.reply_to.is_some();
-    let mut mentions = if is_reply { reply_text_handles(&input.text) } else { mention_handles(&input.text) };
+    let mut mentions = if is_reply {
+        reply_text_handles(&input.text)
+    } else {
+        mention_handles(&input.text)
+    };
     direct::normalize_handles(&mut mentions);
     let sender = is_reply.then(|| user.username.to_ascii_lowercase());
     if let Some(sender) = &sender {
@@ -129,7 +169,12 @@ pub(super) async fn prepare_recipients(
 
 pub(super) async fn lock_author(conn: &mut AsyncPgConnection, user_id: &str) -> QueryResult<()> {
     // Serializes the author's request replay and media claims with ordinary publication.
-    accounts::table.find(user_id).for_update().select(accounts::id).first::<String>(conn).await?;
+    accounts::table
+        .find(user_id)
+        .for_update()
+        .select(accounts::id)
+        .first::<String>(conn)
+        .await?;
     Ok(())
 }
 
@@ -151,7 +196,11 @@ pub(super) async fn create_locked(
     prepared: Prepared,
     original: Option<&NoteRow>,
 ) -> Result<String, TransactionError> {
-    let Prepared { mut input, mentions, execution } = prepared;
+    let Prepared {
+        mut input,
+        mentions,
+        execution,
+    } = prepared;
     text_plugin::check_publication(conn, user_id, execution).await?;
     ensure_outbox_budget(conn).await?;
     let parent = if let Some(parent) = &input.reply_to {
@@ -161,7 +210,10 @@ pub(super) async fn create_locked(
     };
     let direct_parent = parent.as_ref().filter(|n| n.visibility == "specified");
     let recipients = if input.visibility == Visibility::Specified {
-        let handles = input.reply_recipient_handles.as_deref().unwrap_or(&input.recipient_handles);
+        let handles = input
+            .reply_recipient_handles
+            .as_deref()
+            .unwrap_or(&input.recipient_handles);
         if input.reply_to.is_some() && handles.is_empty() {
             return Err(auth::error(400, "지정 공개 답글의 수신자를 선택해 주세요.").into());
         }
@@ -174,27 +226,38 @@ pub(super) async fn create_locked(
         .as_ref()
         .filter(|n| n.visibility == "followers" && input.visibility == Visibility::Followers)
         .map_or(user_id, |n| n.audience_id.as_str());
-    let private_scope_changed = parent.as_ref().is_some_and(|n|
+    let private_scope_changed = parent.as_ref().is_some_and(|n| {
         matches!(n.visibility.as_str(), "specified" | "followers")
-            && n.visibility != visibility_name(input.visibility));
+            && n.visibility != visibility_name(input.visibility)
+    });
     let reply_recipients = match (input.visibility, input.reply_recipient_handles.as_deref()) {
         (Visibility::Specified, _) => None,
         (_, None) if private_scope_changed => Some(Vec::new()),
         (_, None) => None,
-        (visibility, Some(handles)) => Some(direct::select_reply(
-            conn, user_id, handles, (visibility == Visibility::Followers).then_some(audience),
-        ).await?),
+        (visibility, Some(handles)) => Some(
+            direct::select_reply(
+                conn,
+                user_id,
+                handles,
+                (visibility == Visibility::Followers).then_some(audience),
+            )
+            .await?,
+        ),
     };
     if let Some(source) = original {
         redraft::check_audience(conn, source, input.visibility, audience, &recipients).await?;
     }
     let (quote, quote_author) = if let Some(target_id) = &input.quote_id {
         if input.reply_to.is_some() || !input.visibility.supports_quotes() {
-            return Err(auth::error(400, "인용은 공개 또는 홈 범위의 독립 글로 작성해 주세요.").into());
+            return Err(
+                auth::error(400, "인용은 공개 또는 홈 범위의 독립 글로 작성해 주세요.").into(),
+            );
         }
         let target = federation::quotes::target(conn, target_id, user_id)
             .await?
-            .ok_or_else(|| auth::error(404, "인용할 수 있는 공개 또는 홈 글을 찾을 수 없습니다."))?;
+            .ok_or_else(|| {
+                auth::error(404, "인용할 수 있는 공개 또는 홈 글을 찾을 수 없습니다.")
+            })?;
         if target.permits_local_author(conn, user_id).await? {
             (Some(target_id.as_str()), Some(target.author))
         } else {
@@ -207,7 +270,10 @@ pub(super) async fn create_locked(
     };
     let can_allow_quotes = input.visibility.supports_quotes();
     let allow_quotes = if can_allow_quotes {
-        match input.allow_quotes.or_else(|| original.map(|source| source.allow_quotes)) {
+        match input
+            .allow_quotes
+            .or_else(|| original.map(|source| source.allow_quotes))
+        {
             Some(choice) => choice,
             None => quote_preference(conn, user_id).await?,
         }
@@ -232,7 +298,11 @@ pub(super) async fn create_locked(
             notes::visibility.eq(visibility_name(input.visibility)),
             notes::reply_to.eq(&input.reply_to),
             notes::reply_recipient_ids.eq(reply_recipients.as_deref()),
-            notes::request_id.eq(if original.is_some() { &id } else { &input.request_id }),
+            notes::request_id.eq(if original.is_some() {
+                &id
+            } else {
+                &input.request_id
+            }),
             notes::renote_of.eq(quote),
             notes::allow_quotes.eq(allow_quotes),
         ))
@@ -241,7 +311,16 @@ pub(super) async fn create_locked(
     if let Some(poll) = &input.poll {
         polls::create(conn, &id, poll).await?;
     }
-    store_attachments(conn, user_id, &id, source_id, &input.attachment_ids, &input.sensitive_attachment_ids, input.attachment_alts).await?;
+    store_attachments(
+        conn,
+        user_id,
+        &id,
+        source_id,
+        &input.attachment_ids,
+        &input.sensitive_attachment_ids,
+        input.attachment_alts,
+    )
+    .await?;
     if !recipients.is_empty() {
         direct::store(conn, &id, &recipients).await?;
         for recipient in &recipients {
@@ -267,8 +346,17 @@ pub(super) async fn create_locked(
             notify(conn, recipient, user_id, "mention", Some(&id), "").await?;
         }
     }
-    let primary_recipient = quote_author.as_deref().or_else(|| parent_recipient.map(|note| note.author_id.as_str()));
-    store_mentions(conn, &id, user_id, &mentions, Some((primary_recipient, explicit))).await?;
+    let primary_recipient = quote_author
+        .as_deref()
+        .or_else(|| parent_recipient.map(|note| note.author_id.as_str()));
+    store_mentions(
+        conn,
+        &id,
+        user_id,
+        &mentions,
+        Some((primary_recipient, explicit)),
+    )
+    .await?;
     if let Some(author) = quote_author {
         notify(conn, &author, user_id, "quote", Some(&id), "").await?;
     }
@@ -288,10 +376,14 @@ pub(super) async fn create_locked(
     .await?;
     if can_allow_quotes {
         // Both create and redraft hold the author lock; replays never reach this write.
-        diesel::update(accounts::table.find(user_id).filter(accounts::last_allow_quotes.ne(allow_quotes)))
-            .set(accounts::last_allow_quotes.eq(allow_quotes))
-            .execute(conn)
-            .await?;
+        diesel::update(
+            accounts::table
+                .find(user_id)
+                .filter(accounts::last_allow_quotes.ne(allow_quotes)),
+        )
+        .set(accounts::last_allow_quotes.eq(allow_quotes))
+        .execute(conn)
+        .await?;
     }
     Ok(id)
 }
@@ -309,7 +401,11 @@ pub(super) async fn claimable(
         .filter(media::id.eq_any(ids))
         .filter(media::owner_id.eq(owner))
         .filter(profile_images::unclaimed())
-        .filter(media::note_id.is_null().or(media::note_id.is_not_distinct_from(source_id)))
+        .filter(
+            media::note_id
+                .is_null()
+                .or(media::note_id.is_not_distinct_from(source_id)),
+        )
         .order(media::id.asc())
         .for_update()
         .select(MediaRow::as_select())
@@ -334,28 +430,42 @@ async fn store_attachments(
     if ids.is_empty() {
         return Ok(());
     }
-    use diesel::{dsl::array_position, sql_types::{Array, Text}};
+    use diesel::{
+        dsl::array_position,
+        sql_types::{Array, Text},
+    };
     let position = array_position::<Array<Text>, Text, _, _>(ids, media::id);
     let claimed = diesel::update(
         media::table
             .filter(media::id.eq_any(ids))
             .filter(media::owner_id.eq(owner))
             .filter(profile_images::unclaimed())
-            .filter(media::note_id.is_null().or(media::note_id.is_not_distinct_from(source_id))),
+            .filter(
+                media::note_id
+                    .is_null()
+                    .or(media::note_id.is_not_distinct_from(source_id)),
+            ),
     )
-    .set((media::note_id.eq(id), media::note_position.eq(position), media::sensitive.eq(media::id.eq_any(sensitive))))
+    .set((
+        media::note_id.eq(id),
+        media::note_position.eq(position),
+        media::sensitive.eq(media::id.eq_any(sensitive)),
+    ))
     .execute(conn)
     .await?;
     if claimed != ids.len() {
         return Err(auth::error(409, "첨부 파일이 변경되었습니다. 다시 시도해 주세요.").into());
     }
     for (attachment_id, alt) in alts {
-        diesel::update(media::table.find(attachment_id)
-            .filter(media::owner_id.eq(owner))
-            .filter(media::note_id.eq(id)))
-            .set(media::alt.eq(alt))
-            .execute(conn)
-            .await?;
+        diesel::update(
+            media::table
+                .find(attachment_id)
+                .filter(media::owner_id.eq(owner))
+                .filter(media::note_id.eq(id)),
+        )
+        .set(media::alt.eq(alt))
+        .execute(conn)
+        .await?;
     }
     Ok(())
 }
@@ -430,9 +540,14 @@ pub(super) async fn delete_locked(
 pub(super) fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
     if input.recipient_handles.len() > 32
         || input.visibility != Visibility::Specified && !input.recipient_handles.is_empty()
-        || input.reply_recipient_handles.as_ref().is_some_and(|handles| {
-            handles.len() > 32 || input.reply_to.is_none() || !input.recipient_handles.is_empty()
-        })
+        || input
+            .reply_recipient_handles
+            .as_ref()
+            .is_some_and(|handles| {
+                handles.len() > 32
+                    || input.reply_to.is_none()
+                    || !input.recipient_handles.is_empty()
+            })
     {
         return Err(auth::error(400, "수신자와 공개 범위를 확인해 주세요."));
     }
@@ -522,7 +637,9 @@ pub(super) async fn store_mentions(
             .execute(conn)
             .await
             .map_err(db::internal)?;
-        if notify_except.is_some_and(|(primary, direct)| primary != Some(user.id.as_str()) && !direct.contains(&user.id)) {
+        if notify_except.is_some_and(|(primary, direct)| {
+            primary != Some(user.id.as_str()) && !direct.contains(&user.id)
+        }) {
             notify(conn, &user.id, author_id, "mention", Some(note_id), "").await?;
         }
     }

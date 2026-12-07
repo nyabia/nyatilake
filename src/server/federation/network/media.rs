@@ -37,26 +37,42 @@ async fn fetch(
     same_origin: bool,
 ) -> Result<(Vec<u8>, String), StatusCode> {
     let request_origin = same_origin.then(|| url.origin());
-    let mut request = client.get(url).headers(headers).header(header::ACCEPT, accept);
+    let mut request = client
+        .get(url)
+        .headers(headers)
+        .header(header::ACCEPT, accept);
     let end = tokio::time::Instant::now() + Duration::from_secs(20);
 
     for hop in 0..=3 {
-        let mut response = tokio::time::timeout_at(end, request.send()).await
+        let mut response = tokio::time::timeout_at(end, request.send())
+            .await
             .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
         match response.status().as_u16() {
             301 | 302 | 303 | 307 | 308 if hop < 3 => {
-                let location = response.headers().get(header::LOCATION)
-                    .and_then(|value| value.to_str().ok()).ok_or(StatusCode::BAD_GATEWAY)?;
-                let next = response.url().join(location).map_err(|_| StatusCode::BAD_GATEWAY)?;
-                if request_origin.as_ref().is_some_and(|origin| *origin != next.origin()) {
+                let location = response
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or(StatusCode::BAD_GATEWAY)?;
+                let next = response
+                    .url()
+                    .join(location)
+                    .map_err(|_| StatusCode::BAD_GATEWAY)?;
+                if request_origin
+                    .as_ref()
+                    .is_some_and(|origin| *origin != next.origin())
+                {
                     return Err(StatusCode::BAD_GATEWAY);
                 }
                 // A new request passes moderation and the pinned resolver again. Do not forward credentials.
                 request = client.get(next).header(header::ACCEPT, accept);
             }
-            200 => return tokio::time::timeout_at(end, body(&mut response, limit)).await
-                .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?,
+            200 => {
+                return tokio::time::timeout_at(end, body(&mut response, limit))
+                    .await
+                    .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+            }
             401 | 403 | 404 | 410 => return Err(StatusCode::NOT_FOUND),
             _ => return Err(StatusCode::BAD_GATEWAY),
         }
@@ -64,17 +80,31 @@ async fn fetch(
     Err(StatusCode::BAD_GATEWAY)
 }
 
-async fn body(response: &mut reqwest::Response, limit: usize) -> Result<(Vec<u8>, String), StatusCode> {
+async fn body(
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Result<(Vec<u8>, String), StatusCode> {
     let length = response.content_length();
     if length.is_some_and(|size| size > limit as u64) {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    let mime = response.headers().get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok()).unwrap_or("")
-        .split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let mime = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     let mut bytes = Vec::with_capacity(length.unwrap_or(0).min(64 * 1024) as usize);
 
-    while let Some(chunk) = response.chunk().await.map_err(|_| StatusCode::BAD_GATEWAY)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?
+    {
         if chunk.len() > limit - bytes.len() {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
@@ -97,21 +127,32 @@ mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let routes = Router::new()
             .route("/emoji", get(|| async { Redirect::temporary("/file") }))
-            .route("/file", get(|headers: HeaderMap| async move {
-                if headers.contains_key("signature") {
-                    return (StatusCode::FORBIDDEN, "unexpected signature");
-                }
-                (StatusCode::OK, "bytes")
-            }));
-        let server = tokio::spawn(async { dioxus::server::axum::serve(listener, routes).await.unwrap() });
+            .route(
+                "/file",
+                get(|headers: HeaderMap| async move {
+                    if headers.contains_key("signature") {
+                        return (StatusCode::FORBIDDEN, "unexpected signature");
+                    }
+                    (StatusCode::OK, "bytes")
+                }),
+            );
+        let server =
+            tokio::spawn(async { dioxus::server::axum::serve(listener, routes).await.unwrap() });
         let client = super::super::transport_test_client(std::slice::from_ref(&origin)).unwrap();
         let url = Url::parse(&format!("{origin}/emoji")).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert("signature", "first-request-only".parse().unwrap());
 
-        let (bytes, _) = fetch(&client, url.clone(), headers.clone(), "image/*", 5, false).await.unwrap();
+        let (bytes, _) = fetch(&client, url.clone(), headers.clone(), "image/*", 5, false)
+            .await
+            .unwrap();
         assert_eq!(bytes, b"bytes");
-        assert_eq!(fetch(&client, url, headers, "image/*", 4, false).await.unwrap_err(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            fetch(&client, url, headers, "image/*", 4, false)
+                .await
+                .unwrap_err(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
         server.abort();
     }
 
@@ -121,18 +162,29 @@ mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let routes = Router::new()
             .route("/local", get(|| async { Redirect::temporary("/data") }))
-            .route("/elsewhere", get(|| async { Redirect::temporary("http://127.0.0.1:1/data") }))
+            .route(
+                "/elsewhere",
+                get(|| async { Redirect::temporary("http://127.0.0.1:1/data") }),
+            )
             .route("/data", get(|| async { "metadata" }));
-        let server = tokio::spawn(async { dioxus::server::axum::serve(listener, routes).await.unwrap() });
+        let server =
+            tokio::spawn(async { dioxus::server::axum::serve(listener, routes).await.unwrap() });
         let client = super::super::transport_test_client(std::slice::from_ref(&origin)).unwrap();
         let origin = Url::parse(&origin).unwrap();
         for (path, expected) in [
             ("/local", Ok(b"metadata".to_vec())),
             ("/elsewhere", Err(StatusCode::BAD_GATEWAY)),
         ] {
-            let actual = fetch(&client, origin.join(path).unwrap(), HeaderMap::new(), "application/json", 64, true)
-                .await
-                .map(|(bytes, _)| bytes);
+            let actual = fetch(
+                &client,
+                origin.join(path).unwrap(),
+                HeaderMap::new(),
+                "application/json",
+                64,
+                true,
+            )
+            .await
+            .map(|(bytes, _)| bytes);
             assert_eq!(actual, expected);
         }
         server.abort();

@@ -12,8 +12,8 @@ pub mod inbox;
 pub mod instance;
 pub mod legacy;
 pub mod network;
-mod note_content;
 pub mod nodeinfo;
+mod note_content;
 pub mod outgoing;
 pub(in crate::server) mod peer;
 pub(super) mod policy;
@@ -144,7 +144,15 @@ async fn person(
             accounts::banner_media_id,
             accounts::profile_fields,
         ))
-        .first::<(String, String, String, serde_json::Value, Option<String>, Option<String>, serde_json::Value)>(conn)
+        .first::<(
+            String,
+            String,
+            String,
+            serde_json::Value,
+            Option<String>,
+            Option<String>,
+            serde_json::Value,
+        )>(conn)
         .await
         .optional()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -164,7 +172,8 @@ async fn person(
         .filter(media::note_id.is_null())
         .filter(media::id.eq_any(slots.into_iter().flatten()))
         .select((media::id, media::mime_type, media::storage_key))
-        .load::<(String, String, String)>(conn).await
+        .load::<(String, String, String)>(conn)
+        .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let public_key = public_key_in(conn, id).await?;
     let uri = identity.uri;

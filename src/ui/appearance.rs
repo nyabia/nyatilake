@@ -33,9 +33,8 @@ pub fn accent_contrast(accent: &str) -> &'static str {
             ((value + 0.055) / 1.055).powf(2.4)
         }
     };
-    let luminance = 0.2126 * linear(channel(1))
-        + 0.7152 * linear(channel(3))
-        + 0.0722 * linear(channel(5));
+    let luminance =
+        0.2126 * linear(channel(1)) + 0.7152 * linear(channel(3)) + 0.0722 * linear(channel(5));
     if luminance > 0.4 {
         "#0b1412"
     } else {

@@ -70,7 +70,10 @@ pub enum DeckKind {
     Social,
     Global,
     Notifications,
-    Widgets { name: Option<String>, widgets: Vec<String> },
+    Widgets {
+        name: Option<String>,
+        widgets: Vec<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -83,7 +86,10 @@ enum WireKind {
     Global,
     Notifications,
     Widget(String),
-    Widgets { name: Option<String>, widgets: Vec<String> },
+    Widgets {
+        name: Option<String>,
+        widgets: Vec<String>,
+    },
 }
 
 impl<'de> Deserialize<'de> for DeckKind {
@@ -95,7 +101,10 @@ impl<'de> Deserialize<'de> for DeckKind {
             WireKind::Social => Self::Social,
             WireKind::Global => Self::Global,
             WireKind::Notifications => Self::Notifications,
-            WireKind::Widget(key) => Self::Widgets { name: None, widgets: vec![key] },
+            WireKind::Widget(key) => Self::Widgets {
+                name: None,
+                widgets: vec![key],
+            },
             WireKind::Widgets { name, widgets } => Self::Widgets { name, widgets },
         })
     }
@@ -118,10 +127,22 @@ pub struct SavedDeck {
 impl Default for DeckLayout {
     fn default() -> Self {
         use DeckKind::{Home, Local, Notifications, Social};
-        let stacks = [("home", Home), ("local", Local), ("social", Social), ("notifications", Notifications)]
-            .into_iter()
-            .map(|(id, kind)| vec![DeckCell { id: id.into(), kind, width: DeckWidth::Auto, height: DeckHeight::Fill }])
-            .collect();
+        let stacks = [
+            ("home", Home),
+            ("local", Local),
+            ("social", Social),
+            ("notifications", Notifications),
+        ]
+        .into_iter()
+        .map(|(id, kind)| {
+            vec![DeckCell {
+                id: id.into(),
+                kind,
+                width: DeckWidth::Auto,
+                height: DeckHeight::Fill,
+            }]
+        })
+        .collect();
         Self { stacks }
     }
 }
@@ -135,32 +156,53 @@ impl DeckLayout {
 
     pub fn widget_names(&self, base: &str) -> std::collections::BTreeMap<String, String> {
         let cells = || self.stacks.iter().flatten();
-        let mut used: std::collections::HashSet<String> = cells().filter_map(|cell| match &cell.kind {
-            DeckKind::Widgets { name: Some(name), .. } => Some(name.clone()),
-            _ => None,
-        }).collect();
+        let mut used: std::collections::HashSet<String> = cells()
+            .filter_map(|cell| match &cell.kind {
+                DeckKind::Widgets {
+                    name: Some(name), ..
+                } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
         let mut next = 1;
-        cells().filter_map(|cell| {
-            let DeckKind::Widgets { name, .. } = &cell.kind else { return None };
-            let resolved = if let Some(name) = name {
-                name.clone()
-            } else {
-                loop {
-                    let candidate = if next == 1 { base.to_owned() } else { format!("{base} {next}") };
-                    next += 1;
-                    if used.insert(candidate.clone()) { break candidate; }
-                }
-            };
-            Some((cell.id.clone(), resolved))
-        }).collect()
+        cells()
+            .filter_map(|cell| {
+                let DeckKind::Widgets { name, .. } = &cell.kind else {
+                    return None;
+                };
+                let resolved = if let Some(name) = name {
+                    name.clone()
+                } else {
+                    loop {
+                        let candidate = if next == 1 {
+                            base.to_owned()
+                        } else {
+                            format!("{base} {next}")
+                        };
+                        next += 1;
+                        if used.insert(candidate.clone()) {
+                            break candidate;
+                        }
+                    }
+                };
+                Some((cell.id.clone(), resolved))
+            })
+            .collect()
     }
 
     pub fn next_widget_name(&self, base: &str, excluded_id: &str) -> String {
         let names = self.widget_names(base);
         let mut number = 1;
         loop {
-            let candidate = if number == 1 { base.to_owned() } else { format!("{base} {number}") };
-            if !names.iter().any(|(id, name)| id != excluded_id && name == &candidate) {
+            let candidate = if number == 1 {
+                base.to_owned()
+            } else {
+                format!("{base} {number}")
+            };
+            if !names
+                .iter()
+                .any(|(id, name)| id != excluded_id && name == &candidate)
+            {
                 return candidate;
             }
             number += 1;
@@ -168,7 +210,9 @@ impl DeckLayout {
     }
 
     pub fn widget_name_taken(&self, name: &str, excluded_id: &str) -> bool {
-        self.widget_names("위젯").iter().any(|(id, existing)| id != excluded_id && existing == name)
+        self.widget_names("위젯")
+            .iter()
+            .any(|(id, existing)| id != excluded_id && existing == name)
     }
 
     #[cfg(feature = "server")]
@@ -179,30 +223,42 @@ impl DeckLayout {
         let mut ids = std::collections::HashSet::new();
         let mut names = std::collections::HashSet::new();
         self.stacks.iter().flatten().all(|cell| {
-            ids.len() < Self::MAX_CELLS && !cell.id.is_empty() && cell.id.len() <= 64
-                && cell.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            ids.len() < Self::MAX_CELLS
+                && !cell.id.is_empty()
+                && cell.id.len() <= 64
+                && cell
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
                 && ids.insert(cell.id.as_str())
                 && !matches!(cell.width, DeckWidth::Pixels(px) if !Self::WIDTH.contains(&px))
                 && !matches!(cell.height, DeckHeight::Pixels(px) if !Self::HEIGHT.contains(&px))
                 && match &cell.kind {
                     DeckKind::Widgets { name, widgets } => {
                         let valid_name = name.as_ref().is_none_or(|name| {
-                            !name.is_empty() && name.trim() == name && name.chars().count() <= Self::MAX_WIDGET_NAME
-                                && !name.contains('\0') && names.insert(name.as_str())
+                            !name.is_empty()
+                                && name.trim() == name
+                                && name.chars().count() <= Self::MAX_WIDGET_NAME
+                                && !name.contains('\0')
+                                && names.insert(name.as_str())
                         });
                         let mut keys = std::collections::HashSet::new();
-                        valid_name && widgets.len() <= Self::MAX_WIDGETS && widgets.iter().all(|key| {
-                            !key.is_empty() && key.len() <= 384
-                                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/".contains(&b))
-                                && keys.insert(key.as_str())
-                        })
+                        valid_name
+                            && widgets.len() <= Self::MAX_WIDGETS
+                            && widgets.iter().all(|key| {
+                                !key.is_empty()
+                                    && key.len() <= 384
+                                    && key
+                                        .bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b"._-:/".contains(&b))
+                                    && keys.insert(key.as_str())
+                            })
                     }
                     _ => true,
                 }
         })
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -214,10 +270,22 @@ mod tests {
 
     #[test]
     fn stored_widths_decode_legacy_null_pixels_and_fill() {
-        assert_eq!(cell(r#"{"id":"a","kind":"home","width":null,"height":"fill"}"#).width, DeckWidth::Auto);
-        assert_eq!(cell(r#"{"id":"a","kind":"home","width":420,"height":"fill"}"#).width, DeckWidth::Pixels(420));
-        assert_eq!(cell(r#"{"id":"a","kind":"home","width":"fill","height":"fill"}"#).width, DeckWidth::Fill);
-        assert_eq!(cell(r#"{"id":"a","kind":"home","height":"fill"}"#).width, DeckWidth::Auto);
+        assert_eq!(
+            cell(r#"{"id":"a","kind":"home","width":null,"height":"fill"}"#).width,
+            DeckWidth::Auto
+        );
+        assert_eq!(
+            cell(r#"{"id":"a","kind":"home","width":420,"height":"fill"}"#).width,
+            DeckWidth::Pixels(420)
+        );
+        assert_eq!(
+            cell(r#"{"id":"a","kind":"home","width":"fill","height":"fill"}"#).width,
+            DeckWidth::Fill
+        );
+        assert_eq!(
+            cell(r#"{"id":"a","kind":"home","height":"fill"}"#).width,
+            DeckWidth::Auto
+        );
     }
 
     #[test]
@@ -228,7 +296,10 @@ mod tests {
         assert_eq!(serde_json::to_string(&pixels).unwrap(), "420");
         let fill = DeckWidth::Fill;
         assert_eq!(serde_json::to_string(&fill).unwrap(), "\"fill\"");
-        assert_eq!(serde_json::from_str::<DeckWidth>("\"fill\"").unwrap(), DeckWidth::Fill);
+        assert_eq!(
+            serde_json::from_str::<DeckWidth>("\"fill\"").unwrap(),
+            DeckWidth::Fill
+        );
         assert!(serde_json::from_str::<DeckWidth>("\"wide\"").is_err());
         assert!(serde_json::from_str::<DeckWidth>("-1").is_err());
         assert!(serde_json::from_str::<DeckWidth>("70000").is_err());
@@ -248,23 +319,41 @@ mod tests {
     fn mixed_legacy_and_new_layout_encodes_canonically() {
         let json = r#"{"stacks":[[{"id":"a","kind":{"widget":"ext:missing"},"width":420,"height":"fit"},{"id":"b","kind":{"widgets":{"name":"개인용","widgets":["one","two"]}},"width":"fill","height":"fill"}],[{"id":"c","kind":"home","height":{"pixels":200}},{"id":"d","kind":"global","height":"fill"}]]}"#;
         let layout: DeckLayout = serde_json::from_str(json).unwrap();
-        assert_eq!(layout.stacks[0][0].kind, DeckKind::Widgets { name: None, widgets: vec!["ext:missing".into()] });
+        assert_eq!(
+            layout.stacks[0][0].kind,
+            DeckKind::Widgets {
+                name: None,
+                widgets: vec!["ext:missing".into()]
+            }
+        );
         let encoded = serde_json::to_value(&layout).unwrap();
-        assert_eq!(encoded["stacks"][0][0]["kind"], serde_json::json!({"widgets":{"name":null,"widgets":["ext:missing"]}}));
+        assert_eq!(
+            encoded["stacks"][0][0]["kind"],
+            serde_json::json!({"widgets":{"name":null,"widgets":["ext:missing"]}})
+        );
         assert_eq!(encoded["stacks"][0][0]["width"], 420);
-        assert_eq!(encoded["stacks"][0][1]["kind"]["widgets"]["widgets"], serde_json::json!(["one", "two"]));
+        assert_eq!(
+            encoded["stacks"][0][1]["kind"]["widgets"]["widgets"],
+            serde_json::json!(["one", "two"])
+        );
         assert_eq!(layout.stacks[1][1].kind, DeckKind::Global);
         assert_eq!(encoded["stacks"][1][1]["kind"], "global");
-        assert_eq!(serde_json::from_value::<DeckLayout>(encoded).unwrap(), layout);
+        assert_eq!(
+            serde_json::from_value::<DeckLayout>(encoded).unwrap(),
+            layout
+        );
     }
 
     #[test]
     fn names_reserve_explicit_values_and_reuse_gaps() {
-        let layout: DeckLayout = serde_json::from_str(r#"{"stacks":[[
+        let layout: DeckLayout = serde_json::from_str(
+            r#"{"stacks":[[
             {"id":"a","kind":{"widget":"a"},"height":"fill"},
             {"id":"b","kind":{"widgets":{"name":"위젯 2","widgets":[]}},"height":"fill"},
             {"id":"c","kind":{"widget":"c"},"height":"fill"}
-        ]]}"#).unwrap();
+        ]]}"#,
+        )
+        .unwrap();
         let names = layout.widget_names("위젯");
         assert_eq!(names["a"], "위젯");
         assert_eq!(names["b"], "위젯 2");
@@ -278,19 +367,37 @@ mod tests {
     #[test]
     fn validation_checks_names_and_ordered_widget_keys() {
         let mut layout = DeckLayout::default();
-        layout.stacks[0][0].kind = DeckKind::Widgets { name: Some("개인용".into()), widgets: vec!["missing:key".into(), "other".into()] };
+        layout.stacks[0][0].kind = DeckKind::Widgets {
+            name: Some("개인용".into()),
+            widgets: vec!["missing:key".into(), "other".into()],
+        };
         assert!(layout.valid());
-        layout.stacks[1][0].kind = DeckKind::Widgets { name: Some("개인용".into()), widgets: vec![] };
+        layout.stacks[1][0].kind = DeckKind::Widgets {
+            name: Some("개인용".into()),
+            widgets: vec![],
+        };
         assert!(!layout.valid());
         for bad in ["", " 공백", "공백 ", "\0", &"가".repeat(65)] {
-            layout.stacks[1][0].kind = DeckKind::Widgets { name: Some(bad.into()), widgets: vec![] };
+            layout.stacks[1][0].kind = DeckKind::Widgets {
+                name: Some(bad.into()),
+                widgets: vec![],
+            };
             assert!(!layout.valid());
         }
-        layout.stacks[1][0].kind = DeckKind::Widgets { name: None, widgets: vec!["a".into(), "a".into()] };
+        layout.stacks[1][0].kind = DeckKind::Widgets {
+            name: None,
+            widgets: vec!["a".into(), "a".into()],
+        };
         assert!(!layout.valid());
-        layout.stacks[1][0].kind = DeckKind::Widgets { name: None, widgets: (0..9).map(|i| i.to_string()).collect() };
+        layout.stacks[1][0].kind = DeckKind::Widgets {
+            name: None,
+            widgets: (0..9).map(|i| i.to_string()).collect(),
+        };
         assert!(!layout.valid());
-        layout.stacks[1][0].kind = DeckKind::Widgets { name: None, widgets: vec!["bad key".into()] };
+        layout.stacks[1][0].kind = DeckKind::Widgets {
+            name: None,
+            widgets: vec!["bad key".into()],
+        };
         assert!(!layout.valid());
     }
 }

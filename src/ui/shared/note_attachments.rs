@@ -1,4 +1,7 @@
-use super::{concealed_attachment::AttachmentBlurhash, focus_image_opener, ConcealedAttachment, ImageViewer, Message};
+use super::{
+    concealed_attachment::AttachmentBlurhash, focus_image_opener, ConcealedAttachment, ImageViewer,
+    Message,
+};
 use crate::models::note::Attachment;
 use dioxus::prelude::*;
 use lucide_dioxus::{Eye, EyeOff};
@@ -10,7 +13,9 @@ struct Selection {
 }
 
 fn available_image(attachment: &Attachment) -> bool {
-    !attachment.unavailable && !attachment.url.is_empty() && attachment.mime_type.starts_with("image/")
+    !attachment.unavailable
+        && !attachment.url.is_empty()
+        && attachment.mime_type.starts_with("image/")
 }
 
 fn viewable_image(attachment: &Attachment, toggled: bool) -> bool {
@@ -24,10 +29,13 @@ pub(in crate::ui) fn NoteAttachments(attachments: Vec<Attachment>) -> Element {
     let changed = toggled.read();
     let current = selection.read();
     let gallery = current.as_ref().and_then(|current| {
-        let images: Vec<_> = attachments.iter()
+        let images: Vec<_> = attachments
+            .iter()
             .filter(|attachment| viewable_image(attachment, changed.contains(&attachment.id)))
             .collect();
-        let index = images.iter().position(|attachment| attachment.id == current.id)?;
+        let index = images
+            .iter()
+            .position(|attachment| attachment.id == current.id)?;
         Some((images, index))
     });
     rsx! {
@@ -117,19 +125,30 @@ fn NoteImageAttachment(
     // Try a replacement thumbnail at its new address; don't automatically
     // fetch the viewer rendition when a thumbnail fails.
     let mut broken = use_signal(|| None::<String>);
-    let preview = attachment.preview_url.as_deref().filter(|url| !url.is_empty() && *url != attachment.url);
+    let preview = attachment
+        .preview_url
+        .as_deref()
+        .filter(|url| !url.is_empty() && *url != attachment.url);
     let source = preview.unwrap_or(&attachment.url).to_owned();
-    let fallback = if preview.is_some() { "미리보기를 불러올 수 없어요 · 이미지 열기" } else { "이미지를 불러올 수 없어요 · 이미지 열기" };
+    let fallback = if preview.is_some() {
+        "미리보기를 불러올 수 없어요 · 이미지 열기"
+    } else {
+        "이미지를 불러올 수 없어요 · 이미지 열기"
+    };
     let mark_broken = {
         let source = source.clone();
         use_callback(move |()| broken.set(Some(source.clone())))
     };
-    let id = format!("note-attachment-image-{}", dioxus::core::current_scope_id().0);
+    let id = format!(
+        "note-attachment-image-{}",
+        dioxus::core::current_scope_id().0
+    );
     let label = match (visible, attachment.sensitive) {
         (true, _) => Message::AttachmentImageHide,
         (false, true) => Message::AttachmentImageRevealSensitive,
         (false, false) => Message::AttachmentImageReveal,
-    }.text();
+    }
+    .text();
     let control_label = if attachment.alt.is_empty() {
         label.clone()
     } else {
@@ -139,7 +158,9 @@ fn NoteImageAttachment(
     let ratio = if visible {
         None
     } else {
-        attachment.width.zip(attachment.height)
+        attachment
+            .width
+            .zip(attachment.height)
             .filter(|&(width, height)| width > 0 && height > 0)
             .map(|(width, height)| format!("--attachment-image-ratio:{width} / {height}"))
     };
@@ -190,7 +211,6 @@ fn NoteImageAttachment(
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {

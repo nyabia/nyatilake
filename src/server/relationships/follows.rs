@@ -1,8 +1,12 @@
 use super::follow_approval_required;
 use crate::models::account::Account;
 use crate::server::{
-    auth, db::{self, TransactionError}, accounts::UserRow, federation::outgoing,
-    notifications::write::{notify, welcome_follower}, outbox::{emit_event, ensure_outbox_budget},
+    accounts::UserRow,
+    auth,
+    db::{self, TransactionError},
+    federation::outgoing,
+    notifications::write::{notify, welcome_follower},
+    outbox::{emit_event, ensure_outbox_budget},
     schema::{accounts, blocks, federation_follows as requests, follows},
 };
 use diesel::{dsl::exists, prelude::*};
@@ -131,8 +135,7 @@ pub async fn follow_as(
                         .map_err(db::internal)?
                         > 0
             } else {
-                outgoing::enqueue_follow(conn, &current.id, &user_id, following)
-                    .await?
+                outgoing::enqueue_follow(conn, &current.id, &user_id, following).await?
             };
 
             let changed = if following && local {

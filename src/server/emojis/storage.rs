@@ -3,7 +3,9 @@ use crate::{
     models::emoji::is_emoji_name,
     server::{
         auth, config, db, media,
-        schema::{custom_emojis, emoji_object_cleanup, misskey_emoji_assets, misskey_public_emojis},
+        schema::{
+            custom_emojis, emoji_object_cleanup, misskey_emoji_assets, misskey_public_emojis,
+        },
         sql::coalesce_text,
     },
 };
@@ -79,7 +81,8 @@ async fn install_inner(
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
         // On rollback the reservation survives, so the worker can remove an interrupted write.
         let claimed = diesel::delete(emoji_object_cleanup::table.find(&key))
-            .execute(conn).await?;
+            .execute(conn)
+            .await?;
         if claimed != 1 {
             return Err(auth::error(503, "이모지 등록을 다시 시도해 주세요.").into());
         }
@@ -89,7 +92,9 @@ async fn install_inner(
         }
         let write = media::storage().write_with(&key, bytes).content_type(mime);
         tokio::time::timeout(std::time::Duration::from_secs(60), write)
-            .await.map_err(db::internal)?.map_err(db::internal)?;
+            .await
+            .map_err(db::internal)?
+            .map_err(db::internal)?;
         // Retire whatever the previous install left behind, including the
         // legacy `emojis/{name}.webp` fallback for rows without a storage key.
         use custom_emojis as c;
@@ -99,14 +104,17 @@ async fn install_inner(
                 "emojis/".into_sql::<Text>().concat(c::name).concat(".webp"),
             ),)))
             .into_columns((emoji_object_cleanup::storage_key,))
-            .execute(conn).await?;
+            .execute(conn)
+            .await?;
         if replace {
             upsert(conn, name, mime, &key, &metadata).await?;
         } else {
             insert_new(conn, name, mime, &key, &metadata).await?;
         }
         Ok(())
-    }).await.map_err(|e| e.0)
+    })
+    .await
+    .map_err(|e| e.0)
 }
 
 pub(super) async fn ensure_name_free(
@@ -190,7 +198,10 @@ pub(super) async fn upsert(
             c::mime_type.eq(mime),
             c::storage_key.eq(key),
             c::archive_override.eq(true),
-            c::category.eq(coalesce_nullable(metadata.category.as_deref(), archive_category)),
+            c::category.eq(coalesce_nullable(
+                metadata.category.as_deref(),
+                archive_category,
+            )),
             c::license.eq(metadata.license.as_deref()),
             c::aliases.eq(metadata.aliases.as_deref().unwrap_or_default()),
             c::sensitive.eq(metadata.sensitive.unwrap_or_default()),
@@ -207,17 +218,30 @@ pub(super) async fn upsert(
             c::category.eq(case_when(
                 metadata.category.is_some().into_sql::<Bool>(),
                 excluded(c::category),
-            ).when(c::category_explicit, c::category)
-                .otherwise(coalesce_nullable(c::category, excluded(c::category)))),
+            )
+            .when(c::category_explicit, c::category)
+            .otherwise(coalesce_nullable(c::category, excluded(c::category)))),
             c::license.eq(coalesce_nullable(excluded(c::license), c::license)),
-            c::aliases.eq(case_when(metadata.aliases.is_some().into_sql::<Bool>(), excluded(c::aliases))
-                .otherwise(c::aliases)),
-            c::sensitive.eq(case_when(metadata.sensitive.is_some().into_sql::<Bool>(), excluded(c::sensitive))
-                .otherwise(c::sensitive)),
-            c::local_only.eq(case_when(metadata.local_only.is_some().into_sql::<Bool>(), excluded(c::local_only))
-                .otherwise(c::local_only)),
-            c::allowed_roles.eq(case_when(metadata.allowed_roles.is_some().into_sql::<Bool>(), excluded(c::allowed_roles))
-                .otherwise(c::allowed_roles)),
+            c::aliases.eq(case_when(
+                metadata.aliases.is_some().into_sql::<Bool>(),
+                excluded(c::aliases),
+            )
+            .otherwise(c::aliases)),
+            c::sensitive.eq(case_when(
+                metadata.sensitive.is_some().into_sql::<Bool>(),
+                excluded(c::sensitive),
+            )
+            .otherwise(c::sensitive)),
+            c::local_only.eq(case_when(
+                metadata.local_only.is_some().into_sql::<Bool>(),
+                excluded(c::local_only),
+            )
+            .otherwise(c::local_only)),
+            c::allowed_roles.eq(case_when(
+                metadata.allowed_roles.is_some().into_sql::<Bool>(),
+                excluded(c::allowed_roles),
+            )
+            .otherwise(c::allowed_roles)),
             c::updated_at.eq(excluded(c::updated_at)),
         ))
         .execute(conn)
@@ -227,14 +251,21 @@ pub(super) async fn upsert(
 
 pub(in crate::server) async fn cleanup_objects() -> Result<(), ServerFnError> {
     let mut conn = db::connection().await?;
-    conn.transaction::<_,db::TransactionError,_>(async |conn| {
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
         let rows = delete_due(conn).await?;
         for storage_key in rows {
-            tokio::time::timeout(std::time::Duration::from_secs(5), media::storage().delete(&storage_key))
-                .await.map_err(db::internal)?.map_err(db::internal)?;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                media::storage().delete(&storage_key),
+            )
+            .await
+            .map_err(db::internal)?
+            .map_err(db::internal)?;
         }
         Ok(())
-    }).await.map_err(|e|e.0)
+    })
+    .await
+    .map_err(|e| e.0)
 }
 
 async fn delete_due(conn: &mut AsyncPgConnection) -> QueryResult<Vec<String>> {
@@ -265,7 +296,10 @@ pub(super) struct Archive {
     pub(super) updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-pub(super) async fn archive(conn: &mut AsyncPgConnection, name: &str) -> QueryResult<Option<Archive>> {
+pub(super) async fn archive(
+    conn: &mut AsyncPgConnection,
+    name: &str,
+) -> QueryResult<Option<Archive>> {
     misskey_public_emojis::table
         .find(name)
         .select((
@@ -274,7 +308,12 @@ pub(super) async fn archive(conn: &mut AsyncPgConnection, name: &str) -> QueryRe
             misskey_public_emojis::license,
             misskey_public_emojis::updated_at,
         ))
-        .first::<(String, String, Option<String>, Option<chrono::DateTime<chrono::Utc>>)>(conn)
+        .first::<(
+            String,
+            String,
+            Option<String>,
+            Option<chrono::DateTime<chrono::Utc>>,
+        )>(conn)
         .await
         .optional()
         .map(|row| {
@@ -317,12 +356,14 @@ pub(super) async fn native_asset(
         .await
         .optional()
         .map(|row| {
-            row.map(|(mime_type, storage_key, license, updated_at)| NativeAsset {
-                mime_type,
-                storage_key,
-                license,
-                updated_at,
-            })
+            row.map(
+                |(mime_type, storage_key, license, updated_at)| NativeAsset {
+                    mime_type,
+                    storage_key,
+                    license,
+                    updated_at,
+                },
+            )
         })
 }
 
@@ -359,23 +400,44 @@ mod tests {
         let mut locker = AsyncPgConnection::establish(&database).await.unwrap();
         let names: Vec<_> = (0..=10).map(|i| format!("cleanup_case_{i:02}")).collect();
         let clock = chrono::Utc::now();
-        let rows: Vec<_> = names.iter().enumerate().map(|(i, key)| (
-            c::storage_key.eq(key),
-            c::remove_after.eq(clock + chrono::Duration::minutes(i as i64 - 9)
-                - chrono::Duration::seconds(30)),
-        )).collect();
-        diesel::insert_into(c::table).values(rows).execute(&mut conn).await.unwrap();
+        let rows: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                (
+                    c::storage_key.eq(key),
+                    c::remove_after.eq(clock + chrono::Duration::minutes(i as i64 - 9)
+                        - chrono::Duration::seconds(30)),
+                )
+            })
+            .collect();
+        diesel::insert_into(c::table)
+            .values(rows)
+            .execute(&mut conn)
+            .await
+            .unwrap();
         locker.begin_test_transaction().await.unwrap();
-        c::table.find(&names[0]).select(c::storage_key).for_update()
-            .get_result::<String>(&mut locker).await.unwrap();
-        let mut first = tokio::time::timeout(std::time::Duration::from_secs(2), delete_due(&mut conn))
-            .await.unwrap().unwrap();
+        c::table
+            .find(&names[0])
+            .select(c::storage_key)
+            .for_update()
+            .get_result::<String>(&mut locker)
+            .await
+            .unwrap();
+        let mut first =
+            tokio::time::timeout(std::time::Duration::from_secs(2), delete_due(&mut conn))
+                .await
+                .unwrap()
+                .unwrap();
         first.sort_unstable();
         assert_eq!(first, names[1..9]);
         assert_eq!(delete_due(&mut conn).await.unwrap(), [names[9].as_str()]);
         drop(locker);
         assert_eq!(delete_due(&mut conn).await.unwrap(), [names[0].as_str()]);
         assert!(delete_due(&mut conn).await.unwrap().is_empty());
-        diesel::delete(c::table.find(&names[10])).execute(&mut conn).await.unwrap();
+        diesel::delete(c::table.find(&names[10]))
+            .execute(&mut conn)
+            .await
+            .unwrap();
     }
 }

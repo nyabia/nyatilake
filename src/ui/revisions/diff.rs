@@ -21,7 +21,11 @@ pub(super) fn normalized(text: &str) -> Cow<'_, str> {
 
 pub(super) fn compare<'a>(older: &'a str, newer: &'a str) -> Vec<Run<'a>> {
     if older == newer {
-        return if newer.is_empty() { Vec::new() } else { vec![Run::Equal(newer)] };
+        return if newer.is_empty() {
+            Vec::new()
+        } else {
+            vec![Run::Equal(newer)]
+        };
     }
     let mut runs = Vec::new();
     if older.is_empty() || newer.is_empty() || older.len().max(newer.len()) > MAX_DETAIL_BYTES {
@@ -46,7 +50,10 @@ pub(super) fn compare<'a>(older: &'a str, newer: &'a str) -> Vec<Run<'a>> {
     runs
 }
 
-fn common_bytes<'a>(left: impl Iterator<Item = &'a str>, right: impl Iterator<Item = &'a str>) -> usize {
+fn common_bytes<'a>(
+    left: impl Iterator<Item = &'a str>,
+    right: impl Iterator<Item = &'a str>,
+) -> usize {
     left.zip(right)
         .take_while(|(left, right)| left == right)
         .map(|(text, _)| text.len())
@@ -67,8 +74,14 @@ fn compare_middle<'a>(runs: &mut Vec<Run<'a>>, older: &'a str, newer: &'a str) {
         replacement(runs, older, newer);
         return;
     }
-    let before: Vec<_> = older.grapheme_indices(true).take(MAX_GRAPHEMES + 1).collect();
-    let after: Vec<_> = newer.grapheme_indices(true).take(MAX_GRAPHEMES + 1).collect();
+    let before: Vec<_> = older
+        .grapheme_indices(true)
+        .take(MAX_GRAPHEMES + 1)
+        .collect();
+    let after: Vec<_> = newer
+        .grapheme_indices(true)
+        .take(MAX_GRAPHEMES + 1)
+        .collect();
     if before.len().max(after.len()) > MAX_GRAPHEMES {
         replacement(runs, older, newer);
         return;
@@ -100,7 +113,11 @@ fn compare_middle<'a>(runs: &mut Vec<Run<'a>>, older: &'a str, newer: &'a str) {
             continue;
         }
         let equal_start = after[j].0;
-        replacement(runs, &older[old_start..before[i].0], &newer[new_start..equal_start]);
+        replacement(
+            runs,
+            &older[old_start..before[i].0],
+            &newer[new_start..equal_start],
+        );
         while i < before.len() && j < after.len() && before[i].1 == after[j].1 {
             i += 1;
             j += 1;
@@ -120,14 +137,27 @@ mod tests {
     fn inline_diff_preserves_korean_and_english_context() {
         assert_eq!(
             compare("검은 고양이 / black cat", "작은 고양이 / blue cat"),
-            vec![Removed("검"), Added("작"), Equal("은 고양이 / bl"), Removed("ack"), Added("ue"), Equal(" cat")]
+            vec![
+                Removed("검"),
+                Added("작"),
+                Equal("은 고양이 / bl"),
+                Removed("ack"),
+                Added("ue"),
+                Equal(" cat")
+            ]
         );
-        assert_eq!(compare("첫 줄\n👩‍👧", "첫 줄\n👩‍👦"), vec![Equal("첫 줄\n"), Removed("👩‍👧"), Added("👩‍👦")]);
+        assert_eq!(
+            compare("첫 줄\n👩‍👧", "첫 줄\n👩‍👦"),
+            vec![Equal("첫 줄\n"), Removed("👩‍👧"), Added("👩‍👦")]
+        );
     }
 
     #[test]
     fn line_endings_and_empty_sides_do_not_make_phantom_changes() {
-        assert_eq!(compare(&normalized("첫 줄\r\nsecond\r\n"), "첫 줄\nsecond\n"), vec![Equal("첫 줄\nsecond\n")]);
+        assert_eq!(
+            compare(&normalized("첫 줄\r\nsecond\r\n"), "첫 줄\nsecond\n"),
+            vec![Equal("첫 줄\nsecond\n")]
+        );
         assert_eq!(compare("원문", ""), vec![Removed("원문")]);
         assert_eq!(compare("", "내용 경고"), vec![Added("내용 경고")]);
         assert!(compare("", "").is_empty());
@@ -137,10 +167,21 @@ mod tests {
     fn large_replacement_keeps_both_sides_in_a_bounded_number_of_runs() {
         let older = "가".repeat(40_000);
         let newer = "b".repeat(40_000);
-        assert_eq!(compare(&older, &newer), vec![Removed(&older), Added(&newer)]);
+        assert_eq!(
+            compare(&older, &newer),
+            vec![Removed(&older), Added(&newer)]
+        );
 
         let older = format!("start:{}:end", "가".repeat(400));
         let newer = format!("start:{}:end", "b".repeat(400));
-        assert_eq!(compare(&older, &newer), vec![Equal("start:"), Removed(&older[6..older.len()-4]), Added(&newer[6..newer.len()-4]), Equal(":end")]);
+        assert_eq!(
+            compare(&older, &newer),
+            vec![
+                Equal("start:"),
+                Removed(&older[6..older.len() - 4]),
+                Added(&newer[6..newer.len() - 4]),
+                Equal(":end")
+            ]
+        );
     }
 }

@@ -7,7 +7,11 @@ use crate::server::{
     },
     sql::federation_contact_allowed,
 };
-use diesel::{dsl::{exists, not}, prelude::*, sql_types::{Bool, Nullable, Text}};
+use diesel::{
+    dsl::{exists, not},
+    prelude::*,
+    sql_types::{Bool, Nullable, Text},
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 use std::collections::{HashMap, HashSet};
@@ -50,7 +54,11 @@ impl Recipient {
                 && endpoint.password().is_none()
                 && endpoint.fragment().is_none()
         });
-        let inbox = self.previous_inbox.as_deref().or(shared).unwrap_or(&self.inbox_uri);
+        let inbox = self
+            .previous_inbox
+            .as_deref()
+            .or(shared)
+            .unwrap_or(&self.inbox_uri);
         (inbox, shared == Some(inbox))
     }
 }
@@ -69,26 +77,41 @@ pub(super) async fn collect(
             .await
             .map_err(internal)?;
         if host.is_some() {
-            return Err(auth::error(409, "원격 팔로워 전용 답글의 수신자를 확인할 수 없습니다."));
+            return Err(auth::error(
+                409,
+                "원격 팔로워 전용 답글의 수신자를 확인할 수 없습니다.",
+            ));
         }
     }
 
     let no_inbox = None::<&str>.into_sql::<Nullable<Text>>();
     let mut recipients = if note.visibility == "specified" {
         misskey_note_recipients::table
-            .inner_join(federation_actors::table.on(federation_actors::account_id.eq(misskey_note_recipients::account_id)))
+            .inner_join(
+                federation_actors::table
+                    .on(federation_actors::account_id.eq(misskey_note_recipients::account_id)),
+            )
             .inner_join(accounts::table.on(accounts::id.eq(misskey_note_recipients::account_id)))
             .filter(misskey_note_recipients::note_id.eq(note_id))
             .filter(not(accounts::is_suspended))
             .filter(federation_contact_allowed(accounts::host, true))
             .filter(not(blocked_by_either(&note.author_id)))
-            .select((true.into_sql::<Bool>(), federation_actors::actor_uri, federation_actors::account_id,
-                federation_actors::inbox_uri, no_inbox, no_inbox))
+            .select((
+                true.into_sql::<Bool>(),
+                federation_actors::actor_uri,
+                federation_actors::account_id,
+                federation_actors::inbox_uri,
+                no_inbox,
+                no_inbox,
+            ))
             .load::<Recipient>(conn)
             .await
             .map_err(internal)?
     } else {
-        #[expect(clippy::disallowed_methods, reason = "one snapshot of indexed follower, mention and parent candidates must be grouped with bool_or before joining eligible actors; Diesel cannot use that UNION ALL as a FROM relation")]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "one snapshot of indexed follower, mention and parent candidates must be grouped with bool_or before joining eligible actors; Diesel cannot use that UNION ALL as a FROM relation"
+        )]
         let rows = diesel::sql_query(include_str!("../note_delivery_targets.sql"))
             .bind::<Text, _>(&note.audience_id)
             .bind::<Text, _>(&note.author_id)
@@ -111,17 +134,29 @@ pub(super) async fn collect(
             .select(follows::follower_id);
         let visibility = note.visibility.as_str().into_sql::<Text>();
         let mut voters = note_poll_votes::table
-            .inner_join(federation_actors::table.on(federation_actors::account_id.eq(note_poll_votes::account_id)))
+            .inner_join(
+                federation_actors::table
+                    .on(federation_actors::account_id.eq(note_poll_votes::account_id)),
+            )
             .inner_join(accounts::table.on(accounts::id.eq(note_poll_votes::account_id)))
             .filter(note_poll_votes::note_id.eq(note_id))
             .filter(not(accounts::is_suspended))
             .filter(federation_contact_allowed(accounts::host, true))
             .filter(not(blocked_by_either(&note.author_id)))
-            .filter(visibility.eq_any(["public", "home"])
-                .or(exists(specified))
-                .or(visibility.eq("followers").and(exists(following))))
-            .select((false.into_sql::<Bool>(), federation_actors::actor_uri, federation_actors::account_id,
-                federation_actors::inbox_uri, no_inbox, no_inbox))
+            .filter(
+                visibility
+                    .eq_any(["public", "home"])
+                    .or(exists(specified))
+                    .or(visibility.eq("followers").and(exists(following))),
+            )
+            .select((
+                false.into_sql::<Bool>(),
+                federation_actors::actor_uri,
+                federation_actors::account_id,
+                federation_actors::inbox_uri,
+                no_inbox,
+                no_inbox,
+            ))
             .distinct()
             .load::<Recipient>(conn)
             .await
@@ -144,7 +179,8 @@ pub(super) async fn collect(
             recipient.previous_inbox = previous.remove(&recipient.account_id);
             recipient.previous_inbox.as_ref().is_some_and(|inbox| {
                 inbox == &recipient.inbox_uri
-                    || note.visibility == "public" && recipient.shared_inbox_uri.as_ref() == Some(inbox)
+                    || note.visibility == "public"
+                        && recipient.shared_inbox_uri.as_ref() == Some(inbox)
             })
         });
     }

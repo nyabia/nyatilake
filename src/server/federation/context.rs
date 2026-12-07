@@ -21,7 +21,10 @@ const ACTIVITYSTREAMS_CONTEXT: &str = "https://www.w3.org/ns/activitystreams";
 const BLURHASH_IRI: &str = "http://joinmastodon.org/ns#blurhash";
 
 pub(super) fn note_context(mut extensions: Value, attachments: &[Value]) -> Value {
-    if attachments.iter().any(|file| file.get("blurhash").is_some()) {
+    if attachments
+        .iter()
+        .any(|file| file.get("blurhash").is_some())
+    {
         extensions["blurhash"] = Value::from(BLURHASH_IRI);
     }
     serde_json::json!([ACTIVITYSTREAMS_CONTEXT, extensions])
@@ -152,7 +155,9 @@ fn collect_types<'a>(value: &'a Value, depth: usize, types: &mut HashSet<&'a str
                 }
             }
         }
-        Value::Array(items) => items.iter().for_each(|item| collect_types(item, depth + 1, types)),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_types(item, depth + 1, types)),
         _ => {}
     }
 }
@@ -247,7 +252,8 @@ mod tests {
 
     #[test]
     fn accepts_documents_at_the_wire_cap_and_rejects_one_byte_more() {
-        let prefix = r#"{"@context":"https://www.w3.org/ns/activitystreams","type":"Note","padding":""#;
+        let prefix =
+            r#"{"@context":"https://www.w3.org/ns/activitystreams","type":"Note","padding":""#;
         let suffix = r#""}"#;
         let pad = MAX_DOCUMENT_BYTES - prefix.len() - suffix.len();
         let mut body = String::with_capacity(MAX_DOCUMENT_BYTES + 1);
@@ -288,10 +294,10 @@ mod tests {
         for _ in 0..MAX_NESTING_DEPTH + 1 {
             programmatic = json!([programmatic]);
         }
-        assert!(validate(
-            &json!({"@context": ACTIVITYSTREAMS_CONTEXT, "object": programmatic})
-        )
-        .is_err());
+        assert!(
+            validate(&json!({"@context": ACTIVITYSTREAMS_CONTEXT, "object": programmatic}))
+                .is_err()
+        );
     }
 
     #[test]

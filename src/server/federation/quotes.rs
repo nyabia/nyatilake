@@ -1,5 +1,12 @@
-use super::{db, identity, origin, reference::{Missing, ReferenceKind, Resolution}};
-use crate::server::{note_row::NoteRow, schema::{accounts, notes}, sql::federation_has_rule};
+use super::{
+    db, identity, origin,
+    reference::{Missing, ReferenceKind, Resolution},
+};
+use crate::server::{
+    note_row::NoteRow,
+    schema::{accounts, notes},
+    sql::federation_has_rule,
+};
 use diesel::{
     dsl::not,
     prelude::*,
@@ -45,20 +52,27 @@ impl Target {
         automatically_approves(
             self.policy.as_ref(),
             quoter,
-            self.followers_uri.as_deref().filter(|_| self.follows_author),
+            self.followers_uri
+                .as_deref()
+                .filter(|_| self.follows_author),
         )
     }
 
     pub(super) fn uses_quote_requests(&self) -> bool {
-        !self.local && self.policy.as_ref().is_some_and(|policy| {
-            policy.as_object().is_none_or(|policy| {
-                !matches!(field(policy, "canQuote", "https://gotosocial.org/ns#canQuote"), Ok(None))
+        !self.local
+            && self.policy.as_ref().is_some_and(|policy| {
+                policy.as_object().is_none_or(|policy| {
+                    !matches!(
+                        field(policy, "canQuote", "https://gotosocial.org/ns#canQuote"),
+                        Ok(None)
+                    )
+                })
             })
-        })
     }
 
     fn permits_without_proof(&self, author: &str, quoter: &str, note: &Value) -> bool {
-        (self.local || self.author == author
+        (self.local
+            || self.author == author
             || (!has_field(note, QUOTE_AUTHORIZATION)
                 && (!has_field(note, QUOTE) || !self.uses_quote_requests())))
             && self.permits(author, quoter)
@@ -132,18 +146,29 @@ pub(crate) fn append_link(text: &mut String, uri: &str) {
 }
 
 const QUOTE: [&str; 2] = ["quote", "https://w3id.org/fep/044f#quote"];
-const QUOTE_AUTHORIZATION: [&str; 2] = ["quoteAuthorization", "https://w3id.org/fep/044f#quoteAuthorization"];
+const QUOTE_AUTHORIZATION: [&str; 2] = [
+    "quoteAuthorization",
+    "https://w3id.org/fep/044f#quoteAuthorization",
+];
 const LEGACY_QUOTE: [&[&str]; 3] = [
-    &["_misskey_quote", "https://misskey-hub.net/ns#_misskey_quote", "https://misskey-hub.net/ns/#_misskey_quote"],
+    &[
+        "_misskey_quote",
+        "https://misskey-hub.net/ns#_misskey_quote",
+        "https://misskey-hub.net/ns/#_misskey_quote",
+    ],
     &["quoteUrl", "https://www.w3.org/ns/activitystreams#quoteUrl"],
     &["quoteUri", "http://fedibird.com/ns#quoteUri"],
 ];
 const QUOTE_REL: [&str; 2] = [
-    "https://misskey-hub.net/ns#_misskey_quote", "https://misskey-hub.net/ns/#_misskey_quote",
+    "https://misskey-hub.net/ns#_misskey_quote",
+    "https://misskey-hub.net/ns/#_misskey_quote",
 ];
 
 pub(super) fn reference_fields() -> impl Iterator<Item = &'static str> {
-    QUOTE.into_iter().chain(QUOTE_AUTHORIZATION).chain(LEGACY_QUOTE.into_iter().flatten().copied())
+    QUOTE
+        .into_iter()
+        .chain(QUOTE_AUTHORIZATION)
+        .chain(LEGACY_QUOTE.into_iter().flatten().copied())
 }
 
 fn has_field(note: &Value, names: [&str; 2]) -> bool {
@@ -165,24 +190,37 @@ pub(super) fn reference<'a>(note: &'a Value, fixture_origins: &[String]) -> Opti
         // A Tombstone, ambiguous term, or malformed canonical quote never falls
         // back to a legacy alias. The embedded body is not target authority.
         let value = one(field(note.as_object()?, QUOTE[0], QUOTE[1]).ok()??)?;
-        if matches!(value["type"].as_str(), Some("Tombstone" | "https://www.w3.org/ns/activitystreams#Tombstone")) {
+        if matches!(
+            value["type"].as_str(),
+            Some("Tombstone" | "https://www.w3.org/ns/activitystreams#Tombstone")
+        ) {
             return None;
         }
         value.as_str().or_else(|| value["id"].as_str())?
-    } else if let Some(value) = LEGACY_QUOTE.iter().flat_map(|keys| keys.iter())
+    } else if let Some(value) = LEGACY_QUOTE
+        .iter()
+        .flat_map(|keys| keys.iter())
         .find_map(|&key| note.get(key))
     {
         one(value)?.as_str()?
     } else {
         let tags = note.get("tag")?;
-        let tags = tags.as_array().map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
+        let tags = tags
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
         let mut matching = tags.iter().take(256).filter(|tag| {
-            matches!(tag["type"].as_str(), Some("Link" | "https://www.w3.org/ns/activitystreams#Link"))
-                && tag.get("rel").is_some_and(|rel| {
-                    rel.as_str().is_some_and(|rel| QUOTE_REL.contains(&rel))
-                        || rel.as_array().is_some_and(|rel| rel.len() <= 256
-                            && rel.iter().any(|rel| rel.as_str().is_some_and(|rel| QUOTE_REL.contains(&rel))))
-                })
+            matches!(
+                tag["type"].as_str(),
+                Some("Link" | "https://www.w3.org/ns/activitystreams#Link")
+            ) && tag.get("rel").is_some_and(|rel| {
+                rel.as_str().is_some_and(|rel| QUOTE_REL.contains(&rel))
+                    || rel.as_array().is_some_and(|rel| {
+                        rel.len() <= 256
+                            && rel
+                                .iter()
+                                .any(|rel| rel.as_str().is_some_and(|rel| QUOTE_REL.contains(&rel)))
+                    })
+            })
         });
         let uri = matching.next()?["href"].as_str()?;
         if matching.any(|tag| tag["href"].as_str() != Some(uri)) {
@@ -193,16 +231,22 @@ pub(super) fn reference<'a>(note: &'a Value, fixture_origins: &[String]) -> Opti
     if uri.len() > 2048 || note["id"].as_str() == Some(uri) || !nyatilake_mfm::is_safe_url(uri) {
         return None;
     }
-    uri.parse::<Url>().ok().filter(|url| valid_https(url, fixture_origins)).map(|_| uri)
+    uri.parse::<Url>()
+        .ok()
+        .filter(|url| valid_https(url, fixture_origins))
+        .map(|_| uri)
 }
 
 fn valid_https(url: &Url, fixture_origins: &[String]) -> bool {
     url.as_str().len() <= 2048
-        && (url.scheme() == "https" || url.scheme() == "http" && {
-            let authority = url.origin().ascii_serialization();
-            fixture_origins.contains(&authority) || crate::server::CONFIG.get()
-                .is_some_and(|config| authority == config.public_url.trim_end_matches('/'))
-        })
+        && (url.scheme() == "https"
+            || url.scheme() == "http" && {
+                let authority = url.origin().ascii_serialization();
+                fixture_origins.contains(&authority)
+                    || crate::server::CONFIG
+                        .get()
+                        .is_some_and(|config| authority == config.public_url.trim_end_matches('/'))
+            })
         && url.username().is_empty()
         && url.password().is_none()
         && url.fragment().is_none()
@@ -231,11 +275,16 @@ pub(super) async fn incoming(
         }
         if let Some(resolution) = resolution {
             if let Some(proof) = Proof::requested(note, &target, fixtures) {
-                if resolution.authorization.is_some_and(|document| proof.matches(document)) {
+                if resolution
+                    .authorization
+                    .is_some_and(|document| proof.matches(document))
+                {
                     return Ok(Some(id));
                 }
                 if resolution.discover(ReferenceKind::QuoteAuthorization) {
-                    if let Some(missing) = Missing::remote(proof.id.as_str(), ReferenceKind::QuoteAuthorization) {
+                    if let Some(missing) =
+                        Missing::remote(proof.id.as_str(), ReferenceKind::QuoteAuthorization)
+                    {
                         return Err(missing.into());
                     }
                 }
@@ -254,11 +303,20 @@ pub(super) async fn incoming(
 /// Repair only displayed, originally delivered notes from retained author-bound
 /// metadata and a cached target. DTO hydration still decides viewer visibility.
 /// Never replay notifications, promote a reference, or fetch old material.
-pub(crate) async fn recover_cards(conn: &mut AsyncPgConnection, rows: &mut [NoteRow]) -> QueryResult<()> {
-    let ids: Vec<_> = rows.iter().filter(|row| {
-        row.deleted_at.is_none() && !row.pure_renote && row.renote_of.is_none()
-            && matches!(row.visibility.as_str(), "public" | "home")
-    }).map(|row| row.id.as_str()).collect();
+pub(crate) async fn recover_cards(
+    conn: &mut AsyncPgConnection,
+    rows: &mut [NoteRow],
+) -> QueryResult<()> {
+    let ids: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            row.deleted_at.is_none()
+                && !row.pure_renote
+                && row.renote_of.is_none()
+                && matches!(row.visibility.as_str(), "public" | "home")
+        })
+        .map(|row| row.id.as_str())
+        .collect();
     if ids.is_empty() {
         return Ok(());
     }
@@ -299,15 +357,24 @@ pub(crate) async fn recover_cards(conn: &mut AsyncPgConnection, rows: &mut [Note
     ).bind::<Array<Text>,_>(ids).bind::<Array<Text>,_>(keys).load::<Snapshot>(conn).await?;
     let fixtures = &crate::server::config().federation_test_origins;
     for snapshot in snapshots {
-        let Some(row) = rows.iter_mut().find(|row| row.id == snapshot.note_id) else { continue };
-        let Some(uri) = reference(&snapshot.object, fixtures) else { continue };
-        let Some(id) = identity::resolve_note(conn, uri).await? else { continue };
+        let Some(row) = rows.iter_mut().find(|row| row.id == snapshot.note_id) else {
+            continue;
+        };
+        let Some(uri) = reference(&snapshot.object, fixtures) else {
+            continue;
+        };
+        let Some(id) = identity::resolve_note(conn, uri).await? else {
+            continue;
+        };
         if id == row.id {
             continue;
         }
-        if lookup_target(conn, &id, &row.author_id, TargetAccess::Display).await?.is_some_and(|target| {
-            target.permits_without_proof(&row.author_id, &snapshot.quoter, &snapshot.object)
-        }) {
+        if lookup_target(conn, &id, &row.author_id, TargetAccess::Display)
+            .await?
+            .is_some_and(|target| {
+                target.permits_without_proof(&row.author_id, &snapshot.quoter, &snapshot.object)
+            })
+        {
             row.renote_of = Some(id);
         }
     }
@@ -329,26 +396,38 @@ fn field<'a>(
 
 fn automatically_approves(policy: Option<&Value>, quoter: &str, followers: Option<&str>) -> bool {
     let Some(policy) = policy else { return true };
-    let Some(policy) = policy.as_object() else { return false };
+    let Some(policy) = policy.as_object() else {
+        return false;
+    };
     let can_quote = match field(policy, "canQuote", "https://gotosocial.org/ns#canQuote") {
         Ok(None) => return true,
         Ok(Some(value)) => value,
         Err(()) => return false,
     };
-    let Some(can_quote) = can_quote.as_object() else { return false };
-    let Ok(Some(automatic)) = field(can_quote, "automaticApproval", "https://gotosocial.org/ns#automaticApproval")
-    else {
+    let Some(can_quote) = can_quote.as_object() else {
         return false;
     };
-    let matches = |uri: &str| !uri.is_empty() && (matches!(uri, PUBLIC | "as:Public" | "Public")
-        || uri == quoter || followers == Some(uri));
+    let Ok(Some(automatic)) = field(
+        can_quote,
+        "automaticApproval",
+        "https://gotosocial.org/ns#automaticApproval",
+    ) else {
+        return false;
+    };
+    let matches = |uri: &str| {
+        !uri.is_empty()
+            && (matches!(uri, PUBLIC | "as:Public" | "Public")
+                || uri == quoter
+                || followers == Some(uri))
+    };
     match automatic {
         Value::String(uri) => matches(uri),
-        Value::Array(entries) if entries.len() <= 256 => {
-            entries.iter().try_fold(false, |found, entry| {
+        Value::Array(entries) if entries.len() <= 256 => entries
+            .iter()
+            .try_fold(false, |found, entry| {
                 entry.as_str().map(|uri| matches(uri) || found)
-            }).unwrap_or(false)
-        }
+            })
+            .unwrap_or(false),
         _ => false,
     }
 }
@@ -361,15 +440,23 @@ pub(super) struct Proof<'a> {
 }
 
 impl<'a> Proof<'a> {
-    pub(super) fn requested(note: &'a Value, target: &'a Target, fixture_origins: &[String]) -> Option<Self> {
+    pub(super) fn requested(
+        note: &'a Value,
+        target: &'a Target,
+        fixture_origins: &[String],
+    ) -> Option<Self> {
         if target.local {
             return None;
         }
-        let id: Url = one(field(note.as_object()?, QUOTE_AUTHORIZATION[0], QUOTE_AUTHORIZATION[1])
-            .ok()??)?
-            .as_str()?
-            .parse()
-            .ok()?;
+        let id: Url = one(field(
+            note.as_object()?,
+            QUOTE_AUTHORIZATION[0],
+            QUOTE_AUTHORIZATION[1],
+        )
+        .ok()??)?
+        .as_str()?
+        .parse()
+        .ok()?;
         let issuer = target.actor_uri.as_deref()?;
         let authority = Url::parse(issuer).ok()?.origin();
         (valid_https(&id, fixture_origins)
@@ -384,14 +471,31 @@ impl<'a> Proof<'a> {
     }
 
     pub(super) fn matches(&self, document: &Value) -> bool {
-        let Some(fields) = document.as_object() else { return false };
-        let interacts = field(fields, "interactingObject", "https://gotosocial.org/ns#interactingObject")
-            .is_ok_and(|value| value.and_then(Value::as_str) == Some(self.quote));
-        let target = field(fields, "interactionTarget", "https://gotosocial.org/ns#interactionTarget")
-            .ok().flatten()
-            .and_then(|value| value.as_str().or_else(|| value.get("id").and_then(Value::as_str)));
-        matches!(document["type"].as_str(), Some("QuoteAuthorization" | "https://w3id.org/fep/044f#QuoteAuthorization"))
-            && document["id"].as_str() == Some(self.id.as_str())
+        let Some(fields) = document.as_object() else {
+            return false;
+        };
+        let interacts = field(
+            fields,
+            "interactingObject",
+            "https://gotosocial.org/ns#interactingObject",
+        )
+        .is_ok_and(|value| value.and_then(Value::as_str) == Some(self.quote));
+        let target = field(
+            fields,
+            "interactionTarget",
+            "https://gotosocial.org/ns#interactionTarget",
+        )
+        .ok()
+        .flatten()
+        .and_then(|value| {
+            value
+                .as_str()
+                .or_else(|| value.get("id").and_then(Value::as_str))
+        });
+        matches!(
+            document["type"].as_str(),
+            Some("QuoteAuthorization" | "https://w3id.org/fep/044f#QuoteAuthorization")
+        ) && document["id"].as_str() == Some(self.id.as_str())
             && document["attributedTo"].as_str() == Some(self.issuer)
             && interacts
             && target == Some(self.original)
@@ -410,14 +514,21 @@ fn extend_context(object: &mut Value, terms: Value) {
 }
 
 pub(super) fn advertise(object: &mut Value, author: &str, visibility: &str, allow_quotes: bool) {
-    let automatic = if allow_quotes && matches!(visibility, "public" | "home") { PUBLIC } else { author };
+    let automatic = if allow_quotes && matches!(visibility, "public" | "home") {
+        PUBLIC
+    } else {
+        author
+    };
     object["interactionPolicy"] = json!({"canQuote": {"automaticApproval": [automatic]}});
-    extend_context(object, json!({
-        "gts":"https://gotosocial.org/ns#",
-        "interactionPolicy":{"@id":"gts:interactionPolicy","@type":"@id"},
-        "canQuote":{"@id":"gts:canQuote","@type":"@id"},
-        "automaticApproval":{"@id":"gts:automaticApproval","@type":"@id"}
-    }));
+    extend_context(
+        object,
+        json!({
+            "gts":"https://gotosocial.org/ns#",
+            "interactionPolicy":{"@id":"gts:interactionPolicy","@type":"@id"},
+            "canQuote":{"@id":"gts:canQuote","@type":"@id"},
+            "automaticApproval":{"@id":"gts:automaticApproval","@type":"@id"}
+        }),
+    );
 }
 
 pub(super) fn proof_uri(id: &str) -> String {
@@ -447,7 +558,10 @@ pub(super) async fn decorate(
     } else {
         None
     };
-    let waiting = public && target.uses_quote_requests() && authorization.is_none() && target.author != author;
+    let waiting = public
+        && target.uses_quote_requests()
+        && authorization.is_none()
+        && target.author != author;
     if !permitted && authorization.is_none() {
         let mut text = object["source"]["content"]
             .as_str()
@@ -461,13 +575,16 @@ pub(super) async fn decorate(
     }
 
     let uri = identity::object_uri(conn, target_id).await?;
-    extend_context(object, json!({
-        "misskey":"https://misskey-hub.net/ns#", "_misskey_content":"misskey:_misskey_content",
-        "_misskey_quote":"https://misskey-hub.net/ns#_misskey_quote",
-        "quoteUrl":"as:quoteUrl", "quoteUri":"http://fedibird.com/ns#quoteUri",
-        "quote":{"@id":"https://w3id.org/fep/044f#quote","@type":"@id"},
-        "quoteAuthorization":{"@id":"https://w3id.org/fep/044f#quoteAuthorization","@type":"@id"}
-    }));
+    extend_context(
+        object,
+        json!({
+            "misskey":"https://misskey-hub.net/ns#", "_misskey_content":"misskey:_misskey_content",
+            "_misskey_quote":"https://misskey-hub.net/ns#_misskey_quote",
+            "quoteUrl":"as:quoteUrl", "quoteUri":"http://fedibird.com/ns#quoteUri",
+            "quote":{"@id":"https://w3id.org/fep/044f#quote","@type":"@id"},
+            "quoteAuthorization":{"@id":"https://w3id.org/fep/044f#quoteAuthorization","@type":"@id"}
+        }),
+    );
     let link = super::outgoing::html_text(&target.link);
     let html = object["content"].as_str().unwrap_or_default();
     object["content"] = json!(format!(
@@ -485,11 +602,16 @@ pub(super) async fn decorate(
     Ok(())
 }
 
-pub(super) async fn read_authorization(conn: &mut AsyncPgConnection, id: &str) -> QueryResult<Option<Value>> {
+pub(super) async fn read_authorization(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+) -> QueryResult<Option<Value>> {
     use crate::server::schema::federation_quote_grants as grants;
-    let grant = diesel::dsl::exists(grants::table
-        .filter(grants::quote_id.eq(notes::id))
-        .filter(grants::target_id.nullable().eq(notes::renote_of)));
+    let grant = diesel::dsl::exists(
+        grants::table
+            .filter(grants::quote_id.eq(notes::id))
+            .filter(grants::target_id.nullable().eq(notes::renote_of)),
+    );
     let quote = notes::table
         .inner_join(accounts::table)
         .filter(notes::id.eq(id))
@@ -504,7 +626,9 @@ pub(super) async fn read_authorization(conn: &mut AsyncPgConnection, id: &str) -
         .get_result::<(String, String)>(conn)
         .await
         .optional()?;
-    let Some((author, original_id)) = quote else { return Ok(None) };
+    let Some((author, original_id)) = quote else {
+        return Ok(None);
+    };
     let Some(grant) = target(conn, &original_id, &author)
         .await?
         .filter(|original| original.local && original.permits(&author, ""))
@@ -558,31 +682,88 @@ mod tests {
     #[test]
     fn discovers_only_explicit_quote_references() {
         assert_eq!(reference(&json!({"content": ORIGINAL}), &[]), None);
-        assert_eq!(reference(&json!({"tag":{"type":"Link","href":ORIGINAL}}), &[]), None);
-        assert_eq!(reference(&json!({"quote":{"type":"Tombstone"},"_misskey_quote":ORIGINAL}), &[]), None);
-        assert_eq!(reference(&json!({"quoteUrl":"https://user@example.invalid/notes/1"}), &[]), None);
-        assert_eq!(reference(&json!({"_misskey_quote":ORIGINAL}), &[]), Some(ORIGINAL));
-        assert_eq!(reference(&json!({"tag":[{"type":"Link","href":ORIGINAL,
-            "rel":"https://misskey-hub.net/ns#_misskey_quote"}]}), &[]), Some(ORIGINAL));
-        assert_eq!(reference(&json!({"tag":{"type":"Link","href":ORIGINAL,
-            "rel":["alternate", "https://misskey-hub.net/ns/#_misskey_quote"]}}), &[]), Some(ORIGINAL));
-        assert_eq!(reference(&json!({"quoteUrl":ORIGINAL}), &[]), Some(ORIGINAL));
-        assert_eq!(reference(&json!({"http://fedibird.com/ns#quoteUri":ORIGINAL}), &[]), Some(ORIGINAL));
-        assert_eq!(reference(&json!({"https://w3id.org/fep/044f#quote":[{"id":ORIGINAL,"type":"Note"}]}), &[]), Some(ORIGINAL));
-        assert_eq!(reference(&json!({"quote":ORIGINAL,"https://w3id.org/fep/044f#quote":QUOTE_NOTE}), &[]), None);
-        assert_eq!(reference(&json!({"id":ORIGINAL,"quote":ORIGINAL}), &[]), None);
+        assert_eq!(
+            reference(&json!({"tag":{"type":"Link","href":ORIGINAL}}), &[]),
+            None
+        );
+        assert_eq!(
+            reference(
+                &json!({"quote":{"type":"Tombstone"},"_misskey_quote":ORIGINAL}),
+                &[]
+            ),
+            None
+        );
+        assert_eq!(
+            reference(
+                &json!({"quoteUrl":"https://user@example.invalid/notes/1"}),
+                &[]
+            ),
+            None
+        );
+        assert_eq!(
+            reference(&json!({"_misskey_quote":ORIGINAL}), &[]),
+            Some(ORIGINAL)
+        );
+        assert_eq!(
+            reference(
+                &json!({"tag":[{"type":"Link","href":ORIGINAL,
+            "rel":"https://misskey-hub.net/ns#_misskey_quote"}]}),
+                &[]
+            ),
+            Some(ORIGINAL)
+        );
+        assert_eq!(
+            reference(
+                &json!({"tag":{"type":"Link","href":ORIGINAL,
+            "rel":["alternate", "https://misskey-hub.net/ns/#_misskey_quote"]}}),
+                &[]
+            ),
+            Some(ORIGINAL)
+        );
+        assert_eq!(
+            reference(&json!({"quoteUrl":ORIGINAL}), &[]),
+            Some(ORIGINAL)
+        );
+        assert_eq!(
+            reference(&json!({"http://fedibird.com/ns#quoteUri":ORIGINAL}), &[]),
+            Some(ORIGINAL)
+        );
+        assert_eq!(
+            reference(
+                &json!({"https://w3id.org/fep/044f#quote":[{"id":ORIGINAL,"type":"Note"}]}),
+                &[]
+            ),
+            Some(ORIGINAL)
+        );
+        assert_eq!(
+            reference(
+                &json!({"quote":ORIGINAL,"https://w3id.org/fep/044f#quote":QUOTE_NOTE}),
+                &[]
+            ),
+            None
+        );
+        assert_eq!(
+            reference(&json!({"id":ORIGINAL,"quote":ORIGINAL}), &[]),
+            None
+        );
     }
 
     #[test]
     fn automatic_approval_requires_absence_public_exact_actor_or_proven_membership() {
         let followers = "https://original.example/collections/network";
         assert!(automatically_approves(None, QUOTER, None));
-        for policy in [json!({}), json!({"canReply":{}}), json!({"otherExtension":true})] {
+        for policy in [
+            json!({}),
+            json!({"canReply":{}}),
+            json!({"otherExtension":true}),
+        ] {
             assert!(automatically_approves(Some(&policy), QUOTER, None));
         }
         for policy in [
-            Value::Null, json!("https://original.example/policy"),
-            json!({"canQuote": null}), json!({"canQuote": {}}),
+            Value::Null,
+            json!("https://original.example/policy"),
+            json!({"canQuote": null}),
+            json!({"canQuote": {}}),
             json!({"canQuote":{"automaticApproval":[]}}),
             json!({"canQuote":{"manualApproval":[PUBLIC,QUOTER]}}),
             json!({"canQuote":{"automaticApproval":[AUTHOR]}}),
@@ -590,14 +771,22 @@ mod tests {
             json!({"canQuote":{"automaticApproval":[PUBLIC, null]}}),
             json!({"canQuote":{"automaticApproval":PUBLIC,"https://gotosocial.org/ns#automaticApproval":QUOTER}}),
         ] {
-            assert!(!automatically_approves(Some(&policy), QUOTER, Some(followers)), "{policy}");
+            assert!(
+                !automatically_approves(Some(&policy), QUOTER, Some(followers)),
+                "{policy}"
+            );
         }
 
         let policy = json!({"canQuote":{"automaticApproval":[followers]}});
         assert!(!automatically_approves(Some(&policy), QUOTER, None));
-        assert!(automatically_approves(Some(&policy), QUOTER, Some(followers)));
+        assert!(automatically_approves(
+            Some(&policy),
+            QUOTER,
+            Some(followers)
+        ));
         for allowed in [PUBLIC, QUOTER] {
-            let policy = json!({"https://gotosocial.org/ns#canQuote":{"automaticApproval":allowed}});
+            let policy =
+                json!({"https://gotosocial.org/ns#canQuote":{"automaticApproval":allowed}});
             assert!(automatically_approves(Some(&policy), QUOTER, None));
         }
     }
@@ -614,8 +803,17 @@ mod tests {
             follows_author: false,
             policy: Some(json!({"canQuote":{"manualApproval":PUBLIC}})),
         };
-        for bad in ["https://quoter.example/stamps/3", "javascript:alert(1)", "https://original.example/stamps/3#x"] {
-            assert!(Proof::requested(&json!({"id":QUOTE_NOTE,"quoteAuthorization":bad}), &target, &[]).is_none());
+        for bad in [
+            "https://quoter.example/stamps/3",
+            "javascript:alert(1)",
+            "https://original.example/stamps/3#x",
+        ] {
+            assert!(Proof::requested(
+                &json!({"id":QUOTE_NOTE,"quoteAuthorization":bad}),
+                &target,
+                &[]
+            )
+            .is_none());
         }
         let note = json!({"id":QUOTE_NOTE,"quoteAuthorization":STAMP});
         let proof = Proof::requested(&note, &target, &[]).unwrap();
@@ -632,11 +830,16 @@ mod tests {
             "type":"QuoteAuthorization","id":STAMP,"attributedTo":AUTHOR,
             "interactingObject":QUOTE_NOTE,"interactionTarget":ORIGINAL,
         });
-        let document = crate::server::federation::context::parse(&serde_json::to_vec(&valid).unwrap()).unwrap();
+        let document =
+            crate::server::federation::context::parse(&serde_json::to_vec(&valid).unwrap())
+                .unwrap();
         assert!(proof.matches(&document));
         for (key, wrong) in [
-            ("type","Tombstone"), ("id",ORIGINAL), ("attributedTo",QUOTER),
-            ("interactingObject",ORIGINAL), ("interactionTarget",QUOTE_NOTE),
+            ("type", "Tombstone"),
+            ("id", ORIGINAL),
+            ("attributedTo", QUOTER),
+            ("interactingObject", ORIGINAL),
+            ("interactionTarget", QUOTE_NOTE),
         ] {
             let mut forged = valid.clone();
             forged[key] = json!(wrong);
@@ -666,18 +869,27 @@ mod tests {
             "to":["https://quoter.example/users/bob/followers"], "cc":[PUBLIC],
             "quote":ORIGINAL, "quoteUri":ORIGINAL, "_misskey_quote":ORIGINAL, "quoteAuthorization":STAMP,
         });
-        let wire = crate::server::federation::context::parse(&serde_json::to_vec(&note).unwrap()).unwrap();
+        let wire =
+            crate::server::federation::context::parse(&serde_json::to_vec(&note).unwrap()).unwrap();
         assert_eq!(reference(&wire, &[]), Some(ORIGINAL));
         let mut target = Target {
-            author: "original".into(), local: false, allow_quotes: false, link: ORIGINAL.into(),
-            actor_uri: Some(AUTHOR.into()), followers_uri: None, follows_author: false,
+            author: "original".into(),
+            local: false,
+            allow_quotes: false,
+            link: ORIGINAL.into(),
+            actor_uri: Some(AUTHOR.into()),
+            followers_uri: None,
+            follows_author: false,
             policy: Some(json!({"canQuote":{"automaticApproval":[PUBLIC]}})),
         };
         let legacy = json!({"id":QUOTE_NOTE,"_misskey_quote":ORIGINAL,"quoteUrl":ORIGINAL});
         assert!(target.permits_without_proof("quoter", QUOTER, &legacy));
         assert!(!target.permits_without_proof("quoter", QUOTER, &wire));
         let mut without_stamp = wire.clone();
-        without_stamp.as_object_mut().unwrap().remove("quoteAuthorization");
+        without_stamp
+            .as_object_mut()
+            .unwrap()
+            .remove("quoteAuthorization");
         assert!(!target.permits_without_proof("quoter", QUOTER, &without_stamp));
         target.policy = Some(json!({"canQuote":{"automaticApproval":[AUTHOR]}}));
         assert!(!target.permits_without_proof("quoter", QUOTER, &legacy));
@@ -688,13 +900,25 @@ mod tests {
     fn published_policy_explicitly_advertises_the_local_preference() {
         let mut object = json!({"attributedTo":AUTHOR});
         advertise(&mut object, AUTHOR, "home", false);
-        assert!(!automatically_approves(object.get("interactionPolicy"), QUOTER, None));
+        assert!(!automatically_approves(
+            object.get("interactionPolicy"),
+            QUOTER,
+            None
+        ));
         advertise(&mut object, AUTHOR, "home", true);
-        assert!(automatically_approves(object.get("interactionPolicy"), QUOTER, None));
+        assert!(automatically_approves(
+            object.get("interactionPolicy"),
+            QUOTER,
+            None
+        ));
         assert!(crate::server::federation::context::validate(&object).is_ok());
         for scope in ["followers", "specified"] {
             advertise(&mut object, AUTHOR, scope, true);
-            assert!(!automatically_approves(object.get("interactionPolicy"), QUOTER, None));
+            assert!(!automatically_approves(
+                object.get("interactionPolicy"),
+                QUOTER,
+                None
+            ));
         }
     }
 }

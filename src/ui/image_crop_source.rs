@@ -29,7 +29,10 @@ pub(super) async fn load_owned_image(_url: &str, _max_bytes: u64) -> Option<File
         options.set_redirect(RequestRedirect::Error);
         options.set_cache(RequestCache::NoStore);
         let response = JsFuture::from(web_sys::window()?.fetch_with_str_and_init(_url, &options))
-            .await.ok()?.dyn_into::<Response>().ok()?;
+            .await
+            .ok()?
+            .dyn_into::<Response>()
+            .ok()?;
 
         if response.status() != 200 {
             return None;
@@ -44,7 +47,10 @@ pub(super) async fn load_owned_image(_url: &str, _max_bytes: u64) -> Option<File
             "image/gif" => "gif",
             _ => return None,
         };
-        if headers.get("content-length").ok().flatten()
+        if headers
+            .get("content-length")
+            .ok()
+            .flatten()
             .and_then(|size| size.parse::<u64>().ok())
             .is_some_and(|size| size > _max_bytes)
         {
@@ -65,7 +71,11 @@ pub(super) async fn load_owned_image(_url: &str, _max_bytes: u64) -> Option<File
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-async fn read_image_parts(response: web_sys::Response, parts: &web_sys::js_sys::Array, max_bytes: u64) -> Option<()> {
+async fn read_image_parts(
+    response: web_sys::Response,
+    parts: &web_sys::js_sys::Array,
+    max_bytes: u64,
+) -> Option<()> {
     use web_sys::{
         js_sys::{futures::JsFuture, Reflect, Uint8Array},
         wasm_bindgen::JsCast,
@@ -80,7 +90,10 @@ async fn read_image_parts(response: web_sys::Response, parts: &web_sys::js_sys::
         if Reflect::get(&entry, &done).ok()?.as_bool()? {
             return (remaining < max_bytes).then_some(());
         }
-        let chunk = Reflect::get(&entry, &value).ok()?.dyn_into::<Uint8Array>().ok()?;
+        let chunk = Reflect::get(&entry, &value)
+            .ok()?
+            .dyn_into::<Uint8Array>()
+            .ok()?;
         // Uint8Array elements are bytes. Avoid sharing the byteLength shim with wasm-streams.
         let Some(next) = remaining.checked_sub(u64::from(chunk.length())) else {
             let _ = reader.cancel();

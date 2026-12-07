@@ -20,7 +20,11 @@ pub(super) fn InlineCustomEmoji(
         Some(id) => format!("/remote-note-emoji-icons/{id}/{name}"),
         None => format!("/emoji-icons/{name}"),
     };
-    let class = if doubled { "inline-custom-emoji inline-custom-emoji-lone" } else { "inline-custom-emoji" };
+    let class = if doubled {
+        "inline-custom-emoji inline-custom-emoji-lone"
+    } else {
+        "inline-custom-emoji"
+    };
     if !inspect {
         return rsx! {
             EmojiBubble { label: shortcode.clone(), linked: true,
@@ -51,7 +55,13 @@ pub(crate) fn EmojiInfo(label: String, glyph: Element, by: Option<String>) -> El
 }
 
 #[component]
-pub(crate) fn EmojiBubble(label: String, glyph: Element, by: Option<String>, #[props(default)] linked: bool, children: Element) -> Element {
+pub(crate) fn EmojiBubble(
+    label: String,
+    glyph: Element,
+    by: Option<String>,
+    #[props(default)] linked: bool,
+    children: Element,
+) -> Element {
     let id = format!("emoji-info-{}", current_scope_id().0);
     rsx! {
         span { class: "body-emoji", style: "--body-emoji-anchor: --{id}",
@@ -76,7 +86,11 @@ pub(crate) fn EmojiBubble(label: String, glyph: Element, by: Option<String>, #[p
 
 fn identifier(shortcode: &str, host: Option<String>) -> String {
     let host = host.unwrap_or_else(local_domain);
-    if host.is_empty() { shortcode.to_owned() } else { format!("{shortcode} · {host}") }
+    if host.is_empty() {
+        shortcode.to_owned()
+    } else {
+        format!("{shortcode} · {host}")
+    }
 }
 
 fn mount_emoji_details(id: &str) {

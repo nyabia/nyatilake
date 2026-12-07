@@ -11,7 +11,11 @@ use crate::{
         sql::{federation_contact_allowed, federation_has_rule},
     },
 };
-use diesel::{dsl::{case_when, exists, not}, prelude::*, sql_types::{Array, Integer, Nullable, Text}};
+use diesel::{
+    dsl::{case_when, exists, not},
+    prelude::*,
+    sql_types::{Array, Integer, Nullable, Text},
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 use serde_json::{json, Value};
@@ -33,10 +37,16 @@ pub(in crate::server::federation) async fn record_reaction_attempt(
     inbox: &str,
 ) -> QueryResult<bool> {
     let already_recorded = array_position(local::inboxes, inbox).is_not_null();
-    let changed = diesel::update(local::table.find((note_id, actor_id)).filter(local::activity_uri.eq(activity)))
-        .set(local::inboxes.eq(case_when(already_recorded, local::inboxes)
-            .otherwise(array_append(local::inboxes, inbox))))
-        .execute(conn).await?;
+    let changed = diesel::update(
+        local::table
+            .find((note_id, actor_id))
+            .filter(local::activity_uri.eq(activity)),
+    )
+    .set(local::inboxes.eq(
+        case_when(already_recorded, local::inboxes).otherwise(array_append(local::inboxes, inbox)),
+    ))
+    .execute(conn)
+    .await?;
     Ok(changed != 0)
 }
 
@@ -55,17 +65,27 @@ pub(in crate::server::federation) async fn reaction_destinations(
         .filter(notes::visibility.eq_any(["public", "home", "followers"]))
         .filter(not(accounts::is_suspended))
         .filter(not(federation_has_rule(accounts::host, "blocked")))
-        .filter(accounts::host.is_null().or(exists(federation_objects::table
-            .filter(federation_objects::note_id.eq(note_id))
-            .select(federation_objects::note_id))))
+        .filter(
+            accounts::host.is_null().or(exists(
+                federation_objects::table
+                    .filter(federation_objects::note_id.eq(note_id))
+                    .select(federation_objects::note_id),
+            )),
+        )
         .select(notes::author_id)
         .first::<String>(conn)
         .await
         .optional()?;
-    let Some(author) = note else { return Ok(Vec::new()) };
-    let follows_reactor = exists(follows::table.filter(
-        follows::follower_id.eq(accounts::id).and(follows::followee_id.eq(actor_id)),
-    ));
+    let Some(author) = note else {
+        return Ok(Vec::new());
+    };
+    let follows_reactor = exists(
+        follows::table.filter(
+            follows::follower_id
+                .eq(accounts::id)
+                .and(follows::followee_id.eq(actor_id)),
+        ),
+    );
     let mut destinations = federation_actors::table
         .inner_join(accounts::table)
         .filter(accounts::host.is_not_null())
@@ -78,7 +98,11 @@ pub(in crate::server::federation) async fn reaction_destinations(
     if let Some(inbox) = inbox {
         destinations = destinations.filter(federation_actors::inbox_uri.eq(inbox));
     }
-    destinations.select(federation_actors::inbox_uri).distinct().load(conn).await
+    destinations
+        .select(federation_actors::inbox_uri)
+        .distinct()
+        .load(conn)
+        .await
 }
 
 async fn undo_destinations(
@@ -92,7 +116,11 @@ async fn undo_destinations(
     }
     let jobs = deliveries::table
         .filter(deliveries::activity_uri.eq(activity))
-        .select((deliveries::inbox_uri, deliveries::attempt_count, deliveries::last_error))
+        .select((
+            deliveries::inbox_uri,
+            deliveries::attempt_count,
+            deliveries::last_error,
+        ))
         .for_update()
         .load::<(String, i32, Option<String>)>(conn)
         .await?;
@@ -100,9 +128,12 @@ async fn undo_destinations(
         attempts != 0 && error != Some("recipient no longer permitted")
     };
     if !jobs.is_empty() {
-        return Ok(jobs.into_iter().filter_map(|(inbox, attempts, error)| {
-            was_attempted(attempts, error.as_deref()).then_some(inbox)
-        }).collect());
+        return Ok(jobs
+            .into_iter()
+            .filter_map(|(inbox, attempts, error)| {
+                was_attempted(attempts, error.as_deref()).then_some(inbox)
+            })
+            .collect());
     }
     // Older records were delivered only to the note author's personal inbox.
     notes::table
@@ -129,28 +160,44 @@ pub(crate) async fn enqueue_reaction(
         return Ok(());
     }
     // The caller holds the note lock for the reaction mutation.
-    let old = local::table.find((note_id, actor_id))
+    let old = local::table
+        .find((note_id, actor_id))
         .select((local::activity_uri, local::emoji, local::inboxes))
         .for_update()
         .first::<(String, String, Option<Vec<String>>)>(conn)
-        .await.optional().map_err(internal)?;
+        .await
+        .optional()
+        .map_err(internal)?;
     let undo = if let Some((id, emoji, inboxes)) = old {
-        let inboxes = undo_destinations(conn, note_id, &id, inboxes).await.map_err(internal)?;
-        diesel::delete(local::table.find((note_id, actor_id))).execute(conn).await.map_err(internal)?;
+        let inboxes = undo_destinations(conn, note_id, &id, inboxes)
+            .await
+            .map_err(internal)?;
+        diesel::delete(local::table.find((note_id, actor_id)))
+            .execute(conn)
+            .await
+            .map_err(internal)?;
         (!inboxes.is_empty()).then_some((id, emoji, inboxes))
     } else {
         None
     };
     let inboxes = if current.is_some() {
-        reaction_destinations(conn, note_id, actor_id, None).await.map_err(internal)?
+        reaction_destinations(conn, note_id, actor_id, None)
+            .await
+            .map_err(internal)?
     } else {
         Vec::new()
     };
     if undo.is_none() && inboxes.is_empty() {
         return Ok(());
     }
-    budget(conn, undo.as_ref().map_or(0, |(_, _, inboxes)| inboxes.len()) + inboxes.len()).await?;
-    let object = identity::object_uri(conn, note_id).await.map_err(internal)?;
+    budget(
+        conn,
+        undo.as_ref().map_or(0, |(_, _, inboxes)| inboxes.len()) + inboxes.len(),
+    )
+    .await?;
+    let object = identity::object_uri(conn, note_id)
+        .await
+        .map_err(internal)?;
     let sender = identity::actor(conn, actor_id).await.map_err(internal)?.uri;
     if let Some((liked, emoji, inboxes)) = undo {
         let id = activity_id();
@@ -165,10 +212,17 @@ pub(crate) async fn enqueue_reaction(
         let mut payload = json!({"@context":reaction_context(), "id":id,"type":"Like","actor":sender,
             "object":object,"content":emoji,"_misskey_reaction":emoji});
         if let Some(name) = local_emoji_name(emoji) {
-            let local_only = custom_emojis::table.find(name).select(custom_emojis::local_only)
-                .first::<bool>(conn).await.optional().map_err(internal)?.unwrap_or(false);
+            let local_only = custom_emojis::table
+                .find(name)
+                .select(custom_emojis::local_only)
+                .first::<bool>(conn)
+                .await
+                .optional()
+                .map_err(internal)?
+                .unwrap_or(false);
             if !local_only {
-                let tag = emojis::published_tag(conn, name).await
+                let tag = emojis::published_tag(conn, name)
+                    .await
                     .map_err(|_| auth::error(500, "이모지 주소를 만들 수 없습니다."))?
                     .ok_or_else(|| auth::error(404, "이모지를 찾을 수 없습니다."))?;
                 payload["tag"] = json!([tag]);
@@ -176,10 +230,17 @@ pub(crate) async fn enqueue_reaction(
         }
         let targets: Vec<_> = inboxes.iter().map(String::as_str).collect();
         insert_deliveries(conn, &id, actor_id, &targets, &payload, false).await?;
-        diesel::insert_into(local::table).values((
-            local::note_id.eq(note_id), local::account_id.eq(actor_id), local::activity_uri.eq(id),
-            local::emoji.eq(emoji), local::inboxes.eq(Vec::<String>::new()),
-        )).execute(conn).await.map_err(internal)?;
+        diesel::insert_into(local::table)
+            .values((
+                local::note_id.eq(note_id),
+                local::account_id.eq(actor_id),
+                local::activity_uri.eq(id),
+                local::emoji.eq(emoji),
+                local::inboxes.eq(Vec::<String>::new()),
+            ))
+            .execute(conn)
+            .await
+            .map_err(internal)?;
     }
     Ok(())
 }

@@ -153,10 +153,15 @@ impl ReplyDraft {
         let mut handles = Vec::new();
         let mut prefix = String::new();
         for handle in std::iter::once(&author).chain(&note.body_mention_handles) {
-            if handle == &viewer || handles.contains(handle)
+            if handle == &viewer
+                || handles.contains(handle)
                 || !nyatilake_mfm::is_valid_acct(handle)
-                || (note.visibility == Visibility::Specified && handle != &author
-                    && !note.recipient_handles.iter().any(|member| member.eq_ignore_ascii_case(handle)))
+                || (note.visibility == Visibility::Specified
+                    && handle != &author
+                    && !note
+                        .recipient_handles
+                        .iter()
+                        .any(|member| member.eq_ignore_ascii_case(handle)))
             {
                 continue;
             }
@@ -168,12 +173,23 @@ impl ReplyDraft {
             prefix.push_str(handle);
             prefix.push(' ');
         }
-        Self { focus_end: !prefix.is_empty(), sender: viewer, local_domain: super::super::local_domain(), prefix, ..Self::default() }
+        Self {
+            focus_end: !prefix.is_empty(),
+            sender: viewer,
+            local_domain: super::super::local_domain(),
+            prefix,
+            ..Self::default()
+        }
     }
 
     fn manual_override(&self) -> Option<Vec<String>> {
-        self.manual.then(|| self.input.split(|ch: char| ch == ',' || ch.is_whitespace())
-            .filter(|handle| !handle.is_empty()).map(str::to_owned).collect())
+        self.manual.then(|| {
+            self.input
+                .split(|ch: char| ch == ',' || ch.is_whitespace())
+                .filter(|handle| !handle.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
     }
 
     pub(super) fn manual_recipient_fields(
@@ -189,7 +205,10 @@ impl ReplyDraft {
 
         // An old server ignores the new field and can fall back to the original participants.
         handles.retain(|handle| !self.handle_key(handle).eq_ignore_ascii_case(&self.sender));
-        if !handles.iter().any(|handle| nyatilake_mfm::is_valid_acct(self.handle_key(handle))) {
+        if !handles
+            .iter()
+            .any(|handle| nyatilake_mfm::is_valid_acct(self.handle_key(handle)))
+        {
             return None;
         }
         Some((handles, None))
@@ -197,13 +216,16 @@ impl ReplyDraft {
 
     fn handle_key<'a>(&self, handle: &'a str) -> &'a str {
         let token = handle.trim_start_matches('@');
-        token.split_once('@')
+        token
+            .split_once('@')
             .filter(|(_, host)| host.eq_ignore_ascii_case(&self.local_domain))
             .map_or(token, |(name, _)| name)
     }
 
     pub(super) fn recipients(&self, text: &str) -> Vec<String> {
-        let mut handles = self.manual_override().unwrap_or_else(|| crate::models::mentions::reply_text_handles(text));
+        let mut handles = self
+            .manual_override()
+            .unwrap_or_else(|| crate::models::mentions::reply_text_handles(text));
         handles.retain_mut(|handle| {
             let token = self.handle_key(handle);
             if !nyatilake_mfm::is_valid_acct(token) || token.eq_ignore_ascii_case(&self.sender) {
@@ -225,7 +247,11 @@ impl ReplyDraft {
     }
 
     pub(super) fn has_body(&self, text: &str) -> bool {
-        !text.strip_prefix(&self.prefix).unwrap_or(text).trim().is_empty()
+        !text
+            .strip_prefix(&self.prefix)
+            .unwrap_or(text)
+            .trim()
+            .is_empty()
     }
 
     pub(super) fn toggle(&mut self, text: &mut String) {
@@ -249,20 +275,37 @@ impl ReplyDraft {
 
 impl DraftState {
     pub(super) fn occupied(self) -> bool {
-        !self.text.read().is_empty() || *self.cw_open.read() || !self.cw.read().is_empty()
-            || !self.files.read().is_empty() || self.poll.read().is_some() || self.reply.read().manual
-            || *self.visibility_chosen.read() || self.allow_quotes.read().is_some() || self.restored_quote.read().is_some()
+        !self.text.read().is_empty()
+            || *self.cw_open.read()
+            || !self.cw.read().is_empty()
+            || !self.files.read().is_empty()
+            || self.poll.read().is_some()
+            || self.reply.read().manual
+            || *self.visibility_chosen.read()
+            || self.allow_quotes.read().is_some()
+            || self.restored_quote.read().is_some()
     }
 
     pub(super) fn restore_publication(
-        mut self, input: crate::models::compose::CreateNote, files: Vec<PendingFile>, reply: ReplyDraft, owner: String,
+        mut self,
+        input: crate::models::compose::CreateNote,
+        files: Vec<PendingFile>,
+        reply: ReplyDraft,
+        owner: String,
     ) {
         let visibility = input.visibility;
         let values = DraftValues {
-            text: input.text, cw_open: input.cw.is_some(), cw: input.cw.unwrap_or_default(),
-            visibility, visibility_chosen: true, allow_quotes: input.allow_quotes, files,
+            text: input.text,
+            cw_open: input.cw.is_some(),
+            cw: input.cw.unwrap_or_default(),
+            visibility,
+            visibility_chosen: true,
+            allow_quotes: input.allow_quotes,
+            files,
             allow_quotes_chosen: input.allow_quotes.is_some(),
-            poll: input.poll, request_id: Some(input.request_id), reply,
+            poll: input.poll,
+            request_id: Some(input.request_id),
+            reply,
         };
         self.load(Some(values), visibility, Some(owner));
         self.restored_quote.set(input.quote_id);
@@ -292,7 +335,12 @@ impl DraftState {
     pub fn load_reply(self, values: Option<DraftValues>, note: &Note, account: &Account) {
         let values = values.unwrap_or_else(|| {
             let reply = ReplyDraft::for_note(note, account);
-            DraftValues { text: reply.prefix.clone(), reply, visibility: note.visibility, ..Default::default() }
+            DraftValues {
+                text: reply.prefix.clone(),
+                reply,
+                visibility: note.visibility,
+                ..Default::default()
+            }
         });
         self.load(Some(values), note.visibility, Some(account.id.clone()));
     }
@@ -379,14 +427,29 @@ mod tests {
 
     #[test]
     fn explicit_redraft_quote_choice_survives_seed_refresh() {
-        let mut untouched = DraftValues { allow_quotes: Some(false), ..Default::default() };
-        untouched.adopt_seed_metadata(Visibility::Public, Some(false), Visibility::Home, Some(true));
+        let mut untouched = DraftValues {
+            allow_quotes: Some(false),
+            ..Default::default()
+        };
+        untouched.adopt_seed_metadata(
+            Visibility::Public,
+            Some(false),
+            Visibility::Home,
+            Some(true),
+        );
         assert_eq!(untouched.allow_quotes, Some(true));
 
         let mut chosen = DraftValues {
-            allow_quotes: Some(false), allow_quotes_chosen: true, ..Default::default()
+            allow_quotes: Some(false),
+            allow_quotes_chosen: true,
+            ..Default::default()
         };
-        chosen.adopt_seed_metadata(Visibility::Public, Some(false), Visibility::Home, Some(true));
+        chosen.adopt_seed_metadata(
+            Visibility::Public,
+            Some(false),
+            Visibility::Home,
+            Some(true),
+        );
         assert_eq!(chosen.allow_quotes, Some(false));
     }
 
@@ -398,7 +461,10 @@ mod tests {
             local_domain: "lake.example".into(),
             ..ReplyDraft::default()
         };
-        assert_eq!(draft.recipients(&draft.prefix), ["old@peer.example", "writer"]);
+        assert_eq!(
+            draft.recipients(&draft.prefix),
+            ["old@peer.example", "writer"]
+        );
 
         let mut text = "@writer @new @me@lake.example 안녕하세요".to_owned();
         assert_eq!(draft.recipients(&text), ["new", "writer"]);

@@ -16,10 +16,10 @@ mod feed;
 mod i18n;
 pub(crate) mod image_crop;
 mod image_crop_source;
-mod preview_url;
 mod legal;
 mod note_navigation;
 mod pages;
+mod preview_url;
 pub(crate) use note_navigation::{local_domain, profile_link};
 pub(crate) use shared::{EmojiText, Twemoji};
 mod profile_header;
@@ -118,10 +118,16 @@ impl std::str::FromStr for Route {
     fn from_str(address: &str) -> Result<Self, Self::Err> {
         let url = address.split_once('#').map_or(address, |(url, _)| url);
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
-        let route = path.parse::<DioxusRoute>().map_err(|error| error.to_string())?;
+        let route = path
+            .parse::<DioxusRoute>()
+            .map_err(|error| error.to_string())?;
         Ok(match route {
-            DioxusRoute::SearchPage { .. } => Self::SearchPage { query: query.into() },
-            DioxusRoute::Admin { .. } => Self::Admin { query: query.into() },
+            DioxusRoute::SearchPage { .. } => Self::SearchPage {
+                query: query.into(),
+            },
+            DioxusRoute::Admin { .. } => Self::Admin {
+                query: query.into(),
+            },
             DioxusRoute::RevisionPage { id, .. } => Self::RevisionPage {
                 id,
                 before: route_query::pairs(query)
@@ -309,8 +315,11 @@ impl AppState {
                 self.mobile_primary_feed.set(FeedKind::Home);
                 self.mobile_primary_feed_saving.set(false);
                 self.mobile_primary_feed_epoch += 1;
-                self.last_published
-                    .set(account.as_ref().and_then(|user| composer::last_scope(&user.id)));
+                self.last_published.set(
+                    account
+                        .as_ref()
+                        .and_then(|user| composer::last_scope(&user.id)),
+                );
                 self.appearance.set(Appearance::default());
                 self.composer_draft.clear();
                 self.reply_draft.clear();
@@ -358,15 +367,20 @@ impl AppState {
         let viewer = *self.viewer_revision.peek();
         dioxus::core::spawn_forever(async move {
             let result = api::notes::quote_composer_settings().await;
-            if *self.viewer_revision.peek() != viewer || *self.quote_settings_epoch.peek() != epoch {
+            if *self.viewer_revision.peek() != viewer || *self.quote_settings_epoch.peek() != epoch
+            {
                 return;
             }
             self.quote_settings_pending.set(false);
             match result {
                 Ok(settings) => {
                     let dismissed = settings.notice_dismissed
-                        || self.quote_settings.peek().is_some_and(|previous| previous.1);
-                    self.quote_settings.set(Some((settings.allow_quotes, dismissed)));
+                        || self
+                            .quote_settings
+                            .peek()
+                            .is_some_and(|previous| previous.1);
+                    self.quote_settings
+                        .set(Some((settings.allow_quotes, dismissed)));
                     self.quote_settings_failed.set(false);
                 }
                 Err(_) => self.quote_settings_failed.set(true),
@@ -390,7 +404,10 @@ impl AppState {
             match result {
                 Ok(()) => {
                     self.quote_settings_epoch += 1;
-                    let allow = self.quote_settings.peek().map_or(true, |settings| settings.0);
+                    let allow = self
+                        .quote_settings
+                        .peek()
+                        .map_or(true, |settings| settings.0);
                     self.quote_settings.set(Some((allow, true)));
                     self.refresh_quote_settings();
                 }
@@ -398,7 +415,6 @@ impl AppState {
             }
         });
     }
-
 
     fn set_default_visibility(mut self, value: Option<Visibility>) {
         let was_ready = *self.default_visibility_ready.peek();
@@ -409,8 +425,11 @@ impl AppState {
     }
 
     fn fresh_visibility(self) -> Option<Visibility> {
-        (self.default_visibility_ready)()
-            .then(|| (self.default_visibility)().or_else(|| (self.last_published)()).unwrap_or_default())
+        (self.default_visibility_ready)().then(|| {
+            (self.default_visibility)()
+                .or_else(|| (self.last_published)())
+                .unwrap_or_default()
+        })
     }
 
     fn sync_standalone_default(self, bootstrap: bool) {
@@ -420,9 +439,12 @@ impl AppState {
     }
 
     fn refresh_recent_scope(mut self) {
-        let Some(scope) = self.account.peek().as_ref().and_then(|account| {
-            composer::last_scope(&account.id)
-        }) else {
+        let Some(scope) = self
+            .account
+            .peek()
+            .as_ref()
+            .and_then(|account| composer::last_scope(&account.id))
+        else {
             return;
         };
         if *self.last_published.peek() != Some(scope) {
@@ -432,16 +454,28 @@ impl AppState {
 
     fn record_standalone_scope(mut self, account_id: &str, visibility: Visibility) {
         composer::store_scope(account_id, visibility);
-        if self.account.peek().as_ref().is_some_and(|account| account.id == account_id) {
+        if self
+            .account
+            .peek()
+            .as_ref()
+            .is_some_and(|account| account.id == account_id)
+        {
             self.last_published.set(Some(visibility));
         }
     }
 
     fn settings_epochs(self) -> (u64, u64) {
-        (*self.default_visibility_epoch.peek(), *self.mobile_primary_feed_epoch.peek())
+        (
+            *self.default_visibility_epoch.peek(),
+            *self.mobile_primary_feed_epoch.peek(),
+        )
     }
 
-    fn apply_settings(mut self, settings: UserSettings, (visibility_epoch, mobile_feed_epoch): (u64, u64)) {
+    fn apply_settings(
+        mut self,
+        settings: UserSettings,
+        (visibility_epoch, mobile_feed_epoch): (u64, u64),
+    ) {
         self.follow_locked.set(settings.follow_locked);
         self.set_account(Some(settings.account));
         self.mode.set(settings.display_mode);
@@ -486,7 +520,8 @@ impl AppState {
                     }
                 }
                 if let Some(account) = self.account.peek().as_ref() {
-                    self.reply_draft.load_reply(drafts.remove(&note.id), note, account);
+                    self.reply_draft
+                        .load_reply(drafts.remove(&note.id), note, account);
                 }
                 self.reply_draft_target.set(Some(note.id.clone()));
             }
@@ -583,9 +618,11 @@ impl AppState {
                 self.fetch_redraft(original_id);
             }
         } else {
-            let stale = self.redraft.peek().as_ref().is_some_and(|session| {
-                session.seed.is_some() && session.stale_seed
-            });
+            let stale = self
+                .redraft
+                .peek()
+                .as_ref()
+                .is_some_and(|session| session.seed.is_some() && session.stale_seed);
             let retry = self
                 .redraft
                 .peek()
@@ -663,10 +700,9 @@ impl AppState {
         dioxus::core::spawn_forever(async move {
             match crate::api::notes::redraft_seed(original_id.clone()).await {
                 Ok(seed) => self.apply_redraft_seed(&original_id, seed),
-                Err(err) => self.fail_redraft_seed(
-                    &original_id,
-                    format!("원글을 불러오지 못했어요. {err}"),
-                ),
+                Err(err) => {
+                    self.fail_redraft_seed(&original_id, format!("원글을 불러오지 못했어요. {err}"))
+                }
             }
         });
     }
@@ -701,9 +737,12 @@ impl AppState {
                 // Revision conflict refresh: adopt the new receipt while
                 // keeping everything the writer already typed.
                 let request_id = seed.input.request_id.clone();
-                let old = self.redraft.peek().as_ref().and_then(|session| session.seed.as_ref()).map(|seed| {
-                    (seed.input.visibility, seed.input.allow_quotes)
-                });
+                let old = self
+                    .redraft
+                    .peek()
+                    .as_ref()
+                    .and_then(|session| session.seed.as_ref())
+                    .map(|seed| (seed.input.visibility, seed.input.allow_quotes));
                 let mut draft = self.redraft_draft;
                 draft.redraft.set(true);
                 draft.request_id.set(Some(request_id));
@@ -711,7 +750,9 @@ impl AppState {
                     if *draft.visibility.peek() == old_visibility {
                         draft.visibility.set(seed.input.visibility);
                     }
-                    if !*draft.allow_quotes_chosen.peek() && *draft.allow_quotes.peek() == old_allow_quotes {
+                    if !*draft.allow_quotes_chosen.peek()
+                        && *draft.allow_quotes.peek() == old_allow_quotes
+                    {
                         draft.allow_quotes.set(seed.input.allow_quotes);
                     }
                 }
@@ -774,7 +815,12 @@ impl AppState {
     }
 
     fn update_redraft(mut self, id: &str, update: impl FnOnce(&mut composer::RedraftSession)) {
-        if let Some(session) = self.redraft.write().as_mut().filter(|s| s.original.id == id) {
+        if let Some(session) = self
+            .redraft
+            .write()
+            .as_mut()
+            .filter(|s| s.original.id == id)
+        {
             update(session);
         } else if let Some((session, _)) = self.redraft_saved.write().get_mut(id) {
             update(session);
@@ -947,7 +993,6 @@ impl AppState {
 
 const DEFAULT_UPLOAD_BYTES: u64 = 12 * 1024 * 1024;
 
-
 #[component]
 pub fn App() -> Element {
     shared::use_note_header_context();
@@ -972,7 +1017,11 @@ pub fn App() -> Element {
     use_context_provider(move || AppState {
         interactive,
         account: Signal::new(session.as_ref().map(|s| s.account.clone())),
-        session_status: Signal::new(if recover_session { SessionStatus::Checking } else { SessionStatus::Ready }),
+        session_status: Signal::new(if recover_session {
+            SessionStatus::Checking
+        } else {
+            SessionStatus::Ready
+        }),
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
         display: cat_display::Session::new(),
         viewer_revision: Signal::new(0),
@@ -991,7 +1040,12 @@ pub fn App() -> Element {
         visible_notes: Signal::new(HashMap::new()),
         mode: Signal::new(session.as_ref().map(|s| s.display_mode).unwrap_or_default()),
         mode_saving: Signal::new(false),
-        mobile_primary_feed: Signal::new(session.as_ref().map(|s| s.mobile_primary_feed).unwrap_or_default()),
+        mobile_primary_feed: Signal::new(
+            session
+                .as_ref()
+                .map(|s| s.mobile_primary_feed)
+                .unwrap_or_default(),
+        ),
         mobile_primary_feed_saving: Signal::new(false),
         mobile_primary_feed_epoch: Signal::new(0),
         appearance: Signal::new(state_appearance.clone()),
@@ -1000,7 +1054,11 @@ pub fn App() -> Element {
             session.as_ref().is_some_and(|s| s.default_visibility_ready),
         ),
         default_visibility_epoch: Signal::new(0),
-        last_published: Signal::new(session.as_ref().and_then(|s| composer::last_scope(&s.account.id))),
+        last_published: Signal::new(
+            session
+                .as_ref()
+                .and_then(|s| composer::last_scope(&s.account.id)),
+        ),
         quote_settings: Signal::new(None),
         quote_settings_epoch: Signal::new(0),
         quote_settings_pending: Signal::new(false),
@@ -1068,10 +1126,11 @@ pub fn App() -> Element {
 fn SiteTitle() -> Element {
     let site = shared::use_site_info();
     let site = site.read();
-    let name = site.as_ref().and_then(|site| site.as_ref().ok())
+    let name = site
+        .as_ref()
+        .and_then(|site| site.as_ref().ok())
         .map(|site| site.name.as_str())
         .filter(|name| !name.trim().is_empty())
         .unwrap_or("NyatiLake");
     rsx! { document::Title { "{name}" } }
 }
-

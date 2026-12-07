@@ -14,14 +14,25 @@ fn mastodon_attachments_preserve_real_url_not_verification() {
         ]
     }"#).unwrap();
     let fields = project(&actor).unwrap();
-    assert_eq!(fields, vec![
-        ProfileField { name: "Homepage".into(), value: vec![ProfileFieldPart {
-            text: "https://example.org".into(), href: Some("https://example.org/?x=1&y=2".into()),
-        }] },
-        ProfileField { name: "Unsafe".into(), value: vec![ProfileFieldPart {
-            text: "label".into(), href: None,
-        }] },
-    ]);
+    assert_eq!(
+        fields,
+        vec![
+            ProfileField {
+                name: "Homepage".into(),
+                value: vec![ProfileFieldPart {
+                    text: "https://example.org".into(),
+                    href: Some("https://example.org/?x=1&y=2".into()),
+                }]
+            },
+            ProfileField {
+                name: "Unsafe".into(),
+                value: vec![ProfileFieldPart {
+                    text: "label".into(),
+                    href: None,
+                }]
+            },
+        ]
+    );
     assert_eq!(actor["attachment"][0]["type"], "IdentityProof");
 }
 
@@ -32,12 +43,22 @@ fn misskey_attachment_singleton_and_reset_are_distinct_from_linked_data() {
     }});
     let fields = project(&actor).unwrap();
     assert_eq!(fields[0].name, "웹사이트");
-    assert_eq!(fields[0].value[0].href.as_deref(), Some("https://example.org/"));
+    assert_eq!(
+        fields[0].value[0].href.as_deref(),
+        Some("https://example.org/")
+    );
     assert_eq!(fields[0].value[1].text, " 🦁");
-    for actor in [json!({}), json!({"attachment":null}), json!({"attachment":[]})] {
+    for actor in [
+        json!({}),
+        json!({"attachment":null}),
+        json!({"attachment":[]}),
+    ] {
         assert_eq!(project(&actor), Some(vec![]));
     }
-    assert_eq!(project(&json!({"attachment":"https://example.org/collection"})), None);
+    assert_eq!(
+        project(&json!({"attachment":"https://example.org/collection"})),
+        None
+    );
 }
 
 #[test]
@@ -55,10 +76,19 @@ fn schema_value_names_and_remote_field_budget_keep_valid_order() {
     ]});
     context::validate(&actor).unwrap();
     let fields = project(&actor).unwrap();
-    assert_eq!(fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>(), vec!["첫째", "둘째", "셋째", "넷째"]);
+    assert_eq!(
+        fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["첫째", "둘째", "셋째", "넷째"]
+    );
     assert_eq!(fields[0].value[0].text, "🦁".repeat(255));
     assert_eq!(fields[1].value[0].text, "A & B");
-    assert_eq!(fields[2].value[0].href.as_deref(), Some("https://example.org"));
+    assert_eq!(
+        fields[2].value[0].href.as_deref(),
+        Some("https://example.org")
+    );
 }
 
 #[test]
@@ -68,15 +98,30 @@ fn outgoing_fields_escape_text_announce_rel_me_and_preserve_other_attachments() 
         "isCat": true, "name":"Display name", "summary":"Bio",
         "attachment":[{"type":"IdentityProof", "name":"unchanged"}, {"type":"PropertyValue", "name":"old", "value":"old"}]
     });
-    emit(&mut actor, vec![
-        ProfileFieldInput { name: "URL".into(), value: "내 웹사이트 (https://example.org/?a=1&b=2).".into() },
-        ProfileFieldInput { name: "설명".into(), value: "<b>raw</b> & keep 🦁".into() },
-    ]);
+    emit(
+        &mut actor,
+        vec![
+            ProfileFieldInput {
+                name: "URL".into(),
+                value: "내 웹사이트 (https://example.org/?a=1&b=2).".into(),
+            },
+            ProfileFieldInput {
+                name: "설명".into(),
+                value: "<b>raw</b> & keep 🦁".into(),
+            },
+        ],
+    );
     context::validate(&actor).unwrap();
-    assert_eq!(actor["attachment"][0], json!({"type":"IdentityProof", "name":"unchanged"}));
+    assert_eq!(
+        actor["attachment"][0],
+        json!({"type":"IdentityProof", "name":"unchanged"})
+    );
     assert_eq!(actor["attachment"][1]["name"], "URL");
     assert_eq!(actor["attachment"][1]["value"], "내 웹사이트 (<a href=\"https://example.org/?a=1&amp;b=2\" rel=\"me nofollow noopener noreferrer\">https://example.org/?a=1&amp;b=2</a>).");
-    assert_eq!(actor["attachment"][2]["value"], "&lt;b&gt;raw&lt;/b&gt; &amp; keep 🦁");
+    assert_eq!(
+        actor["attachment"][2]["value"],
+        "&lt;b&gt;raw&lt;/b&gt; &amp; keep 🦁"
+    );
     assert_eq!(actor["name"], "Display name");
     assert_eq!(actor["summary"], "Bio");
     assert_eq!(actor["isCat"], true);
@@ -120,19 +165,44 @@ async fn canonical_remote_refresh_replaces_fields_and_preserves_unrelated_raw_at
             {"type":"Document","mediaType":"image/png","url":"https://field-refresh.example/document.png"}]
     });
     let uri = url::Url::parse(person["id"].as_str().unwrap()).unwrap();
-    let actor = actor::store_person_in(&mut conn, &person, &uri).await.unwrap();
-    let fields = profile_fields::for_profile(&mut conn, &actor.account_id, false).await.unwrap();
+    let actor = actor::store_person_in(&mut conn, &person, &uri)
+        .await
+        .unwrap();
+    let fields = profile_fields::for_profile(&mut conn, &actor.account_id, false)
+        .await
+        .unwrap();
     assert_eq!(fields[0].name, "사이트");
-    assert_eq!(fields[0].value[0].href.as_deref(), Some("https://example.org"));
+    assert_eq!(
+        fields[0].value[0].href.as_deref(),
+        Some("https://example.org")
+    );
 
     person["attachment"] = json!("https://field-refresh.example/linked-attachments");
-    actor::store_person_in(&mut conn, &person, &uri).await.unwrap();
-    assert_eq!(profile_fields::for_profile(&mut conn, &actor.account_id, false).await.unwrap(), fields);
+    actor::store_person_in(&mut conn, &person, &uri)
+        .await
+        .unwrap();
+    assert_eq!(
+        profile_fields::for_profile(&mut conn, &actor.account_id, false)
+            .await
+            .unwrap(),
+        fields
+    );
 
     person["attachment"] = json!([{"type":"Document","mediaType":"image/png","url":"https://field-refresh.example/document.png"}]);
-    actor::store_person_in(&mut conn, &person, &uri).await.unwrap();
-    assert!(profile_fields::for_profile(&mut conn, &actor.account_id, false).await.unwrap().is_empty());
-    let raw = federation_actors::table.find(&actor.account_id).select(federation_actors::raw_json)
-        .get_result::<Value>(&mut conn).await.unwrap();
+    actor::store_person_in(&mut conn, &person, &uri)
+        .await
+        .unwrap();
+    assert!(
+        profile_fields::for_profile(&mut conn, &actor.account_id, false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let raw = federation_actors::table
+        .find(&actor.account_id)
+        .select(federation_actors::raw_json)
+        .get_result::<Value>(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(raw["attachment"], person["attachment"]);
 }

@@ -1,5 +1,8 @@
 use futures_util::{Stream, StreamExt};
-use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex}};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+};
 
 // Bound the number of account identifiers retained by a process, not its connections.
 const MAX_ACCOUNTS: usize = 65_536;
@@ -37,7 +40,10 @@ impl Registry {
             state.untracked += 1;
             None
         };
-        Guard { registry: self, account: tracked }
+        Guard {
+            registry: self,
+            account: tracked,
+        }
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -46,7 +52,15 @@ impl Registry {
         Snapshot {
             connections: state.connections.min(i64::MAX as usize) as i64,
             accounts: exact.then(|| state.accounts.len() as i64),
-            peak: exact.then(|| state.accounts.values().copied().max().unwrap_or(0).min(i64::MAX as usize) as i64),
+            peak: exact.then(|| {
+                state
+                    .accounts
+                    .values()
+                    .copied()
+                    .max()
+                    .unwrap_or(0)
+                    .min(i64::MAX as usize) as i64
+            }),
         }
     }
 }
@@ -63,7 +77,9 @@ impl Drop for Guard<'_> {
         if let Some(account) = &self.account {
             let count = state.accounts.get_mut(account.as_ref()).unwrap();
             *count -= 1;
-            if *count == 0 { state.accounts.remove(account.as_ref()); }
+            if *count == 0 {
+                state.accounts.remove(account.as_ref());
+            }
         } else {
             state.untracked -= 1;
         }
@@ -71,10 +87,15 @@ impl Drop for Guard<'_> {
 }
 static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::default);
 
-pub(crate) fn snapshot() -> Snapshot { REGISTRY.snapshot() }
+pub(crate) fn snapshot() -> Snapshot {
+    REGISTRY.snapshot()
+}
 
-
-fn track<'a, S: Stream + 'a>(registry: &'a Registry, account: &str, stream: S) -> impl Stream<Item = S::Item> + 'a {
+fn track<'a, S: Stream + 'a>(
+    registry: &'a Registry,
+    account: &str,
+    stream: S,
+) -> impl Stream<Item = S::Item> + 'a {
     let guard = registry.open(account);
     async_stream::stream! {
         let _guard = guard;
@@ -83,7 +104,10 @@ fn track<'a, S: Stream + 'a>(registry: &'a Registry, account: &str, stream: S) -
     }
 }
 
-pub(super) fn connection<S: Stream + 'static>(account: &str, stream: S) -> impl Stream<Item = S::Item> {
+pub(super) fn connection<S: Stream + 'static>(
+    account: &str,
+    stream: S,
+) -> impl Stream<Item = S::Item> {
     track(&REGISTRY, account, stream)
 }
 
@@ -98,37 +122,85 @@ mod tests {
         let unopened = track(&registry, "a", stream::pending::<()>());
         let other = track(&registry, "a", stream::iter([1]));
         let second_account = track(&registry, "b", stream::pending::<()>());
-        assert_eq!(registry.snapshot(), Snapshot { connections: 3, accounts: Some(2), peak: Some(2) });
+        assert_eq!(
+            registry.snapshot(),
+            Snapshot {
+                connections: 3,
+                accounts: Some(2),
+                peak: Some(2)
+            }
+        );
         drop(unopened);
         futures_util::pin_mut!(other);
         assert_eq!(other.next().await, Some(1));
         assert_eq!(other.next().await, None);
-        assert_eq!(registry.snapshot(), Snapshot { connections: 1, accounts: Some(1), peak: Some(1) });
+        assert_eq!(
+            registry.snapshot(),
+            Snapshot {
+                connections: 1,
+                accounts: Some(1),
+                peak: Some(1)
+            }
+        );
         drop(second_account);
-        assert_eq!(registry.snapshot(), Snapshot { connections: 0, accounts: Some(0), peak: Some(0) });
+        assert_eq!(
+            registry.snapshot(),
+            Snapshot {
+                connections: 0,
+                accounts: Some(0),
+                peak: Some(0)
+            }
+        );
     }
 
     #[tokio::test]
     async fn cancellation_and_error_do_not_retain_account_or_connection() {
         let registry = Registry::default();
         let account = "private-account-marker";
-        let mut failing = Box::pin(track(&registry, account, stream::iter([Err::<(), _>("failure")])));
+        let mut failing = Box::pin(track(
+            &registry,
+            account,
+            stream::iter([Err::<(), _>("failure")]),
+        ));
         assert!(!format!("{:?}", registry.snapshot()).contains(account));
         assert_eq!(failing.next().await, Some(Err("failure")));
         drop(failing);
-        assert_eq!(registry.snapshot(), Snapshot { connections: 0, accounts: Some(0), peak: Some(0) });
+        assert_eq!(
+            registry.snapshot(),
+            Snapshot {
+                connections: 0,
+                accounts: Some(0),
+                peak: Some(0)
+            }
+        );
         assert!(registry.0.lock().unwrap().accounts.is_empty());
     }
 
     #[test]
     fn overflow_hides_inexact_account_statistics_and_recovers() {
         let registry = Registry::default();
-        let guards: Vec<_> = (0..MAX_ACCOUNTS).map(|i| registry.open(&i.to_string())).collect();
+        let guards: Vec<_> = (0..MAX_ACCOUNTS)
+            .map(|i| registry.open(&i.to_string()))
+            .collect();
         let overflow = registry.open("overflow");
-        assert_eq!(registry.snapshot(), Snapshot { connections: MAX_ACCOUNTS as i64 + 1, accounts: None, peak: None });
+        assert_eq!(
+            registry.snapshot(),
+            Snapshot {
+                connections: MAX_ACCOUNTS as i64 + 1,
+                accounts: None,
+                peak: None
+            }
+        );
         drop(overflow);
         assert_eq!(registry.snapshot().accounts, Some(MAX_ACCOUNTS as i64));
         drop(guards);
-        assert_eq!(registry.snapshot(), Snapshot { connections: 0, accounts: Some(0), peak: Some(0) });
+        assert_eq!(
+            registry.snapshot(),
+            Snapshot {
+                connections: 0,
+                accounts: Some(0),
+                peak: Some(0)
+            }
+        );
     }
 }

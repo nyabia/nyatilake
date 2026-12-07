@@ -49,7 +49,9 @@ pub(super) fn SelectedEditor(choice: Choice, on_saved: EventHandler<String>) -> 
             Some(host) => api::emojis::known_remote_emoji(host, source.name)
                 .await
                 .map(Draft::from),
-            None => api::emojis::emoji_metadata(source.name).await.map(Draft::from),
+            None => api::emojis::emoji_metadata(source.name)
+                .await
+                .map(Draft::from),
         }
     }));
     let state = loaded.read();
@@ -87,7 +89,11 @@ fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Ele
                 category: nonempty(category()),
                 aliases: split_list(&aliases()),
                 // A provided empty value explicitly clears the source license.
-                license: if remote { Some(license_value) } else { nonempty(license_value) },
+                license: if remote {
+                    Some(license_value)
+                } else {
+                    nonempty(license_value)
+                },
                 allowed_roles: split_list(&allowed_roles()),
                 sensitive: sensitive(),
                 local_only: local_only(),

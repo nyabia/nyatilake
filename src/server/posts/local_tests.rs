@@ -1,10 +1,27 @@
-use super::{hydration::hydrate, publication, renotes::renote_local, thread::{read_replies, read_thread}};
-use crate::models::{compose::CreateNote, note::Visibility, notifications::{Notification, NotificationBody}};
+use super::{
+    hydration::hydrate,
+    publication,
+    renotes::renote_local,
+    thread::{read_replies, read_thread},
+};
+use crate::models::{
+    compose::CreateNote,
+    note::Visibility,
+    notifications::{Notification, NotificationBody},
+};
 use crate::server::{
-    accounts::UserRow, db, feeds::{page, social_rows, PAGE_SIZE}, note_access::{visible_notes, visible_row},
-    notifications::{hydrate_notifications, visible_notifications, write::retract_share_notice, NoticeRow},
+    accounts::UserRow,
+    db,
+    feeds::{page, social_rows, PAGE_SIZE},
+    note_access::{visible_notes, visible_row},
+    notifications::{
+        hydrate_notifications, visible_notifications, write::retract_share_notice, NoticeRow,
+    },
     profiles::{read_profile_user, ProfileMiss},
-    schema::{accounts, blocks, follows, misskey_note_recipients, mutes, notes, notifications as notices, outbox, reactions, renote_mutes, site_settings},
+    schema::{
+        accounts, blocks, follows, misskey_note_recipients, mutes, notes, notifications as notices,
+        outbox, reactions, renote_mutes, site_settings,
+    },
 };
 use chrono::Utc;
 use diesel::prelude::*;
@@ -13,8 +30,8 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
 async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
-    use clap::Parser;
     use crate::server::federation::properties::CAT_IRI;
+    use clap::Parser;
     super::super::CONFIG.get_or_init(|| super::super::config::Config::parse_from(["test"]));
     let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
     db::migrate(url.clone(), None).await.unwrap();
@@ -184,25 +201,53 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     assert_eq!(thread.note.id, "boost_activity");
     assert_eq!(thread.parent.unwrap().id, "boost_parent");
     assert_eq!(thread.replies.items[0].id, "boost_reply");
-    assert_eq!(thread.replies.items[0].own_publish_receipt.as_deref(), Some("r"));
+    assert_eq!(
+        thread.replies.items[0].own_publish_receipt.as_deref(),
+        Some("r")
+    );
     assert!(original.own_publish_receipt.is_none());
     let guest = read_thread(&mut conn, "boost_reply", None).await.unwrap();
-    assert!(serde_json::to_value(&guest.note).unwrap().get("own_publish_receipt").is_none());
+    assert!(serde_json::to_value(&guest.note)
+        .unwrap()
+        .get("own_publish_receipt")
+        .is_none());
 
-    let quote = read_thread(&mut conn, "boost_original", viewer).await.unwrap();
+    let quote = read_thread(&mut conn, "boost_original", viewer)
+        .await
+        .unwrap();
     assert_eq!(quote.note.renote.as_ref().unwrap().id, "boost_parent");
     assert_eq!(quote.note.renote.as_ref().unwrap().excerpt, "Parent");
-    let guest_quote = read_thread(&mut conn, "boost_original", None).await.unwrap();
+    let guest_quote = read_thread(&mut conn, "boost_original", None)
+        .await
+        .unwrap();
     let quoted_avatar = guest_quote.note.renote.unwrap().author_avatar.unwrap();
     assert_eq!(quoted_avatar.initial, 'S');
-    assert_eq!(quoted_avatar.extension_properties.get(CAT_IRI), Some(&serde_json::Value::Bool(true)));
-    assert!(!guest_quote.note.author.extension_properties.contains_key(CAT_IRI));
-    diesel::update(notes::table.find("boost_parent")).set(notes::visibility.eq("home"))
-        .execute(&mut conn).await.unwrap();
-    let quote = read_thread(&mut conn, "boost_original", viewer).await.unwrap();
-    assert_eq!(quote.note.renote.as_ref().map(|target| target.id.as_str()), Some("boost_parent"));
-    diesel::update(notes::table.find("boost_parent")).set(notes::visibility.eq("public"))
-        .execute(&mut conn).await.unwrap();
+    assert_eq!(
+        quoted_avatar.extension_properties.get(CAT_IRI),
+        Some(&serde_json::Value::Bool(true))
+    );
+    assert!(!guest_quote
+        .note
+        .author
+        .extension_properties
+        .contains_key(CAT_IRI));
+    diesel::update(notes::table.find("boost_parent"))
+        .set(notes::visibility.eq("home"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let quote = read_thread(&mut conn, "boost_original", viewer)
+        .await
+        .unwrap();
+    assert_eq!(
+        quote.note.renote.as_ref().map(|target| target.id.as_str()),
+        Some("boost_parent")
+    );
+    diesel::update(notes::table.find("boost_parent"))
+        .set(notes::visibility.eq("public"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
     let older = read_replies(
         &mut conn,
@@ -216,7 +261,11 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     assert_eq!(older.items[0].id, "boost_child");
 
     // Each toggle hides the original for the viewer; every restore returns it.
-    async fn assert_original_hidden(conn: &mut AsyncPgConnection, viewer: Option<&str>, case: &str) {
+    async fn assert_original_hidden(
+        conn: &mut AsyncPgConnection,
+        viewer: Option<&str>,
+        case: &str,
+    ) {
         let thread = read_thread(conn, "boost_activity", viewer).await.unwrap();
         assert!(thread.note.renote_target.is_none(), "{case}");
         assert!(thread.note.renote.is_none(), "{case}");
@@ -225,7 +274,10 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     }
 
     diesel::insert_into(mutes::table)
-        .values((mutes::muter_id.eq("boost_reader"), mutes::muted_id.eq("boost_author")))
+        .values((
+            mutes::muter_id.eq("boost_reader"),
+            mutes::muted_id.eq("boost_author"),
+        ))
         .execute(&mut conn)
         .await
         .unwrap();
@@ -240,7 +292,10 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     .unwrap();
 
     diesel::insert_into(blocks::table)
-        .values((blocks::blocker_id.eq("boost_sharer"), blocks::blocked_id.eq("boost_author")))
+        .values((
+            blocks::blocker_id.eq("boost_sharer"),
+            blocks::blocked_id.eq("boost_author"),
+        ))
         .execute(&mut conn)
         .await
         .unwrap();
@@ -353,14 +408,20 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
 
     let notices_for_author = || visible_notifications("rn_author").select(NoticeRow::as_select());
     let rows = notices_for_author().load(&mut conn).await.unwrap();
-    let notifications = hydrate_notifications(&mut conn, rows, "rn_author", None).await.unwrap();
+    let notifications = hydrate_notifications(&mut conn, rows, "rn_author", None)
+        .await
+        .unwrap();
     let [notice]: [Notification; 1] = notifications.items.try_into().unwrap();
     assert_eq!(notice.kind, "renote");
     assert_eq!(notice.actor.id, "rn_sharer");
     assert_eq!(notice.note_id.as_deref(), Some("rn_home"));
-    assert_eq!(notifications.notes["rn_home"].body, NotificationBody::Mfm {
-        text: "Home original".into(), emojis: Vec::new(),
-    });
+    assert_eq!(
+        notifications.notes["rn_home"].body,
+        NotificationBody::Mfm {
+            text: "Home original".into(),
+            emojis: Vec::new(),
+        }
+    );
     assert!(!notice.read);
     diesel::update(notices::table.find(&notice.id))
         .set(notices::read_at.eq(Utc::now()))
@@ -381,14 +442,19 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
     .await
     .unwrap();
     assert_eq!(replay, first);
-    let after_replay = notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap();
+    let after_replay = notices_for_author()
+        .load::<NoticeRow>(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(after_replay.len(), 1);
     assert_eq!(after_replay[0].id, notice.id);
     assert!(after_replay[0].read_at.is_some());
-    let events = || outbox::table
-        .filter(outbox::object_id.eq(&notice.id))
-        .filter(outbox::event_type.eq("notification.changed"))
-        .count();
+    let events = || {
+        outbox::table
+            .filter(outbox::object_id.eq(&notice.id))
+            .filter(outbox::event_type.eq("notification.changed"))
+            .count()
+    };
     assert_eq!(events().get_result::<i64>(&mut conn).await.unwrap(), 1);
 
     diesel::insert_into(renote_mutes::table)
@@ -399,7 +465,11 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
         .execute(&mut conn)
         .await
         .unwrap();
-    assert!(notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap().is_empty());
+    assert!(notices_for_author()
+        .load::<NoticeRow>(&mut conn)
+        .await
+        .unwrap()
+        .is_empty());
 
     // The original reports the share as the viewer's own renote for cancellation.
     let own = page(
@@ -424,10 +494,7 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        stored_visibility(&mut conn, &home_on_public).await,
-        "home"
-    );
+    assert_eq!(stored_visibility(&mut conn, &home_on_public).await, "home");
     let conflict = renote_local(
         &mut conn,
         "rn_sharer",
@@ -444,14 +511,35 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
         .execute(&mut conn)
         .await
         .unwrap();
-    let after_unmute = notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap();
-    assert_eq!(after_unmute.len(), 1, "renotes made while muted do not notify");
-    assert_eq!(after_unmute[0].id, notice.id);
-
-    renote_local(&mut conn, "rn_author", "rn_public", Visibility::Public, "renote-local:self", None)
+    let after_unmute = notices_for_author()
+        .load::<NoticeRow>(&mut conn)
         .await
         .unwrap();
-    assert_eq!(notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap().len(), 1);
+    assert_eq!(
+        after_unmute.len(),
+        1,
+        "renotes made while muted do not notify"
+    );
+    assert_eq!(after_unmute[0].id, notice.id);
+
+    renote_local(
+        &mut conn,
+        "rn_author",
+        "rn_public",
+        Visibility::Public,
+        "renote-local:self",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        notices_for_author()
+            .load::<NoticeRow>(&mut conn)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 
     diesel::update(notes::table.find(&first))
         .set(notes::deleted_at.eq(Utc::now()))
@@ -461,7 +549,11 @@ async fn renote_local_normalizes_home_targets_and_replays_idempotently() {
     retract_share_notice(&mut conn, &first, "rn_sharer", true, "rn_home")
         .await
         .unwrap();
-    assert!(notices_for_author().load::<NoticeRow>(&mut conn).await.unwrap().is_empty());
+    assert!(notices_for_author()
+        .load::<NoticeRow>(&mut conn)
+        .await
+        .unwrap()
+        .is_empty());
     assert_eq!(events().get_result::<i64>(&mut conn).await.unwrap(), 2);
 }
 
@@ -477,40 +569,120 @@ async fn renote_local_repeat_replaces_atomically_and_keeps_prior_scope() {
     let actor = "repeat_sharer";
     let target = "repeat_original";
     diesel::insert_into(accounts::table)
-        .values((accounts::id.eq(actor), accounts::username.eq(actor),
-            accounts::display_name.eq("Sharer"), accounts::password_hash.eq("!")))
-        .execute(&mut conn).await.unwrap();
+        .values((
+            accounts::id.eq(actor),
+            accounts::username.eq(actor),
+            accounts::display_name.eq("Sharer"),
+            accounts::password_hash.eq("!"),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     diesel::insert_into(notes::table)
-        .values((notes::id.eq(target), notes::author_id.eq(actor), notes::audience_id.eq(actor),
-            notes::text.eq("Public original"), notes::visibility.eq("public"), notes::request_id.eq("original")))
-        .execute(&mut conn).await.unwrap();
+        .values((
+            notes::id.eq(target),
+            notes::author_id.eq(actor),
+            notes::audience_id.eq(actor),
+            notes::text.eq("Public original"),
+            notes::visibility.eq("public"),
+            notes::request_id.eq("original"),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
-    let first = renote_local(&mut conn, actor, target, Visibility::Home, "renote-local:first", None)
-        .await.unwrap();
-    let duplicate = renote_local(&mut conn, actor, target, Visibility::Public, "renote-local:normal", None)
-        .await.unwrap();
-    assert_eq!(duplicate, first, "normal create cannot refresh an existing share");
+    let first = renote_local(
+        &mut conn,
+        actor,
+        target,
+        Visibility::Home,
+        "renote-local:first",
+        None,
+    )
+    .await
+    .unwrap();
+    let duplicate = renote_local(
+        &mut conn,
+        actor,
+        target,
+        Visibility::Public,
+        "renote-local:normal",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        duplicate, first,
+        "normal create cannot refresh an existing share"
+    );
     let key = "renote-local:repeat";
-    let next = renote_local(&mut conn, actor, target, Visibility::Public, key, Some(&first))
-        .await.unwrap();
-    let replay = renote_local(&mut conn, actor, target, Visibility::Public, key, Some(&first))
-        .await.unwrap();
+    let next = renote_local(
+        &mut conn,
+        actor,
+        target,
+        Visibility::Public,
+        key,
+        Some(&first),
+    )
+    .await
+    .unwrap();
+    let replay = renote_local(
+        &mut conn,
+        actor,
+        target,
+        Visibility::Public,
+        key,
+        Some(&first),
+    )
+    .await
+    .unwrap();
     assert_eq!(replay, next);
     assert_ne!(next, first);
-    assert!(renote_local(&mut conn, actor, target, Visibility::Public, key, Some(&next)).await.is_err());
-    assert!(renote_local(&mut conn, actor, target, Visibility::Public, "renote-local:stale", Some(&first)).await.is_err());
+    assert!(renote_local(
+        &mut conn,
+        actor,
+        target,
+        Visibility::Public,
+        key,
+        Some(&next)
+    )
+    .await
+    .is_err());
+    assert!(renote_local(
+        &mut conn,
+        actor,
+        target,
+        Visibility::Public,
+        "renote-local:stale",
+        Some(&first)
+    )
+    .await
+    .is_err());
 
-    let active = notes::table.filter(notes::author_id.eq(actor)).filter(notes::renote_of.eq(target))
-        .filter(notes::pure_renote).filter(notes::deleted_at.is_null())
-        .select((notes::id, notes::visibility)).load::<(String, String)>(&mut conn).await.unwrap();
-    let events = outbox::table.filter(outbox::object_id.eq_any([&first, &next]))
-        .order(outbox::id).select((outbox::object_id, outbox::event_type))
-        .load::<(String, String)>(&mut conn).await.unwrap();
-    assert_eq!(events, [
-        (first.clone(), "note.created".to_owned()),
-        (first, "note.deleted".to_owned()),
-        (next.clone(), "note.created".to_owned())
-    ]);
+    let active = notes::table
+        .filter(notes::author_id.eq(actor))
+        .filter(notes::renote_of.eq(target))
+        .filter(notes::pure_renote)
+        .filter(notes::deleted_at.is_null())
+        .select((notes::id, notes::visibility))
+        .load::<(String, String)>(&mut conn)
+        .await
+        .unwrap();
+    let events = outbox::table
+        .filter(outbox::object_id.eq_any([&first, &next]))
+        .order(outbox::id)
+        .select((outbox::object_id, outbox::event_type))
+        .load::<(String, String)>(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        events,
+        [
+            (first.clone(), "note.created".to_owned()),
+            (first, "note.deleted".to_owned()),
+            (next.clone(), "note.created".to_owned())
+        ]
+    );
     assert_eq!(active, [(next, "home".to_owned())]);
 }
 
@@ -522,25 +694,27 @@ async fn social_timeline_merges_home_and_local_with_one_cursor() {
     let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
     conn.begin_test_transaction().await.unwrap();
     diesel::insert_into(accounts::table)
-        .values([
-            ("reader", "Reader", None),
-            ("nearby", "Nearby", None),
-            ("remote", "Remote", Some("peer.example")),
-            ("stranger", "Stranger", Some("peer.example")),
-            ("muted", "Muted", None),
-            ("blocked", "Blocked", None),
-        ]
-        .iter()
-        .map(|(id, name, host)| {
-            (
-                accounts::id.eq(*id),
-                accounts::username.eq(*id),
-                accounts::display_name.eq(*name),
-                accounts::password_hash.eq("!"),
-                accounts::host.eq(host.map(str::to_owned)),
-            )
-        })
-        .collect::<Vec<_>>())
+        .values(
+            [
+                ("reader", "Reader", None),
+                ("nearby", "Nearby", None),
+                ("remote", "Remote", Some("peer.example")),
+                ("stranger", "Stranger", Some("peer.example")),
+                ("muted", "Muted", None),
+                ("blocked", "Blocked", None),
+            ]
+            .iter()
+            .map(|(id, name, host)| {
+                (
+                    accounts::id.eq(*id),
+                    accounts::username.eq(*id),
+                    accounts::display_name.eq(*name),
+                    accounts::password_hash.eq("!"),
+                    accounts::host.eq(host.map(str::to_owned)),
+                )
+            })
+            .collect::<Vec<_>>(),
+        )
         .execute(&mut conn)
         .await
         .unwrap();
@@ -559,7 +733,10 @@ async fn social_timeline_merges_home_and_local_with_one_cursor() {
         .await
         .unwrap();
     diesel::insert_into(blocks::table)
-        .values((blocks::blocker_id.eq("blocked"), blocks::blocked_id.eq("reader")))
+        .values((
+            blocks::blocker_id.eq("blocked"),
+            blocks::blocked_id.eq("reader"),
+        ))
         .execute(&mut conn)
         .await
         .unwrap();
@@ -600,35 +777,35 @@ async fn social_timeline_merges_home_and_local_with_one_cursor() {
         .await
         .unwrap();
     diesel::insert_into(notes::table)
-        .values([
-            ("social_31", "remote", "public"),
-            ("social_32", "stranger", "public"),
-            ("social_33", "muted", "public"),
-            ("social_34", "blocked", "public"),
-            ("social_35", "nearby", "specified"),
-        ]
-        .iter()
-        .map(|(id, author, visibility)| {
-            (
-                notes::id.eq(*id),
-                notes::author_id.eq(*author),
-                notes::audience_id.eq(*author),
-                notes::text.eq(""),
-                notes::visibility.eq(*visibility),
-                notes::request_id.eq(id.trim_start_matches("social_")),
-            )
-        })
-        .collect::<Vec<_>>())
+        .values(
+            [
+                ("social_31", "remote", "public"),
+                ("social_32", "stranger", "public"),
+                ("social_33", "muted", "public"),
+                ("social_34", "blocked", "public"),
+                ("social_35", "nearby", "specified"),
+            ]
+            .iter()
+            .map(|(id, author, visibility)| {
+                (
+                    notes::id.eq(*id),
+                    notes::author_id.eq(*author),
+                    notes::audience_id.eq(*author),
+                    notes::text.eq(""),
+                    notes::visibility.eq(*visibility),
+                    notes::request_id.eq(id.trim_start_matches("social_")),
+                )
+            })
+            .collect::<Vec<_>>(),
+        )
         .execute(&mut conn)
         .await
         .unwrap();
-    diesel::update(
-        notes::table.filter(notes::id.eq_any(["social_31", "social_28"])),
-    )
-    .set(notes::reply_to.eq("social_32"))
-    .execute(&mut conn)
-    .await
-    .unwrap();
+    diesel::update(notes::table.filter(notes::id.eq_any(["social_31", "social_28"])))
+        .set(notes::reply_to.eq("social_32"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
     let first = social_rows(&mut conn, "reader", None, Some("social_99"))
         .await
@@ -697,24 +874,26 @@ async fn local_timeline_tracks_author_origin() {
         .await
         .unwrap();
     diesel::insert_into(notes::table)
-        .values([
-            ("origin_a", "origin_local", "public", "a"),
-            ("origin_b", "origin_peer", "public", "b"),
-            ("origin_c", "origin_peer", "followers", "c"),
-            ("origin_d", "origin_peer", "public", "d"),
-        ]
-        .iter()
-        .map(|(id, author, visibility, request)| {
-            (
-                notes::id.eq(*id),
-                notes::author_id.eq(*author),
-                notes::audience_id.eq(*author),
-                notes::text.eq(""),
-                notes::visibility.eq(*visibility),
-                notes::request_id.eq(*request),
-            )
-        })
-        .collect::<Vec<_>>())
+        .values(
+            [
+                ("origin_a", "origin_local", "public", "a"),
+                ("origin_b", "origin_peer", "public", "b"),
+                ("origin_c", "origin_peer", "followers", "c"),
+                ("origin_d", "origin_peer", "public", "d"),
+            ]
+            .iter()
+            .map(|(id, author, visibility, request)| {
+                (
+                    notes::id.eq(*id),
+                    notes::author_id.eq(*author),
+                    notes::audience_id.eq(*author),
+                    notes::text.eq(""),
+                    notes::visibility.eq(*visibility),
+                    notes::request_id.eq(*request),
+                )
+            })
+            .collect::<Vec<_>>(),
+        )
         .execute(&mut conn)
         .await
         .unwrap();
@@ -829,7 +1008,11 @@ async fn profile_handles_match_cached_and_imported_accounts() {
             let user = read_profile_user(&mut conn, handle, domain, guest)
                 .await
                 .unwrap();
-            assert_eq!(user.ok().as_ref().map(|user| user.id.as_str()), expected, "{handle}");
+            assert_eq!(
+                user.ok().as_ref().map(|user| user.id.as_str()),
+                expected,
+                "{handle}"
+            );
         }
     }
 
@@ -846,7 +1029,10 @@ async fn profile_handles_match_cached_and_imported_accounts() {
         ("mixed_case@missing.test", ProfileMiss::Unknown),
     ] {
         assert_eq!(
-            read_profile_user(&mut conn, handle, domain, false).await.unwrap().err(),
+            read_profile_user(&mut conn, handle, domain, false)
+                .await
+                .unwrap()
+                .err(),
             Some(expected),
         );
     }
@@ -860,14 +1046,18 @@ async fn profile_handles_match_cached_and_imported_accounts() {
         .execute(&mut conn)
         .await
         .unwrap();
-    assert!(read_profile_user(&mut conn, "imported@imported.test", domain, true)
-        .await
-        .unwrap()
-        .is_err());
-    assert!(read_profile_user(&mut conn, "imported@imported.test", domain, false)
-        .await
-        .unwrap()
-        .is_ok());
+    assert!(
+        read_profile_user(&mut conn, "imported@imported.test", domain, true)
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        read_profile_user(&mut conn, "imported@imported.test", domain, false)
+            .await
+            .unwrap()
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -883,121 +1073,293 @@ async fn reply_scope_is_independent_without_disclosing_private_thread_participan
     let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
     conn.begin_test_transaction().await.unwrap();
     diesel::insert_into(accounts::table)
-        .values(["reply_writer", "reply_parent", "reply_selected", "reply_body"].map(|id| (
-            accounts::id.eq(id), accounts::username.eq(id), accounts::display_name.eq(id),
-            accounts::password_hash.eq("!"),
-        )))
-        .execute(&mut conn).await.unwrap();
+        .values(
+            [
+                "reply_writer",
+                "reply_parent",
+                "reply_selected",
+                "reply_body",
+            ]
+            .map(|id| {
+                (
+                    accounts::id.eq(id),
+                    accounts::username.eq(id),
+                    accounts::display_name.eq(id),
+                    accounts::password_hash.eq("!"),
+                )
+            }),
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
     diesel::insert_into(notes::table)
         .values((
-            notes::id.eq("reply_target"), notes::author_id.eq("reply_parent"),
-            notes::audience_id.eq("reply_parent"), notes::text.eq("parent"),
-            notes::visibility.eq("home"), notes::request_id.eq("reply_target"),
+            notes::id.eq("reply_target"),
+            notes::author_id.eq("reply_parent"),
+            notes::audience_id.eq("reply_parent"),
+            notes::text.eq("parent"),
+            notes::visibility.eq("home"),
+            notes::request_id.eq("reply_target"),
         ))
-        .execute(&mut conn).await.unwrap();
+        .execute(&mut conn)
+        .await
+        .unwrap();
     let prepared = |visibility, handles: Vec<String>| publication::Prepared {
         input: CreateNote {
-            reply_to: Some("reply_target".into()), reply_recipient_handles: Some(handles),
-            text: "hello @reply_body".into(), visibility, request_id: "reply_request".into(),
+            reply_to: Some("reply_target".into()),
+            reply_recipient_handles: Some(handles),
+            text: "hello @reply_body".into(),
+            visibility,
+            request_id: "reply_request".into(),
             ..Default::default()
         },
         mentions: vec!["reply_body".into()],
         execution: None,
     };
     let reply = publication::create_locked(
-        &mut conn, "reply_writer", prepared(Visibility::Public, vec!["reply_selected".into()]), None,
-    ).await.unwrap();
-    let selected = notes::table.find(&reply).select(notes::reply_recipient_ids)
-        .get_result::<Option<Vec<String>>>(&mut conn).await.unwrap().unwrap();
+        &mut conn,
+        "reply_writer",
+        prepared(Visibility::Public, vec!["reply_selected".into()]),
+        None,
+    )
+    .await
+    .unwrap();
+    let selected = notes::table
+        .find(&reply)
+        .select(notes::reply_recipient_ids)
+        .get_result::<Option<Vec<String>>>(&mut conn)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(selected, ["reply_selected"]);
-    let body_mentions = note_mentions::table.filter(note_mentions::note_id.eq(&reply))
-        .select(note_mentions::account_id).load::<String>(&mut conn).await.unwrap();
+    let body_mentions = note_mentions::table
+        .filter(note_mentions::note_id.eq(&reply))
+        .select(note_mentions::account_id)
+        .load::<String>(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(body_mentions, ["reply_body"]);
-    let notified = notices::table.filter(notices::note_id.eq(&reply)).select(notices::account_id)
-        .order(notices::account_id).load::<String>(&mut conn).await.unwrap();
+    let notified = notices::table
+        .filter(notices::note_id.eq(&reply))
+        .select(notices::account_id)
+        .order(notices::account_id)
+        .load::<String>(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(notified, ["reply_body", "reply_selected"]);
 
-    let user = accounts::table.find("reply_writer").select(UserRow::as_select())
-        .first::<UserRow>(&mut conn).await.unwrap();
+    let user = accounts::table
+        .find("reply_writer")
+        .select(UserRow::as_select())
+        .first::<UserRow>(&mut conn)
+        .await
+        .unwrap();
     let current_reply = |visibility, text: &str, request: &str| CreateNote {
-        reply_to: Some("reply_target".into()), visibility,
-        text: text.into(), request_id: request.into(), ..Default::default()
+        reply_to: Some("reply_target".into()),
+        visibility,
+        text: text.into(),
+        request_id: request.into(),
+        ..Default::default()
     };
-    let mut auto = current_reply(Visibility::Home, "답글에 다른 멘션을 남기지 않음", "auto_home");
-    let mentions = publication::prepare_recipients(&mut auto, &user).await.unwrap();
+    let mut auto = current_reply(
+        Visibility::Home,
+        "답글에 다른 멘션을 남기지 않음",
+        "auto_home",
+    );
+    let mentions = publication::prepare_recipients(&mut auto, &user)
+        .await
+        .unwrap();
     assert!(mentions.is_empty() && auto.reply_recipient_handles.is_none());
     let auto = publication::create_locked(
-        &mut conn, &user.id, publication::Prepared { input: auto, mentions, execution: None }, None,
-    ).await.unwrap();
-    let notified = notices::table.filter(notices::note_id.eq(&auto)).select(notices::account_id)
-        .load::<String>(&mut conn).await.unwrap();
+        &mut conn,
+        &user.id,
+        publication::Prepared {
+            input: auto,
+            mentions,
+            execution: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let notified = notices::table
+        .filter(notices::note_id.eq(&auto))
+        .select(notices::account_id)
+        .load::<String>(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(notified, ["reply_parent"]);
 
-    let mut followers = current_reply(Visibility::Followers, "팔로워에게만 보낼 답글", "auto_followers");
-    let mentions = publication::prepare_recipients(&mut followers, &user).await.unwrap();
+    let mut followers = current_reply(
+        Visibility::Followers,
+        "팔로워에게만 보낼 답글",
+        "auto_followers",
+    );
+    let mentions = publication::prepare_recipients(&mut followers, &user)
+        .await
+        .unwrap();
     let followers = publication::create_locked(
-        &mut conn, &user.id, publication::Prepared { input: followers, mentions, execution: None }, None,
-    ).await.unwrap();
-    assert_eq!(notices::table.filter(notices::note_id.eq(&followers))
-        .count().get_result::<i64>(&mut conn).await.unwrap(), 0);
+        &mut conn,
+        &user.id,
+        publication::Prepared {
+            input: followers,
+            mentions,
+            execution: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        notices::table
+            .filter(notices::note_id.eq(&followers))
+            .count()
+            .get_result::<i64>(&mut conn)
+            .await
+            .unwrap(),
+        0
+    );
 
-    diesel::update(notes::table.find("reply_target")).set(notes::visibility.eq("specified"))
-        .execute(&mut conn).await.unwrap();
+    diesel::update(notes::table.find("reply_target"))
+        .set(notes::visibility.eq("specified"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     diesel::insert_into(misskey_note_recipients::table)
         .values((
             misskey_note_recipients::note_id.eq("reply_target"),
             misskey_note_recipients::account_id.eq("reply_writer"),
-        )).execute(&mut conn).await.unwrap();
-    let mut public = current_reply(Visibility::Public, "원글과 별도로 공개할 내 답글", "public_answer");
-    let mentions = publication::prepare_recipients(&mut public, &user).await.unwrap();
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let mut public = current_reply(
+        Visibility::Public,
+        "원글과 별도로 공개할 내 답글",
+        "public_answer",
+    );
+    let mentions = publication::prepare_recipients(&mut public, &user)
+        .await
+        .unwrap();
     let widened = publication::create_locked(
-        &mut conn, &user.id, publication::Prepared { input: public, mentions, execution: None }, None,
-    ).await.unwrap();
+        &mut conn,
+        &user.id,
+        publication::Prepared {
+            input: public,
+            mentions,
+            execution: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
     let row = visible_row(&mut conn, None, &widened).await.unwrap();
-    let child = hydrate(&mut conn, vec![row], None).await.unwrap().pop().unwrap();
+    let child = hydrate(&mut conn, vec![row], None)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
     assert!(child.reply_to.is_none() && child.reply_to_handle.is_none());
     assert!(visible_row(&mut conn, None, "reply_target").await.is_err());
-    assert_eq!(notices::table.filter(notices::note_id.eq(&widened))
-        .count().get_result::<i64>(&mut conn).await.unwrap(), 0);
+    assert_eq!(
+        notices::table
+            .filter(notices::note_id.eq(&widened))
+            .count()
+            .get_result::<i64>(&mut conn)
+            .await
+            .unwrap(),
+        0
+    );
     for invalid in [vec![], vec!["reply_selected".into()]] {
         assert!(publication::create_locked(
-            &mut conn, "reply_writer", prepared(Visibility::Specified, invalid), None,
-        ).await.is_err());
+            &mut conn,
+            "reply_writer",
+            prepared(Visibility::Specified, invalid),
+            None,
+        )
+        .await
+        .is_err());
     }
     let mut input = prepared(Visibility::Specified, vec!["reply_parent".into()]);
     input.input.request_id = "direct_reply_request".into();
-    let direct = publication::create_locked(&mut conn, "reply_writer", input, None).await.unwrap();
-    let mut recipients = crate::server::direct::participants(&mut conn, &direct).await.unwrap();
+    let direct = publication::create_locked(&mut conn, "reply_writer", input, None)
+        .await
+        .unwrap();
+    let mut recipients = crate::server::direct::participants(&mut conn, &direct)
+        .await
+        .unwrap();
     recipients.sort_unstable();
     assert_eq!(recipients, ["reply_parent", "reply_writer"]);
-    assert!(note_mentions::table.filter(note_mentions::note_id.eq(&direct))
-        .load::<(String, String)>(&mut conn).await.unwrap().is_empty());
+    assert!(note_mentions::table
+        .filter(note_mentions::note_id.eq(&direct))
+        .load::<(String, String)>(&mut conn)
+        .await
+        .unwrap()
+        .is_empty());
 
     diesel::insert_into(misskey_note_recipients::table)
         .values((
             misskey_note_recipients::note_id.eq("reply_target"),
             misskey_note_recipients::account_id.eq("reply_body"),
-        )).execute(&mut conn).await.unwrap();
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     for (text, request) in [
-        ("[@reply_parent](https://peer.example/@reply_parent) @reply_writer", "auto_empty"),
+        (
+            "[@reply_parent](https://peer.example/@reply_parent) @reply_writer",
+            "auto_empty",
+        ),
         ("안녕하세요 @reply_selected", "auto_outside"),
     ] {
         let mut input = current_reply(Visibility::Specified, text, request);
-        let mentions = publication::prepare_recipients(&mut input, &user).await.unwrap();
+        let mentions = publication::prepare_recipients(&mut input, &user)
+            .await
+            .unwrap();
         assert!(publication::create_locked(
-            &mut conn, &user.id, publication::Prepared { input, mentions, execution: None }, None,
-        ).await.is_err());
+            &mut conn,
+            &user.id,
+            publication::Prepared {
+                input,
+                mentions,
+                execution: None
+            },
+            None,
+        )
+        .await
+        .is_err());
     }
-    let mut input = current_reply(Visibility::Specified, "안녕하세요 @reply_body", "auto_specified");
-    let mentions = publication::prepare_recipients(&mut input, &user).await.unwrap();
+    let mut input = current_reply(
+        Visibility::Specified,
+        "안녕하세요 @reply_body",
+        "auto_specified",
+    );
+    let mentions = publication::prepare_recipients(&mut input, &user)
+        .await
+        .unwrap();
     assert_eq!(input.recipient_handles, ["reply_body"]);
     let note = publication::create_locked(
-        &mut conn, &user.id, publication::Prepared { input, mentions, execution: None }, None,
-    ).await.unwrap();
-    let mut recipients = crate::server::direct::participants(&mut conn, &note).await.unwrap();
+        &mut conn,
+        &user.id,
+        publication::Prepared {
+            input,
+            mentions,
+            execution: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let mut recipients = crate::server::direct::participants(&mut conn, &note)
+        .await
+        .unwrap();
     recipients.sort_unstable();
     assert_eq!(recipients, ["reply_body", "reply_writer"]);
-    let notified = notices::table.filter(notices::note_id.eq(&note)).select(notices::account_id)
-        .load::<String>(&mut conn).await.unwrap();
+    let notified = notices::table
+        .filter(notices::note_id.eq(&note))
+        .select(notices::account_id)
+        .load::<String>(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(notified, ["reply_body"]);
 }

@@ -29,7 +29,9 @@ pub(in crate::ui) fn ShortcutGuide() -> Element {
     let state = use_context::<AppState>();
     let mut listener = use_signal(|| None::<document::Eval>);
     use_drop(move || {
-        if let Some(eval) = *listener.peek() { let _ = eval.send(()); }
+        if let Some(eval) = *listener.peek() {
+            let _ = eval.send(());
+        }
     });
     rsx! {
         dialog { class: "shortcut-guide", id: DIALOG_ID, aria_labelledby: "shortcut-guide-title",
@@ -79,7 +81,11 @@ pub(in crate::ui) fn ShortcutGuide() -> Element {
 }
 
 #[component]
-fn ShortcutGroup(title: String, #[props(default)] hint: Option<String>, children: Element) -> Element {
+fn ShortcutGroup(
+    title: String,
+    #[props(default)] hint: Option<String>,
+    children: Element,
+) -> Element {
     rsx! {
         section { class: "shortcut-guide-group",
             h3 { "{title}" }
@@ -95,17 +101,20 @@ fn ShortcutRow(label: String, children: Element) -> Element {
 }
 
 fn request_open(opener: &str) {
-    let eval = document::eval(r#"
+    let eval = document::eval(
+        r#"
         const [id, type, opener] = await dioxus.recv();
         const menu = document.getElementById(opener)?.popoverTargetElement;
         if (menu?.matches(':popover-open')) menu.hidePopover();
         document.getElementById(id)?.dispatchEvent(new CustomEvent(type, {detail: opener}));
-    "#);
+    "#,
+    );
     let _ = eval.send((DIALOG_ID, OPEN_EVENT, opener));
 }
 
 fn mount_guide() -> document::Eval {
-    let eval = document::eval(r#"
+    let eval = document::eval(
+        r#"
         const [id, openEvent] = await dioxus.recv();
         const dialog = document.getElementById(id);
         if (!dialog) return;
@@ -152,7 +161,8 @@ fn mount_guide() -> document::Eval {
             dialog.removeEventListener(openEvent, request);
             dialog.removeEventListener('close', closed);
         }
-    "#);
+    "#,
+    );
     let _ = eval.send((DIALOG_ID, OPEN_EVENT));
     eval
 }

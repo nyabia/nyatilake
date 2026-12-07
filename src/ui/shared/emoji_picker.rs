@@ -5,8 +5,8 @@ mod preferences;
 
 use super::{hide_popover, ErrorNotice};
 use crate::ui::{i18n::Message, AppState};
-use cache::{load_groups, Load};
 pub(in crate::ui) use cache::EmojiCatalogCache;
+use cache::{load_groups, Load};
 use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
 use groups::{browse_groups, category_footer, personal_group, scroll_to_group, Choices};
@@ -85,7 +85,13 @@ pub(in crate::ui) fn EmojiCatalog(
     let mut input = use_signal(String::new);
     let mut query = use_signal(String::new);
     let mut search_field = use_signal(|| None::<Rc<MountedData>>);
-    let owner = use_memo(move || state.account.read().as_ref().map(|account| account.id.clone()));
+    let owner = use_memo(move || {
+        state
+            .account
+            .read()
+            .as_ref()
+            .map(|account| account.id.clone())
+    });
     let mut preferences = use_signal(|| PickerPreferences::load(owner.peek().clone()));
     let mut editing = use_signal(|| false);
     let mut picked = use_signal(|| false);

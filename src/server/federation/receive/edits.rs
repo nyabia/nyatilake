@@ -110,7 +110,15 @@ pub(super) async fn update(
     let quoted = if note.pure_renote {
         note.renote_of.clone()
     } else {
-        super::super::quotes::incoming(conn, object, &actor.account_id, &actor.uri, Some(resolution), &mut body).await?
+        super::super::quotes::incoming(
+            conn,
+            object,
+            &actor.account_id,
+            &actor.uri,
+            Some(resolution),
+            &mut body,
+        )
+        .await?
     };
     let quote_changed = quoted != note.renote_of;
     let cw = object["summary"].as_str().map(text_from_html).transpose()?;
@@ -118,7 +126,11 @@ pub(super) async fn update(
         body.chars().count() <= 5000 && cw.as_deref().is_none_or(|s| s.chars().count() <= 200),
         "edited note too long"
     );
-    if quote_changed || body != note.text || CONTENT_FIELDS.iter().any(|&key| object.get(key) != raw.get(key))
+    if quote_changed
+        || body != note.text
+        || CONTENT_FIELDS
+            .iter()
+            .any(|&key| object.get(key) != raw.get(key))
     {
         let prior = revisions::latest(conn, &id).await?.map_or(0, |(n, _)| n);
         revisions::replace_locked(conn, &note, prior, at, &body, cw.as_deref(), is_mfm)
@@ -133,7 +145,11 @@ pub(super) async fn update(
     }
 
     let fields = raw.as_object_mut().context("invalid stored note")?;
-    for key in CONTENT_FIELDS.into_iter().chain(QUOTE_POLICY_FIELDS).chain(super::super::quotes::reference_fields()) {
+    for key in CONTENT_FIELDS
+        .into_iter()
+        .chain(QUOTE_POLICY_FIELDS)
+        .chain(super::super::quotes::reference_fields())
+    {
         if let Some(value) = object.get(key) {
             fields.insert(key.to_owned(), value.clone());
         } else {

@@ -1,7 +1,10 @@
 use super::{actor::FederatedActor, identity, receive};
 use crate::server::{
     outbox, polls,
-    schema::{accounts, federation_local_keys, federation_objects, misskey_note_recipients, note_polls, notes},
+    schema::{
+        accounts, federation_local_keys, federation_objects, misskey_note_recipients, note_polls,
+        notes,
+    },
 };
 use anyhow::{ensure, Context};
 use chrono::{DateTime, Utc};
@@ -128,9 +131,14 @@ pub(super) async fn update(
 
     if vis == "specified" {
         let recipients = federation_objects::table
-            .inner_join(misskey_note_recipients::table.on(misskey_note_recipients::note_id.eq(federation_objects::note_id)))
+            .inner_join(
+                misskey_note_recipients::table
+                    .on(misskey_note_recipients::note_id.eq(federation_objects::note_id)),
+            )
             .inner_join(accounts::table.on(accounts::id.eq(misskey_note_recipients::account_id)))
-            .left_join(federation_local_keys::table.on(federation_local_keys::account_id.eq(accounts::id)))
+            .left_join(
+                federation_local_keys::table.on(federation_local_keys::account_id.eq(accounts::id)),
+            )
             .filter(federation_objects::actor_id.eq(&actor.account_id))
             .filter(federation_objects::object_uri.eq(uri))
             .filter(accounts::host.is_null())

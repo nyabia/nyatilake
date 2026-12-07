@@ -1,4 +1,7 @@
-use crate::models::{account::Account, search::{SearchKind, SearchResults}};
+use crate::models::{
+    account::Account,
+    search::{SearchKind, SearchResults},
+};
 use dioxus::prelude::*;
 
 #[get("/api/mentions/suggestions?query")]

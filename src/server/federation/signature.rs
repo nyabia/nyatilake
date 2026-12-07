@@ -37,17 +37,30 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> anyhow::Result<&'a str> {
 }
 
 fn signed_metadata(headers: &HeaderMap) -> anyhow::Result<()> {
-    ensure!(headers.get("authorization").is_none(), "authorization signature is unsupported");
+    ensure!(
+        headers.get("authorization").is_none(),
+        "authorization signature is unsupported"
+    );
     single(headers, "signature")?;
     single(headers, "host")?;
     let date = DateTime::parse_from_rfc2822(single(headers, "date")?)?.with_timezone(&Utc);
     let skew = (Utc::now() - date).num_seconds();
-    ensure!((-60..=300).contains(&skew), "signature date outside accepted window");
+    ensure!(
+        (-60..=300).contains(&skew),
+        "signature date outside accepted window"
+    );
     Ok(())
 }
 
-pub(super) fn prepare_public_get(headers: &HeaderMap, method: &Method, uri: &Uri) -> anyhow::Result<Unverified> {
-    ensure!(matches!(*method, Method::GET | Method::HEAD), "expected GET or HEAD");
+pub(super) fn prepare_public_get(
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+) -> anyhow::Result<Unverified> {
+    ensure!(
+        matches!(*method, Method::GET | Method::HEAD),
+        "expected GET or HEAD"
+    );
     signed_metadata(headers)?;
     checked(headers, method, uri)
 }
