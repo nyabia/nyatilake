@@ -39,3 +39,12 @@ jobs:
         run: |
           cargo check --locked --no-default-features --features server
           cargo check --locked --no-default-features --features web --target wasm32-unknown-unknown
+
+  edge:
+    needs: checks
+    if: github.repository == 'nyabia/nyatilake' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    permissions:
+      packages: write
+    uses: ./.github/workflows/container-image.yml
+    with:
+      commit: ${{ github.sha }}

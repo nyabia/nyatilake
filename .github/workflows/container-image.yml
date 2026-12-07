@@ -1,0 +1,159 @@
+name: Build and publish Linux image
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+    outputs:
+      digest:
+        description: Published multi-platform index digest
+        value: ${{ jobs.index.outputs.digest }}
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/nyabia/nyatilake
+  IMAGE_TAG: ${{ github.ref == 'refs/heads/main' && 'edge' || github.ref_name }}
+
+jobs:
+  native:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64, machine: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, machine: aarch64 }
+    outputs:
+      amd64: ${{ steps.stage.outputs.amd64 }}
+      arm64: ${{ steps.stage.outputs.arm64 }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      RIVER_IMAGE: nyatilake:release-smoke
+    steps:
+      - name: Check out the validated public commit anonymously
+        env:
+          RELEASE_COMMIT: ${{ inputs.commit }}
+        run: |
+          git init -q
+          git fetch -q --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$RELEASE_COMMIT"
+          git checkout -q --detach FETCH_HEAD
+      - name: Make room for the release toolchain
+        run: |
+          df -h "$RUNNER_TEMP" /var/lib/docker
+          # These SDKs are not used by the server or browser build on the disposable runner.
+          sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet
+          df -h "$RUNNER_TEMP" /var/lib/docker
+      - name: Build and load the native OCI image
+        env:
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          test "$(uname -m)" = "$MACHINE"
+          # BuildKit v0.35.1 multiarch index.
+          builder=$(docker buildx create --driver docker-container \
+            --driver-opt image=docker.io/moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c)
+          layout="$RUNNER_TEMP/oci-image"
+          docker buildx build --builder "$builder" --platform "linux/$ARCH" --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.version=$IMAGE_TAG" \
+            --output "type=oci,dest=$layout,tar=false" .
+          docker buildx rm "$builder"
+          df -h "$RUNNER_TEMP" /var/lib/docker
+          skopeo copy "oci:$layout" "docker-daemon:$RIVER_IMAGE"
+          config=$(skopeo inspect --raw "oci:$layout" | jq -er '.config.digest')
+          test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$RIVER_IMAGE")" = "$config linux/$ARCH"
+      - name: Smoke-test the server and bundled public assets
+        run: |
+          docker run --rm "$RIVER_IMAGE" --version
+          docker run --rm --entrypoint sh "$RIVER_IMAGE" -ec 'test -s /app/plugins/signup-quiz/admin/index.html && test -s /app/plugins/signup-quiz/admin/wasm/signup_quiz_bg.wasm'
+          env_file="$RUNNER_TEMP/smoke.env"
+          umask 077
+          {
+            printf 'RIVER_PUBLIC_URL=http://127.0.0.1:8080\nRIVER_FEDERATION_ENABLED=false\n'
+            for name in DB_ROOT_PASSWORD DB_PASSWORD S3_ROOT_PASSWORD S3_APP_PASSWORD; do
+              password=$(openssl rand -hex 16)
+              printf 'RIVER_%s=%s\n' "$name" "$password"
+            done
+          } > "$env_file"
+          dc() { docker compose --env-file "$env_file" -f deploy/compose.yaml "$@"; }
+          cleanup() {
+            status=$?
+            if (( status != 0 )); then dc logs --no-color >&2 || true; fi
+            dc down --volumes
+          }
+          trap cleanup EXIT
+          dc up --no-build --pull missing -d --wait --wait-timeout 180
+          curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8080/api/site >/dev/null
+          python3 scripts/check-release-web.py http://127.0.0.1:8080 --geckodriver "$GECKOWEBDRIVER/geckodriver"
+      - name: Stage the smoked image by digest only
+        id: stage
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          layout="$RUNNER_TEMP/oci-image"
+          digest=$(jq -er '.manifests | select(length == 1) | .[0].digest' "$layout/index.json")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          auth="$RUNNER_TEMP/ghcr-auth.json"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          skopeo copy --dest-authfile "$auth" --preserve-digests "oci:$layout" "docker://$IMAGE@$digest"
+          printf '%s=%s\n' "$ARCH" "$digest" >> "$GITHUB_OUTPUT"
+
+  index:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - name: Publish the index from both smoke-tested images
+        id: index
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          AMD64: ${{ needs.native.outputs.amd64 }}
+          ARM64: ${{ needs.native.outputs.arm64 }}
+          SOURCE_COMMIT: ${{ inputs.commit }}
+        run: |
+          [[ "$AMD64" =~ ^sha256:[a-f0-9]{64}$ && "$ARM64" =~ ^sha256:[a-f0-9]{64}$ && "$AMD64" != "$ARM64" ]]
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          version="$IMAGE:$IMAGE_TAG"
+          raw="$RUNNER_TEMP/index.json"
+          error="$RUNNER_TEMP/index-error"
+          inspect() { skopeo inspect --authfile "$HOME/.docker/config.json" --raw "docker://$version"; }
+          check_index() {
+            jq -e --arg amd64 "$AMD64" --arg arm64 "$ARM64" '
+              .mediaType == "application/vnd.oci.image.index.v1+json" and
+              ([.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort) ==
+                [["linux", "amd64", $amd64], ["linux", "arm64", $arm64]]
+            ' >/dev/null
+          }
+          if [[ "$IMAGE_TAG" == edge ]] || ! inspect > "$raw" 2> "$error"; then
+            if [[ "$IMAGE_TAG" != edge ]] && ! grep -qi 'manifest unknown' "$error"; then cat "$error" >&2; exit 1; fi
+            sources=("$IMAGE@$AMD64" "$IMAGE@$ARM64")
+            docker buildx imagetools create --dry-run "${sources[@]}" | check_index
+            ref_commit=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_REF" "$GITHUB_REF^{}" |
+              awk '$2 ~ /\^\{\}$/ { peeled = $1; next } { direct = $1 } END { print (peeled ? peeled : direct) }')
+            if [[ "$ref_commit" != "$SOURCE_COMMIT" ]]; then
+              echo 'The source ref has moved; not publishing this image.' >&2
+              exit 1
+            fi
+            docker buildx imagetools create --tag "$version" "${sources[@]}"
+            inspect > "$raw"
+          fi
+          if ! check_index < "$raw"; then
+            echo 'Published index does not match both expected digests.' >&2
+            exit 1
+          fi
+          digest=$(skopeo manifest-digest "$raw")
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
