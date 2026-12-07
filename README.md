@@ -20,6 +20,8 @@ NyatiLake(냐티레이크)는 ActivityPub 마이크로블로깅 서버입니다.
 
 NyatiLake는 다른 서버와 WebFinger와 ActivityPub으로 통신합니다. 그렇다고 Misskey 클라이언트 API까지 호환하는 것은 아닙니다. 어떤 글과 활동을 주고받는지는 [연합 지원 범위](docs/federation-support.md)에, 다른 제품과 실제로 주고받아 확인한 항목은 [연합 검증](docs/federation-testing.md)에 정리했습니다. 기존 Misskey 도메인을 그대로 쓸 계획이라면 새 서버를 열기 전에 [이관 절차](docs/cutover.md)를 먼저 확인하세요.
 
+개발본에서는 다른 서버가 NodeInfo 2.1의 `software.repository`에서 [NyatiLake 소스 저장소](https://github.com/nyabia/nyatilake)를 찾을 수 있습니다. NodeInfo 2.0 응답은 그대로입니다.
+
 ## 로컬에서 실행하기
 
 Rust stable과 `wasm32-unknown-unknown` 타깃, Dioxus CLI `0.7.10`(`dx`), `just`, Docker Compose, PostgreSQL 클라이언트 라이브러리(`libpq`)가 필요합니다.

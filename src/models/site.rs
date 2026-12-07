@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_SOFTWARE_URL: &str = "https://github.com/nyabia/nytailake";
+pub const DEFAULT_SOFTWARE_URL: &str = env!("CARGO_PKG_REPOSITORY");
 pub const DEFAULT_DISPLAY_TIMEZONE: &str = "UTC";
 pub(crate) const DEFAULT_SITE_SHORT_NAME: &str = "NyatiLake";
 pub(crate) const SITE_ICON_UPLOAD_LIMIT: usize = 4 * 1024 * 1024;

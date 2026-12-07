@@ -8,6 +8,7 @@ version = "0.1.0"
 authors = ["ch"]
 edition = "2021"
 license = "AGPL-3.0-only"
+repository = "https://github.com/nyabia/nyatilake"
 
 [dependencies]
 http-range-header = { version = "0.4", optional = true }
