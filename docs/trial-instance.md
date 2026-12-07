@@ -42,6 +42,18 @@ dc exec -T -e NYATILAKE_ACCOUNT_PASSWORD app /app/server create-account admin --
 unset NYATILAKE_ACCOUNT_PASSWORD
 ```
 
+### Docker 없이 배포 빌드 만들기
+
+네이티브 서버와 브라우저 자산을 직접 패키징하려면 저장소 루트에서 다음과 같이 빌드한다.
+
+```sh
+host=$(rustc -vV | awk '/^host:/ {print $2}')
+dx build --release --platform web @client --wasm-split --cargo-args=--locked \
+  @server --server --target "$host" --no-default-features --features server --cargo-args=--locked
+```
+
+`target/dx/nyatilake/release/web/`의 서버 실행 파일과 같은 빌드의 `public/`을 함께 배포한다. Linux 실행 환경에는 `libpq.so.5`와 CA 인증서가 필요하다. 서버를 띄운 뒤 `python3 scripts/check-release-web.py http://127.0.0.1:8080`으로 공개 페이지와 로그인 화면을 확인할 수 있다.
+
 ## 브라우저에서 확인하기
 
 호스트의 HTTPS 프록시에서 해당 도메인을 `127.0.0.1:8080`으로 연결하고 원래 Host와 요청 경로를 보존한다. `/api/stream`의 SSE 응답은 버퍼링을 끄고 연결을 유지하며, 프록시의 본문 크기 제한은 원하는 앱 업로드 한도에 맞춘다. 기본 앱 한도는 12 MiB다. 공개 HTTPS 주소로 다음 흐름을 확인한다.
