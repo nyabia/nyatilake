@@ -40,12 +40,17 @@ pub(super) fn use_local_note_domain() -> String {
 
 #[component]
 pub(in crate::ui) fn RenoteAttribution(actor: Account) -> Element {
-    let profile = profile_link(actor.handle());
+    let handle = actor.handle();
+    let title = format!("@{handle}");
+    let profile = profile_link(handle);
     rsx! {
         div { class: "renote-attribution",
             span { aria_hidden: true, Repeat2 {} }
-            Link { to: profile, title: "@{actor.handle()}", DisplayName { account: actor.clone() } }
-            span { {Message::NoteRenoted.text()} }
+            span { class: "sr-only", {Message::NoteRenoted.text()} }
+            Link { to: profile, title,
+                Avatar { account: actor.clone() }
+                span { class: "renote-actor-name", DisplayName { account: actor } }
+            }
         }
     }
 }
