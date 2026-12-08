@@ -7,10 +7,22 @@
 .mfm .mfm-center { display:block; text-align:center; }
 .mfm .mfm-mention, .mfm .mfm-hashtag { color:var(--accent, #0f766e); }
 .mfm .mfm-custom-emoji { font-size:.95em; border-radius:.25em; background:rgba(100,116,139,.09); }
-.mfm .mfm-size, .mfm .mfm-effect {
+.mfm .mfm-effect, .mfm .mfm-sparkle, .mfm .mfm-sparkle-content {
     display: inline-block;
     max-width: 100%;
 }
+
+/* Misskey 5163caea, packages/frontend/src/style.scss (MFM zoom).
+ * SPDX-FileCopyrightText: syuilo and misskey-project
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+.mfm .mfm-x2 { --mfm-zoom-size:200%; }
+.mfm .mfm-x3 { --mfm-zoom-size:400%; }
+.mfm .mfm-x4 { --mfm-zoom-size:600%; }
+.mfm .mfm-size { font-size:var(--mfm-zoom-size); }
+.mfm .mfm-size .mfm-size { font-size:calc(var(--mfm-zoom-size) / 2 + 50%); }
+.mfm .mfm-size .mfm-size .mfm-size { font-size:100%; }
+
 .mfm .mfm-effect {
     transform-origin: center;
     animation-duration: var(--mfm-speed);
@@ -29,21 +41,53 @@
 .mfm .mfm-bounce { animation-name:mfm-bounce; transform-origin:center bottom; }
 .mfm .mfm-rainbow { animation-name:mfm-rainbow; }
 .mfm .mfm-sparkle { position:relative; }
-.mfm .mfm-sparkle::after {
-    content:"";
+.mfm .mfm-sparkle-particles {
     position:absolute;
-    inset:-.2em;
+    inset:0;
     pointer-events:none;
-    background:
-        radial-gradient(circle, currentColor 0 1px, transparent 2px) 0 0 / .7em .7em,
-        radial-gradient(circle, currentColor 0 1px, transparent 2px) .35em .35em / 1em 1em;
-    animation:mfm-sparkle 1.5s ease-in-out infinite alternate;
+    user-select:none;
+}
+/* Shape and motion from Misskey 5163caea, packages/frontend/src/components/MkSparkle.vue.
+ * SPDX-FileCopyrightText: syuilo and misskey-project
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Three staggered stars reuse sites instead of spawning particles with a timer.
+ */
+.mfm .mfm-sparkle-particles > span {
+    position:absolute;
+    width:64px;
+    height:64px;
+    background:var(--mfm-star-color);
+    clip-path:path("M29.427,2.011C29.721,0.83 30.782,0 32,0C33.218,0 34.279,0.83 34.573,2.011L39.455,21.646C39.629,22.347 39.991,22.987 40.502,23.498C41.013,24.009 41.653,24.371 42.354,24.545L61.989,29.427C63.17,29.721 64,30.782 64,32C64,33.218 63.17,34.279 61.989,34.573L42.354,39.455C41.653,39.629 41.013,39.991 40.502,40.502C39.991,41.013 39.629,41.653 39.455,42.354L34.573,61.989C34.279,63.17 33.218,64 32,64C30.782,64 29.721,63.17 29.427,61.989L24.545,42.354C24.371,41.653 24.009,41.013 23.498,40.502C22.987,39.991 22.347,39.629 21.646,39.455L2.011,34.573C0.83,34.279 0,33.218 0,32C0,30.782 0.83,29.721 2.011,29.427L21.646,24.545C22.347,24.371 22.987,24.009 23.498,23.498C24.009,22.987 24.371,22.347 24.545,21.646L29.427,2.011Z");
+    translate:-50% -50%;
+    scale:0;
+    animation:
+        mfm-sparkle-sites 7.2s step-end var(--mfm-star-delay,0s) infinite,
+        mfm-sparkle-twinkle 2.4s linear var(--mfm-star-delay,0s) infinite;
+}
+.mfm .mfm-sparkle-particles > span:nth-child(1) {
+    --mfm-star-color:#ffe202; --mfm-star-size:.45;
+    --mfm-star-x1:24%; --mfm-star-y1:36%;
+    --mfm-star-x2:79%; --mfm-star-y2:85%;
+    --mfm-star-x3:50%; --mfm-star-y3:14%;
+}
+.mfm .mfm-sparkle-particles > span:nth-child(2) {
+    --mfm-star-color:#ff1493; --mfm-star-size:.29; --mfm-star-delay:.8s;
+    --mfm-star-x1:66%; --mfm-star-y1:72%;
+    --mfm-star-x2:15%; --mfm-star-y2:44%;
+    --mfm-star-x3:87%; --mfm-star-y3:22%;
+}
+.mfm .mfm-sparkle-particles > span:nth-child(3) {
+    --mfm-star-color:#00ffff; --mfm-star-size:.36; --mfm-star-delay:1.6s;
+    --mfm-star-x1:92%; --mfm-star-y1:38%;
+    --mfm-star-x2:46%; --mfm-star-y2:70%;
+    --mfm-star-x3:28%; --mfm-star-y3:80%;
 }
 .mfm .mfm-blur { filter:blur(.2em); }
 .mfm .mfm-blur:hover, .mfm .mfm-blur:focus { filter:none; }
 @media (prefers-reduced-motion:reduce) {
     .mfm .mfm-effect { animation:none!important; }
-    .mfm .mfm-sparkle::after { animation:none; }
+    .mfm .mfm-sparkle, .mfm .mfm-sparkle-content { display:contents; }
+    .mfm .mfm-sparkle-particles { display:none; }
     .mfm .mfm-rainbow {
         background-image:linear-gradient(to right, red, orange, yellow, lime, cyan, blue, magenta);
         background-clip:text;
@@ -175,9 +219,16 @@
     100% { filter: hue-rotate(360deg) contrast(150%) saturate(150%); }
 }
 
-@keyframes mfm-sparkle {
-    from { opacity:.25; }
-    to { opacity:.9; }
+@keyframes mfm-sparkle-sites {
+    0% { left:var(--mfm-star-x1); top:var(--mfm-star-y1); }
+    33.333% { left:var(--mfm-star-x2); top:var(--mfm-star-y2); }
+    66.667%, 100% { left:var(--mfm-star-x3); top:var(--mfm-star-y3); }
+}
+
+@keyframes mfm-sparkle-twinkle {
+    0% { rotate:0deg; scale:0; }
+    37.5% { scale:var(--mfm-star-size); }
+    75%, 100% { rotate:360deg; scale:0; }
 }
 
 .inline-custom-emoji {

@@ -260,13 +260,20 @@ fn quote(i: &mut Input<'_, '_>) -> ModalResult<Node> {
 }
 
 fn center(i: &mut Input<'_, '_>) -> ModalResult<Node> {
-    let children = delimited(
+    let (_, _, mut children, _) = (
         "<center>",
+        opt(newline),
         |i: &mut Input<'_, '_>| children_until(i, "</center>"),
         "</center>",
     )
-    .parse_next(i)?;
+        .parse_next(i)?;
     peek(alt((newline.void(), eof.void()))).parse_next(i)?;
+    if matches!(children.last(), Some(Node::Newline)) {
+        children.pop();
+    }
+    if children.is_empty() {
+        return mismatch();
+    }
     Ok(Node::Center(children))
 }
 
@@ -439,11 +446,8 @@ fn function<'s>(i: &mut Input<'s, '_>) -> ModalResult<Node> {
         .parse_next(i)?;
     let body = &raw[2..raw.len() - 1];
     let mut header_input = input(body, i.state.budget, i.state.depth, false, i.state.links);
-    let header: ModalResult<(&str, char)> = (
-        take_while(1.., |c: char| !c.is_whitespace()),
-        any.verify(|c: &char| c.is_whitespace()),
-    )
-        .parse_next(&mut header_input);
+    let header: ModalResult<(&str, char)> =
+        (take_till(1.., char::is_whitespace), ' ').parse_next(&mut header_input);
     let Ok((header, _)) = header else {
         return Ok(Node::Text(raw.into()));
     };

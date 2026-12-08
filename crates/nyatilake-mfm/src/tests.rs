@@ -101,7 +101,7 @@ fn nested_sparkle_and_animated_colors_preserve_the_content() {
         panic!("expected center: {document:?}");
     };
     let expected = [
-        ("sparkle", "mfm-effect mfm-sparkle", ""),
+        ("sparkle", "mfm-sparkle", ""),
         (
             "rainbow",
             "mfm-effect mfm-rainbow",
@@ -154,6 +154,59 @@ fn sparkle_and_list_animations_parse_without_hiding_neighbors() {
 }
 
 #[test]
+fn multiline_sparkle_and_centered_art_keep_their_authored_rows() {
+    let document = parse(include_str!("../fixtures/sparkle-art.mfm"));
+    assert!(!document.limited);
+    assert_eq!(
+        to_plain_text(&document),
+        concat!(
+            "Sparkle link\n first  line\n\n  second  line  tail\n",
+            " ╔══════╗\n  ║ ·  · ║\n  ║  ◁◇  ║\n\n  ╚══════╝ \n",
+            "art caption +\n",
+        ),
+    );
+    let Node::Function { children, .. } = &document.nodes[2] else {
+        panic!("expected multiline sparkle");
+    };
+    assert_eq!(
+        children,
+        &[
+            Node::Text(" first  line".into()),
+            Node::Newline,
+            Node::Newline,
+            Node::Text("  second  line ".into()),
+        ]
+    );
+}
+
+#[test]
+fn art_supports_alpha_and_signed_scale_without_unbounded_values() {
+    let document = parse("$[fg.color=6efc $[bg.color=132d $[scale.x=-1.25,y=0.125 ◁◇]]]");
+    let mut nodes = document.nodes.as_slice();
+    for style in [
+        "color:#6efc;",
+        "background-color:#132d;",
+        "transform:scale(-1.25,0.125);",
+    ] {
+        let [Node::Function { effect, children }] = nodes else {
+            panic!("expected nested art style {style}");
+        };
+        assert_eq!(effect.style(), style);
+        nodes = children;
+    }
+    assert_eq!(nodes, [Node::Text("◁◇".into())]);
+
+    for source in [
+        "$[scale.x=-4.01 ignored]",
+        "$[scale.x=NaN ignored]",
+        "$[fg.color=132dz ignored]",
+        "$[bg.color=132dd ignored]",
+    ] {
+        assert_eq!(to_plain_text(&parse(source)), source);
+    }
+}
+
+#[test]
 fn sparkle_rejects_arguments_and_counts_toward_animation_budget() {
     for source in [
         "$[sparkle.speed=3s text]",
@@ -161,6 +214,8 @@ fn sparkle_rejects_arguments_and_counts_toward_animation_budget() {
         "$[fg.color=ff66cc;display:none text]",
         "$[bg.color=20152e,url=x text]",
         "$[rainbow.speed=3s;display:none text]",
+        "$[sparkle\ntext]",
+        "$[sparkle\ttext]",
     ] {
         assert_eq!(parse(source).nodes, [Node::Text(source.into())], "{source}");
     }

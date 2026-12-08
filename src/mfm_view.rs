@@ -516,8 +516,18 @@ pub fn ExcerptWithEmojis(
 
 fn render_nodes(nodes: &[Node], context: RenderContext<'_>) -> Element {
     rsx! { for (index, node) in nodes.iter().enumerate() {
-        Fragment { key: "{index}", {render_node(node, context)} }
+        if !center_boundary(nodes, index) {
+            Fragment { key: "{index}", {render_node(node, context)} }
+        }
     } }
+}
+
+fn center_boundary(nodes: &[Node], index: usize) -> bool {
+    matches!(nodes[index], Node::Newline)
+        && (matches!(
+            index.checked_sub(1).and_then(|i| nodes.get(i)),
+            Some(Node::Center(_))
+        ) || matches!(nodes.get(index + 1), Some(Node::Center(_))))
 }
 
 fn render_node(node: &Node, context: RenderContext<'_>) -> Element {
@@ -562,6 +572,13 @@ fn render_node(node: &Node, context: RenderContext<'_>) -> Element {
             href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_nodes(children, context.inside_link())}
         } },
         Node::Link { children, .. } => render_nodes(children, context),
+        Node::Function { effect, children } if effect.name() == "sparkle" => rsx! { span {
+            class: effect.class(),
+            span { class: "mfm-sparkle-content", {render_nodes(children, context)} }
+            span { class: "mfm-sparkle-particles", aria_hidden: "true",
+                span {} span {} span {}
+            }
+        } },
         Node::Function { effect, children } => rsx! { span {
             class: effect.class(), style: effect.style(),
             tabindex: if !context.inert && effect.name() == "blur" { Some(0) } else { None },
@@ -573,6 +590,36 @@ fn render_node(node: &Node, context: RenderContext<'_>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn sparkle_art_ssr_keeps_links_rows_and_decorations_separate() {
+        let document = parse(include_str!(
+            "../crates/nyatilake-mfm/fixtures/sparkle-art.mfm"
+        ));
+        let html = dioxus::ssr::render_element(rsx! { MfmParsed {
+            document, remote_emoji_note_id: None,
+        } });
+        let fragment = scraper::Html::parse_fragment(&html);
+        let select = |css| scraper::Selector::parse(css).unwrap();
+        let link = fragment
+            .select(&select(".mfm-sparkle a"))
+            .next()
+            .expect("sparkle must not replace its child link");
+        assert_eq!(link.value().attr("href"), Some("https://example.org/"));
+        assert_eq!(link.text().collect::<String>(), "Sparkle link");
+        assert_eq!(
+            fragment.select(&select(".mfm-sparkle-content br")).count(),
+            2
+        );
+        assert_eq!(fragment.select(&select(".mfm > br")).count(), 2);
+        assert_eq!(
+            fragment
+                .select(&select(".mfm-sparkle [aria-hidden='true']"))
+                .count(),
+            3
+        );
+    }
 
     #[test]
     fn only_a_solo_resolved_mfm_emoji_gets_lone_sizing() {

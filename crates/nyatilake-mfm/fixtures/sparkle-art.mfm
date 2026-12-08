@@ -1,0 +1,12 @@
+$[sparkle [Sparkle link](https://example.org/)]
+$[sparkle  first  line
+
+  second  line ] tail
+<center>
+$[font.monospace $[border.color=8ab6,width=2,radius=5,noclip $[bg.color=132d $[fg.color=fff  ╔══════╗
+  ║ ·  · ║
+  ║  $[position.x=0.5,y=-0.125 $[scale.x=-1.25,y=0.75 $[sparkle $[fg.color=6ef ◁◇]]]]  ║
+
+  ╚══════╝ ]]]]
+</center>
+art caption $[x2 $[x3 $[x4 +]]]

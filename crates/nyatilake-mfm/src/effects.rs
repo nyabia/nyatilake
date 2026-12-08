@@ -104,11 +104,9 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             class
         }
 
-        "x2" | "x3" | "x4" => {
-            // Absolute root units keep nested size directives from multiplying.
-            style = format!("font-size:{}rem;", &name[1..]);
-            "mfm-size"
-        }
+        "x2" => "mfm-size mfm-x2",
+        "x3" => "mfm-size mfm-x3",
+        "x4" => "mfm-size mfm-x4",
 
         "flip" => {
             let horizontal = take_flag(&mut args, "h")?;
@@ -128,8 +126,8 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
         }
 
         "scale" => {
-            let x = take_number(&mut args, "x", 1.0, 0.25, 4.0)?;
-            let y = take_number(&mut args, "y", 1.0, 0.25, 4.0)?;
+            let x = take_number(&mut args, "x", 1.0, -4.0, 4.0)?;
+            let y = take_number(&mut args, "y", 1.0, -4.0, 4.0)?;
             style = format!("transform:scale({x},{y});");
             "mfm-effect"
         }
@@ -143,7 +141,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
 
         "fg" | "bg" => {
             let color = take_value(&mut args, "color")??;
-            if !matches!(color.len(), 3 | 6) || !color.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !matches!(color.len(), 3 | 4 | 6) || !color.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return None;
             }
             let property = if name == "fg" {
@@ -215,7 +213,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             "mfm-effect"
         }
 
-        "sparkle" => "mfm-effect mfm-sparkle",
+        "sparkle" => "mfm-sparkle",
 
         "blur" => "mfm-effect mfm-blur",
         _ => return None,
