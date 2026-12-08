@@ -68,8 +68,6 @@ pub struct EmojiCategoryCount {
     pub count: i64,
 }
 
-pub const EMOJI_CATEGORY_BATCH_LIMIT: usize = 200;
-
 /// One canonical remote emoji the server has already observed, grouped by
 /// `(host, name)`. `preview_url` is a same-origin route, never a peer URL.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

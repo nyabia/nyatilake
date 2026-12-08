@@ -68,7 +68,7 @@ async-trait = { version = "0.1", optional = true }
 ipnet = { version = "2", optional = true }
 fluent-bundle = "0.16"
 unicode-segmentation = "1.12"
-unicode-normalization = "0.1"
+unicode-normalization = { version = "0.1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -97,7 +97,7 @@ server = [
     "dep:http-signature-normalization", "dep:http-signature-normalization-http", "dep:image",
     "dep:ipnet", "dep:md-5", "dep:negotiator", "dep:opendal", "dep:psl", "dep:reqwest",
     "dep:reqwest-middleware", "dep:rsa", "dep:scraper", "dep:semver", "dep:sha2", "dep:signature",
-    "dep:spdx", "dep:subtle", "dep:tokio", "dep:totp-rs", "dep:wasmtime",
+    "dep:spdx", "dep:subtle", "dep:tokio", "dep:totp-rs", "dep:unicode-normalization", "dep:wasmtime",
 ]
 
 [lints.clippy]

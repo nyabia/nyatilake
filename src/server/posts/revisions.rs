@@ -232,11 +232,13 @@ pub(crate) async fn edit(
                 conn,
                 &user.id,
                 &id,
-                expected_revision,
-                &body,
-                cw.as_deref(),
-                allow_quotes,
-                execution,
+                EditData {
+                    expected_revision,
+                    body: &body,
+                    cw: cw.as_deref(),
+                    allow_quotes,
+                    execution,
+                },
             )
             .await
         })
@@ -244,16 +246,27 @@ pub(crate) async fn edit(
         .map_err(|err| err.0)
 }
 
+pub(super) struct EditData<'a> {
+    pub(super) expected_revision: i32,
+    pub(super) body: &'a str,
+    pub(super) cw: Option<&'a str>,
+    pub(super) allow_quotes: Option<bool>,
+    pub(super) execution: Option<text_plugin::Execution>,
+}
+
 pub(super) async fn edit_locked(
     conn: &mut AsyncPgConnection,
     user_id: &str,
     id: &str,
-    expected_revision: i32,
-    body: &str,
-    cw: Option<&str>,
-    allow_quotes: Option<bool>,
-    execution: Option<text_plugin::Execution>,
+    edit: EditData<'_>,
 ) -> Result<(), TransactionError> {
+    let EditData {
+        expected_revision,
+        body,
+        cw,
+        allow_quotes,
+        execution,
+    } = edit;
     let note = notes::table
         .find(id)
         .filter(notes::author_id.eq(user_id))

@@ -1,6 +1,5 @@
 use crate::extensions::AttachmentAction;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -19,11 +18,12 @@ pub struct AdminPage {
     pub icon: AdminTabIcon,
 }
 
+#[cfg(feature = "server")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminSettings {
     pub schema_version: i32,
     pub revision: i64,
-    pub value: Value,
+    pub value: serde_json::Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

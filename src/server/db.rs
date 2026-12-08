@@ -1,5 +1,5 @@
 mod locks;
-pub(crate) use locks::{advisory_lock, advisory_name_lock};
+pub(crate) use locks::{advisory_hashtext_lock, advisory_lock, advisory_name_lock};
 
 use diesel::{Connection, PgConnection};
 use diesel_async::{

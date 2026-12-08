@@ -19,12 +19,13 @@ pub(crate) fn valid_media_blurhash(hash: &str) -> bool {
         return false;
     };
     let components = (size % 9 + 1) * (size / 9 + 1);
+    let (ac_coefficients, _) = bytes[6..].as_chunks::<2>();
 
     bytes.len() == 4 + 2 * components as usize
         && digits(&bytes[1..2]).is_some()
         && digits(&bytes[2..6]).is_some_and(|rgb| rgb <= 0xff_ffff)
-        && bytes[6..]
-            .chunks_exact(2)
+        && ac_coefficients
+            .iter()
             .all(|pair| digits(pair).is_some_and(|ac| ac < 19u32.pow(3)))
 }
 

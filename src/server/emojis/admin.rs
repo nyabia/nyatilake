@@ -7,7 +7,7 @@ use crate::server::auth::request::{Admin, AdminMutation};
 use crate::{
     models::emoji::{
         is_emoji_name, EmojiAdminPage, EmojiCategoryCount, EmojiImport, EmojiMetadata,
-        EmojiMetadataUpdate, EMOJI_CATEGORY_BATCH_LIMIT,
+        EmojiMetadataUpdate,
     },
     server::{
         auth, config, db,
@@ -24,6 +24,8 @@ use diesel::{
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::{prelude::ServerFnError, server::axum::http::HeaderMap};
+
+const EMOJI_CATEGORY_BATCH_LIMIT: usize = 200;
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = a)]

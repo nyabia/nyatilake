@@ -252,11 +252,13 @@ async fn home_quote_permission_is_owned_and_context_only() {
                 conn,
                 user_id,
                 &original.id,
-                revision,
-                &original.text,
-                None,
-                Some(true),
-                None,
+                revisions::EditData {
+                    expected_revision: revision,
+                    body: &original.text,
+                    cw: None,
+                    allow_quotes: Some(true),
+                    execution: None,
+                },
             )
             .await
         }

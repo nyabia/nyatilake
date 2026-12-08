@@ -156,53 +156,63 @@ impl Routable for Route {
     }
 }
 
-#[derive(Clone, Routable)]
-enum DioxusRoute {
-    #[layout(PrivateLayout)]
-    #[layout(AppLayout)]
-    #[route("/app")]
-    Timeline {},
-    #[route("/app/notifications")]
-    Notifications {},
-    #[route("/app/note/:id")]
-    AppNote { id: String },
-    #[route("/search?:..query")]
-    SearchPage { query: search::SearchQuery },
-    #[route("/bookmarks")]
-    Bookmarks {},
-    #[route("/app/profile/:username")]
-    AppProfile { username: String },
-    #[end_layout]
-    #[route("/settings/:..section")]
-    Settings { section: SettingsSection },
-    #[route("/admin?:..query")]
-    Admin { query: admin::AdminQuery },
-    #[route("/admin/:section")]
-    AdminSection { section: admin::AdminSection },
-    #[end_layout]
-    #[layout(PublicLayout)]
-    #[route("/")]
-    Landing {},
-    #[route("/signup")]
-    Signup {},
-    #[route("/login")]
-    Login {},
-    #[layout(PolicyLayout)]
-    #[route("/rules")]
-    Rules {},
-    #[route("/terms")]
-    Terms {},
-    #[route("/privacy")]
-    Privacy {},
-    #[end_layout]
-    #[route("/notes/:id/history?:before")]
-    RevisionPage { id: String, before: Option<i32> },
-    #[route("/notes/:id")]
-    NotePage { id: String },
-    #[route("/users/:username")]
-    ProfilePage { username: String },
-    #[route("/:..segments")]
-    NotFound { segments: Vec<String> },
+use generated_routes::DioxusRoute;
+
+#[expect(
+    unreachable_code,
+    reason = "Dioxus 0.7.10 wraps String route segments' Infallible parse error in map_err"
+)]
+mod generated_routes {
+    use super::*;
+
+    #[derive(Clone, Routable)]
+    pub(super) enum DioxusRoute {
+        #[layout(PrivateLayout)]
+        #[layout(AppLayout)]
+        #[route("/app")]
+        Timeline {},
+        #[route("/app/notifications")]
+        Notifications {},
+        #[route("/app/note/:id")]
+        AppNote { id: String },
+        #[route("/search?:..query")]
+        SearchPage { query: search::SearchQuery },
+        #[route("/bookmarks")]
+        Bookmarks {},
+        #[route("/app/profile/:username")]
+        AppProfile { username: String },
+        #[end_layout]
+        #[route("/settings/:..section")]
+        Settings { section: SettingsSection },
+        #[route("/admin?:..query")]
+        Admin { query: admin::AdminQuery },
+        #[route("/admin/:section")]
+        AdminSection { section: admin::AdminSection },
+        #[end_layout]
+        #[layout(PublicLayout)]
+        #[route("/")]
+        Landing {},
+        #[route("/signup")]
+        Signup {},
+        #[route("/login")]
+        Login {},
+        #[layout(PolicyLayout)]
+        #[route("/rules")]
+        Rules {},
+        #[route("/terms")]
+        Terms {},
+        #[route("/privacy")]
+        Privacy {},
+        #[end_layout]
+        #[route("/notes/:id/history?:before")]
+        RevisionPage { id: String, before: Option<i32> },
+        #[route("/notes/:id")]
+        NotePage { id: String },
+        #[route("/users/:username")]
+        ProfilePage { username: String },
+        #[route("/:..segments")]
+        NotFound { segments: Vec<String> },
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -404,10 +414,7 @@ impl AppState {
             match result {
                 Ok(()) => {
                     self.quote_settings_epoch += 1;
-                    let allow = self
-                        .quote_settings
-                        .peek()
-                        .map_or(true, |settings| settings.0);
+                    let allow = self.quote_settings.peek().is_none_or(|settings| settings.0);
                     self.quote_settings.set(Some((allow, true)));
                     self.refresh_quote_settings();
                 }

@@ -1,4 +1,5 @@
 use super::*;
+use diesel::sql_types::{Jsonb, Text};
 use serde_json::json;
 
 #[test]

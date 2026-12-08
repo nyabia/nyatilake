@@ -39,6 +39,7 @@ pub(crate) struct CaptchaProof {
     pub challenge_id: Option<String>,
 }
 
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
 impl CaptchaProof {
     pub(crate) fn external(revision: String, token: String) -> Self {
         Self {

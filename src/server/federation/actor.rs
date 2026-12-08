@@ -201,7 +201,7 @@ pub(crate) async fn store_person_in(
     let id = if let Some((id, stored)) = existing {
         // Only a verified canonical remote actor can replace its profile.
         // Imported local identities keep their own name, bio and properties.
-        let properties = super::properties::refresh(stored, &raw, &declared);
+        let properties = super::properties::refresh(stored, raw, &declared);
         diesel::update(
             accounts::table
                 .filter(accounts::id.eq(&id))
@@ -220,7 +220,7 @@ pub(crate) async fn store_person_in(
         let id = Uuid::now_v7().to_string();
         let properties = super::properties::refresh(
             serde_json::Value::Object(serde_json::Map::new()),
-            &raw,
+            raw,
             &declared,
         );
         diesel::insert_into(accounts::table)

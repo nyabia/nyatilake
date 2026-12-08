@@ -79,7 +79,7 @@ pub(super) async fn resident_kib() -> Option<i64> {
         };
         // Output buffer and byte count correspond to the same native structure.
         let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, bytes) };
-        (ok != 0).then(|| (counters.WorkingSetSize / 1024) as i64)
+        (ok != 0).then_some((counters.WorkingSetSize / 1024) as i64)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     None

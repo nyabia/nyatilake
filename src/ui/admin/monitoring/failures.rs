@@ -26,7 +26,7 @@ pub(super) fn QueueFailures(
     });
     let mut confirming = use_signal(|| None::<i64>);
     let mut retry_message = use_signal(|| None::<String>);
-    let mut busy = use_signal(|| false);
+    let busy = use_signal(|| false);
     let mut copied = use_signal(|| false);
     let mut copy_fallback = use_signal(|| None::<String>);
     let loading = page.pending() || busy();

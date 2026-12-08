@@ -393,6 +393,7 @@ enum FrameState {
     Solved,
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     Expired,
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
     Error,
 }
 
@@ -412,28 +413,17 @@ fn ChallengeFrame(
 
     let channel_id = channel();
     let status = frame();
-    let show_frame = match status {
-        FrameState::Loading => true,
+    let (message, show_frame, retry) = match status {
+        FrameState::Closed => (Message::SignupCaptchaPrivacy, false, true),
+        FrameState::Loading => (Message::SignupCaptchaLoading, true, false),
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        FrameState::Ready => true,
-        _ => false,
-    };
-    let message = match status {
-        FrameState::Closed => Message::SignupCaptchaPrivacy,
-        FrameState::Loading => Message::SignupCaptchaLoading,
-        FrameState::Error => Message::SignupCaptchaUnavailable,
+        FrameState::Ready => (Message::SignupCaptchaPrompt, true, false),
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        FrameState::Ready => Message::SignupCaptchaPrompt,
+        FrameState::Solved => (Message::SignupCaptchaSolved, false, false),
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        FrameState::Solved => Message::SignupCaptchaSolved,
+        FrameState::Expired => (Message::SignupCaptchaExpired, false, true),
         #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        FrameState::Expired => Message::SignupCaptchaExpired,
-    };
-    let retry = match status {
-        FrameState::Closed | FrameState::Error => true,
-        #[cfg(all(feature = "web", target_arch = "wasm32"))]
-        FrameState::Expired => true,
-        _ => false,
+        FrameState::Error => (Message::SignupCaptchaUnavailable, false, true),
     };
     rsx! {
         div { class: "login-captcha",

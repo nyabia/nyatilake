@@ -337,7 +337,7 @@ async fn notify_login_cooldown(retry: &LoginRetry) {
 }
 
 enum PasswordCheck {
-    Verified(UserRow, Vec<u8>),
+    Verified(Box<UserRow>, Vec<u8>),
     Invalid,
     Throttled(LoginRetry),
 }
@@ -393,7 +393,7 @@ async fn check_login_password(
         return Ok(PasswordCheck::Throttled(retry));
     }
     Ok(match user {
-        Some(user) => PasswordCheck::Verified(user, secret),
+        Some(user) => PasswordCheck::Verified(Box::new(user), secret),
         None => PasswordCheck::Invalid,
     })
 }

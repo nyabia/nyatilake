@@ -69,7 +69,7 @@ fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Ele
     let mut name = use_signal(|| draft.name.clone());
     let mut category = use_signal(|| draft.metadata.category.clone().unwrap_or_default());
     let mut aliases = use_signal(|| draft.metadata.aliases.join(", "));
-    let mut license = use_signal(|| draft.metadata.license.clone().unwrap_or_default());
+    let license = use_signal(|| draft.metadata.license.clone().unwrap_or_default());
     let mut allowed_roles = use_signal(|| draft.metadata.allowed_roles.join(", "));
     let mut sensitive = use_signal(|| draft.metadata.sensitive);
     let mut local_only = use_signal(|| draft.metadata.local_only);

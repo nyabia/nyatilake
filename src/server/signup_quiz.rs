@@ -1,15 +1,12 @@
 use super::{
     auth, db,
+    extensions::extension_admin_settings,
     signup_captcha::{captcha_error, changed, required},
 };
 use crate::contracts::auth::{CaptchaProof, QuizQuestion};
 use chrono::{DateTime, Duration, Utc};
 use cookie::{Cookie, SameSite};
-use diesel::{
-    prelude::*,
-    sql_types::{BigInt, Jsonb, Nullable, Text},
-    OptionalExtension,
-};
+use diesel::{prelude::*, OptionalExtension};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::{
     fullstack::{
@@ -88,14 +85,6 @@ struct QuizQuestionSettings {
     prompt: String,
     choices: Vec<String>,
     accepted_answers: Vec<String>,
-}
-
-#[derive(QueryableByName)]
-struct StoredAdminSettings {
-    #[diesel(sql_type = BigInt)]
-    revision: i64,
-    #[diesel(sql_type = Nullable<Jsonb>)]
-    value: Option<Value>,
 }
 
 diesel::table! {
@@ -262,22 +251,21 @@ pub(crate) fn validate_settings(value: &Value) -> Result<(), String> {
 async fn stored_settings(
     conn: &mut AsyncPgConnection,
 ) -> Result<Option<(i64, QuizSettings)>, db::TransactionError> {
-    let row = diesel::sql_query(
-        "SELECT revision, value FROM extension_admin_settings WHERE package_id = $1",
-    )
-    .bind::<Text, _>(PACKAGE_ID)
-    .get_result::<StoredAdminSettings>(conn)
-    .await
-    .optional()?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let Some(value) = row.value else {
+    let row = extension_admin_settings::table
+        .find(PACKAGE_ID)
+        .select((
+            extension_admin_settings::revision,
+            extension_admin_settings::value.nullable(),
+        ))
+        .get_result::<(i64, Option<Value>)>(conn)
+        .await
+        .optional()?;
+    let Some((revision, Some(value))) = row else {
         return Ok(None);
     };
     let settings =
         normalize_settings(&value).map_err(|error| db::TransactionError(db::internal(error)))?;
-    Ok(Some((row.revision, settings)))
+    Ok(Some((revision, settings)))
 }
 
 pub(crate) async fn configuration_revision(
@@ -393,7 +381,7 @@ fn select_questions(settings: &QuizSettings) -> (Vec<QuizQuestion>, Vec<Vec<Stri
             (hasher.finalize().into(), index)
         })
         .collect();
-    order.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    order.sort_unstable_by_key(|entry| entry.0);
     let selected = order
         .into_iter()
         .take(settings.count)
@@ -490,10 +478,7 @@ pub(crate) async fn resume_or_issue(revision: &str) -> Result<IssuedChallenge, S
     let key = rate_key();
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
-        diesel::sql_query("SELECT pg_advisory_xact_lock(hashtext($1))")
-            .bind::<Text, _>(&session)
-            .execute(conn)
-            .await?;
+        db::advisory_hashtext_lock(conn, &session).await?;
         if let Some((id, row)) = current_challenge(conn, revision, &session).await? {
             return challenge_result(&id, row);
         }
@@ -514,10 +499,7 @@ async fn redraw_on(
     session: &str,
     rate_key: &str,
 ) -> Result<IssuedChallenge, db::TransactionError> {
-    diesel::sql_query("SELECT pg_advisory_xact_lock(hashtext($1))")
-        .bind::<Text, _>(session)
-        .execute(conn)
-        .await?;
+    db::advisory_hashtext_lock(conn, session).await?;
     let row = signup_quiz_challenges::table
         .find(challenge_id)
         .select(StoredChallenge::as_select())
