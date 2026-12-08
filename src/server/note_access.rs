@@ -9,6 +9,7 @@ use diesel::{
     dsl::{exists, not},
     pg::Pg,
     prelude::*,
+    sql_types::Bool,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
@@ -38,6 +39,24 @@ pub(super) fn guest_profile_visible() -> _ {
     .and(accounts::host.is_null().or(not(exists(
         site_settings::table.filter(site_settings::guest_content.eq("local")),
     ))))
+}
+
+#[diesel::dsl::auto_type]
+pub(super) fn profile_media_visible<'a>(viewer: Option<&'a str>) -> _ {
+    let signed_in: diesel::dsl::AsExprOf<bool, Bool> = viewer.is_some().into_sql::<Bool>();
+    let blocked = blocks::table.filter(
+        blocks::blocker_id
+            .nullable()
+            .eq(viewer)
+            .and(blocks::blocked_id.eq(accounts::id))
+            .or(blocks::blocker_id
+                .eq(accounts::id)
+                .and(blocks::blocked_id.nullable().eq(viewer))),
+    );
+    not(accounts::is_suspended)
+        .and(not(federation_has_rule(accounts::host, "blocked")))
+        .and(guest_profile_visible().or(signed_in))
+        .and(not(exists(blocked)))
 }
 
 pub(super) fn visible_to(

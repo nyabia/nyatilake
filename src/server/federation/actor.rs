@@ -1,16 +1,15 @@
+use super::super::note_access::profile_media_visible;
 use super::super::schema::{
-    accounts, blocks, federation_actors, federation_local_keys, federation_site_profiles,
-    site_settings,
+    accounts, federation_actors, federation_local_keys, federation_site_profiles,
 };
-use super::super::sql::federation_has_rule;
 use super::super::{auth, config, remote_cache};
 use super::{db, identity, instance, network, policy, public_key};
 use crate::server::accounts::UserRow;
 use anyhow::{anyhow, ensure};
 use diesel::{
-    dsl::{case_when, exists, jsonb_typeof, not},
+    dsl::{case_when, jsonb_typeof},
     prelude::*,
-    sql_types::{Bool, Nullable, Text},
+    sql_types::Bool,
     upsert::excluded,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -466,31 +465,13 @@ async fn asset_rows(
     viewer: Option<&str>,
     with_details: bool,
 ) -> Vec<AssetRow> {
-    let guest_denied = site_settings::table
-        .filter(site_settings::guest_content.eq_any(["none", "local"]))
-        .select(site_settings::id);
-    let viewer = viewer.into_sql::<Nullable<Text>>();
-    let blocked = blocks::table
-        .filter(
-            blocks::blocker_id
-                .nullable()
-                .eq(viewer)
-                .and(blocks::blocked_id.eq(accounts::id))
-                .or(blocks::blocker_id
-                    .eq(accounts::id)
-                    .and(blocks::blocked_id.nullable().eq(viewer))),
-        )
-        .select(blocks::blocker_id);
     let details = with_details.into_sql::<Bool>();
     let raw = federation_actors::raw_json;
     federation_actors::table
         .inner_join(accounts::table)
         .filter(federation_actors::account_id.eq_any(account_ids))
         .filter(accounts::host.is_not_null())
-        .filter(not(accounts::is_suspended))
-        .filter(not(federation_has_rule(accounts::host, "blocked")))
-        .filter(viewer.is_not_null().or(not(exists(guest_denied))))
-        .filter(viewer.is_null().or(not(exists(blocked))))
+        .filter(profile_media_visible(viewer))
         .select((
             federation_actors::account_id,
             federation_actors::actor_uri,

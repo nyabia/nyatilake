@@ -1,7 +1,15 @@
 use crate::models::mentions::{MentionAccount, MentionMedia, MentionTargets};
 use crate::server::federation::{actor, site_profile};
+use crate::server::{
+    note_access::profile_media_visible,
+    schema::{accounts, blocks, site_settings},
+    sql::lower,
+};
+use diesel::dsl::{case_when, exists, not};
+use diesel::pg::Pg;
 use diesel::prelude::*;
-use diesel::sql_types::{Array, Nullable, Text};
+use diesel::query_builder::{AstPass, Query, QueryFragment, QueryId};
+use diesel::sql_types::{Array, Text};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -29,14 +37,14 @@ impl MentionBatch {
             .filter(|row| row.host.is_some())
             .map(|row| row.id.as_str())
             .collect();
-        let mut remote_avatars = actor::cached_avatar_urls(conn, viewer, &remote_ids).await?;
+        let remote_avatars = actor::cached_avatar_urls(conn, viewer, &remote_ids).await?;
         let accounts = rows
             .into_iter()
             .map(|row| {
                 let (handle, avatar_url) = match row.host {
                     Some(host) => (
                         format!("{}@{host}", row.username),
-                        remote_avatars.remove(&row.id),
+                        remote_avatars.get(&row.id).cloned(),
                     ),
                     None => (
                         row.username,
@@ -68,18 +76,47 @@ impl MentionBatch {
     }
 }
 
-#[derive(QueryableByName)]
+#[derive(Queryable)]
 struct MentionRow {
-    #[diesel(sql_type = Text)]
     requested: String,
-    #[diesel(sql_type = Text)]
     id: String,
-    #[diesel(sql_type = Text)]
     username: String,
-    #[diesel(sql_type = Nullable<Text>)]
     host: Option<String>,
-    #[diesel(sql_type = Nullable<Text>)]
     avatar_media_id: Option<String>,
+}
+
+diesel::table! {
+    mention_handles (requested) {
+        requested -> Text,
+        username -> Text,
+        host -> Nullable<Text>,
+    }
+}
+diesel::allow_tables_to_appear_in_same_query!(mention_handles, accounts);
+diesel::allow_tables_to_appear_in_same_query!(mention_handles, blocks);
+diesel::allow_tables_to_appear_in_same_query!(mention_handles, site_settings);
+
+#[derive(QueryId)]
+struct WithMentionHandles<H, Q> {
+    handles: H,
+    query: Q,
+}
+
+impl<H, Q: Query> Query for WithMentionHandles<H, Q> {
+    type SqlType = Q::SqlType;
+}
+
+impl<H: QueryFragment<Pg>, Q: QueryFragment<Pg>> QueryFragment<Pg> for WithMentionHandles<H, Q> {
+    fn walk_ast<'b>(&'b self, mut out: AstPass<'_, 'b, Pg>) -> QueryResult<()> {
+        // Diesel has no FROM unnest(array) source. Only the input relation is handwritten.
+        out.push_sql(concat!(
+            "WITH mention_handles(requested, username, host) AS (",
+            "SELECT h, split_part(h,'@',1), nullif(split_part(h,'@',2),'') FROM unnest("
+        ));
+        self.handles.walk_ast(out.reborrow())?;
+        out.push_sql("::text[]) AS input(h)) ");
+        self.query.walk_ast(out)
+    }
 }
 
 async fn mention_accounts(
@@ -91,46 +128,52 @@ async fn mention_accounts(
         return Ok(Vec::new());
     }
 
-    // Match the profile lookup's exact-then-unambiguous-folded identity rule
-    // before visibility, so a hidden exact account cannot be impersonated.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the bound handle relation needs a lateral exact-then-folded lookup before applying visibility"
-    )]
-    let rows = diesel::sql_query(
-        "SELECT wanted.handle AS requested, a.id, a.username, a.host, a.avatar_media_id
-         FROM (
-             SELECT handle, split_part(handle, '@', 1) AS username,
-                    nullif(split_part(handle, '@', 2), '') AS host
-             FROM unnest($1::text[]) AS handles(handle)
-         ) wanted
+    use mention_handles as wanted;
+    let candidate = diesel::alias!(crate::server::schema::accounts as candidate);
+    let host = candidate.field(accounts::host);
+    let name = candidate.field(accounts::username);
+    let id = candidate.field(accounts::id);
+    let local = candidate
+        .filter(host.is_null())
+        .filter(name.eq(lower(wanted::username)));
+    let remote = candidate.filter(host.eq(wanted::host));
+    // Match both keys of accounts_reply_handle_lookup without relaxing host equality.
+    let folded = remote
+        .filter(lower(name).eq(lower(wanted::username)))
+        .filter(lower(host.assume_not_null()).eq(lower(wanted::host.assume_not_null())));
 
-         CROSS JOIN LATERAL (
-             SELECT candidates.*, count(*) OVER () AS matches FROM (
-                 SELECT id, username, host, avatar_media_id, is_suspended FROM accounts
-                 WHERE wanted.host IS NULL AND host IS NULL AND username = lower(wanted.username)
-                 UNION ALL
-                 (SELECT id, username, host, avatar_media_id, is_suspended FROM accounts
-                  WHERE wanted.host IS NOT NULL AND host = wanted.host
-                    AND lower(username) = lower(wanted.username)
-                  ORDER BY (username = wanted.username) DESC LIMIT 2)
-             ) candidates
-             ORDER BY (candidates.username = wanted.username) DESC LIMIT 1
-         ) a
+    // Two folded hits are enough to require an exact spelling, even if one is hidden.
+    let identity = case_when(wanted::host.is_null(), local.select(id).single_value())
+        .when(
+            not(exists(folded.offset(1))),
+            folded.select(id).single_value(),
+        )
+        .otherwise(
+            remote
+                .filter(name.eq(wanted::username))
+                .select(id)
+                .single_value(),
+        );
+    let query = wanted::table
+        .inner_join(accounts::table.on(accounts::id.nullable().eq(identity)))
+        .filter(profile_media_visible(viewer))
+        .select((
+            wanted::requested,
+            accounts::id,
+            accounts::username,
+            accounts::host,
+            accounts::avatar_media_id,
+        ));
 
-         WHERE (a.matches = 1 OR a.username = wanted.username)
-           AND NOT a.is_suspended AND NOT federation_has_rule(a.host, 'blocked')
-           AND ($2::text IS NOT NULL OR NOT EXISTS (
-               SELECT 1 FROM site_settings WHERE guest_content = 'none'
-                   OR (guest_content = 'local' AND a.host IS NOT NULL)))
-           AND NOT EXISTS (SELECT 1 FROM blocks WHERE (blocker_id = a.id AND blocked_id = $2)
-                   OR (blocked_id = a.id AND blocker_id = $2))",
-    )
-    .bind::<Array<Text>, _>(handles.into_iter().collect::<Vec<_>>())
-    .bind::<Nullable<Text>, _>(viewer)
+    WithMentionHandles {
+        handles: handles
+            .into_iter()
+            .collect::<Vec<_>>()
+            .into_sql::<Array<Text>>(),
+        query,
+    }
     .load(conn)
-    .await?;
-    Ok(rows)
+    .await
 }
 
 #[cfg(test)]
@@ -138,7 +181,7 @@ mod tests {
     use super::*;
     use crate::server::{
         db,
-        schema::{accounts, blocks, site_settings},
+        schema::{accounts, blocks, federation_domain_rules, site_settings},
     };
     use diesel_async::AsyncConnection;
 
@@ -159,6 +202,8 @@ mod tests {
                     ("mention_hidden", "case", Some("mention.example"), true),
                     ("mention_blocked", "Blocked", Some("mention.example"), false),
                     ("mention_unique", "Unique", Some("mention.example"), false),
+                    ("mention_blocker", "Blocker", Some("mention.example"), false),
+                    ("mention_other", "Unique", Some("other.example"), false),
                 ]
                 .map(|(id, name, host, suspended)| {
                     (
@@ -183,6 +228,22 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
+        diesel::insert_into(blocks::table)
+            .values((
+                blocks::blocker_id.eq("mention_reader"),
+                blocks::blocked_id.eq("mention_blocker"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(federation_domain_rules::table)
+            .values((
+                federation_domain_rules::rule.eq("blocked"),
+                federation_domain_rules::host.eq("other.example"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
 
         let handles = BTreeSet::from([
             "mention_local",
@@ -191,6 +252,9 @@ mod tests {
             "case@mention.example",
             "CASE@mention.example",
             "blocked@mention.example",
+            "blocker@mention.example",
+            "unique@other.example",
+            "Unique@mention.example",
             "unique@mention.example",
             "unique@another.example",
         ]);
@@ -206,6 +270,7 @@ mod tests {
                 ("mention_local".into(), "mention_local".into()),
                 ("Case@mention.example".into(), "Case".into()),
                 ("unique@mention.example".into(), "Unique".into()),
+                ("Unique@mention.example".into(), "Unique".into()),
             ]),
         );
 
@@ -222,5 +287,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["mention_local"],
         );
+        diesel::update(site_settings::table.filter(site_settings::id))
+            .set(site_settings::guest_content.eq("none"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let local = BTreeSet::from(["MENTION_LOCAL"]);
+        assert!(mention_accounts(&mut conn, None, local.clone())
+            .await
+            .unwrap()
+            .is_empty());
+        let signed_in = mention_accounts(&mut conn, Some("mention_reader"), local)
+            .await
+            .unwrap();
+        assert_eq!(signed_in[0].id, "mention_local");
     }
 }
