@@ -579,6 +579,11 @@ pub fn Avatar(account: Account, #[props(default)] large: bool) -> Element {
     rsx! { AvatarView { subject, size } }
 }
 
+#[component]
+pub(super) fn SuggestionAvatar(subject: AvatarSubject) -> Element {
+    rsx! { AvatarView { subject, size: AvatarSize::Normal } }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AvatarSize {
     Normal,

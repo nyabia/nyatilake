@@ -12,12 +12,11 @@ fn same_viewer(actual: &str, expected: &str) -> Result<(), ServerFnError> {
     }
 }
 
-pub(crate) async fn get(expected_account: &str) -> Result<SavedDeck, ServerFnError> {
-    let viewer = auth::require_user().await?;
-    same_viewer(&viewer.id, expected_account)?;
+pub(crate) async fn get(viewer: &str, expected_account: &str) -> Result<SavedDeck, ServerFnError> {
+    same_viewer(viewer, expected_account)?;
     let mut conn = db::connection().await?;
     let record = decks::table
-        .find(&viewer.id)
+        .find(viewer)
         .select((decks::revision, decks::layout))
         .first::<(i64, serde_json::Value)>(&mut conn)
         .await
@@ -34,12 +33,12 @@ pub(crate) async fn get(expected_account: &str) -> Result<SavedDeck, ServerFnErr
 }
 
 pub(crate) async fn save(
+    viewer: &str,
     expected_account: &str,
     expected_revision: i64,
     layout: DeckLayout,
 ) -> Result<SavedDeck, ServerFnError> {
-    let viewer = auth::mutation_user().await?;
-    same_viewer(&viewer.id, expected_account)?;
+    same_viewer(viewer, expected_account)?;
     if expected_revision < 0 || !layout.valid() {
         return Err(auth::error(400, "저장할 수 없는 덱 구성입니다."));
     }
@@ -48,7 +47,7 @@ pub(crate) async fn save(
     let revision = if expected_revision == 0 {
         diesel::insert_into(decks::table)
             .values((
-                decks::account_id.eq(&viewer.id),
+                decks::account_id.eq(viewer),
                 decks::layout.eq(&value),
                 decks::revision.eq(1_i64),
             ))
@@ -60,7 +59,7 @@ pub(crate) async fn save(
     } else {
         diesel::update(
             decks::table
-                .find(&viewer.id)
+                .find(viewer)
                 .filter(decks::revision.eq(expected_revision)),
         )
         .set((

@@ -1,6 +1,6 @@
 use super::{
     accounts, cookie, db, error, issue_session, lock_authenticated_session, password_matches,
-    password_permit, require_same_origin, require_session, session_duration, sessions, UserRow,
+    password_permit, request::MemberMutation, session_duration, sessions, UserRow,
 };
 use argon2::{
     password_hash::{rand_core::OsRng, SaltString},
@@ -29,11 +29,11 @@ pub(super) fn hash_password(password: &str) -> Result<String, ServerFnError> {
 }
 
 pub async fn change_password(
+    session: MemberMutation,
     current_password: String,
     new_password: String,
 ) -> Result<(), ServerFnError> {
-    require_same_origin()?;
-    let (user, session_hash) = require_session().await?;
+    let user = session.user();
     validate_new_password(&new_password)?;
     let invalid_password = || error(401, "현재 비밀번호를 확인해 주세요.");
     if current_password.is_empty() || current_password.len() > 1024 {
@@ -54,7 +54,7 @@ pub async fn change_password(
 
     let mut conn = db::connection().await?;
     let duration = session_duration();
-    let new_token = replace_password(&mut conn, &user, &session_hash, new_hash, duration)
+    let new_token = replace_password(&mut conn, user, session.session_hash(), new_hash, duration)
         .await
         .map_err(|err| err.0)?;
     cookie(&new_token, duration.num_seconds())

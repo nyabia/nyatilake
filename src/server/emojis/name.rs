@@ -299,7 +299,7 @@ pub async fn icon(Path((account, name)): Path<(String, String)>, headers: Header
         Err(status) => return status.into_response(),
     }
     cached
-        .respond(&headers, config().uses_public_media())
+        .respond(&headers)
         .await
         .unwrap_or_else(|status| status.into_response())
 }

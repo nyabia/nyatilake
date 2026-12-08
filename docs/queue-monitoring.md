@@ -96,13 +96,13 @@ COMMIT;
 | 경로·조작 | 다시 시도하는 방법과 범위 |
 |---|---|
 | 원격 글 첨부 `/remote-media/…` | 현재 글 권한·도메인 정책을 먼저 확인한다. 공개 캐시가 비면 요청 중에 원격 바이트를 검증해 공개 버킷에 저장한다. 검증이나 저장에 실패해도 원본 링크로 우회하지 않는다. 직접 제공이 실패하면 `Location`을 쿠키나 자격 증명 없이 열어 공개 기본 URL과 익명 GET 정책을 확인한다. 제한 글 첨부는 프록시를 끄면 열리지 않는다. [수신 첨부](../src/server/federation/attachments.rs) |
-| 프로필 사진·배너 `/profile-media/…`와 원격 이모지 `/remote-…-icons/…` | 연합 설정, 계정·글의 열람 조건, 원격 문서의 이미지·Emoji 선언을 확인한다. 같은 경로를 다시 열면 유효한 저장소 사본을 재사용한다. 받거나 검증하지 못한 이미지를 브라우저가 원격에서 대신 받지는 않는다. [프로필](../src/server/federation/actor.rs) · [이모지](../src/server/emojis.rs) |
-| 원격 서버 아이콘 `/site-icons/…` | 사이트 정보 워커는 홈페이지·매니페스트를 확인한다. 아이콘이 없으면 대체 아이콘을, 이름이 없으면 호스트 이름을 쓴다. [사이트 정보 워커](../src/server/federation/site_profile.rs) |
+| 프로필 사진·배너 `/profile-media/…`와 원격 이모지 `/remote-…-icons/…` | 연합 설정, 계정·글의 열람 조건, 원격 문서의 이미지·Emoji 선언을 확인한다. 유효한 저장소 사본을 재사용하며 일반 경로는 필요한 경우에만 원격에서 다시 받는다. 멘션·계정 추천의 `/avatar/cached`는 사본이 없거나 만료되면 원격에서 받지 않는다. 어느 경로도 검증하지 못한 원격 이미지의 원본 주소를 브라우저에 주지 않는다. [프로필](../src/server/federation/actor.rs) · [이모지](../src/server/emojis.rs) |
+| 원격 서버 아이콘 `/site-icons/…` | 사이트 정보 워커는 홈페이지·매니페스트를 확인한다. 멘션의 `/{host}/cached` 경로는 검증한 사본만 쓰며 원격 서버에 조회하지 않는다. 아이콘이 없으면 대체 아이콘을, 이름이 없으면 호스트 이름을 쓴다. [사이트 정보 워커](../src/server/federation/site_profile.rs) |
 | 로컬 첨부 업로드·`/media/…` 읽기 | 각각의 업로드 요청에서 이미지를 검증하고 저장을 한 번 실행하며, 저장에 60초 제한이 있다. 시간 초과·저장 실패가 반복되면 S3 연결·권한·용량을 확인한 다음 같은 파일을 다시 올린다. 실패한 업로드의 DB 예약은 즉시 정리 대상으로 넘기거나 24시간 후 미게시 첨부 정리에서 회수한다. 게시한 파일을 읽는 데 실패하면 404로 보일 수 있으므로 권한·메타데이터와 S3를 함께 확인한다. [로컬 첨부](../src/server/media.rs) |
 | 미게시·삭제 첨부 정리 | 정리 작업은 매 실행 뒤 5초 대기한다. 내구성 있는 `media.delete` 작업은 삭제 성공 뒤 ACK하며, 삭제 오류나 ACK 유실이면 JetStream이 미확인 작업을 다시 전달한다. 자동 종료 횟수 제한은 없다. 반복 실패 시 S3를 먼저 복구하고 `effects.awaiting_ack`와 최고령이 줄어드는지 확인한다. [첨부 정리](../src/server/media.rs) · [작업 소비자](../src/server/events.rs) |
 | 이관 파일 | 원본과 대상 파일을 확인한 뒤 기존 이관 CLI를 다시 실행할 수 있다. [첨부 이관 확인과 재실행](cutover-media.md) |
 
-원격 사본은 `remote-cache/`에 최대 7일 보관하며, 앞서 활성 캐시 한도(128개·512 MiB)에 닿으면 오래된 항목부터 회수한다. 이는 URL 만료가 아니라 저장 공간 정리다. 우리 글의 `attachments/`와 로컬 이모지의 `emojis/`는 이 정리 대상에 포함하지 않는다. [보존 기간의 근거](decisions/20261113-02-remote-retention.md)
+검증한 원격 사본과 직접 제공용 레거시 이모지 파생본은 `remote-cache/`에 최대 7일 보관한다. 활성 캐시 한도(128개·512 MiB)에 닿으면 오래된 항목부터 회수한다. 이는 URL 만료가 아니라 저장 공간 정리다. 우리 글의 `attachments/`와 로컬 이모지 원본의 `emojis/`는 이 정리 대상에 포함하지 않는다. [보존 기간의 근거](decisions/20261113-02-remote-retention.md)
 
 ```sql
 SELECT count(*) AS objects, coalesce(sum(size_bytes), 0) AS indexed_bytes FROM remote_cache;

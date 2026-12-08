@@ -54,12 +54,10 @@ fn with_icon_etag(mut response: Response, etag: Option<&str>) -> Result<Response
 
 pub async fn icon(Path(name): Path<String>, headers: HeaderMap) -> Result<Response, StatusCode> {
     let (mime, key) = local_asset(&name).await?;
-    // The original is a plain object like any other public media: under a
-    // public base the endpoint hands out its URL instead of proxying bytes.
-    // Transformed renditions (`legacy_icon`'s `?badge`/`?static`) keep
-    // generating here, since the object URL cannot answer for them.
-    if let Some(url) = media::local_object_url(&key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)? {
-        return Ok((StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, url)]).into_response());
+    if let Some(response) =
+        media::direct_redirect(&key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Ok(response);
     }
     let etag = key
         .strip_prefix("emojis/originals/")
@@ -101,14 +99,18 @@ fn legacy_name(path: &str) -> Option<&str> {
     is_emoji_name(name).then_some(name)
 }
 
-fn legacy_etag(key: &str, still: bool, badge: bool) -> Option<String> {
-    let rendition = if badge {
+fn legacy_rendition(still: bool, badge: bool) -> &'static str {
+    if badge {
         "badge"
     } else if still {
         "still"
     } else {
         "original"
-    };
+    }
+}
+
+fn legacy_etag(key: &str, still: bool, badge: bool) -> Option<String> {
+    let rendition = legacy_rendition(still, badge);
     key.strip_prefix("emojis/originals/")
         .map(|revision| format!("\"legacy-v1-{rendition}-{revision}\""))
 }
@@ -155,11 +157,44 @@ pub async fn legacy_icon(
     }
 
     let (mime, key) = local_asset(name).await?;
+    if config().uses_public_media() {
+        // These originals already match the legacy untransformed response.
+        if !still && !badge && matches!(mime.as_str(), "image/gif" | "image/apng" | "image/webp") {
+            return media::direct_redirect(&key)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let scope = format!("legacy-emoji-v1/{}", legacy_rendition(still, badge));
+        let rendition =
+            remote_cache::get_or_fill(&scope, &key, remote_cache::Visibility::Public, async {
+                let rendition = load_legacy_image(&key, mime, still, badge).await?;
+                if local_asset(name).await?.1 != key {
+                    return Err(StatusCode::NOT_FOUND);
+                }
+                Ok(rendition)
+            })
+            .await?;
+        if local_asset(name).await?.1 != key {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        return rendition.respond(&headers).await;
+    }
+
     let etag = legacy_etag(&key, still, badge);
     if let Some(response) = not_modified(&headers, etag.as_deref()) {
         return Ok(response);
     }
+    let result = load_legacy_image(&key, mime, still, badge).await?;
+    let response = emoji_response(result.bytes, result.mime, icon_cache(etag.as_deref()));
+    with_icon_etag(response, etag.as_deref())
+}
 
+async fn load_legacy_image(
+    key: &str,
+    mime: String,
+    still: bool,
+    badge: bool,
+) -> Result<media::Upload, StatusCode> {
     static SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
     let permit = SLOTS
@@ -169,7 +204,7 @@ pub async fn legacy_icon(
     let storage = media::storage();
     let limit = config().upload_limit_bytes;
     let object = storage
-        .stat(&key)
+        .stat(key)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let size = object.content_length();
@@ -178,7 +213,7 @@ pub async fn legacy_icon(
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-    let mut read = storage.read_with(&key).range(0..size);
+    let mut read = storage.read_with(key).range(0..size);
     if let Some(etag) = object.etag() {
         read = read.if_match(etag);
     }
@@ -192,9 +227,12 @@ pub async fn legacy_icon(
 
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let (result, mime) = legacy_image(&bytes, &mime, still, badge)?;
-        let response = emoji_response(result, mime, icon_cache(etag.as_deref()));
-        with_icon_etag(response, etag.as_deref())
+        let (bytes, mime) = legacy_image(&bytes, &mime, still, badge)?;
+        Ok(media::Upload {
+            bytes,
+            mime,
+            dimensions: None,
+        })
     })
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -378,7 +416,7 @@ pub async fn remote_icon(
     if !deliverable {
         return Err(StatusCode::NOT_FOUND);
     }
-    cached.respond(&headers, config().uses_public_media()).await
+    cached.respond(&headers).await
 }
 
 // Fill future shared by every remote emoji proxy route: capped peer fetch

@@ -5,6 +5,7 @@ use super::{
 use crate::models::membership::{
     AdminMember, AdminMemberPage, CreatedSignupInvitation, SignupInvitation, SignupInvitationPage,
 };
+use crate::server::auth::request::{Admin, AdminMutation};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -13,20 +14,10 @@ use uuid::Uuid;
 
 const PAGE_SIZE: usize = 30;
 
-async fn require_admin(mutation: bool) -> Result<(), ServerFnError> {
-    let user = if mutation {
-        auth::mutation_user().await?
-    } else {
-        auth::require_user().await?
-    };
-    if !user.is_admin {
-        return Err(auth::error(403, "관리자만 이용할 수 있습니다."));
-    }
-    Ok(())
-}
-
-pub async fn members(after: Option<String>) -> Result<AdminMemberPage, ServerFnError> {
-    require_admin(false).await?;
+pub async fn members(
+    _admin: Admin,
+    after: Option<String>,
+) -> Result<AdminMemberPage, ServerFnError> {
     let mut conn = db::connection().await?;
     members_page(&mut conn, after).await
 }
@@ -94,9 +85,10 @@ async fn members_page(
     })
 }
 
-pub async fn invitations(before: Option<String>) -> Result<SignupInvitationPage, ServerFnError> {
-    require_admin(false).await?;
-
+pub async fn invitations(
+    _admin: Admin,
+    before: Option<String>,
+) -> Result<SignupInvitationPage, ServerFnError> {
     let mut query = invites::table
         .order(invites::id.desc())
         .limit((PAGE_SIZE + 1) as i64)
@@ -152,8 +144,10 @@ fn parse_id(id: &str) -> Result<String, ServerFnError> {
         .map_err(|_| auth::error(400, "올바르지 않은 초대 링크 식별자입니다."))
 }
 
-pub async fn create(max_uses: i32) -> Result<CreatedSignupInvitation, ServerFnError> {
-    require_admin(true).await?;
+pub async fn create(
+    _admin: AdminMutation,
+    max_uses: i32,
+) -> Result<CreatedSignupInvitation, ServerFnError> {
     if max_uses <= 0 {
         return Err(auth::error(400, "사용 한도는 1 이상의 정수여야 합니다."));
     }
@@ -176,8 +170,7 @@ pub async fn create(max_uses: i32) -> Result<CreatedSignupInvitation, ServerFnEr
     Ok(CreatedSignupInvitation { id, url })
 }
 
-pub async fn revoke(id: String) -> Result<(), ServerFnError> {
-    require_admin(true).await?;
+pub async fn revoke(_admin: AdminMutation, id: String) -> Result<(), ServerFnError> {
     let mut conn = db::connection().await?;
     if diesel::update(invites::table.find(parse_id(&id)?))
         .set(invites::revoked.eq(true))
@@ -191,8 +184,10 @@ pub async fn revoke(id: String) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-pub async fn check(token: String) -> Result<bool, ServerFnError> {
-    auth::require_same_origin()?;
+pub async fn check(
+    _origin: auth::request::SameOrigin,
+    token: String,
+) -> Result<bool, ServerFnError> {
     let Some(hash) = invitation_hash(&token) else {
         return Ok(false);
     };

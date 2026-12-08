@@ -4,6 +4,7 @@ use super::{
     site,
 };
 use crate::models::site::{SiteInfo, SITE_ICON_UPLOAD_LIMIT};
+use crate::server::auth::request::AdminMutation;
 use diesel::{dsl::now, prelude::*};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -35,18 +36,10 @@ fn storage_key(version: &str) -> String {
     format!("site-icon/{version}.png")
 }
 
-async fn require_admin() -> Result<(), ServerFnError> {
-    if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(
-            403,
-            "관리자만 서버 아이콘을 변경할 수 있습니다.",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) async fn upload(file: FileStream) -> Result<SiteInfo, ServerFnError> {
-    require_admin().await?;
+pub(crate) async fn upload(
+    _admin: AdminMutation,
+    file: FileStream,
+) -> Result<SiteInfo, ServerFnError> {
     let (bytes, permit) = media::read_upload_bounded(file, upload_limit()).await?;
     let png = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -108,8 +101,7 @@ async fn install(
     .map_err(|error| error.0)
 }
 
-pub(crate) async fn reset() -> Result<SiteInfo, ServerFnError> {
-    require_admin().await?;
+pub(crate) async fn reset(_admin: AdminMutation) -> Result<SiteInfo, ServerFnError> {
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| publish(conn, None).await)
         .await
@@ -143,6 +135,9 @@ async fn publish(
 }
 
 pub(super) async fn serve(Path(version): Path<String>) -> Result<Response, StatusCode> {
+    if version.len() != 32 || !version.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -162,13 +157,16 @@ pub(super) async fn serve(Path(version): Path<String>) -> Result<Response, Statu
         return Ok((StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response());
     }
 
-    let bytes = media::storage()
-        .read(&storage_key(&version))
-        .await
-        .map_err(|error| {
-            db::internal(error);
-            StatusCode::SERVICE_UNAVAILABLE
-        })?;
+    let key = storage_key(&version);
+    if let Some(response) =
+        media::direct_redirect(&key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        return Ok(response);
+    }
+    let bytes = media::storage().read(&key).await.map_err(|error| {
+        db::internal(error);
+        StatusCode::SERVICE_UNAVAILABLE
+    })?;
     Ok((
         [
             (header::CONTENT_TYPE, MIME),

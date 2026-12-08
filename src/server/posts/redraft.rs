@@ -5,6 +5,7 @@ use crate::{
         note::{Attachment, Note, Visibility},
     },
     server::{
+        accounts::UserRow,
         auth,
         db::{self, TransactionError},
         media as storage,
@@ -29,9 +30,10 @@ mod tests;
 
 const KEEP_MEDIA: TimeDelta = TimeDelta::hours(24);
 
-pub(crate) async fn seed(original_id: String) -> Result<RedraftSeed, ServerFnError> {
-    let user = auth::require_user().await?;
-    auth::ensure_local_actor(&user)?;
+pub(crate) async fn seed(
+    user: &UserRow,
+    original_id: String,
+) -> Result<RedraftSeed, ServerFnError> {
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, TransactionError, _>(async |conn| {
@@ -357,12 +359,12 @@ async fn check_revision(
 }
 
 pub(crate) async fn delete_original(
+    user: &UserRow,
     original_id: String,
     request_id: String,
     expected_account_id: Option<&str>,
 ) -> Result<(), ServerFnError> {
-    let user = auth::mutation_user_for(expected_account_id).await?;
-    auth::ensure_local_actor(&user)?;
+    auth::require_expected_account(&user.id, expected_account_id)?;
     let revision = request_revision(&original_id, &request_id)?;
     let mut conn = db::connection().await?;
     (*conn)
@@ -426,13 +428,13 @@ fn checked_receipt(
 }
 
 pub(crate) async fn publish(
+    user: UserRow,
     original_id: String,
     input: CreateNote,
     original_deleted: bool,
     expected_account_id: Option<&str>,
 ) -> Result<Note, ServerFnError> {
-    let user = auth::mutation_user_for(expected_account_id).await?;
-    auth::ensure_local_actor(&user)?;
+    auth::require_expected_account(&user.id, expected_account_id)?;
     let revision = request_revision(&original_id, &input.request_id)?;
     {
         let mut conn = db::connection().await?;

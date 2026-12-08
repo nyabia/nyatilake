@@ -8,7 +8,7 @@ pub(crate) use retry::retry;
 use super::EVENTS;
 use crate::models::monitoring::{ConsumerSnapshot, QueueSnapshot};
 use crate::server::{
-    auth, db,
+    db,
     schema::{federation_deliveries as f, outbox},
 };
 use async_nats::jetstream;
@@ -21,15 +21,9 @@ use diesel_async::RunQueryDsl;
 use dioxus::prelude::ServerFnError;
 use std::time::Duration;
 
-async fn require_admin() -> Result<(), ServerFnError> {
-    if !auth::require_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이용할 수 있습니다."));
-    }
-    Ok(())
-}
-
-pub async fn snapshot() -> Result<QueueSnapshot, ServerFnError> {
-    require_admin().await?;
+pub async fn snapshot(
+    _admin: crate::server::auth::request::Admin,
+) -> Result<QueueSnapshot, ServerFnError> {
     let observed_at = Utc::now();
     let (pending, retrying, leased, failed_last_hour, cancelled_last_hour, outbox) = {
         let mut conn = db::connection().await?;

@@ -3,7 +3,7 @@ mod mentions;
 pub(super) use mentions::MentionBatch;
 
 use super::{
-    accounts::UserRow,
+    accounts::{AccountRow, UserRow},
     auth, db,
     note_access::guest_profile_visible,
     posts::share,
@@ -15,16 +15,10 @@ use diesel::{prelude::*, sql_types::Bool};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
-pub async fn profile(
+pub async fn open_mentioned_profile(
+    current: UserRow,
     username: String,
-    before: Option<String>,
-) -> Result<ProfileView, ServerFnError> {
-    let current = auth::current_user().await?;
-    profile_as(username, before, current.as_ref().map(|u| u.id.as_str())).await
-}
-
-pub async fn open_mentioned_profile(username: String) -> Result<String, ServerFnError> {
-    let current = auth::mutation_user().await?;
+) -> Result<String, ServerFnError> {
     let handle = username.trim();
     let handle = handle.strip_prefix('@').unwrap_or(handle);
     if !nyatilake_mfm::is_valid_acct(handle) {
@@ -42,7 +36,7 @@ pub async fn open_mentioned_profile(username: String) -> Result<String, ServerFn
     let (username, host) = match lookup {
         Ok(user) => (user.username, user.host),
         Err(ProfileMiss::Unknown) if profile_handle_parts(handle, local_domain).1.is_some() => {
-            let UserRow { username, host, .. } =
+            let AccountRow { username, host, .. } =
                 super::federation::actor::discover_remote_actor_as(handle, &current).await?;
             // A remote row cannot be routed through our own local handle namespace.
             if host
@@ -88,7 +82,7 @@ pub(super) async fn read_profile_user(
     handle: &str,
     local_domain: &str,
     guest: bool,
-) -> QueryResult<Result<UserRow, ProfileMiss>> {
+) -> QueryResult<Result<AccountRow, ProfileMiss>> {
     let (username, host) = profile_handle_parts(handle, local_domain);
     let allowed = diesel::dsl::not(federation_has_rule(accounts::host, "blocked"))
         .and(guest_profile_visible().or::<_, Bool>(!guest));
@@ -97,7 +91,7 @@ pub(super) async fn read_profile_user(
         None => accounts::table
             .filter(accounts::host.is_null())
             .filter(accounts::username.eq(username.to_ascii_lowercase()))
-            .select((UserRow::as_select(), allowed))
+            .select((AccountRow::as_select(), allowed))
             .first(conn)
             .await
             .optional()?,
@@ -107,8 +101,8 @@ pub(super) async fn read_profile_user(
                 .filter(lower(accounts::username).eq(lower(username)))
                 .order(accounts::username.eq(username).desc())
                 .limit(2)
-                .select((UserRow::as_select(), allowed))
-                .load::<(UserRow, bool)>(conn)
+                .select((AccountRow::as_select(), allowed))
+                .load::<(AccountRow, bool)>(conn)
                 .await?
                 .into_iter();
             let row = candidates.next();

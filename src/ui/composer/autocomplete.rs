@@ -3,10 +3,10 @@ use super::caret::textarea;
 use super::caret::use_caret_placement;
 use crate::{
     api,
-    models::account::Account,
+    models::search::MentionSuggestion,
     ui::{
         i18n::Message,
-        shared::{unicode_catalog, Avatar, UnicodeEmoji},
+        shared::{unicode_catalog, SuggestionAvatar, UnicodeEmoji},
     },
 };
 use dioxus::prelude::*;
@@ -36,7 +36,7 @@ pub(super) struct Completion {
 
 #[derive(PartialEq)]
 pub(super) enum Suggestion {
-    Account(Box<Account>),
+    Account(Box<MentionSuggestion>),
     Custom(String),
     Unicode {
         emoji: &'static str,
@@ -331,7 +331,6 @@ async fn fetch_mentions(token: Completion) -> Menu {
         .await
         .ok()?
         .into_iter()
-        .take(LIMIT)
         .map(|account| Suggestion::Account(Box::new(account)))
         .collect::<Vec<_>>();
     (!choices.is_empty()).then(|| Rc::new((token, choices)))
@@ -564,7 +563,7 @@ pub(super) fn SuggestionList(
                         onclick: move |_| on_pick.call((value.clone(), Some(token.clone()))),
                         match choice {
                             Suggestion::Account(account) => rsx! {
-                                Avatar { account: (**account).clone() }
+                                SuggestionAvatar { subject: account.avatar.clone() }
                                 span { class: "composer-suggestion-account-label",
                                     strong { "{account.display_name}" } small { "@{account.handle()}" }
                                 }

@@ -4,6 +4,7 @@ use crate::models::site::{
     SiteSettingsGroup, DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SOFTWARE_URL, SERVER_RULE_HINT_LIMIT,
     SERVER_RULE_LIMIT, SERVER_RULE_TEXT_LIMIT, SERVER_RULE_TOTAL_BYTES,
 };
+use crate::server::auth::request::{Admin, AdminMutation};
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use dioxus::prelude::ServerFnError;
@@ -184,22 +185,16 @@ async fn read(conn: &mut diesel_async::AsyncPgConnection) -> Result<SiteSettings
     })
 }
 
-pub async fn settings() -> Result<SiteSettings, ServerFnError> {
-    if !auth::require_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이용할 수 있습니다."));
-    }
+pub async fn settings(_admin: Admin) -> Result<SiteSettings, ServerFnError> {
     let mut conn = db::connection().await?;
     read(&mut conn).await
 }
 
 pub async fn update(
+    _admin: AdminMutation,
     mut input: SiteSettings,
     group: Option<SiteSettingsGroup>,
 ) -> Result<SiteSettings, ServerFnError> {
-    if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 서버 정보를 변경할 수 있습니다."));
-    }
-
     let general = group.is_none_or(|group| group == SiteSettingsGroup::General);
     let policies = group.is_none_or(|group| group == SiteSettingsGroup::Policies);
     let storage = group.is_none_or(|group| group == SiteSettingsGroup::Storage);

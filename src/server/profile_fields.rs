@@ -23,20 +23,19 @@ pub(super) async fn editor(
 }
 
 pub(crate) async fn save(
+    viewer: &str,
     account_id: String,
     revision: i64,
     input: Vec<ProfileFieldInput>,
 ) -> Result<ProfileFieldsEditor, ServerFnError> {
-    let user = auth::mutation_user().await?;
-    auth::ensure_local_actor(&user)?;
-    if user.id != account_id {
+    if viewer != account_id {
         return Err(auth::error(409, "로그인 계정이 바뀌었습니다."));
     }
     let fields = validate(input)?;
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {
-            store(conn, &user.id, revision, fields)
+            store(conn, viewer, revision, fields)
                 .await
                 .map_err(Into::into)
         })

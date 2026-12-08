@@ -15,11 +15,6 @@ use diesel::{pg::Pg, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
-pub async fn lookup_notes(ids: Vec<String>) -> Result<Vec<Note>, ServerFnError> {
-    let user = auth::require_user().await?;
-    lookup_notes_as(ids, Some(&user.id)).await
-}
-
 pub async fn lookup_notes_as(
     ids: Vec<String>,
     viewer: Option<&str>,
@@ -97,11 +92,6 @@ pub(super) async fn note_for_url(
         .ok_or_else(|| auth::error(404, "글을 찾을 수 없습니다."))
 }
 
-pub async fn thread(id: String) -> Result<NoteThread, ServerFnError> {
-    let user = auth::current_user().await?;
-    thread_as(id, user.as_ref().map(|u| u.id.as_str())).await
-}
-
 pub async fn thread_as(id: String, viewer: Option<&str>) -> Result<NoteThread, ServerFnError> {
     let mut conn = db::connection().await?;
     read_thread(&mut conn, &id, viewer).await
@@ -139,9 +129,11 @@ pub(super) async fn read_thread(
     })
 }
 
-pub async fn replies(id: String, before: Option<String>) -> Result<FeedPage, ServerFnError> {
-    let user = auth::current_user().await?;
-    let viewer = user.as_ref().map(|u| u.id.as_str());
+pub async fn replies(
+    id: String,
+    before: Option<String>,
+    viewer: Option<&str>,
+) -> Result<FeedPage, ServerFnError> {
     let mut conn = db::connection().await?;
     read_replies(&mut conn, &id, before, viewer).await
 }

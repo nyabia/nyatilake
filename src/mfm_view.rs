@@ -245,7 +245,7 @@ fn mention_presentation(
         .and_then(|parts| parts.1.as_deref()?.strip_prefix('@'))
         .map(str::to_ascii_lowercase)
         .filter(|host| media.is_some_and(|media| media.site_icons.contains(host)))
-        .map(|host| format!("/site-icons/{host}?local=true"));
+        .map(|host| format!("/site-icons/{host}/cached"));
     let avatar = account.and_then(|account| account.avatar_url.clone());
     (
         handle,
@@ -792,7 +792,7 @@ mod tests {
                 "label@author.example".into(),
                 crate::models::mentions::MentionAccount {
                     handle: "Seen@peer.example".into(),
-                    avatar_url: Some("/profile-media/1/avatar?local=true".into()),
+                    avatar_url: Some("/profile-media/1/avatar/cached".into()),
                 },
             )]),
             site_icons: ["peer.example".into(), "author.example".into()].into(),
@@ -814,11 +814,11 @@ mod tests {
         );
         assert_eq!(
             badge.avatar.as_deref(),
-            Some("/profile-media/1/avatar?local=true")
+            Some("/profile-media/1/avatar/cached")
         );
         assert_eq!(
             badge.icon.as_deref(),
-            Some("/site-icons/peer.example?local=true")
+            Some("/site-icons/peer.example/cached")
         );
     }
 

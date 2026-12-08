@@ -20,7 +20,10 @@ impl SessionView {
     pub(in crate::ui) async fn initial() -> Result<Option<Self>, ()> {
         #[cfg(feature = "server")]
         {
-            let Some(user) = crate::server::auth::current_user().await.map_err(|_| ())? else {
+            let viewer = crate::server::auth::request::current_viewer()
+                .await
+                .map_err(|_| ())?;
+            let Some(user) = viewer.user() else {
                 return Ok(None);
             };
             let preferences = crate::server::settings::preferences_for(&user.id).await;

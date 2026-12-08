@@ -16,6 +16,7 @@ use super::super::{
 use crate::models::emoji::{
     is_emoji_name, EmojiImport, EmojiMetadata, RemoteEmojiItem, RemoteEmojiPage,
 };
+use crate::server::auth::request::{Admin, AdminMutation};
 use diesel::{dsl::case_when, prelude::*, sql_types::Int4};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
@@ -45,15 +46,10 @@ struct Stored {
 }
 
 pub async fn list(
+    _admin: Admin,
     q: Option<String>,
     before: Option<String>,
 ) -> Result<RemoteEmojiPage, ServerFnError> {
-    if !auth::require_user().await?.is_admin {
-        return Err(auth::error(
-            403,
-            "관리자만 원격 이모지 목록을 볼 수 있습니다.",
-        ));
-    }
     let term = q.as_deref().map(str::trim).filter(|term| !term.is_empty());
     let before = parse_cursor(before.as_deref().unwrap_or_default().trim(), term.is_some())
         .ok_or_else(|| auth::error(400, "다음 페이지 위치가 올바르지 않습니다."))?;
@@ -169,13 +165,11 @@ async fn load_page(
     Ok(RemoteEmojiPage { items, next_cursor })
 }
 
-pub async fn detail(host: String, name: String) -> Result<EmojiImport, ServerFnError> {
-    if !auth::require_user().await?.is_admin {
-        return Err(auth::error(
-            403,
-            "관리자만 원격 이모지 정보를 볼 수 있습니다.",
-        ));
-    }
+pub async fn detail(
+    _admin: Admin,
+    host: String,
+    name: String,
+) -> Result<EmojiImport, ServerFnError> {
     let host = clean_host(&host).ok_or_else(|| auth::error(400, "서버 주소를 확인해 주세요."))?;
     require_name(&name)?;
     let key = page_key(&host, &name);
@@ -207,13 +201,11 @@ pub async fn detail(host: String, name: String) -> Result<EmojiImport, ServerFnE
 }
 
 pub async fn import(
+    _admin: AdminMutation,
     host: String,
     name: String,
     mut input: EmojiImport,
 ) -> Result<EmojiMetadata, ServerFnError> {
-    if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이모지를 가져올 수 있습니다."));
-    }
     let host = clean_host(&host).ok_or_else(|| auth::error(400, "서버 주소를 확인해 주세요."))?;
     require_name(&name)?;
     let mut conn = db::connection().await?;
@@ -432,7 +424,7 @@ pub async fn preview(
         return Err(StatusCode::NOT_FOUND);
     }
     Ok(cached
-        .respond(&headers, false)
+        .respond(&headers)
         .await
         .unwrap_or_else(|status| status.into_response()))
 }

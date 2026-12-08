@@ -7,14 +7,14 @@ use diesel::{dsl::exists, prelude::*};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
-pub(crate) async fn retry(sequence: i64, generation: i64) -> Result<(), ServerFnError> {
-    let operator = auth::mutation_user().await?;
-    if !operator.is_admin {
-        return Err(auth::error(403, "관리자만 발송을 재시도할 수 있습니다."));
-    }
+pub(crate) async fn retry(
+    admin: auth::request::AdminMutation,
+    sequence: i64,
+    generation: i64,
+) -> Result<(), ServerFnError> {
     let mut conn = db::connection().await?;
     reschedule(&mut conn, sequence, generation).await?;
-    tracing::info!(sequence, generation, operator = %operator.id, "administrator scheduled a delivery retry");
+    tracing::info!(sequence, generation, operator = %admin.user().id, "administrator scheduled a delivery retry");
     Ok(())
 }
 

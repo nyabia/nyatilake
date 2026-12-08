@@ -69,14 +69,6 @@ async fn page_from_rows(
     Ok(FeedPage { items, next_cursor })
 }
 
-pub async fn feed(
-    kind: FeedKind,
-    before: Option<String>,
-    ceiling: Option<String>,
-) -> Result<FeedPage, ServerFnError> {
-    feed_as(kind, before, ceiling, auth::require_user().await?).await
-}
-
 pub(super) fn personal_notes(viewer: &str) -> notes::BoxedQuery<'static, Pg> {
     let mut query = visible_notes(Some(viewer)).filter(
         notes::author_id.ne_all(

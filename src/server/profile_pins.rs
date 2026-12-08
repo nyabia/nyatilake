@@ -117,9 +117,7 @@ pub(super) async fn clear(conn: &mut AsyncPgConnection, owner: &str) -> QueryRes
         .await
 }
 
-pub(crate) async fn set(note: String, pinned: bool) -> Result<bool, ServerFnError> {
-    let user = auth::mutation_user().await?;
-    auth::ensure_local_actor(&user)?;
+pub(crate) async fn set(viewer: &str, note: String, pinned: bool) -> Result<bool, ServerFnError> {
     if note.is_empty() || note.len() > 64 {
         return Err(auth::error(400, "글 식별자가 올바르지 않습니다."));
     }
@@ -127,7 +125,7 @@ pub(crate) async fn set(note: String, pinned: bool) -> Result<bool, ServerFnErro
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, TransactionError, _>(async |conn| {
-            set_in(conn, &user.id, &note, pinned).await
+            set_in(conn, viewer, &note, pinned).await
         })
         .await
         .map_err(|error| error.0)

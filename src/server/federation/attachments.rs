@@ -278,7 +278,7 @@ pub async fn serve_download(
 }
 
 async fn response(id: String, headers: HeaderMap, download: bool) -> Result<Response, StatusCode> {
-    if !config().federation_enabled {
+    if !config().federation_enabled || !media::valid_media_id(&id) {
         return Err(StatusCode::NOT_FOUND);
     }
     let _waiting = WAITERS
@@ -333,16 +333,15 @@ async fn response(id: String, headers: HeaderMap, download: bool) -> Result<Resp
     {
         return Err(StatusCode::NOT_FOUND);
     }
-    // Only a public shared copy may be redirected to its public link.
+    // Downloads keep their attachment disposition, independent of display delivery.
     if download {
         cached.download(&headers, &id).await
     } else {
-        cached.respond(&headers, !source.restricted && !proxy).await
+        cached.respond(&headers).await
     }
 }
 
 pub async fn cleanup() -> anyhow::Result<()> {
-    let mut conn = db::connection().await?;
     let doomed = remote_attachments::table
         .select(remote_attachments::id)
         .filter(remote_attachments::source_url.is_null())
@@ -350,7 +349,7 @@ pub async fn cleanup() -> anyhow::Result<()> {
         .limit(50)
         .into_boxed();
     diesel::delete(remote_attachments::table.filter(remote_attachments::id.eq_any(doomed)))
-        .execute(&mut conn)
+        .execute(&mut db::connection().await?)
         .await?;
     // Drain the per-attachment proxy objects the old inline cache wrote,
     // including orphans whose rows are already gone, capped per run.
@@ -393,10 +392,9 @@ pub async fn cleanup() -> anyhow::Result<()> {
             remote_attachments::cache_bytes.eq(0_i64),
             remote_attachments::cached_mime.eq(None::<String>),
         ))
-        .execute(&mut conn)
+        .execute(&mut db::connection().await?)
         .await?;
     }
-    drop(conn);
     remote_cache::cleanup().await
 }
 

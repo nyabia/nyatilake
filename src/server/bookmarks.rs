@@ -16,27 +16,22 @@ use diesel::{dsl::exists, prelude::*};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
-pub async fn list(before: Option<String>) -> Result<FeedPage, ServerFnError> {
-    let owner = auth::require_user().await?.id;
+pub async fn list(owner: &str, before: Option<String>) -> Result<FeedPage, ServerFnError> {
     list_owned(owner, None, before).await
 }
 
-async fn read_owner(expected: &str) -> Result<String, ServerFnError> {
-    let owner = auth::require_user().await?.id;
-    auth::require_expected_account(&owner, Some(expected))?;
-    Ok(owner)
-}
-
 pub async fn page(
+    owner: &str,
     expected: String,
     folder_id: Option<String>,
     before: Option<String>,
 ) -> Result<FeedPage, ServerFnError> {
-    list_owned(read_owner(&expected).await?, folder_id, before).await
+    auth::require_expected_account(owner, Some(&expected))?;
+    list_owned(owner, folder_id, before).await
 }
 
 async fn list_owned(
-    owner: String,
+    owner: &str,
     folder_id: Option<String>,
     before: Option<String>,
 ) -> Result<FeedPage, ServerFnError> {
@@ -50,15 +45,15 @@ async fn list_owned(
     let mut conn = db::connection().await?;
     let mut query = bookmarks::table
         .inner_join(notes::table)
-        .filter(bookmarks::account_id.eq(&owner))
-        .filter(bookmarks::note_id.eq_any(feeds::personal_notes(&owner).select(notes::id)))
+        .filter(bookmarks::account_id.eq(owner))
+        .filter(bookmarks::note_id.eq_any(feeds::personal_notes(owner).select(notes::id)))
         .into_boxed();
     if let Some(id) = &folder_id {
-        require_folder(&mut conn, &owner, id).await?;
+        require_folder(&mut conn, owner, id).await?;
         query = query.filter(
             bookmarks::note_id.eq_any(
                 members::table
-                    .filter(members::account_id.eq(&owner))
+                    .filter(members::account_id.eq(owner))
                     .filter(members::folder_id.eq(id))
                     .select(members::note_id),
             ),
@@ -80,7 +75,7 @@ async fn list_owned(
     let next_cursor = has_more.then(|| rows.last().unwrap().0.clone());
     let notes = rows.into_iter().map(|(_, note)| note).collect();
     Ok(FeedPage {
-        items: posts::hydration::hydrate(&mut conn, notes, Some(&owner)).await?,
+        items: posts::hydration::hydrate(&mut conn, notes, Some(owner)).await?,
         next_cursor,
     })
 }
@@ -118,22 +113,23 @@ async fn require_note(
 }
 
 pub async fn folders(
+    owner: &str,
     expected: String,
     note: Option<String>,
 ) -> Result<Vec<BookmarkFolder>, ServerFnError> {
-    let owner = read_owner(&expected).await?;
+    auth::require_expected_account(owner, Some(&expected))?;
     let mut conn = db::connection().await?;
     if let Some(id) = &note {
-        require_note(&mut conn, &owner, id).await?;
+        require_note(&mut conn, owner, id).await?;
     }
     let selected = exists(
         members::table
-            .filter(members::account_id.eq(&owner))
+            .filter(members::account_id.eq(owner))
             .filter(members::folder_id.eq(folders::id))
             .filter(members::note_id.nullable().eq(note)),
     );
     let rows = folders::table
-        .filter(folders::account_id.eq(&owner))
+        .filter(folders::account_id.eq(owner))
         .order(folders::name)
         .select((folders::id, folders::name, selected))
         .load::<(String, String, bool)>(&mut conn)
@@ -149,13 +145,16 @@ pub async fn folders(
         .collect())
 }
 
-pub async fn edit(expected: String, edit: BookmarkEdit) -> Result<Option<String>, ServerFnError> {
-    let owner = auth::mutation_user_for(Some(&expected)).await?.id;
+pub async fn edit(
+    owner: &str,
+    expected: String,
+    edit: BookmarkEdit,
+) -> Result<Option<String>, ServerFnError> {
+    auth::require_expected_account(owner, Some(&expected))?;
     apply(owner, edit, true).await
 }
 
-pub async fn set(note_id: String, bookmarked: bool) -> Result<bool, ServerFnError> {
-    let owner = auth::mutation_user().await?.id;
+pub async fn set(owner: &str, note_id: String, bookmarked: bool) -> Result<bool, ServerFnError> {
     apply(
         owner,
         BookmarkEdit::Save {
@@ -169,7 +168,7 @@ pub async fn set(note_id: String, bookmarked: bool) -> Result<bool, ServerFnErro
 }
 
 async fn apply(
-    owner: String,
+    owner: &str,
     edit: BookmarkEdit,
     offer_undo: bool,
 ) -> Result<Option<String>, ServerFnError> {
@@ -177,8 +176,8 @@ async fn apply(
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {
             // Serializes limits, membership deltas, legacy saves and undo for this account only.
-            db::advisory_name_lock(conn, &owner, 0x626d_6172_6b73).await?;
-            mutations::apply(conn, &owner, edit, offer_undo).await
+            db::advisory_name_lock(conn, owner, 0x626d_6172_6b73).await?;
+            mutations::apply(conn, owner, edit, offer_undo).await
         })
         .await
         .map_err(|e| e.0)

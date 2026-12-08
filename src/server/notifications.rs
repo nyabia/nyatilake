@@ -2,7 +2,7 @@ mod previews;
 pub mod write;
 
 use super::{
-    accounts::UserRow,
+    accounts::AccountRow,
     auth, db, emojis,
     feeds::PAGE_SIZE,
     note_access::visible_notes,
@@ -99,8 +99,8 @@ pub(super) async fn hydrate_notifications(
     let actor_ids: Vec<_> = rows.iter().map(|n| n.actor_id.clone()).collect();
     let mut actors: HashMap<_, _> = accounts::table
         .filter(accounts::id.eq_any(actor_ids))
-        .select(UserRow::as_select())
-        .load::<UserRow>(conn)
+        .select(AccountRow::as_select())
+        .load::<AccountRow>(conn)
         .await
         .map_err(db::internal)?
         .into_iter()
@@ -201,9 +201,11 @@ pub(super) async fn hydrate_notifications(
     })
 }
 
-pub async fn notifications(before: Option<String>) -> Result<NotificationPage, ServerFnError> {
-    let user = auth::require_user().await?;
-    let mut query = visible_notifications(&user.id);
+pub async fn notifications(
+    viewer: &str,
+    before: Option<String>,
+) -> Result<NotificationPage, ServerFnError> {
+    let mut query = visible_notifications(viewer);
     if let Some(before) = before {
         if before.len() > 64 {
             return Err(auth::error(400, "페이지 위치가 올바르지 않습니다."));
@@ -225,5 +227,5 @@ pub async fn notifications(before: Option<String>) -> Result<NotificationPage, S
     } else {
         None
     };
-    hydrate_notifications(&mut conn, rows, &user.id, next_cursor).await
+    hydrate_notifications(&mut conn, rows, viewer, next_cursor).await
 }

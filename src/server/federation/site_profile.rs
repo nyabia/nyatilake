@@ -13,8 +13,8 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
-    extract::{Path, Query},
-    http::{header, HeaderMap, StatusCode},
+    extract::Path,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use reqwest_middleware::ClientWithMiddleware;
@@ -115,22 +115,41 @@ async fn fill_response(
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Response {
     match remote_cache::get_or_fill(scope, source, remote_cache::Visibility::Public, fill).await {
-        Ok(cached) => cached
-            .respond(headers, crate::server::config().uses_public_media())
-            .await
-            .into_response(),
+        Ok(cached) => cached.respond(headers).await.into_response(),
         Err(status) => status.into_response(),
     }
 }
 
-pub(in crate::server) async fn icon(
+pub(in crate::server) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Response {
+    icon_response(host, headers, false).await
+}
+
+pub(in crate::server) async fn cached_icon(
     Path(host): Path<String>,
-    Query(mode): Query<remote_cache::LocalMedia>,
     headers: HeaderMap,
 ) -> Response {
+    icon_response(host, headers, true).await
+}
+
+fn peer_origin(host: &str) -> Option<Url> {
+    if host.is_empty() || host.len() > 260 {
+        return None;
+    }
+    let url = Url::parse(&format!("https://{host}")).ok()?;
+    (url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.authority().eq_ignore_ascii_case(host))
+    .then_some(url)
+}
+
+async fn icon_response(host: String, headers: HeaderMap, cache_only: bool) -> Response {
     if !crate::server::config().federation_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let Some(origin) = peer_origin(&host) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let Ok(mut conn) = db::connection().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -156,37 +175,25 @@ pub(in crate::server) async fn icon(
     // A cached copy can outlive a moderation change, so the peer source is
     // vetted on cache hits as well as on fills.
     let source = icon_source(row.0.as_deref());
-    let vetted = if let Some(url) = &source {
-        policy::allowed(&mut conn, url, false)
-            .await
-            .unwrap_or(false)
-    } else if let Ok(origin) = Url::parse(&format!("https://{host}")) {
-        policy::allowed(&mut conn, &origin, false)
-            .await
-            .unwrap_or(false)
-    } else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
+    let mut vetted = policy::allowed(&mut conn, &origin, false)
+        .await
+        .unwrap_or(false);
+    if let Some(url) = &source {
+        vetted = vetted
+            && policy::allowed(&mut conn, url, false)
+                .await
+                .unwrap_or(false);
+    }
     drop(conn);
     if !vetted {
         return StatusCode::NOT_FOUND.into_response();
     }
     match (source, row.1) {
-        (Some(url), _) if mode.local => {
+        (Some(url), _) if cache_only => {
             remote_cache::respond_public_cached("site-icons", url.as_str(), &headers).await
         }
-        (None, Some(icon)) if mode.local => (
-            [
-                (header::CONTENT_TYPE, "image/webp"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                (header::CACHE_CONTROL, "private, no-store"),
-            ],
-            icon,
-        )
-            .into_response(),
         (Some(url), _) => {
-            let source = url.as_str().to_owned();
-            fill_response("site-icons", &source, &headers, fill_icon(url)).await
+            fill_response("site-icons", url.as_str(), &headers, fill_icon(&url)).await
         }
         (None, Some(icon)) => {
             // Rows written before the icon cache keep serving from a lazy
@@ -207,10 +214,10 @@ pub(in crate::server) async fn icon(
 
 /// Download and sanitize one site icon, building the vetted federation
 /// client only once the cache proves a fill is needed.
-async fn fill_icon(url: Url) -> Result<media::Upload, StatusCode> {
+async fn fill_icon(url: &Url) -> Result<media::Upload, StatusCode> {
     let client = network::client(&crate::server::config().federation_test_origins)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    fetch_icon(&client, url).await
+    fetch_icon(&client, url.clone()).await
 }
 
 async fn fetch_icon(client: &ClientWithMiddleware, url: Url) -> Result<media::Upload, StatusCode> {
@@ -525,20 +532,19 @@ async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
     // sanitize falls back to the next one.
     let mut icon = None;
     for candidate in candidates {
-        let source = candidate.as_str().to_owned();
-        if source.len() > 2048 {
+        if candidate.as_str().len() > 2048 {
             continue;
         }
         if remote_cache::get_or_fill(
             "site-icons",
-            &source,
+            candidate.as_str(),
             remote_cache::Visibility::Public,
-            fill_icon(candidate),
+            fill_icon(&candidate),
         )
         .await
         .is_ok()
         {
-            icon = Some(source);
+            icon = Some(String::from(candidate));
             break;
         }
     }
@@ -578,6 +584,22 @@ pub(super) async fn worker() {
 mod tests {
     use super::*;
     use dioxus::server::axum::{http::header, routing::get, Router};
+
+    #[test]
+    fn site_icon_route_accepts_only_a_peer_authority() {
+        assert!(peer_origin("peer.example").is_some());
+        assert!(peer_origin("peer.example:8443").is_some());
+        for path in [
+            "",
+            "peer.example/path",
+            "user@peer.example",
+            "peer.example?key=value",
+            "peer.example%2fother",
+        ] {
+            assert!(peer_origin(path).is_none(), "{path}");
+        }
+    }
+
     #[test]
     fn only_same_origin_without_credentials_supplies_site_assets() {
         let base = Url::parse("https://server.example/manifest.json").unwrap();

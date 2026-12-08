@@ -1,7 +1,7 @@
 use super::{
     account_authenticators as active, authenticator_step, db, error, invalid_otp,
-    lock_authenticated_session, password_matches, password_permit, require_same_origin,
-    require_session, sessions, OsRng, UserRow,
+    lock_authenticated_session, password_matches, password_permit, request::MemberMutation,
+    sessions, OsRng,
 };
 use crate::server::schema::{
     account_authenticator_attempts as attempts, account_authenticator_setups as setups,
@@ -18,19 +18,23 @@ use dioxus::prelude::ServerFnError;
 
 const ATTEMPTS_PER_MINUTE: i32 = 12;
 
-pub async fn authenticator_enabled() -> Result<bool, ServerFnError> {
-    let (user, _) = require_session().await?;
+pub async fn authenticator_enabled(account: &str) -> Result<bool, ServerFnError> {
     let mut conn = db::connection().await?;
-    is_enabled(&mut conn, &user.id).await.map_err(db::internal)
+    is_enabled(&mut conn, account).await.map_err(db::internal)
 }
 
-pub async fn begin_authenticator(current_password: String) -> Result<String, ServerFnError> {
-    let (user, session_hash) = authorize_attempt().await?;
-    let user = verify_password(user, current_password).await?;
+pub async fn begin_authenticator(
+    session: MemberMutation,
+    current_password: String,
+) -> Result<String, ServerFnError> {
+    let user = session.user();
+    let session_hash = session.session_hash();
+    record_attempt(&user.id).await?;
+    verify_password(user.password_hash.clone(), current_password).await?;
     let mut conn = db::connection().await?;
 
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
-        lock_authenticated_session(conn, &user, &session_hash).await?;
+        lock_authenticated_session(conn, user, session_hash).await?;
         if is_enabled(conn, &user.id).await? {
             return Err(already_enabled().into());
         }
@@ -42,7 +46,7 @@ pub async fn begin_authenticator(current_password: String) -> Result<String, Ser
         diesel::insert_into(setups::table)
             .values((
                 setups::account_id.eq(&user.id),
-                setups::session_hash.eq(&session_hash),
+                setups::session_hash.eq(session_hash),
                 setups::secret.eq(&secret),
                 setups::expires_at.eq(expires_at),
             ))
@@ -61,15 +65,20 @@ pub async fn begin_authenticator(current_password: String) -> Result<String, Ser
     .map_err(|err| err.0)
 }
 
-pub async fn enable_authenticator(code: String) -> Result<(), ServerFnError> {
-    let (user, session_hash) = authorize_attempt().await?;
+pub async fn enable_authenticator(
+    session: MemberMutation,
+    code: String,
+) -> Result<(), ServerFnError> {
+    let user = session.user();
+    let session_hash = session.session_hash();
+    record_attempt(&user.id).await?;
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
-        lock_authenticated_session(conn, &user, &session_hash).await?;
+        lock_authenticated_session(conn, user, session_hash).await?;
         let now = Utc::now();
         let secret = setups::table
             .find(&user.id)
-            .filter(setups::session_hash.eq(&session_hash))
+            .filter(setups::session_hash.eq(session_hash))
             .filter(setups::expires_at.gt(now))
             .select(setups::secret)
             .first::<String>(conn)
@@ -92,22 +101,25 @@ pub async fn enable_authenticator(code: String) -> Result<(), ServerFnError> {
         if inserted == 0 {
             return Err(already_enabled().into());
         }
-        Ok(finish_change(conn, &user.id, &session_hash).await?)
+        Ok(finish_change(conn, &user.id, session_hash).await?)
     })
     .await
     .map_err(|err| err.0)
 }
 
 pub async fn disable_authenticator(
+    session: MemberMutation,
     current_password: String,
     code: String,
 ) -> Result<(), ServerFnError> {
-    let (user, session_hash) = authorize_attempt().await?;
-    let user = verify_password(user, current_password).await?;
+    let user = session.user();
+    let session_hash = session.session_hash();
+    record_attempt(&user.id).await?;
+    verify_password(user.password_hash.clone(), current_password).await?;
     let mut conn = db::connection().await?;
 
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
-        lock_authenticated_session(conn, &user, &session_hash).await?;
+        lock_authenticated_session(conn, user, session_hash).await?;
         let (secret, last_step) = active::table
             .find(&user.id)
             .select((active::secret, active::last_step))
@@ -125,7 +137,7 @@ pub async fn disable_authenticator(
         diesel::delete(active::table.find(&user.id))
             .execute(conn)
             .await?;
-        Ok(finish_change(conn, &user.id, &session_hash).await?)
+        Ok(finish_change(conn, &user.id, session_hash).await?)
     })
     .await
     .map_err(|err| err.0)
@@ -159,18 +171,16 @@ async fn finish_change(
     Ok(())
 }
 
-async fn authorize_attempt() -> Result<(UserRow, String), ServerFnError> {
+async fn record_attempt(account: &str) -> Result<(), ServerFnError> {
     use diesel::query_dsl::methods::FilterDsl;
 
-    require_same_origin()?;
-    let (user, session_hash) = require_session().await?;
     // Commit quota before verification so failed credentials do not roll the count back.
     let mut conn = db::connection().await?;
     let now = Utc::now();
     let expired = attempts::resets_at.le(now);
     let counted = diesel::insert_into(attempts::table)
         .values((
-            attempts::account_id.eq(&user.id),
+            attempts::account_id.eq(account),
             attempts::attempt_count.eq(1),
             attempts::resets_at.eq(now + Duration::minutes(1)),
         ))
@@ -190,13 +200,13 @@ async fn authorize_attempt() -> Result<(UserRow, String), ServerFnError> {
     if counted == 0 {
         return Err(error(429, "요청이 많습니다. 잠시 후 다시 시도해 주세요."));
     }
-    Ok((user, session_hash))
+    Ok(())
 }
 
 async fn verify_password(
-    user: UserRow,
+    password_hash: String,
     current_password: String,
-) -> Result<UserRow, ServerFnError> {
+) -> Result<(), ServerFnError> {
     let invalid_password = || error(401, "현재 비밀번호를 확인해 주세요.");
     if current_password.is_empty() || current_password.len() > 1024 {
         return Err(invalid_password());
@@ -204,10 +214,10 @@ async fn verify_password(
     let permit = password_permit()?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        if !password_matches(&user.password_hash, &current_password) {
+        if !password_matches(&password_hash, &current_password) {
             return Err(invalid_password());
         }
-        Ok(user)
+        Ok(())
     })
     .await
     .map_err(db::internal)?

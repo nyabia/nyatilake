@@ -509,9 +509,7 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
     if !deliverable {
         return Err(StatusCode::NOT_FOUND);
     }
-    cached
-        .respond(headers, !restricted && config().uses_public_media())
-        .await
+    cached.respond(headers).await
 }
 
 #[cfg(test)]

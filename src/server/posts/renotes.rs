@@ -1,5 +1,6 @@
 use super::publication;
 use crate::models::note::Visibility;
+use crate::server::accounts::UserRow;
 use crate::server::{
     auth,
     db::{self, TransactionError},
@@ -17,13 +18,12 @@ use serde_json::json;
 use uuid::Uuid;
 
 pub async fn renote(
+    user: &UserRow,
     target_id: String,
     visibility: Visibility,
     request_id: String,
     replace_id: Option<String>,
 ) -> Result<String, ServerFnError> {
-    let user = auth::mutation_user().await?;
-    auth::ensure_local_actor(&user)?;
     if !matches!(visibility, Visibility::Public | Visibility::Home) {
         return Err(auth::error(
             400,

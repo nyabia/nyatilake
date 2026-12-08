@@ -124,7 +124,8 @@ pub(super) fn origin() -> String {
 /// fallback route: the fallback would claim proxy mode while the operator
 /// asked for direct serving.
 pub(super) fn ap_media_url(id: &str, storage_key: &str) -> anyhow::Result<String> {
-    Ok(super::media::local_object_url(storage_key)?
+    Ok(super::media::direct_object_url(storage_key)?
+        .map(String::from)
         .unwrap_or_else(|| format!("{}/media/{}", origin(), id)))
 }
 async fn person(

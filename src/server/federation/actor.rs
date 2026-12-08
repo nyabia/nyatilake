@@ -4,6 +4,7 @@ use super::super::schema::{
 };
 use super::super::{auth, config, remote_cache};
 use super::{db, identity, instance, network, policy, public_key};
+use crate::models::account::ProfileImage;
 use crate::server::accounts::UserRow;
 use anyhow::{anyhow, ensure};
 use diesel::{
@@ -14,7 +15,7 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
-    extract::{Path, Query},
+    extract::Path,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -417,8 +418,7 @@ fn profile_images_from(
     icon: Option<&serde_json::Value>,
     image: Option<&serde_json::Value>,
 ) -> RemoteProfileImages {
-    // Display always runs through the local proxy route, so loopback
-    // fixtures are fetchable no matter what the media proxy setting says.
+    // Looped-back fixtures affect the server fetch, never the browser URL.
     let fixtures = &config().federation_test_origins;
     RemoteProfileImages {
         avatar: validated_image(icon, fixtures),
@@ -438,6 +438,13 @@ impl RemoteProfileImages {
             show("avatar", self.avatar.as_ref()),
             show("banner", self.banner.as_ref()),
         )
+    }
+
+    fn into_slot(self, slot: ProfileImage) -> Option<Url> {
+        match slot {
+            ProfileImage::Avatar => self.avatar,
+            ProfileImage::Banner => self.banner,
+        }
     }
 }
 
@@ -595,7 +602,7 @@ pub(in crate::server) async fn cached_avatar_urls(
         .into_iter()
         .filter(|(_, key)| fresh.contains(key))
         .map(|(id, _)| {
-            let url = format!("/profile-media/{id}/avatar?local=true");
+            let url = format!("/profile-media/{id}/avatar/cached");
             (id, url)
         })
         .collect())
@@ -643,17 +650,34 @@ async fn fetch_profile_image(
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
 }
 
-/// Same-origin local path for one remote account's proxyed profile image.
-/// Bytes come from the managed sanitized mirror in object storage, filled
-/// lazily from the peer; the peer URL never reaches the browser.
 pub(in crate::server) async fn profile_media(
     Path((account, slot)): Path<(String, String)>,
-    Query(mode): Query<remote_cache::LocalMedia>,
     headers: HeaderMap,
+) -> Response {
+    let slot = match slot.as_str() {
+        "avatar" => ProfileImage::Avatar,
+        "banner" => ProfileImage::Banner,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    profile_media_response(account, slot, headers, false).await
+}
+
+pub(in crate::server) async fn cached_avatar(
+    Path(account): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    profile_media_response(account, ProfileImage::Avatar, headers, true).await
+}
+
+async fn profile_media_response(
+    account: String,
+    slot: ProfileImage,
+    headers: HeaderMap,
+    cache_only: bool,
 ) -> Response {
     let denied = StatusCode::NOT_FOUND.into_response();
     if !config().federation_enabled
-        || !matches!(slot.as_str(), "avatar" | "banner")
+        || account.is_empty()
         || !account
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
@@ -672,10 +696,7 @@ pub(in crate::server) async fn profile_media(
     else {
         return denied;
     };
-    let Some(url) = (match slot.as_str() {
-        "avatar" => images.avatar,
-        _ => images.banner,
-    }) else {
+    let Some(url) = images.into_slot(slot) else {
         return denied;
     };
     if !policy::allowed(&mut conn, &url, false)
@@ -686,15 +707,13 @@ pub(in crate::server) async fn profile_media(
     }
     drop(conn);
     let scope = format!("profile/{account}");
-    if mode.local {
+    if cache_only {
         return remote_cache::respond_public_cached(&scope, url.as_str(), &headers).await;
     }
 
     // The permit is taken inside the fill future so a cache hit never
     // spends a fetch slot; the shared validator decides from the bytes.
-    let fill_actor = actor_uri.clone();
-    let fill_url = url.clone();
-    let fill = async move {
+    let fill = async {
         let Ok(Ok(permit)) = tokio::time::timeout(
             Duration::from_secs(12),
             PROFILE_FETCHES.clone().acquire_owned(),
@@ -703,7 +722,7 @@ pub(in crate::server) async fn profile_media(
         else {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         };
-        fetch_profile_image(&fill_url, &fill_actor, "image/*", permit).await
+        fetch_profile_image(&url, &actor_uri, "image/*", permit).await
     };
     let cached = match super::super::remote_cache::get_or_fill(
         &scope,
@@ -725,13 +744,7 @@ pub(in crate::server) async fn profile_media(
     };
     let same = asset_row(&mut conn, &account, viewer.as_deref())
         .await
-        .is_some_and(|(_, images, _)| {
-            let current = match slot.as_str() {
-                "avatar" => images.avatar,
-                _ => images.banner,
-            };
-            current == Some(url.clone())
-        });
+        .is_some_and(|(_, images, _)| images.into_slot(slot).as_ref() == Some(&url));
     let deliverable = same
         && policy::allowed(&mut conn, &url, false)
             .await
@@ -741,7 +754,7 @@ pub(in crate::server) async fn profile_media(
         return denied;
     }
     cached
-        .respond(&headers, config().uses_public_media())
+        .respond(&headers)
         .await
         .unwrap_or_else(|status| status.into_response())
 }
@@ -773,12 +786,6 @@ pub(super) async fn local_signing_key(account_id: &str) -> anyhow::Result<LocalS
 }
 
 /// Resolve a remote handle or canonical actor URL for a signed-in local account.
-pub async fn resolve_remote_actor(
-    url: String,
-) -> Result<crate::models::account::Account, dioxus::prelude::ServerFnError> {
-    let user = super::super::auth::mutation_user().await?;
-    resolve_remote_actor_as(url, user).await
-}
 pub async fn resolve_remote_actor_as(
     url: String,
     user: UserRow,
@@ -801,7 +808,7 @@ pub async fn resolve_remote_actor_as(
 pub(in crate::server) async fn discover_remote_actor_as(
     url: &str,
     user: &UserRow,
-) -> Result<UserRow, dioxus::prelude::ServerFnError> {
+) -> Result<super::super::accounts::AccountRow, dioxus::prelude::ServerFnError> {
     lookup::discover(url, user).await
 }
 

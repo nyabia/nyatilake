@@ -1,5 +1,6 @@
 use super::{publication::store_mentions, thread::note_for_url};
 use crate::models::note::{NoteRevision, NoteRevisions};
+use crate::server::accounts::UserRow;
 use crate::server::{
     auth,
     db::{self, TransactionError},
@@ -30,14 +31,13 @@ fn revision_row(
 pub(crate) async fn history(
     id: String,
     before: Option<i32>,
+    viewer: Option<&str>,
 ) -> Result<NoteRevisions, ServerFnError> {
-    let viewer = auth::current_user().await?;
     let mut conn = db::connection().await?;
     conn.build_transaction()
         .read_only()
         .repeatable_read()
         .run::<_, TransactionError, _>(async |conn| {
-            let viewer = viewer.as_ref().map(|u| u.id.as_str());
             let note = note_for_url(conn, viewer, &id).await?;
             let mut query = rev::table.filter(rev::note_id.eq(&note.id)).into_boxed();
             if let Some(before) = before {
@@ -181,14 +181,13 @@ fn check_size(body: &str, cw: Option<&str>) -> Result<(), ServerFnError> {
 }
 
 pub(crate) async fn edit(
+    user: &UserRow,
     id: String,
     expected_revision: i32,
     mut body: String,
     cw: Option<String>,
     allow_quotes: Option<bool>,
 ) -> Result<(), ServerFnError> {
-    let user = auth::mutation_user().await?;
-    auth::ensure_local_actor(&user)?;
     let cw = cw.filter(|s| !s.is_empty());
     check_size(&body, cw.as_deref())?;
     let execution = if !body.is_empty() {
@@ -217,7 +216,7 @@ pub(crate) async fn edit(
         }
         drop(conn);
         if previous != body {
-            let execution = text_plugin::prepare(&user, &mut body).await?;
+            let execution = text_plugin::prepare(user, &mut body).await?;
             check_size(&body, cw.as_deref())?;
             execution
         } else {

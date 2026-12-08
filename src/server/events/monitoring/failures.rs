@@ -1,5 +1,5 @@
-use super::require_admin;
 use crate::models::monitoring::{QueueFailure, QueueFailurePage};
+use crate::server::auth::request::Admin;
 use crate::server::{auth, db, schema::federation_deliveries as f};
 use chrono::{DateTime, TimeDelta, Utc};
 use diesel::{dsl::exists, prelude::*};
@@ -26,8 +26,10 @@ type FailureRow = (
     bool,
 );
 
-pub(crate) async fn failures(before: Option<i64>) -> Result<QueueFailurePage, ServerFnError> {
-    require_admin().await?;
+pub(crate) async fn failures(
+    _admin: Admin,
+    before: Option<i64>,
+) -> Result<QueueFailurePage, ServerFnError> {
     let mut conn = db::connection().await?;
     page(&mut conn, before).await
 }
@@ -52,8 +54,7 @@ async fn page(
 
 /// Reads the current state even after a retry or successful delivery cleared
 /// the failure marker.
-pub(crate) async fn failure(sequence: i64) -> Result<QueueFailure, ServerFnError> {
-    require_admin().await?;
+pub(crate) async fn failure(_admin: Admin, sequence: i64) -> Result<QueueFailure, ServerFnError> {
     let mut conn = db::connection().await?;
     one(&mut conn, sequence).await
 }

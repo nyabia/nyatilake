@@ -1,7 +1,7 @@
 use super::ContextNotes;
 use crate::models::note::Attachment;
 use crate::server::{
-    accounts::UserRow,
+    accounts::AccountRow,
     db,
     media::row::MediaRow,
     note_row::NoteRow,
@@ -61,7 +61,7 @@ pub(super) async fn local_attachments(
     conn: &mut AsyncPgConnection,
     ids: &[&str],
     rows: &[NoteRow],
-    authors: &HashMap<String, UserRow>,
+    authors: &HashMap<String, AccountRow>,
 ) -> Result<HashMap<String, Vec<Attachment>>, ServerFnError> {
     let attachments = media::table
         .filter(media::note_id.eq_any(ids))

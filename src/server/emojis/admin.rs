@@ -3,6 +3,7 @@ use super::{
     storage::{install, install_new, lock_name},
     CATEGORY_MAX_CHARS,
 };
+use crate::server::auth::request::{Admin, AdminMutation};
 use crate::{
     models::emoji::{
         is_emoji_name, EmojiAdminPage, EmojiCategoryCount, EmojiImport, EmojiMetadata,
@@ -68,17 +69,12 @@ async fn metadata_for(
 }
 
 pub async fn admin_list(
+    _admin: Admin,
     after: Option<String>,
     q: Option<String>,
     category: Option<String>,
     uncategorized: bool,
 ) -> Result<EmojiAdminPage, ServerFnError> {
-    if !auth::require_user().await?.is_admin {
-        return Err(auth::error(
-            403,
-            "관리자만 이모지 메타데이터를 볼 수 있습니다.",
-        ));
-    }
     let term = q.as_deref().map(str::trim).filter(|term| !term.is_empty());
     if term.is_some_and(|term| term.chars().count() > 100) {
         return Ok(EmojiAdminPage::default());
@@ -145,10 +141,7 @@ pub(super) async fn load_page(
     })
 }
 
-pub async fn category_counts() -> Result<Vec<EmojiCategoryCount>, ServerFnError> {
-    if !auth::require_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이모지 분류를 볼 수 있습니다."));
-    }
+pub async fn category_counts(_admin: Admin) -> Result<Vec<EmojiCategoryCount>, ServerFnError> {
     let mut conn = db::connection().await?;
     load_category_counts(&mut conn).await.map_err(db::internal)
 }
@@ -169,13 +162,11 @@ pub(super) async fn load_category_counts(
 }
 
 pub async fn category_members(
+    _admin: Admin,
     q: Option<String>,
     category: Option<String>,
     uncategorized: bool,
 ) -> Result<Vec<String>, ServerFnError> {
-    if !auth::require_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이모지 분류를 볼 수 있습니다."));
-    }
     if category.is_some() == uncategorized {
         return Err(auth::error(400, "선택할 분류를 지정해 주세요."));
     }
@@ -200,13 +191,10 @@ pub async fn category_members(
     Ok(names)
 }
 
-pub(crate) async fn admin_metadata(name: String) -> Result<EmojiMetadata, ServerFnError> {
-    if !auth::require_user().await?.is_admin {
-        return Err(auth::error(
-            403,
-            "관리자만 이모지 메타데이터를 볼 수 있습니다.",
-        ));
-    }
+pub(crate) async fn admin_metadata(
+    _admin: Admin,
+    name: String,
+) -> Result<EmojiMetadata, ServerFnError> {
     let mut conn = db::connection().await?;
     metadata_for(&mut conn, &name)
         .await
@@ -214,10 +202,10 @@ pub(crate) async fn admin_metadata(name: String) -> Result<EmojiMetadata, Server
         .ok_or_else(|| auth::error(404, "등록된 이모지를 찾지 못했습니다."))
 }
 
-pub async fn import(input: EmojiImport) -> Result<EmojiMetadata, ServerFnError> {
-    if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이모지를 가져올 수 있습니다."));
-    }
+pub async fn import(
+    _admin: AdminMutation,
+    input: EmojiImport,
+) -> Result<EmojiMetadata, ServerFnError> {
     if !is_emoji_name(&input.name) {
         return Err(auth::error(
             400,
@@ -266,15 +254,10 @@ pub(super) async fn import_image(
 }
 
 pub async fn update_metadata(
+    _admin: AdminMutation,
     name: String,
     input: EmojiMetadataUpdate,
 ) -> Result<EmojiMetadata, ServerFnError> {
-    if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(
-            403,
-            "관리자만 이모지 메타데이터를 바꿀 수 있습니다.",
-        ));
-    }
     if !is_emoji_name(&name) {
         return Err(auth::error(
             400,
@@ -324,12 +307,10 @@ pub async fn update_metadata(
 }
 
 pub async fn update_categories(
+    _admin: AdminMutation,
     names: Vec<String>,
     category: Option<String>,
 ) -> Result<usize, ServerFnError> {
-    if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이모지 분류를 바꿀 수 있습니다."));
-    }
     let mut conn = db::connection().await?;
     apply_categories(&mut conn, names, category.as_deref()).await
 }
@@ -542,6 +523,7 @@ pub(super) fn import_metadata(input: &EmojiImport) -> Result<MetadataInput, Serv
     reason = "one parameter per upload query-string field"
 )]
 pub async fn upload(
+    _admin: AdminMutation,
     name: String,
     category: Option<String>,
     aliases: Option<String>,
@@ -551,9 +533,6 @@ pub async fn upload(
     allowed_roles: Option<String>,
     file: dioxus::fullstack::FileStream,
 ) -> Result<(), ServerFnError> {
-    if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(403, "관리자만 이모지를 등록할 수 있습니다."));
-    }
     if !is_emoji_name(&name) {
         return Err(auth::error(
             400,

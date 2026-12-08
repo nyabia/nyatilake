@@ -1,5 +1,5 @@
 use super::{
-    accounts::UserRow,
+    accounts::{AccountRow, UserRow},
     auth, db, media, outbox,
     schema::{accounts, blocks, media as files, misskey_profile_assets, site_settings},
 };
@@ -101,11 +101,10 @@ pub(super) async fn assign(
 }
 
 pub(crate) async fn set(
+    actor: &UserRow,
     slot: ProfileImage,
     media_id: Option<String>,
 ) -> Result<Account, ServerFnError> {
-    let actor = auth::mutation_user().await?;
-    auth::ensure_local_actor(&actor)?;
     let mut conn = db::connection().await?;
 
     (*conn)
@@ -113,8 +112,8 @@ pub(crate) async fn set(
             let account = accounts::table
                 .find(&actor.id)
                 .for_update()
-                .select(UserRow::as_select())
-                .first(conn)
+                .select(AccountRow::as_select())
+                .first::<AccountRow>(conn)
                 .await
                 .map_err(db::internal)?;
 
@@ -185,8 +184,8 @@ pub(crate) async fn set(
 
             Ok(accounts::table
                 .find(&actor.id)
-                .select(UserRow::as_select())
-                .first(conn)
+                .select(AccountRow::as_select())
+                .first::<AccountRow>(conn)
                 .await
                 .map_err(db::internal)?
                 .account(false))
@@ -322,7 +321,7 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
 
     match result {
         Ok(Some(_)) if identicon => default_picture(&path, username.contains('.')),
-        Ok(Some(Avatar { id: Some(id), .. })) => media::serve_media(id, headers, false).await,
+        Ok(Some(Avatar { id: Some(id), .. })) => media::serve_media(id, headers).await,
         Ok(Some(Avatar { pending: false, .. })) => (
             StatusCode::FOUND,
             [

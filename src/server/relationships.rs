@@ -1,7 +1,7 @@
 pub mod follows;
 
 use super::{
-    accounts::UserRow,
+    accounts::{AccountRow, UserRow},
     auth, db, notifications, outbox,
     schema::{
         account_follow_policies, accounts, blocks, federation_actors,
@@ -200,9 +200,7 @@ pub async fn set_as(
     get_as(&current.id, &target).await
 }
 
-pub async fn set_locked(locked: bool) -> Result<bool, ServerFnError> {
-    let user = auth::mutation_user().await?;
-    auth::ensure_local_actor(&user)?;
+pub async fn set_locked(user: &UserRow, locked: bool) -> Result<bool, ServerFnError> {
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {
@@ -244,13 +242,15 @@ pub async fn set_locked(locked: bool) -> Result<bool, ServerFnError> {
         .map_err(|e| e.0)
 }
 
-pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, ServerFnError> {
-    let user = auth::require_user().await?;
+pub async fn requests(
+    viewer: &str,
+    before: Option<String>,
+) -> Result<FollowRequestPage, ServerFnError> {
     let mut conn = db::connection().await?;
 
     let mut query = requests_table::table
         .inner_join(accounts::table.on(accounts::id.eq(requests_table::follower_id)))
-        .filter(requests_table::followee_id.eq(&user.id))
+        .filter(requests_table::followee_id.eq(viewer))
         .filter(requests_table::state.eq("pending"))
         .filter(accounts::is_suspended.eq(false))
         .filter(diesel::dsl::not(federation_has_rule(
@@ -270,14 +270,14 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
         .limit(31)
         .select((
             requests_table::request_id,
-            UserRow::as_select(),
+            AccountRow::as_select(),
             exists(
                 follow_rows::table
-                    .filter(follow_rows::follower_id.eq(&user.id))
+                    .filter(follow_rows::follower_id.eq(viewer))
                     .filter(follow_rows::followee_id.eq(accounts::id)),
             ),
         ))
-        .load::<(String, UserRow, bool)>(&mut conn)
+        .load::<(String, AccountRow, bool)>(&mut conn)
         .await
         .map_err(db::internal)?;
 
@@ -306,17 +306,18 @@ pub async fn requests(before: Option<String>) -> Result<FollowRequestPage, Serve
         .map_err(db::internal)?;
     super::federation::actor::apply_remote_avatars(
         &mut conn,
-        Some(&user.id),
+        Some(viewer),
         items.iter_mut().map(|item| &mut item.account),
     )
     .await;
     Ok(FollowRequestPage { items, next_cursor })
 }
 
-pub async fn respond(request_id: String, approve: bool) -> Result<(), ServerFnError> {
-    let user = auth::mutation_user().await?;
-    auth::ensure_local_actor(&user)?;
-
+pub async fn respond(
+    user: &UserRow,
+    request_id: String,
+    approve: bool,
+) -> Result<(), ServerFnError> {
     let request_id = uuid::Uuid::parse_str(&request_id)
         .map_err(|_| auth::error(400, "팔로우 요청 ID가 올바르지 않습니다."))?
         .to_string();

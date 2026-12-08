@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod readability;
+mod route_auth;
 mod server_api;
 
 fn collect_files(path: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -37,7 +38,12 @@ fn collect_files(path: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-fn lint_file(path: &Path, workspace: &Path, server_api: &mut server_api::ServerApi) -> Vec<usize> {
+fn lint_file(
+    path: &Path,
+    workspace: &Path,
+    server_api: &mut server_api::ServerApi,
+    route_errors: &mut usize,
+) -> Vec<usize> {
     let Ok(source) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -49,6 +55,20 @@ fn lint_file(path: &Path, workspace: &Path, server_api: &mut server_api::ServerA
         return Vec::new();
     };
     server_api.inspect(workspace, path, &file);
+    if path
+        .strip_prefix(workspace)
+        .unwrap_or(path)
+        .starts_with("src")
+    {
+        for line in route_auth::violations(&file) {
+            *route_errors += 1;
+            eprintln!(
+                "{}:{line}: error: {} — 서버 함수에 HTTP 메서드와 일치하는 인증 정책을 선언하세요.",
+                path.display(),
+                route_auth::RULE,
+            );
+        }
+    }
     readability::warnings(&source, &file)
 }
 
@@ -70,8 +90,9 @@ fn main() -> ExitCode {
     let mut server_api = server_api::ServerApi::default();
 
     let mut total = 0usize;
+    let mut route_errors = 0;
     for path in &files {
-        for line in lint_file(path, &workspace, &mut server_api) {
+        for line in lint_file(path, &workspace, &mut server_api, &mut route_errors) {
             total += 1;
             println!(
                 "{}:{line}: warning: {} — 빈 줄 없이 {}개 문장이 이어집니다. 역할이 바뀌는 문장 앞에서 문단을 나누세요.",
@@ -80,7 +101,7 @@ fn main() -> ExitCode {
         }
     }
     println!("nyatilake-lints: {total} warnings ({})", readability::RULE);
-    let errors = server_api.report(&workspace);
+    let errors = server_api.report(&workspace) + route_errors;
     if errors > 0 {
         eprintln!("nyatilake-lints: {errors} errors");
         ExitCode::FAILURE

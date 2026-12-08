@@ -1,4 +1,5 @@
 use super::{auth, db, update_fields};
+use crate::server::accounts::UserRow;
 use crate::{
     contracts::profile_extensions::{Change, Editor, Field},
     extensions::{Manifest, PROFILE},
@@ -37,9 +38,7 @@ fn editable_fields(manifests: Vec<Manifest>) -> BTreeMap<String, Field> {
     fields
 }
 
-pub(crate) async fn editor() -> Result<Editor, ServerFnError> {
-    let user = auth::require_user().await?;
-    auth::ensure_local_actor(&user)?;
+pub(crate) async fn editor(user: &UserRow) -> Result<Editor, ServerFnError> {
     let mut conn = db::connection().await?;
     let fields = editable_fields(active_manifests(&mut conn).await?);
     let profile_fields = crate::server::profile_fields::editor(&mut conn, &user.id).await?;
@@ -51,12 +50,12 @@ pub(crate) async fn editor() -> Result<Editor, ServerFnError> {
 }
 
 pub(crate) async fn save(
+    user: UserRow,
     name: String,
     bio: String,
     revision: i64,
     changes: Vec<Change>,
 ) -> Result<Account, ServerFnError> {
-    let user = auth::mutation_user().await?;
     let edit = Edit::Declared {
         revision,
         changes: &changes,

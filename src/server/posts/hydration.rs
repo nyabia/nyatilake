@@ -10,7 +10,7 @@ use crate::models::{
     note_id::note_path_id,
 };
 use crate::server::{
-    accounts::UserRow,
+    accounts::AccountRow,
     auth, db, emojis, federation,
     feeds::global,
     note_access::{parse_visibility, visible_notes, visible_to},
@@ -219,8 +219,8 @@ async fn hydrate_with_context(
         .collect();
     let users = accounts::table
         .filter(accounts::id.eq_any(&author_ids))
-        .select(UserRow::as_select())
-        .load::<UserRow>(conn)
+        .select(AccountRow::as_select())
+        .load::<AccountRow>(conn)
         .await
         .map_err(db::internal)?;
     let user_map: HashMap<_, _> = users.into_iter().map(|u| (u.id.clone(), u)).collect();

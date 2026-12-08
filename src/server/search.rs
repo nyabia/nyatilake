@@ -1,12 +1,15 @@
 use super::{
-    accounts::UserRow,
+    accounts::AccountRow,
     auth, db, feeds, note_access,
     schema::{accounts, blocks, federation_objects, follows, mutes, notes},
     sql::{coalesce_text, federation_has_rule, lower},
 };
 use crate::models::{
-    account::Account,
-    search::{SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT},
+    account::{Account, AvatarSubject},
+    search::{
+        MentionSuggestion, SearchKind, SearchResults, MENTION_SUGGESTION_LIMIT,
+        NOTE_SEARCH_URL_LIMIT,
+    },
 };
 use diesel::{
     prelude::*,
@@ -18,11 +21,11 @@ use std::collections::HashSet;
 use url::Url;
 
 pub async fn find(
+    viewer: &str,
     q: String,
     kind: SearchKind,
     before: Option<String>,
 ) -> Result<SearchResults, ServerFnError> {
-    let user = auth::require_user().await?;
     let term = q.trim();
     let url = if kind == SearchKind::Notes {
         note_search_url(term)
@@ -44,8 +47,8 @@ pub async fn find(
 
     let mut conn = db::connection().await?;
     if kind == SearchKind::Notes {
-        let query = matching_notes(&user.id, term, url);
-        let page = feeds::page(&mut conn, query, before, Some(&user.id)).await?;
+        let query = matching_notes(viewer, term, url);
+        let page = feeds::page(&mut conn, query, before, Some(viewer)).await?;
 
         return Ok(SearchResults {
             notes: page.items,
@@ -54,15 +57,15 @@ pub async fn find(
         });
     }
 
-    let mut query = visible_accounts(&user.id);
+    let mut query = visible_accounts(viewer);
     let handle = term.trim_start_matches('@').to_lowercase();
 
     if let Some((name, host)) = handle.split_once('@') {
         query = query
-            .filter(accounts::username.eq(name.to_owned()))
-            .filter(accounts::host.eq(host.to_owned()));
+            .filter(lower(accounts::username).eq(name.to_owned()))
+            .filter(lower(accounts::host.assume_not_null()).eq(host.to_owned()));
     } else if term.starts_with('@') {
-        query = query.filter(accounts::username.eq(handle));
+        query = query.filter(lower(accounts::username).eq(handle));
     } else {
         let prefix = escaped_prefix(&handle);
         query = query.filter(
@@ -79,8 +82,8 @@ pub async fn find(
     let mut rows = query
         .order(accounts::id.desc())
         .limit(21)
-        .select(UserRow::as_select())
-        .load::<UserRow>(&mut conn)
+        .select(AccountRow::as_select())
+        .load::<AccountRow>(&mut conn)
         .await
         .map_err(db::internal)?;
 
@@ -89,7 +92,7 @@ pub async fn find(
     let next_cursor = more.then(|| rows.last().expect("non-empty page").id.clone());
 
     Ok(SearchResults {
-        accounts: with_relationships(&mut conn, &user.id, &rows).await?,
+        accounts: with_relationships(&mut conn, viewer, &rows).await?,
         next_cursor,
         ..Default::default()
     })
@@ -211,7 +214,7 @@ fn escaped_prefix(handle: &str) -> String {
 async fn with_relationships(
     conn: &mut AsyncPgConnection,
     viewer: &str,
-    rows: &[UserRow],
+    rows: &[AccountRow],
 ) -> Result<Vec<Account>, ServerFnError> {
     let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
     let following: HashSet<_> = follows::table
@@ -230,29 +233,29 @@ async fn with_relationships(
     super::emojis::name::apply(conn, accounts.iter_mut())
         .await
         .map_err(db::internal)?;
+    super::federation::actor::apply_remote_avatars(conn, Some(viewer), &mut accounts).await;
     Ok(accounts)
 }
 
-pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnError> {
-    let viewer = auth::require_user().await?;
+pub async fn suggest_mentions(
+    viewer: &str,
+    query: String,
+) -> Result<Vec<MentionSuggestion>, ServerFnError> {
     let handle = query.trim().trim_start_matches('@').to_ascii_lowercase();
-    if handle.is_empty() || handle.len() > 320 || handle.chars().any(char::is_whitespace) {
+    if handle.is_empty()
+        || handle.len() > nyatilake_mfm::MAX_ACCT_BYTES
+        || handle.chars().any(char::is_whitespace)
+    {
         return Ok(Vec::new());
     }
 
-    let mut candidates = visible_accounts(&viewer.id);
-
-    if let Some((username, host)) = handle.split_once('@') {
+    let local_host = if handle.contains('@') {
         let local = url::Url::parse(&super::federation::origin()).map_err(db::internal)?;
-        let local_host = local[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
-        candidates = candidates
-            .filter(accounts::username.eq(username.to_owned()))
-            .filter(
-                lower(coalesce_text(accounts::host, local_host.clone())).like(escaped_prefix(host)),
-            );
+        local[url::Position::BeforeHost..url::Position::AfterPort].to_owned()
     } else {
-        candidates = candidates.filter(lower(accounts::username).like(escaped_prefix(&handle)));
-    }
+        String::new()
+    };
+    let candidates = mention_candidates(viewer, &handle, &local_host);
 
     let mut conn = db::connection().await?;
     let rows = candidates
@@ -261,36 +264,158 @@ pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnErr
             accounts::host.asc().nulls_first(),
             accounts::id.asc(),
         ))
-        .limit(8)
-        .select(UserRow::as_select())
-        .load(&mut conn)
+        .limit(MENTION_SUGGESTION_LIMIT as i64)
+        .select((
+            accounts::id,
+            accounts::username,
+            accounts::display_name,
+            accounts::host,
+            accounts::avatar_media_id,
+            accounts::extension_properties,
+        ))
+        .load::<(
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            serde_json::Value,
+        )>(&mut conn)
         .await
         .map_err(db::internal)?;
 
-    let mut accounts = with_relationships(&mut conn, &viewer.id, &rows).await?;
     let remote_ids: Vec<_> = rows
         .iter()
-        .filter(|row| row.host.is_some())
-        .map(|row| row.id.as_str())
+        .filter(|(_, _, _, host, _, _)| host.is_some())
+        .map(|(id, _, _, _, _, _)| id.as_str())
         .collect();
     let mut avatars =
-        super::federation::actor::cached_avatar_urls(&mut conn, Some(&viewer.id), &remote_ids)
+        super::federation::actor::cached_avatar_urls(&mut conn, Some(viewer), &remote_ids)
             .await
             .map_err(db::internal)?;
-    for account in &mut accounts {
-        if account.host.is_some() {
-            account.avatar_url = avatars.remove(&account.id);
-        } else if let Some(src) = &mut account.avatar_url {
-            src.push_str("?local=true");
-        }
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, username, display_name, host, avatar_media_id, properties)| {
+                let avatar_url = if host.is_some() {
+                    avatars.remove(&id)
+                } else {
+                    avatar_media_id.as_deref().map(super::accounts::media_url)
+                };
+                mention_suggestion(username, display_name, host, avatar_url, &properties)
+            },
+        )
+        .collect())
+}
+
+fn mention_suggestion(
+    username: String,
+    display_name: String,
+    host: Option<String>,
+    avatar_url: Option<String>,
+    properties: &serde_json::Value,
+) -> MentionSuggestion {
+    let avatar = AvatarSubject::new(
+        &username,
+        &display_name,
+        avatar_url,
+        host,
+        super::federation::properties::public_projection(properties),
+    );
+    MentionSuggestion {
+        username,
+        display_name,
+        avatar,
     }
-    Ok(accounts)
+}
+
+fn mention_candidates(
+    viewer: &str,
+    handle: &str,
+    local_host: &str,
+) -> accounts::BoxedQuery<'static, diesel::pg::Pg> {
+    let candidates = visible_accounts(viewer);
+    if let Some((username, host)) = handle.split_once('@') {
+        candidates
+            .filter(lower(accounts::username).eq(username.to_owned()))
+            .filter(
+                lower(coalesce_text(accounts::host, local_host.to_owned()))
+                    .like(escaped_prefix(host)),
+            )
+    } else {
+        candidates.filter(lower(accounts::username).like(escaped_prefix(handle)))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use diesel_async::AsyncConnection;
+
+    #[test]
+    fn suggestion_preserves_public_avatar_properties_and_handle() {
+        let suggestion = mention_suggestion(
+            "Cat".into(),
+            "Cat".into(),
+            Some("example.test".into()),
+            None,
+            &serde_json::json!({
+                "https://misskey-hub.net/ns#isCat": true,
+                "https://example.test/ns#decoration": "star",
+                "password_hash": "secret",
+                "https://example.test/ns#nested": {"secret": true}
+            }),
+        );
+        assert_eq!(suggestion.handle(), "Cat@example.test");
+        assert_eq!(
+            suggestion
+                .avatar
+                .extension_properties
+                .get("https://misskey-hub.net/ns#isCat"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            suggestion
+                .avatar
+                .extension_properties
+                .get("https://example.test/ns#decoration"),
+            Some(&serde_json::json!("star"))
+        );
+        assert!(!suggestion
+            .avatar
+            .extension_properties
+            .contains_key("password_hash"));
+        assert!(!suggestion
+            .avatar
+            .extension_properties
+            .contains_key("https://example.test/ns#nested"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn mention_suggestions_match_mixed_case_username_with_host() {
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        diesel::insert_into(accounts::table)
+            .values((
+                accounts::id.eq("suggest_mixed_case"),
+                accounts::username.eq("MixedCase"),
+                accounts::display_name.eq("Mixed Case"),
+                accounts::host.eq(Some("example.test")),
+                accounts::password_hash.eq("!"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let ids = mention_candidates("suggest_viewer", "mixedcase@example", "local.test")
+            .select(accounts::id)
+            .load::<String>(&mut conn)
+            .await
+            .unwrap();
+        assert!(ids.contains(&"suggest_mixed_case".to_owned()));
+    }
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]

@@ -616,31 +616,35 @@ pub(super) async fn store_mentions(
     let users = accounts::table
         .filter(accounts::username.eq_any(usernames))
         .filter(accounts::is_suspended.eq(false))
-        .select(UserRow::as_select())
-        .load::<UserRow>(conn)
+        .select((accounts::id, accounts::username, accounts::host))
+        .load::<(String, String, Option<String>)>(conn)
         .await
         .map_err(db::internal)?;
 
-    for user in users {
-        if !handles.contains(&user.account(false).handle().to_ascii_lowercase())
-            || relationship_blocked(conn, author_id, &user.id).await?
-            || !can_view_note_with(conn, Some(&user.id), note_id).await?
+    for (id, username, host) in users {
+        let handle = match host {
+            Some(host) => format!("{username}@{host}"),
+            None => username,
+        };
+        if !handles.contains(&handle.to_ascii_lowercase())
+            || relationship_blocked(conn, author_id, &id).await?
+            || !can_view_note_with(conn, Some(&id), note_id).await?
         {
             continue;
         }
         diesel::insert_into(note_mentions::table)
             .values((
                 note_mentions::note_id.eq(note_id),
-                note_mentions::account_id.eq(&user.id),
+                note_mentions::account_id.eq(&id),
             ))
             .on_conflict_do_nothing()
             .execute(conn)
             .await
             .map_err(db::internal)?;
-        if notify_except.is_some_and(|(primary, direct)| {
-            primary != Some(user.id.as_str()) && !direct.contains(&user.id)
-        }) {
-            notify(conn, &user.id, author_id, "mention", Some(note_id), "").await?;
+        if notify_except
+            .is_some_and(|(primary, direct)| primary != Some(id.as_str()) && !direct.contains(&id))
+        {
+            notify(conn, &id, author_id, "mention", Some(note_id), "").await?;
         }
     }
     Ok(())

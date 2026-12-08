@@ -60,13 +60,8 @@ pub(super) fn note(note: &Note, viewer: Option<&str>) -> Option<ShareMetadata> {
                     )
             })
             .find_map(|a| {
-                let path = a.preview_url.as_deref()?;
-                (!a.id.is_empty()
-                    && a.id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                    && path == format!("/media/{}/preview", a.id))
-                .then(|| path.to_owned())
+                (a.preview_url.is_some() && crate::server::media::valid_media_id(&a.id))
+                    .then(|| format!("/media/{}/preview", a.id))
             })
     } else {
         None

@@ -4,6 +4,8 @@
 )]
 
 use crate::models::{note::Attachment, site::SiteInfo};
+#[cfg(feature = "server")]
+use crate::server::auth::request::{AdminMutation, MemberMutation};
 use dioxus::fullstack::FileStream;
 use dioxus::prelude::*;
 
@@ -17,13 +19,14 @@ pub(crate) enum UploadRejection {
     UnsupportedMedia,
 }
 
-#[post("/api/media/upload?high_quality&expected_account_id")]
+#[post("/api/media/upload?high_quality&expected_account_id", member: MemberMutation)]
 pub async fn upload_media(
     high_quality: Option<bool>,
     expected_account_id: Option<String>,
     file: FileStream,
 ) -> Result<Attachment, ServerFnError> {
     crate::server::media::upload(
+        member.user(),
         file,
         high_quality.unwrap_or(false),
         expected_account_id.as_deref(),
@@ -31,12 +34,12 @@ pub async fn upload_media(
     .await
 }
 
-#[post("/api/admin/site/icon")]
+#[post("/api/admin/site/icon", admin: AdminMutation)]
 pub async fn upload_site_icon(file: FileStream) -> Result<SiteInfo, ServerFnError> {
-    crate::server::site_icon::upload(file).await
+    crate::server::site_icon::upload(admin, file).await
 }
 
-#[post("/api/admin/emojis/{name}?category&aliases&license&sensitive&local_only&allowed_roles")]
+#[post("/api/admin/emojis/{name}?category&aliases&license&sensitive&local_only&allowed_roles", admin: AdminMutation)]
 pub async fn register_emoji(
     name: String,
     category: Option<String>,
@@ -48,6 +51,7 @@ pub async fn register_emoji(
     file: FileStream,
 ) -> Result<(), ServerFnError> {
     crate::server::emojis::upload(
+        admin,
         name,
         category,
         aliases,

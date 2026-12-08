@@ -173,10 +173,6 @@ pub(crate) async fn retract_share_notice(
     Ok(())
 }
 
-pub async fn read_notifications() -> Result<(), ServerFnError> {
-    read_notifications_as(auth::mutation_user().await?).await
-}
-
 pub async fn read_notifications_as(user: UserRow) -> Result<(), ServerFnError> {
     auth::ensure_local_actor(&user)?;
     let mut conn = db::connection().await?;

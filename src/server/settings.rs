@@ -57,9 +57,9 @@ pub async fn used_bytes(
         .map_err(db::internal)
 }
 
-async fn for_user(user: UserRow) -> Result<UserSettings, ServerFnError> {
+pub(crate) async fn for_user(user: &UserRow) -> Result<UserSettings, ServerFnError> {
     let mut conn = db::connection().await?;
-    let quota = effective_quota(&mut conn, &user).await?;
+    let quota = effective_quota(&mut conn, user).await?;
     let used = used_bytes(&mut conn, &user.id).await?;
     let follow_locked = super::relationships::follow_approval_required(&mut conn, &user.id)
         .await
@@ -79,14 +79,6 @@ async fn for_user(user: UserRow) -> Result<UserSettings, ServerFnError> {
     })
 }
 
-pub async fn get() -> Result<UserSettings, ServerFnError> {
-    for_user(auth::require_user().await?).await
-}
-
-pub async fn update(input: UpdateSettings) -> Result<UserSettings, ServerFnError> {
-    update_as(input, auth::mutation_user().await?).await
-}
-
 pub async fn update_as(
     input: UpdateSettings,
     user: UserRow,
@@ -98,15 +90,15 @@ pub async fn update_as(
         None,
     )
     .await?;
-    for_user(user).await
+    for_user(&user).await
 }
 
 pub async fn update_profile(
+    user: UserRow,
     display_name: String,
     bio: String,
     is_cat: Option<bool>,
 ) -> Result<Account, ServerFnError> {
-    let user = auth::mutation_user().await?;
     Ok(update_fields(
         user,
         Some((&display_name, &bio)),
@@ -117,8 +109,10 @@ pub async fn update_profile(
     .account(false))
 }
 
-pub async fn update_display(display_mode: DisplayMode) -> Result<DisplayMode, ServerFnError> {
-    let user = auth::mutation_user().await?;
+pub async fn update_display(
+    user: UserRow,
+    display_mode: DisplayMode,
+) -> Result<DisplayMode, ServerFnError> {
     Ok(update_fields(user, None, Some(display_mode), None)
         .await?
         .display_mode())
@@ -138,12 +132,13 @@ pub(crate) async fn preferences_for(user_id: &str) -> Result<AccountPreferences,
 }
 
 pub async fn update_mobile_primary_feed(
+    viewer: &str,
     feed: FeedKind,
     expected_account_id: Option<&str>,
 ) -> Result<FeedKind, ServerFnError> {
-    let user = auth::mutation_user_for(expected_account_id).await?;
+    auth::require_expected_account(viewer, expected_account_id)?;
     let mut conn = db::connection().await?;
-    store_mobile_primary_feed(&mut conn, &user.id, feed).await?;
+    store_mobile_primary_feed(&mut conn, viewer, feed).await?;
     Ok(feed)
 }
 
@@ -190,10 +185,9 @@ async fn store_mobile_primary_feed(
 /// Stores only the preference column; appearance and every other preference
 /// keep their committed values.
 pub async fn update_default_visibility(
+    user: &UserRow,
     default_visibility: Option<Visibility>,
 ) -> Result<UserSettings, ServerFnError> {
-    let user = auth::mutation_user().await?;
-    auth::ensure_local_actor(&user)?;
     let stored = default_visibility.map(visibility_name);
 
     let mut conn = db::connection().await?;
@@ -296,9 +290,10 @@ async fn read_preferences(
     })
 }
 
-pub async fn update_appearance(input: Appearance) -> Result<Appearance, ServerFnError> {
-    let user = auth::mutation_user().await?;
-    auth::ensure_local_actor(&user)?;
+pub async fn update_appearance(
+    viewer: &str,
+    input: Appearance,
+) -> Result<Appearance, ServerFnError> {
     let accent_color = input
         .accent_color
         .as_deref()
@@ -311,7 +306,7 @@ pub async fn update_appearance(input: Appearance) -> Result<Appearance, ServerFn
 
     let mut conn = db::connection().await?;
     let (theme, accent_color, font_size) =
-        store_appearance(&mut conn, &user.id, theme, accent_color, font_size).await?;
+        store_appearance(&mut conn, viewer, theme, accent_color, font_size).await?;
 
     Ok(Appearance {
         theme: theme_from_db(&theme),
@@ -508,15 +503,11 @@ async fn update_fields(
         .map_err(|e| e.0)
 }
 
-pub async fn set_quota(username: String, quota: AccountMediaQuota) -> Result<(), ServerFnError> {
-    let user = auth::mutation_user().await?;
-    if !user.is_admin {
-        return Err(auth::error(
-            403,
-            "관리자만 누적 용량 한도를 변경할 수 있습니다.",
-        ));
-    }
-
+pub async fn set_quota(
+    _admin: auth::request::AdminMutation,
+    username: String,
+    quota: AccountMediaQuota,
+) -> Result<(), ServerFnError> {
     let bytes = match quota {
         AccountMediaQuota::Bytes(n) if n >= 0 => Some(n),
         AccountMediaQuota::Bytes(_) => {

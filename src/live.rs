@@ -1,3 +1,5 @@
+#[cfg(feature = "server")]
+use crate::server::auth::request::Member;
 use dioxus::fullstack::ServerEvents;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -50,9 +52,9 @@ impl LiveEvent {
     }
 }
 
-#[get("/api/stream")]
+#[get("/api/stream", member: Member)]
 pub async fn stream_updates() -> Result<ServerEvents<LiveEvent>, ServerFnError> {
-    crate::server::events::stream().await
+    crate::server::events::stream(member).await
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]

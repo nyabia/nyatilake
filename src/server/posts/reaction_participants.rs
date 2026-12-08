@@ -5,7 +5,7 @@ use crate::server::{
 use crate::{
     models::note::ReactionParticipantPage,
     server::{
-        accounts::UserRow,
+        accounts::AccountRow,
         auth, db, emojis, federation,
         schema::{accounts, follows, notes, reactions},
         sql::federation_has_rule,
@@ -22,17 +22,10 @@ pub(crate) async fn list(
     note_id: String,
     emoji: String,
     before: Option<String>,
+    viewer: Option<&str>,
 ) -> Result<ReactionParticipantPage, ServerFnError> {
-    let viewer = auth::current_user().await?;
     let mut conn = db::connection().await?;
-    page(
-        &mut conn,
-        &note_id,
-        &emoji,
-        before.as_deref(),
-        viewer.as_ref().map(|user| user.id.as_str()),
-    )
-    .await
+    page(&mut conn, &note_id, &emoji, before.as_deref(), viewer).await
 }
 
 async fn page(
@@ -79,8 +72,8 @@ async fn page(
     let mut rows = query
         .order(reactions::account_id.desc())
         .limit(PAGE_SIZE + 1)
-        .select((UserRow::as_select(), following))
-        .load::<(UserRow, bool)>(conn)
+        .select((AccountRow::as_select(), following))
+        .load::<(AccountRow, bool)>(conn)
         .await
         .map_err(db::internal)?;
     if rows.is_empty() {

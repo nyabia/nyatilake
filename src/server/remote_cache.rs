@@ -21,7 +21,7 @@ use diesel::{
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use dioxus::server::axum::{
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use sha2::{Digest, Sha256};
@@ -61,31 +61,22 @@ pub(in crate::server) struct Cached {
 }
 
 impl Cached {
-    /// Serve the entry. `direct` issues a 307 to the object's permanent
-    /// unsigned public link for a public-cohort key; restricted keys stream
-    /// whatever the caller passes, so authorization is never bypassed by a
-    /// link. The redirect stays `no-store`: the route is policy-checked.
+    /// Public display follows the instance setting; restricted objects never redirect.
     pub(in crate::server) async fn respond(
         &self,
         headers: &HeaderMap,
-        direct: bool,
     ) -> Result<Response, StatusCode> {
-        if direct && self.key.starts_with(PUBLIC_PREFIX) {
-            let location =
-                media::public_object_url(&self.key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            return Ok((
-                StatusCode::TEMPORARY_REDIRECT,
-                [
-                    (header::LOCATION, location.to_string()),
-                    (header::CACHE_CONTROL, "private, no-store".to_owned()),
-                ],
-            )
-                .into_response());
-        }
-        if self.key.starts_with(PUBLIC_PREFIX) && self.mime.starts_with("image/") {
-            return media::revalidate::stored(&self.key, &self.mime, self.size, headers)
-                .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
+        if self.key.starts_with(PUBLIC_PREFIX) {
+            if let Some(response) =
+                media::direct_redirect(&self.key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            {
+                return Ok(response);
+            }
+            if self.mime.starts_with("image/") {
+                return media::revalidate::stored(&self.key, &self.mime, self.size, headers)
+                    .await
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
+            }
         }
         media::stream_body(&self.key, &self.mime, self.size, headers)
             .await
@@ -106,12 +97,6 @@ impl Cached {
     }
 }
 
-#[derive(serde::Deserialize)]
-pub(in crate::server) struct LocalMedia {
-    #[serde(default)]
-    pub local: bool,
-}
-
 pub(in crate::server) async fn respond_public_cached(
     scope: &str,
     source: &str,
@@ -119,10 +104,9 @@ pub(in crate::server) async fn respond_public_cached(
 ) -> Response {
     let id = public_id(scope, source);
     match load(&id).await {
-        Ok(Some(entry)) if entry.fresh => Cached::from(entry)
-            .respond(headers, false)
-            .await
-            .into_response(),
+        Ok(Some(entry)) if entry.fresh => {
+            Cached::from(entry).respond(headers).await.into_response()
+        }
         Ok(_) => StatusCode::NOT_FOUND.into_response(),
         Err(status) => status.into_response(),
     }
@@ -408,6 +392,7 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
 mod tests {
     use super::*;
     use diesel::dsl::exists;
+    use dioxus::server::axum::http::header;
 
     #[test]
     fn identity_binds_visibility_scope_and_source() {
@@ -473,15 +458,14 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated NYATILAKE_TEST_DATABASE_URL and a live Silo via S3_* and S3_PUBLIC_BASE_URL (see Config)"]
+    #[ignore = "requires isolated NYATILAKE_TEST_DATABASE_URL and a live Silo via S3_*; run with and without S3_PUBLIC_BASE_URL"]
     async fn cohorts_serve_publish_and_expire_through_one_operator() {
         use super::super::config::Config;
         use clap::Parser;
 
         let database =
             std::env::var("NYATILAKE_TEST_DATABASE_URL").expect("isolated test database");
-        let public_base =
-            std::env::var("S3_PUBLIC_BASE_URL").expect("public base for direct-mode assertions");
+        let public_base = std::env::var("S3_PUBLIC_BASE_URL").unwrap_or_default();
         let config = Config::parse_from(["test", "--database-url", &database]);
         let _ = super::super::CONFIG.set(config);
         let configured = super::super::config();
@@ -517,49 +501,49 @@ mod tests {
             expected
         );
 
-        let proxied = respond_public_cached("profile/1", &source, &HeaderMap::new()).await;
-        assert_eq!(proxied.status(), StatusCode::OK);
-        assert!(proxied.headers().get(header::LOCATION).is_none());
-        assert_eq!(proxied.headers()[header::CONTENT_TYPE], "image/webp");
-        assert_eq!(proxied.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-        assert_eq!(
-            proxied.headers()[header::CACHE_CONTROL],
-            "private, no-cache"
-        );
-        let mut conditional = HeaderMap::new();
-        conditional.insert(
-            header::IF_NONE_MATCH,
-            proxied.headers()[header::ETAG].clone(),
-        );
-        let reused = entry.respond(&conditional, false).await.unwrap();
-        assert_eq!(reused.status(), StatusCode::NOT_MODIFIED);
-
-        // Direct mode: query-free plain link, identical across calls.
-        let first = entry.respond(&HeaderMap::new(), true).await.unwrap();
-        let second = entry.respond(&HeaderMap::new(), true).await.unwrap();
-        assert_eq!(first.status(), StatusCode::TEMPORARY_REDIRECT);
-        let location = first.headers()[header::LOCATION]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        assert!(!location.contains('?'), "{location}");
-        assert!(location.starts_with(public_base.trim_end_matches('/')));
-        assert_eq!(
-            second.headers()[header::LOCATION].to_str().unwrap(),
-            location
-        );
-        assert_eq!(first.headers()[header::CACHE_CONTROL], "private, no-store");
-        let fetched = reqwest::get(&location)
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        assert_eq!(fetched.headers()[header::CONTENT_TYPE], "image/webp");
-        assert_eq!(
-            fetched.headers()[header::CACHE_CONTROL],
-            "public, max-age=300"
-        );
-        assert_eq!(fetched.bytes().await.unwrap().as_ref(), expected);
+        let response = respond_public_cached("profile/1", &source, &HeaderMap::new()).await;
+        if public_base.is_empty() {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(response.headers().get(header::LOCATION).is_none());
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-cache"
+            );
+            let mut conditional = HeaderMap::new();
+            conditional.insert(
+                header::IF_NONE_MATCH,
+                response.headers()[header::ETAG].clone(),
+            );
+            let reused = entry.respond(&conditional).await.unwrap();
+            assert_eq!(reused.status(), StatusCode::NOT_MODIFIED);
+        } else {
+            let canonical = entry.respond(&HeaderMap::new()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+            let location = response.headers()[header::LOCATION].to_str().unwrap();
+            assert!(!location.contains('?'), "{location}");
+            assert!(location.starts_with(public_base.trim_end_matches('/')));
+            assert_eq!(canonical.headers()[header::LOCATION], location);
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            let fetched = reqwest::get(location)
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            assert_eq!(fetched.headers()[header::CONTENT_TYPE], "image/webp");
+            assert_eq!(
+                fetched.headers()[header::CACHE_CONTROL],
+                "public, max-age=300"
+            );
+            assert_eq!(fetched.bytes().await.unwrap().as_ref(), expected);
+        }
 
         let restricted = get_or_fill(
             "profile/1",
@@ -572,8 +556,7 @@ mod tests {
         assert!(restricted.key.starts_with("remote-cache/"));
         assert!(!restricted.key.starts_with("remote-cache/public/"));
         assert_ne!(restricted.key, entry.key);
-        // Restricted keys get no link even in direct mode.
-        let guarded = restricted.respond(&HeaderMap::new(), true).await.unwrap();
+        let guarded = restricted.respond(&HeaderMap::new()).await.unwrap();
         assert_eq!(guarded.status(), StatusCode::OK);
         assert!(guarded.headers().get(header::LOCATION).is_none());
         assert_eq!(

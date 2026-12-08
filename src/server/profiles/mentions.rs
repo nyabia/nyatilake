@@ -49,7 +49,8 @@ impl MentionBatch {
                     None => (
                         row.username,
                         row.avatar_media_id
-                            .map(|id| format!("/media/{id}?local=true")),
+                            .as_deref()
+                            .map(super::super::accounts::media_url),
                     ),
                 };
                 (row.requested, MentionAccount { handle, avatar_url })

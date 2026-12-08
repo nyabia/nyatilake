@@ -38,6 +38,8 @@ mod password;
 pub use password::change_password;
 use password::{hash_password, validate_new_password};
 
+pub(crate) mod request;
+
 const COOKIE_NAME: &str = "nyatilake_session";
 static PASSWORD_JOBS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
@@ -49,14 +51,7 @@ pub fn error(code: u16, message: impl Into<String>) -> ServerFnError {
     }
 }
 
-pub fn request_headers() -> Result<HeaderMap, ServerFnError> {
-    FullstackContext::current()
-        .map(|ctx| ctx.parts_mut().headers.clone())
-        .ok_or_else(|| error(500, "요청 문맥을 확인할 수 없습니다."))
-}
-
-pub fn require_same_origin() -> Result<(), ServerFnError> {
-    let headers = request_headers()?;
+fn require_same_origin(headers: &HeaderMap) -> Result<(), ServerFnError> {
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     let expected = super::config().public_url.trim_end_matches('/');
     if origin != Some(expected) {
@@ -68,7 +63,7 @@ pub fn require_same_origin() -> Result<(), ServerFnError> {
     Ok(())
 }
 
-fn token_from_headers(headers: &HeaderMap) -> Option<String> {
+fn session_hash_from_headers(headers: &HeaderMap) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -80,7 +75,7 @@ fn token_from_headers(headers: &HeaderMap) -> Option<String> {
             (cookie.name() == COOKIE_NAME
                 && value.len() == 64
                 && value.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| value.to_owned())
+            .then(|| token_hash(value))
         })
 }
 
@@ -91,27 +86,19 @@ pub(super) fn token_hash(token: &str) -> String {
 pub async fn current_user_from_headers(
     headers: &HeaderMap,
 ) -> Result<Option<UserRow>, ServerFnError> {
-    let Some(token) = token_from_headers(headers) else {
+    let Some(hash) = session_hash_from_headers(headers) else {
         return Ok(None);
     };
-    user_from_session_hash(&token_hash(&token)).await
+    user_from_session_hash(&hash).await
 }
 
 fn login_required() -> ServerFnError {
     error(401, "로그인이 필요합니다.")
 }
 
-async fn require_session() -> Result<(UserRow, String), ServerFnError> {
-    private_response();
-    let token = token_from_headers(&request_headers()?).ok_or_else(login_required)?;
-    let session_hash = token_hash(&token);
-    let user = user_from_session_hash(&session_hash)
-        .await?
-        .ok_or_else(login_required)?;
-    Ok((user, session_hash))
-}
-
-async fn user_from_session_hash(session_hash: &str) -> Result<Option<UserRow>, ServerFnError> {
+pub(in crate::server) async fn user_from_session_hash(
+    session_hash: &str,
+) -> Result<Option<UserRow>, ServerFnError> {
     let mut conn = db::connection().await?;
     let result = sessions::table
         .inner_join(accounts::table)
@@ -138,31 +125,6 @@ async fn user_from_session_hash(session_hash: &str) -> Result<Option<UserRow>, S
     Ok(Some(user))
 }
 
-pub async fn current_user() -> Result<Option<UserRow>, ServerFnError> {
-    let headers = request_headers()?;
-    if headers.contains_key(header::COOKIE) {
-        private_response();
-    }
-    current_user_from_headers(&headers).await
-}
-
-pub async fn require_user() -> Result<UserRow, ServerFnError> {
-    current_user().await?.ok_or_else(login_required)
-}
-
-pub async fn mutation_user() -> Result<UserRow, ServerFnError> {
-    require_same_origin()?;
-    require_user().await
-}
-
-pub(in crate::server) async fn mutation_user_for(
-    expected_account_id: Option<&str>,
-) -> Result<UserRow, ServerFnError> {
-    let user = mutation_user().await?;
-    require_expected_account(&user.id, expected_account_id)?;
-    Ok(user)
-}
-
 pub(super) fn require_expected_account(
     account_id: &str,
     expected_account_id: Option<&str>,
@@ -183,19 +145,6 @@ pub fn ensure_local_actor(user: &UserRow) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-pub async fn current_account() -> Result<Option<Account>, ServerFnError> {
-    Ok(current_user().await?.map(|user| user.account(false)))
-}
-
-fn private_response() {
-    if let Some(context) = FullstackContext::current() {
-        context.add_response_header(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
-    }
-}
-
 fn cookie(value: &str, max_age: i64) -> Result<(), ServerFnError> {
     let cookie = Cookie::build((COOKIE_NAME, value))
         .path("/")
@@ -207,7 +156,7 @@ fn cookie(value: &str, max_age: i64) -> Result<(), ServerFnError> {
     let value = HeaderValue::from_str(&cookie.to_string()).map_err(db::internal)?;
     let context = FullstackContext::current().ok_or_else(|| error(500, "응답 문맥이 없습니다."))?;
     context.add_response_header(header::SET_COOKIE, value);
-    private_response();
+    request::private_response(&context);
     Ok(())
 }
 
@@ -306,13 +255,11 @@ fn session_duration() -> Duration {
 }
 
 pub async fn login(
+    _origin: request::SameOrigin,
     username: String,
     password: String,
     code: Option<String>,
 ) -> Result<Account, ServerFnError> {
-    require_same_origin()?;
-    private_response();
-
     let username = username.trim();
     if username.len() > 32 {
         return Err(invalid_login());
@@ -509,11 +456,13 @@ async fn finish_login(
     ))
 }
 
-pub async fn logout() -> Result<(), ServerFnError> {
-    require_same_origin()?;
-    if let Some(token) = token_from_headers(&request_headers()?) {
+pub async fn logout(_origin: request::SameOrigin) -> Result<(), ServerFnError> {
+    let context =
+        FullstackContext::current().ok_or_else(|| error(500, "요청 문맥을 확인할 수 없습니다."))?;
+    let hash = session_hash_from_headers(&context.parts_mut().headers);
+    if let Some(hash) = hash {
         let mut conn = db::connection().await?;
-        diesel::delete(sessions::table.filter(sessions::token_hash.eq(token_hash(&token))))
+        diesel::delete(sessions::table.filter(sessions::token_hash.eq(hash)))
             .execute(&mut conn)
             .await
             .map_err(db::internal)?;
@@ -608,15 +557,13 @@ async fn claim_initial_setup(conn: &mut diesel_async::AsyncPgConnection) -> Quer
 const INVITATION_UNAVAILABLE: &str = "사용할 수 없는 초대 링크입니다.";
 
 pub(crate) async fn signup(
+    _origin: request::SameOrigin,
     username: String,
     password: String,
     invitation: Option<String>,
     captcha: Option<CaptchaProof>,
 ) -> Result<Account, ServerFnError> {
     use super::{membership, schema::site_settings as site};
-
-    require_same_origin()?;
-    private_response();
 
     let invitation = invitation
         .map(|token| {

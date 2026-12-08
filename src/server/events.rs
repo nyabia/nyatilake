@@ -853,14 +853,19 @@ pub async fn subscribe(
     Ok(stream)
 }
 
-pub async fn stream() -> Result<ServerEvents<LiveEvent>, ServerFnError> {
-    let headers = auth::request_headers()?;
-    let account = auth::require_user().await?.id;
+pub async fn stream(
+    member: auth::request::Member,
+) -> Result<ServerEvents<LiveEvent>, ServerFnError> {
+    let account = member.user().id.clone();
     let updates = subscribe(account.clone()).await?;
     let stream = async_stream::stream! {
         futures_util::pin_mut!(updates);
         while let Some(event) = updates.next().await {
-            if event.kind == "heartbeat" && !matches!(auth::current_user_from_headers(&headers).await, Ok(Some(_))) { break }
+            if event.kind == "heartbeat"
+                && !matches!(auth::user_from_session_hash(member.session_hash()).await, Ok(Some(_)))
+            {
+                break;
+            }
             yield Ok::<_, dioxus::server::axum::BoxError>(event);
         }
     };

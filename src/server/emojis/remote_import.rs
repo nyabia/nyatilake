@@ -1,5 +1,6 @@
 use super::admin::{clean_license, import_metadata};
 use crate::models::emoji::{is_emoji_name, EmojiImport};
+use crate::server::auth::request::AdminMutation;
 use crate::server::{
     auth,
     federation::{attachments::direct_https_url, network::media as network_media},
@@ -8,15 +9,10 @@ use dioxus::prelude::ServerFnError;
 use url::{Position, Url};
 
 pub(crate) async fn from_misskey(
+    _admin: AdminMutation,
     origin: String,
     name: String,
 ) -> Result<EmojiImport, ServerFnError> {
-    if !auth::mutation_user().await?.is_admin {
-        return Err(auth::error(
-            403,
-            "관리자만 원격 이모지를 조회할 수 있습니다.",
-        ));
-    }
     let endpoint = detail_endpoint(&origin, &name)?;
     parse_detail(&request_detail(endpoint).await?, &name)
 }

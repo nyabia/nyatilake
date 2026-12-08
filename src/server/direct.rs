@@ -139,7 +139,11 @@ async fn select_scoped(
         .map(|s| s.trim().trim_start_matches('@').to_ascii_lowercase())
         .collect();
 
-    if selected.len() > 32 || selected.iter().any(|h| h.is_empty() || h.len() > 320) {
+    if selected.len() > 32
+        || selected
+            .iter()
+            .any(|h| h.is_empty() || h.len() > nyatilake_mfm::MAX_ACCT_BYTES)
+    {
         return Err(auth::error(
             400,
             "수신자는 정확한 계정 주소로 32명까지 지정할 수 있습니다.",

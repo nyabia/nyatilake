@@ -20,7 +20,7 @@ use dioxus::{
     prelude::ServerFnError,
     server::axum::{
         body::Body,
-        extract::{Path, Query},
+        extract::Path,
         http::{header, HeaderMap, StatusCode},
         response::{IntoResponse, Response},
     },
@@ -84,13 +84,7 @@ pub(super) fn storage() -> &'static Operator {
 }
 
 pub(super) fn public_object_url(key: &str) -> anyhow::Result<url::Url> {
-    let cfg = super::config();
-    let base = cfg
-        .s3_public_base_url
-        .0
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("S3_PUBLIC_BASE_URL is not configured"))?;
-    public_object_url_from(base, &cfg.s3_prefix, key)
+    direct_object_url(key)?.ok_or_else(|| anyhow::anyhow!("S3_PUBLIC_BASE_URL is not configured"))
 }
 
 fn public_object_url_from(base: &url::Url, prefix: &str, key: &str) -> anyhow::Result<url::Url> {
@@ -281,11 +275,12 @@ fn check_upload_quota(
 }
 
 pub async fn upload(
+    user: &UserRow,
     file: FileStream,
     high_quality: bool,
     expected_account_id: Option<&str>,
 ) -> Result<Attachment, ServerFnError> {
-    let user = auth::mutation_user_for(expected_account_id).await?;
+    auth::require_expected_account(&user.id, expected_account_id)?;
     let quality = if high_quality {
         NoteAttachmentQuality::High
     } else {
@@ -509,11 +504,17 @@ pub(super) fn process_image(
     Ok((output.into_inner(), image.width(), image.height()))
 }
 
-pub(super) fn local_object_url(key: &str) -> anyhow::Result<Option<String>> {
-    if !super::config().uses_public_media() {
-        return Ok(None);
-    }
-    public_object_url(key).map(|url| Some(url.into()))
+pub(super) fn direct_object_url(key: &str) -> anyhow::Result<Option<url::Url>> {
+    let cfg = super::config();
+    cfg.s3_public_base_url
+        .0
+        .as_ref()
+        .map(|base| public_object_url_from(base, &cfg.s3_prefix, key))
+        .transpose()
+}
+
+pub(super) fn direct_redirect(key: &str) -> anyhow::Result<Option<Response>> {
+    Ok(direct_object_url(key)?.map(redirect_to_object))
 }
 
 fn redirect_to_object(url: url::Url) -> Response {
@@ -543,16 +544,12 @@ async fn public_note_media(note: &str) -> Result<bool, ServerFnError> {
     .map_err(db::internal)
 }
 
-pub(super) async fn serve(
-    Path(id): Path<String>,
-    Query(mode): Query<super::remote_cache::LocalMedia>,
-    headers: HeaderMap,
-) -> Response {
-    serve_media(id, headers, mode.local).await
+pub(super) async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Response {
+    serve_media(id, headers).await
 }
 
-pub(super) async fn serve_media(id: String, headers: HeaderMap, local: bool) -> Response {
-    match response(id, headers, local).await {
+pub(super) async fn serve_media(id: String, headers: HeaderMap) -> Response {
+    match response(id, headers).await {
         Ok(response) => response,
         Err(_) => (StatusCode::NOT_FOUND, "첨부를 찾을 수 없습니다.").into_response(),
     }
@@ -575,6 +572,9 @@ pub async fn serve_download(Path(id): Path<String>, headers: HeaderMap) -> Respo
 }
 
 async fn load(id: String, headers: &HeaderMap) -> Result<(MediaRow, bool, bool), ServerFnError> {
+    if !valid_media_id(&id) {
+        return Err(auth::error(404, "첨부를 찾을 수 없습니다."));
+    }
     let viewer = auth::current_user_from_headers(headers).await?;
     let anonymous = viewer.is_none();
     let row: MediaRow = {
@@ -634,32 +634,45 @@ async fn preview_response(id: String, headers: HeaderMap) -> Result<Response, Se
     let (Some(key), Some(size)) = (&row.preview_storage_key, row.preview_size_bytes) else {
         return Err(auth::error(404, "첨부 미리보기가 없습니다."));
     };
-    if super::config().uses_public_media() {
-        let public_scope = match &row.note_id {
-            Some(note) => public_note_media(note).await?,
-            None if anonymous => profile,
-            None => profile && super::profile_images::visible(&row.id, None).await?,
-        };
-        if public_scope {
-            let url = public_object_url(key).map_err(db::internal)?;
-            return Ok(redirect_to_object(url));
-        }
+    if let Some(response) = public_redirect(&row, key, profile, anonymous).await? {
+        return Ok(response);
     }
     revalidate::stored(key, "image/webp", size as u64, &headers).await
 }
 
-async fn response(id: String, headers: HeaderMap, local: bool) -> Result<Response, ServerFnError> {
+pub(super) fn valid_media_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+async fn public_redirect(
+    row: &MediaRow,
+    key: &str,
+    profile: bool,
+    anonymous: bool,
+) -> Result<Option<Response>, ServerFnError> {
+    if !super::config().uses_public_media() {
+        return Ok(None);
+    }
+    let publishable = match &row.note_id {
+        Some(note) => public_note_media(note).await?,
+        None if anonymous => profile,
+        None => profile && super::profile_images::visible(&row.id, None).await?,
+    };
+    if publishable {
+        direct_redirect(key).map_err(db::internal)
+    } else {
+        Ok(None)
+    }
+}
+
+async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnError> {
     let (row, profile, anonymous) = load(id, &headers).await?;
-    if !local && super::config().uses_public_media() {
-        let public_scope = match &row.note_id {
-            Some(note) => public_note_media(note).await?,
-            None if anonymous => profile,
-            None => profile && super::profile_images::visible(&row.id, None).await?,
-        };
-        if public_scope {
-            let url = public_object_url(&row.storage_key).map_err(db::internal)?;
-            return Ok(redirect_to_object(url));
-        }
+    if let Some(response) = public_redirect(&row, &row.storage_key, profile, anonymous).await? {
+        return Ok(response);
     }
     if profile {
         return revalidate::stored(

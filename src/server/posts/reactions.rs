@@ -48,10 +48,6 @@ pub(in crate::server) async fn remote_reaction_icons<'a>(
         .map_err(db::internal)
 }
 
-pub async fn react(note_id: String, emoji: Option<String>) -> Result<Note, ServerFnError> {
-    react_as(note_id, emoji, auth::mutation_user().await?).await
-}
-
 pub async fn react_as(
     note_id: String,
     emoji: Option<String>,

@@ -1,5 +1,5 @@
-use super::require_admin;
 use crate::models::federation_peers::{valid_prefix, Observation, Outcome, PeerPage, PeerStatus};
+use crate::server::auth::request::Admin;
 use crate::server::{auth, db};
 use chrono::{DateTime, Utc};
 use diesel::{
@@ -8,9 +8,7 @@ use diesel::{
     QueryableByName,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
-use dioxus::fullstack::FullstackContext;
 use dioxus::prelude::ServerFnError;
-use dioxus::server::axum::http::{header, HeaderValue};
 
 const PAGE_SIZE: usize = 30;
 // Only canonical server identifiers may leave the catalog, never a harvested
@@ -18,16 +16,10 @@ const PAGE_SIZE: usize = 30;
 const AUTHORITY: &str = r"^([a-z0-9._-]*[a-z0-9_-]|\[[0-9a-f:]+\])(:[0-9]{1,5})?$";
 
 pub(crate) async fn page(
+    _admin: Admin,
     after: Option<&str>,
     query: Option<&str>,
 ) -> Result<PeerPage, ServerFnError> {
-    if let Some(context) = FullstackContext::current() {
-        context.add_response_header(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
-    }
-    require_admin().await?;
     let after = after.unwrap_or_default();
     let query = query.unwrap_or_default().trim();
     if !valid_prefix(after) || !valid_prefix(query) {

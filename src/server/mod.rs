@@ -112,6 +112,10 @@ pub fn launch() {
             .route("/identicon/{account}", get(profile_images::identicon))
             .route("/site-icon/{version}", get(site_icon::serve))
             .route("/site-icons/{host}", get(federation::site_profile::icon))
+            .route(
+                "/site-icons/{host}/cached",
+                get(federation::site_profile::cached_icon),
+            )
             .route("/remote-media/{id}", get(federation::attachments::serve))
             .route(
                 "/remote-media/{id}/download",
@@ -120,6 +124,10 @@ pub fn launch() {
             .route(
                 "/profile-media/{account}/{slot}",
                 get(federation::actor::profile_media),
+            )
+            .route(
+                "/profile-media/{account}/avatar/cached",
+                get(federation::actor::cached_avatar),
             )
             .route("/emoji-icons/{name}", get(emojis::icon))
             .route("/emoji/{name}", get(emojis::legacy_icon))

@@ -1,7 +1,7 @@
 use super::follow_approval_required;
 use crate::models::account::Account;
 use crate::server::{
-    accounts::UserRow,
+    accounts::{AccountRow, UserRow},
     auth,
     db::{self, TransactionError},
     federation::outgoing,
@@ -32,10 +32,6 @@ pub async fn relationship_blocked(
     .get_result(conn)
     .await
     .map_err(db::internal)
-}
-
-pub async fn follow(user_id: String, following: bool) -> Result<Account, ServerFnError> {
-    follow_as(user_id, following, auth::mutation_user().await?).await
 }
 
 pub async fn lock_relationship(
@@ -73,8 +69,8 @@ pub async fn follow_as(
             let user = accounts::table
                 .find(&user_id)
                 .filter(accounts::is_suspended.eq(false))
-                .select(UserRow::as_select())
-                .first::<UserRow>(conn)
+                .select(AccountRow::as_select())
+                .first::<AccountRow>(conn)
                 .await
                 .optional()
                 .map_err(db::internal)?
