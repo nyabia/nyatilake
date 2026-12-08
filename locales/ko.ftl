@@ -178,7 +178,6 @@ emoji-metadata-update = 메타데이터 저장
 emoji-metadata-saved = { $shortcode } 메타데이터를 저장했습니다
 reaction-add = 리액션 추가
 reaction-choose = 리액션 선택
-reaction-federation-notice = 커스텀 이모지나 유니코드 리액션은 다른 서버에서 좋아요나 하트로 표시되거나 적용되지 않을 수 있어요.
 reaction-list = 리액션
 reaction-chip-label = { $emoji } { $count }개
 reaction-remove = 내 리액션 취소

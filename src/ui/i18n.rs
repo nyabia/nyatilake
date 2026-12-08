@@ -716,7 +716,6 @@ messages! {
     EmojiMetadataUpdate => "emoji-metadata-update",
     ReactionAdd => "reaction-add",
     ReactionChoose => "reaction-choose",
-    ReactionFederationNotice => "reaction-federation-notice",
     ReactionList => "reaction-list",
     ReactionRemove => "reaction-remove",
     ReactionPeople => "reaction-people",

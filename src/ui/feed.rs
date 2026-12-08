@@ -432,7 +432,6 @@ fn ReactionPicker(interactive: bool, busy: bool, on_pick: EventHandler<String>) 
         ActionPopover { id: id.clone(), class_name: "emoji-picker-popover", label: Message::ReactionChoose.text(), on_toggle: move |event| {
                 open.set(popover_open(event));
             },
-            p { class: "reaction-federation-notice", {Message::ReactionFederationNotice.text()} }
             if open() {
                 EmojiCatalog { popup: id, disabled: busy, on_pick, focus_search: true }
             }
