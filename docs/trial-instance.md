@@ -8,7 +8,7 @@
 
 릴리스 이미지는 Linux amd64·arm64가 같은 태그를 쓴다. 아래 `docker pull`은 호스트에 맞는 이미지를 선택한다. 소스에서 직접 빌드하려면 첫 두 줄 대신 `image=nyatilake:river-$(git rev-parse --short HEAD)`와 `docker build -t "$image" .`를 실행한다.
 
-정식 버전을 운영할 때는 예제처럼 버전 태그를 지정한다. 미릴리스 변경을 시험할 때만 `image=ghcr.io/nyabia/nyatilake:edge`를 쓴다. `edge`는 공개 `main`의 프로젝트 검사와 두 아키텍처의 기동 검사가 모두 통과한 뒤 갱신된다. 커밋별 태그나 `latest`는 발행하지 않는다.
+정식 버전을 운영할 때는 예제처럼 버전 태그를 지정한다. 미릴리스 변경을 시험할 때만 `image=ghcr.io/nyabia/nyatilake:edge`를 쓴다. `edge`는 `main`에 푸시해도 자동으로 바뀌지 않는다. 발행 권한이 있는 관리자가 GitHub Actions의 **Project checks → Run workflow**에서 `main`을 선택하고 `Publish the Linux edge image from main after checks pass`를 체크해 실행한다. CLI에서는 `gh workflow run ci.yml --repo nyabia/nyatilake --ref main -f publish_edge=true`로 같은 작업을 요청한다. 프로젝트 검사와 Linux amd64·arm64 양쪽 기동 검사를 통과해야 `edge`가 바뀐다. 커밋별 태그나 `latest`는 발행하지 않는다.
 
 ```bash
 image=ghcr.io/nyabia/nyatilake:v0.1.1

@@ -6,12 +6,17 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_edge:
+        description: Publish the Linux edge image from main after checks pass
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: project-checks-${{ github.event.pull_request.number || github.ref }}
+  group: project-checks-${{ inputs.publish_edge && 'edge' || 'ci' }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -42,7 +47,7 @@ jobs:
 
   edge:
     needs: checks
-    if: github.repository == 'nyabia/nyatilake' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    if: github.repository == 'nyabia/nyatilake' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_edge
     permissions:
       packages: write
     uses: ./.github/workflows/container-image.yml
