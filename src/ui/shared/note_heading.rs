@@ -144,12 +144,9 @@ pub(in crate::ui) fn NoteHeading(
 }
 
 pub(super) fn use_note_time(created_at: &str, detailed: bool) -> (String, String) {
-    let timezone = crate::ui::time::use_display_timezone();
-    let now = (use_context::<NoteHeaderContext>().now)();
-    let Some(local) = crate::ui::time::local_instant(created_at, &timezone) else {
+    let Some((local, elapsed)) = use_local_note_time(created_at) else {
         return (created_at.to_owned(), created_at.to_owned());
     };
-    let elapsed = now - local.timestamp();
     let label = if detailed {
         let stamp = local.format("%Y-%m-%d %H:%M");
         note_age(elapsed).map_or_else(|| stamp.to_string(), |age| format!("{stamp} ({age})"))
@@ -160,6 +157,22 @@ pub(super) fn use_note_time(created_at: &str, detailed: bool) -> (String, String
             .unwrap_or_else(|| local.format("%Y.%m.%d").to_string())
     };
     (label, crate::ui::time::hover_time(&local))
+}
+
+pub(in crate::ui) fn use_relative_time(created_at: &str) -> (String, String) {
+    let Some((local, elapsed)) = use_local_note_time(created_at) else {
+        return (created_at.to_owned(), created_at.to_owned());
+    };
+    let label = note_age(elapsed).unwrap_or_else(|| local.format("%Y.%m.%d").to_string());
+    (label, crate::ui::time::hover_time(&local))
+}
+
+fn use_local_note_time(created_at: &str) -> Option<(chrono::DateTime<chrono_tz::Tz>, i64)> {
+    let timezone = crate::ui::time::use_display_timezone();
+    let now = (use_context::<NoteHeaderContext>().now)();
+    let local = crate::ui::time::local_instant(created_at, &timezone)?;
+    let elapsed = now - local.timestamp();
+    Some((local, elapsed))
 }
 
 #[component]

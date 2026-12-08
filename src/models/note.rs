@@ -1,5 +1,5 @@
 use super::{
-    account::{Account, AvatarSubject},
+    account::{Account, AvatarSubject, NameEmoji},
     emoji::EmojiOccurrence,
     feed::FeedPage,
     note_html::HtmlBody,
@@ -95,6 +95,8 @@ pub struct RenotePreview {
     pub title: Option<String>,
     pub public_id: String,
     pub author: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub author_name_emojis: Vec<NameEmoji>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_avatar: Option<AvatarSubject>,
     pub excerpt: String,
@@ -213,6 +215,8 @@ pub struct NoteSite {
 pub struct NoteThread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<ShareMetadata>,
+    #[serde(default)]
+    pub ancestors: Vec<Note>,
     pub note: Note,
     pub replies: FeedPage,
 }

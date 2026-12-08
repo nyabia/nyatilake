@@ -115,32 +115,58 @@ pub(super) async fn hydrate_notifications(
 
     let mut compact_ids = Vec::new();
     let mut reply_ids = HashSet::new();
+    let mut quote_ids = HashSet::new();
     for row in rows.iter().filter(|row| actors.contains_key(&row.actor_id)) {
         let Some(id) = row.note_id.as_deref() else {
             continue;
         };
-        if row.kind == "reply" {
-            reply_ids.insert(id);
-        } else {
-            compact_ids.push(id);
+        match row.kind.as_str() {
+            "reply" => {
+                reply_ids.insert(id);
+            }
+            "quote" => {
+                quote_ids.insert(id);
+            }
+            _ => compact_ids.push(id),
         }
     }
-    let notes = previews::batch(conn, &compact_ids, viewer).await?;
-    let reply_notes: BTreeMap<_, _> = if reply_ids.is_empty() {
-        BTreeMap::new()
-    } else {
-        let replies = visible_notes(Some(viewer))
-            .filter(notes::id.eq_any(reply_ids))
+
+    let mut reply_notes = BTreeMap::new();
+    let mut quote_notes = BTreeMap::new();
+    if !reply_ids.is_empty() || !quote_ids.is_empty() {
+        let mut full_rows = visible_notes(Some(viewer))
+            .filter(notes::id.eq_any(reply_ids.union(&quote_ids).copied()))
             .select(NoteRow::as_select())
-            .load(conn)
+            .load::<NoteRow>(conn)
             .await
             .map_err(db::internal)?;
-        hydrate(conn, replies, Some(viewer))
-            .await?
-            .into_iter()
-            .map(|note| (note.id.clone(), note))
-            .collect()
-    };
+        full_rows.retain(|row| {
+            // A withdrawal can remove the persisted quote edge after notice selection.
+            let id = row.id.as_str();
+            if row.renote_of.is_none() || row.pure_renote {
+                quote_ids.remove(id);
+            }
+            reply_ids.contains(id) || quote_ids.contains(id)
+        });
+        for note in hydrate(conn, full_rows, Some(viewer)).await? {
+            let id = note.id.clone();
+            if reply_ids.contains(id.as_str()) {
+                if quote_ids.contains(id.as_str()) {
+                    quote_notes.insert(id.clone(), note.clone());
+                }
+                reply_notes.insert(id, note);
+            } else {
+                quote_notes.insert(id, note);
+            }
+        }
+    }
+
+    // Older clients still use the compact projection for quotes.
+    compact_ids.extend(quote_notes.keys().map(String::as_str));
+    compact_ids.sort_unstable();
+    compact_ids.dedup();
+    let notes = previews::batch(conn, &compact_ids, viewer).await?;
+    quote_notes.retain(|id, _| notes.contains_key(id));
 
     let reaction_emojis: Vec<&str> = rows
         .iter()
@@ -163,13 +189,13 @@ pub(super) async fn hydrate_notifications(
         .into_iter()
         .filter_map(|row| {
             let actor = actors.get(&row.actor_id)?;
-            if row.note_id.as_ref().is_some_and(|id| {
-                if row.kind == "reply" {
-                    !reply_notes.contains_key(id)
-                } else {
-                    !notes.contains_key(id)
-                }
-            }) {
+            let id = row.note_id.as_ref();
+            let available = match row.kind.as_str() {
+                "reply" => id.is_some_and(|id| reply_notes.contains_key(id)),
+                "quote" => id.is_some_and(|id| quote_notes.contains_key(id)),
+                _ => id.is_none_or(|id| notes.contains_key(id)),
+            };
+            if !available {
                 return None;
             }
             let (reaction, welcome) = match row.kind.as_str() {
@@ -197,6 +223,7 @@ pub(super) async fn hydrate_notifications(
         items,
         notes,
         reply_notes,
+        quote_notes,
         next_cursor,
     })
 }

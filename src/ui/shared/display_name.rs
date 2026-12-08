@@ -15,6 +15,11 @@ pub(in crate::ui) fn DisplayName(account: Account) -> Element {
         name_emojis,
         ..
     } = account;
+    rsx! { DisplayNameText { name, name_emojis } }
+}
+
+#[component]
+pub(super) fn DisplayNameText(name: String, name_emojis: Vec<NameEmoji>) -> Element {
     if name_emojis.is_empty() || !name.contains(':') {
         return rsx! { EmojiText { text: name } };
     }

@@ -268,12 +268,29 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
-    async fn preview_page_deduplicates_visible_targets_and_excludes_hidden_targets() {
-        use super::super::{hydrate_notifications, NoticeRow};
-        use crate::server::schema::blocks;
+    async fn mixed_notification_page_hydrates_visible_full_notes_and_legacy_previews() {
+        use super::super::{hydrate_notifications, visible_notifications, NoticeRow};
+        use crate::models::notifications::NotificationPage;
+        use crate::server::schema::{blocks, mutes, notifications as notices};
         use chrono::Utc;
         use clap::Parser;
         use diesel_async::AsyncConnection;
+
+        async fn visible_rows(conn: &mut AsyncPgConnection) -> Vec<NoticeRow> {
+            visible_notifications("np_reader")
+                .order(notices::id.asc())
+                .select(NoticeRow::as_select())
+                .load(conn)
+                .await
+                .unwrap()
+        }
+
+        async fn page(conn: &mut AsyncPgConnection) -> NotificationPage {
+            let rows = visible_rows(conn).await;
+            hydrate_notifications(conn, rows, "np_reader", None)
+                .await
+                .unwrap()
+        }
 
         crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
@@ -282,14 +299,16 @@ mod tests {
         conn.begin_test_transaction().await.unwrap();
 
         diesel::insert_into(accounts::table)
-            .values(["np_reader", "np_actor", "np_blocked"].map(|id| {
-                (
-                    accounts::id.eq(id),
-                    accounts::username.eq(id),
-                    accounts::display_name.eq(id),
-                    accounts::password_hash.eq("!"),
-                )
-            }))
+            .values(
+                ["np_reader", "np_actor", "np_blocked", "np_muted"].map(|id| {
+                    (
+                        accounts::id.eq(id),
+                        accounts::username.eq(id),
+                        accounts::display_name.eq(id),
+                        accounts::password_hash.eq("!"),
+                    )
+                }),
+            )
             .execute(&mut conn)
             .await
             .unwrap();
@@ -308,11 +327,29 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
+        diesel::insert_into(mutes::table)
+            .values((
+                mutes::muter_id.eq("np_reader"),
+                mutes::muted_id.eq("np_muted"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
         let reply_body = "CW_BODY\n".repeat(60);
         diesel::insert_into(notes::table)
             .values(
                 [
                     ("np_public", "np_reader", "public", "$[tada **공개**]", None),
+                    ("np_quote_source", "np_reader", "home", "SOURCE_ONLY", None),
+                    ("np_quoted", "np_actor", "public", "Quoting comment", None),
+                    (
+                        "np_quote_only",
+                        "np_actor",
+                        "public",
+                        "Another quotation",
+                        None,
+                    ),
                     (
                         "np_warned",
                         "np_actor",
@@ -335,6 +372,7 @@ mod tests {
                         "DELETED_BODY",
                         None,
                     ),
+                    ("np_muted_note", "np_muted", "public", "MUTED_BODY", None),
                 ]
                 .map(|(id, author, visibility, text, cw)| {
                     (
@@ -351,11 +389,23 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        diesel::update(notes::table.find("np_warned"))
+        diesel::update(notes::table.filter(notes::id.eq_any(["np_warned", "np_quoted"])))
             .set(notes::reply_to.eq("np_public"))
             .execute(&mut conn)
             .await
             .unwrap();
+        diesel::update(notes::table.filter(notes::id.eq_any([
+            "np_quoted",
+            "np_quote_only",
+            "np_private",
+            "np_blocked_note",
+            "np_deleted_note",
+            "np_muted_note",
+        ])))
+        .set(notes::renote_of.eq("np_quote_source"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
         diesel::update(notes::table.find("np_deleted_note"))
             .set(notes::deleted_at.eq(Utc::now()))
             .execute(&mut conn)
@@ -363,65 +413,133 @@ mod tests {
             .unwrap();
 
         let rows = [
-            ("reaction", "np_public", "❤️"),
-            ("renote", "np_public", ""),
-            ("reply", "np_warned", ""),
-            ("reply", "np_warned", ""),
-            ("reply", "np_private", ""),
-            ("reply", "np_blocked_note", ""),
-            ("reply", "np_deleted_note", ""),
-            ("mention", "np_private", ""),
-            ("quote", "np_blocked_note", ""),
+            ("np_actor", "reaction", "np_public", "❤️"),
+            ("np_actor", "renote", "np_public", ""),
+            ("np_actor", "reply", "np_warned", ""),
+            ("np_actor", "reply", "np_quoted", ""),
+            ("np_actor", "quote", "np_quoted", ""),
+            ("np_actor", "quote", "np_quote_only", ""),
+            ("np_actor", "mention", "np_quoted", ""),
+            ("np_muted", "reaction", "np_quoted", "👋"),
+            ("np_actor", "reaction", "np_quoted", "👍"),
+            ("np_actor", "quote", "np_private", ""),
+            ("np_actor", "quote", "np_blocked_note", ""),
+            ("np_actor", "quote", "np_deleted_note", ""),
+            ("np_muted", "quote", "np_muted_note", ""),
         ]
         .into_iter()
         .enumerate()
-        .map(|(index, (kind, id, detail))| NoticeRow {
-            id: index.to_string(),
-            actor_id: "np_actor".into(),
-            kind: kind.into(),
-            note_id: Some(id.into()),
-            detail: detail.into(),
-            created_at: Utc::now(),
-            read_at: None,
+        .map(|(index, (actor, kind, id, detail))| {
+            (
+                notices::id.eq(format!("np_notice_{index:02}")),
+                notices::account_id.eq("np_reader"),
+                notices::actor_id.eq(actor),
+                notices::kind.eq(kind),
+                notices::note_id.eq(id),
+                notices::detail.eq(detail),
+            )
         })
-        .collect();
-        let page = hydrate_notifications(&mut conn, rows, "np_reader", None)
+        .collect::<Vec<_>>();
+        diesel::insert_into(notices::table)
+            .values(rows)
+            .execute(&mut conn)
             .await
             .unwrap();
+        let initial = page(&mut conn).await;
         assert_eq!(
-            page.items
+            initial
+                .items
                 .iter()
                 .map(|item| item.kind.as_str())
                 .collect::<Vec<_>>(),
-            ["reaction", "renote", "reply", "reply"]
+            ["reaction", "renote", "reply", "reply", "quote", "quote", "mention", "reaction"]
         );
-        assert_eq!(page.items[0].reaction.as_deref(), Some("❤️"));
+        assert_eq!(initial.items[0].reaction.as_deref(), Some("❤️"));
+        assert_eq!(initial.items[7].reaction.as_deref(), Some("👍"));
         assert_eq!(
-            page.notes.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["np_public"]
+            initial.notes.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["np_public", "np_quote_only", "np_quoted"]
         );
         assert!(
-            matches!(&page.notes["np_public"].body, NotificationBody::Mfm { text, .. } if text == "$[tada **공개**]")
+            matches!(&initial.notes["np_public"].body, NotificationBody::Mfm { text, .. } if text == "$[tada **공개**]")
         );
         assert_eq!(
-            page.notes["np_public"].extension_properties.get(cat),
+            initial.notes["np_public"].extension_properties.get(cat),
             Some(&serde_json::Value::Bool(true))
         );
-        assert!(!page.items[0].actor.extension_properties.contains_key(cat));
+        assert!(!initial.items[0]
+            .actor
+            .extension_properties
+            .contains_key(cat));
         assert_eq!(
-            page.reply_notes
+            initial
+                .reply_notes
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["np_warned"]
+            ["np_quoted", "np_warned"]
         );
-        let reply = &page.reply_notes["np_warned"];
+        let reply = &initial.reply_notes["np_warned"];
         assert_eq!(reply.reply_to.as_deref(), Some("np_public"));
         assert_eq!(reply.cw.as_deref(), Some("스포일러"));
         assert_eq!(reply.text, reply_body);
-        let wire = serde_json::to_string(&page).unwrap();
-        assert!(!["PRIVATE_BODY", "BLOCKED_BODY", "DELETED_BODY"]
-            .into_iter()
-            .any(|marker| wire.contains(marker)));
+        assert_eq!(
+            initial.notes["np_quote_only"].body,
+            NotificationBody::Mfm {
+                text: "Another quotation".into(),
+                emojis: Vec::new(),
+            }
+        );
+        assert_eq!(
+            initial
+                .quote_notes
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["np_quote_only", "np_quoted"]
+        );
+        let quote = &initial.quote_notes["np_quoted"];
+        assert_eq!(quote, &initial.reply_notes["np_quoted"]);
+        let quoted = quote.renote.as_ref().unwrap();
+        assert_eq!(quoted.id, "np_quote_source");
+        assert_eq!(quoted.excerpt, "SOURCE_ONLY");
+        let wire = serde_json::to_string(&initial).unwrap();
+        assert!(
+            !["PRIVATE_BODY", "BLOCKED_BODY", "DELETED_BODY", "MUTED_BODY"]
+                .into_iter()
+                .any(|marker| wire.contains(marker))
+        );
+
+        // Even the original author cannot see a private quote preview.
+        diesel::update(notes::table.find("np_quote_source"))
+            .set(notes::visibility.eq("followers"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let private = page(&mut conn).await;
+        assert!(private.items.iter().any(|item| item.kind == "quote"));
+        assert!(private.quote_notes["np_quoted"].renote.is_none());
+        assert_eq!(
+            private.notes["np_quote_only"],
+            initial.notes["np_quote_only"]
+        );
+        let wire = serde_json::to_string(&private).unwrap();
+        assert!(!wire.contains("np_quote_source") && !wire.contains("SOURCE_ONLY"));
+
+        // Simulate withdrawal after notice selection, while other events remain readable.
+        let selected = visible_rows(&mut conn).await;
+        diesel::update(notes::table.filter(notes::id.eq_any(["np_quoted", "np_quote_only"])))
+            .set(notes::renote_of.eq(None::<&str>))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let withdrawn = hydrate_notifications(&mut conn, selected, "np_reader", None)
+            .await
+            .unwrap();
+        assert!(!withdrawn.items.iter().any(|item| item.kind == "quote"));
+        assert!(withdrawn.quote_notes.is_empty());
+        assert_eq!(withdrawn.reply_notes["np_quoted"].text, "Quoting comment");
+        assert_eq!(withdrawn.notes["np_quoted"], initial.notes["np_quoted"]);
+        assert!(!withdrawn.notes.contains_key("np_quote_only"));
     }
 }

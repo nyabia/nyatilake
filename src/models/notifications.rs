@@ -54,5 +54,8 @@ pub struct NotificationPage {
     /// Full, viewer-readable reply notes, keyed by the notification's note id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reply_notes: BTreeMap<String, Note>,
+    /// Full, viewer-readable quoting notes, keyed by the notification's note id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub quote_notes: BTreeMap<String, Note>,
     pub next_cursor: Option<String>,
 }

@@ -233,6 +233,7 @@ async fn hydrate_with_context(
                 .iter()
                 .map(|source| (&source.id, &source.author_id)),
         )
+        .chain(parents.iter().map(|source| (&source.id, &source.author_id)))
         .filter(|(_, author_id)| {
             user_map
                 .get(*author_id)
@@ -288,14 +289,9 @@ async fn hydrate_with_context(
         })
         .collect();
     federation::actor::apply_remote_avatars(conn, viewer, authors.values_mut()).await;
-    let visible_parents: HashMap<_, _> = parents
-        .into_iter()
-        .filter_map(|source| {
-            let author = authors.get(source.author_id.as_str())?;
-            let parent = source.project(author);
-            Some((parent.id.clone(), parent))
-        })
-        .collect();
+    emojis::name::apply(conn, authors.values_mut())
+        .await
+        .map_err(db::internal)?;
 
     let mut attachment_map = batches::local_attachments(conn, &ids, &rows, &user_map).await?;
     let remote_ids: Vec<_> = rows
@@ -382,6 +378,12 @@ async fn hydrate_with_context(
                 .flat_map(|(_, parsed)| nyatilake_mfm::custom_emoji_names(parsed))
                 .filter(|name| is_emoji_name(name)),
         )
+        .chain(
+            parents
+                .iter()
+                .filter(|source| local_body_sources.contains(&source.id))
+                .flat_map(parents::Source::mfm_emoji_names),
+        )
         .collect();
     local_names.sort_unstable();
     local_names.dedup();
@@ -399,6 +401,12 @@ async fn hydrate_with_context(
         .map(|row| row.id.as_str())
         .chain(
             previews
+                .iter()
+                .filter(|source| source.needs_remote_body())
+                .map(|source| source.id.as_str()),
+        )
+        .chain(
+            parents
                 .iter()
                 .filter(|source| source.needs_remote_body())
                 .map(|source| source.id.as_str()),
@@ -425,6 +433,16 @@ async fn hydrate_with_context(
                 .unwrap_or(&no_icons)
         }
     };
+    let visible_parents: HashMap<_, _> = parents
+        .into_iter()
+        .filter_map(|source| {
+            let author = authors.get(source.author_id.as_str())?;
+            let names = body_icons(&source.id);
+            let remote = remote_body_icons.get(&source.id);
+            let parent = source.project(author, names, remote);
+            Some((parent.id.clone(), parent))
+        })
+        .collect();
     let renotes: HashMap<_, _> = previews
         .into_iter()
         .filter_map(|source| {
@@ -637,11 +655,6 @@ async fn hydrate_with_context(
         })
         .collect::<Result<Vec<_>, ServerFnError>>()?;
 
-    // One batched lookup for the name emoji of every author on this page;
-    // renote targets clone from here, so they carry the same entries.
-    emojis::name::apply(conn, hydrated.iter_mut().map(|note| &mut note.author))
-        .await
-        .map_err(db::internal)?;
     crate::server::link_cards::project(conn, &mut hydrated, viewer).await?;
 
     for (index, target) in renote_targets.into_iter().enumerate() {

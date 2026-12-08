@@ -1,28 +1,55 @@
 use super::Message;
 use crate::models::media_blurhash::valid_media_blurhash;
 use dioxus::prelude::*;
-use lucide_dioxus::EyeOff;
+use lucide_dioxus::{Eye, EyeOff};
 
 #[component]
 pub(in crate::ui) fn ConcealedAttachment(
     sensitive: bool,
+    #[props(default)] image: bool,
+    #[props(default)] revealed: bool,
+    #[props(default)] alt: String,
+    controls: Option<String>,
     #[props(!optional)] blurhash: Option<String>,
-    on_reveal: EventHandler<()>,
+    on_toggle: EventHandler<()>,
 ) -> Element {
+    let label = match (image, revealed, sensitive) {
+        (true, true, _) => Message::AttachmentImageHide,
+        (true, false, true) => Message::AttachmentImageRevealSensitive,
+        (true, false, false) => Message::AttachmentImageReveal,
+        (false, true, _) => Message::AttachmentHide,
+        (false, false, true) => Message::AttachmentRevealSensitive,
+        (false, false, false) => Message::AttachmentReveal,
+    }
+    .text();
+    let control_label = (!alt.is_empty()).then(|| format!("{label} · {alt}"));
+
     rsx! {
-        button { class: "attachment-reveal", r#type: "button", aria_expanded: false, "data-sensitive": "{sensitive}",
-            onclick: move |event| { event.stop_propagation(); on_reveal.call(()); },
-            if sensitive { AttachmentBlurhash { blurhash } }
-            span { class: "attachment-reveal-label",
-                span { aria_hidden: "true", EyeOff {} }
-                {if sensitive { Message::AttachmentRevealSensitive } else { Message::AttachmentReveal }.text()}
+        button {
+            class: match (revealed, image) {
+                (true, true) => "attachment-visibility-toggle text-button",
+                (true, false) => "text-button",
+                (false, _) => "attachment-reveal",
+            },
+            r#type: "button", aria_expanded: revealed, aria_controls: controls, aria_label: control_label,
+            "data-sensitive": "{sensitive}", "data-image": "{image}",
+            onclick: move |event| { event.stop_propagation(); on_toggle.call(()); },
+            if revealed {
+                if image { span { aria_hidden: "true", EyeOff {} } }
+                "{label}"
+            } else {
+                if sensitive { AttachmentBlurhash { blurhash } }
+                span { class: "attachment-reveal-label",
+                    span { aria_hidden: "true", if image { Eye {} } else { EyeOff {} } }
+                    "{label}"
+                }
             }
         }
     }
 }
 
 #[component]
-pub(super) fn AttachmentBlurhash(#[props(!optional)] blurhash: Option<String>) -> Element {
+fn AttachmentBlurhash(#[props(!optional)] blurhash: Option<String>) -> Element {
     let Some(hash) = blurhash.filter(|hash| valid_media_blurhash(hash)) else {
         return rsx! {};
     };

@@ -53,7 +53,8 @@ pub(super) use emoji_picker::{
     mount_composer_popover, popover_open, ComposerEmojiPicker, EmojiCatalog, EmojiCatalogCache,
 };
 pub(super) use note_heading::{
-    use_note_header_context, NoteHeading, RenoteAttribution, UnavailableRenote, VisibilityIcon,
+    use_note_header_context, use_relative_time, NoteHeading, RenoteAttribution, UnavailableRenote,
+    VisibilityIcon,
 };
 pub(super) use shortcut_guide::ShortcutGuide;
 
@@ -494,7 +495,9 @@ pub fn SharedNote(preview: Option<RenotePreview>) -> Element {
                     if let Some(subject) = note.author_avatar.clone() {
                         AvatarView { subject, size: AvatarSize::Compact }
                     }
-                    strong { "{note.author}" }
+                    strong {
+                        display_name::DisplayNameText { name: note.author, name_emojis: note.author_name_emojis }
+                    }
                 }
                 if let Some(title) = &note.title { p { "{title}" } }
                 if note.warning_only {

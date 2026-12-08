@@ -1,8 +1,10 @@
 use super::{
+    display_name::DisplayNameText,
     note_heading::{use_local_note_domain, use_note_time},
-    visibility_label, AvatarSize, AvatarView, Message, VisibilityIcon,
+    visibility_label, AvatarSize, AvatarView, EmojiText, Message, VisibilityIcon,
 };
 use crate::{
+    mfm_view::ExcerptWithEmojis,
     models::note::{ReplyParentBody, ReplyParentSummary},
     ui::{note_navigation::NoteLink, AppState},
 };
@@ -25,34 +27,41 @@ pub(in crate::ui) fn ReplyParentContext(
     if latest.is_some_and(|latest| latest.visibility != note.visibility) {
         return rsx! {};
     }
-    let body = if let Some(warning) = latest.and_then(|latest| latest.cw.as_deref()) {
-        ReplyParentBody::from_source(warning, true, false)
-    } else {
-        note.body
-    };
+    let body = latest
+        .and_then(|latest| latest.cw.as_deref())
+        .map(ReplyParentBody::warning)
+        .unwrap_or(note.body);
     let handle = if note.avatar.host.is_none() && !local_domain.is_empty() {
         format!("@{}@{local_domain}", note.handle)
     } else {
         format!("@{}", note.handle)
     };
+    let remote_emoji_note_id =
+        (note.avatar.host.is_some() && !note.excerpt_emojis.is_empty()).then(|| note.id.clone());
     let content = rsx! {
-            AvatarView { subject: note.avatar, size: AvatarSize::Compact }
-            span { class: "reply-parent-line",
-                strong { class: "reply-parent-name", title: "{note.display_name}", "{note.display_name}" }
-                span { class: "reply-parent-handle", title: handle.clone(), "{handle}" }
-                time { datetime: note.created_at, title: full_time, "{label}" }
+        AvatarView { subject: note.avatar, size: AvatarSize::Compact }
+        span { class: "reply-parent-heading",
+            strong { class: "reply-parent-name", title: "{note.display_name}",
+                DisplayNameText { name: note.display_name.clone(), name_emojis: note.name_emojis }
             }
-            span { class: "reply-parent-line",
-                span { class: "reply-parent-relation", {Message::ReplyParentRelation.text()} }
-                span { class: "reply-parent-scope", title: visibility_label(note.visibility), aria_label: visibility_label(note.visibility), VisibilityIcon { value: note.visibility } }
-                span { class: "reply-parent-excerpt",
-                    match body {
-                        ReplyParentBody::Warning(warning) => rsx! { {Message::ReplyParentWarning.text()} if !warning.trim().is_empty() { ": {warning}" } },
-                        ReplyParentBody::Text(text) if !text.trim().is_empty() => rsx! { "{text}" },
-                        _ => rsx! { {Message::ReplyParentEmpty.text()} },
-                    }
-                }
+            span { class: "reply-parent-handle", title: handle.clone(), "{handle}" }
+            time { datetime: note.created_at, title: full_time, "{label}" }
+            span { class: "reply-parent-scope", role: "img", title: visibility_label(note.visibility), aria_label: visibility_label(note.visibility),
+                VisibilityIcon { value: note.visibility }
             }
+        }
+        span { class: "reply-parent-excerpt",
+            match body {
+                ReplyParentBody::Warning(warning) => rsx! {
+                    {Message::ReplyParentWarning.text()}
+                    if !warning.trim().is_empty() { ": " EmojiText { text: warning } }
+                },
+                ReplyParentBody::Text(text) if !text.trim().is_empty() => rsx! {
+                    ExcerptWithEmojis { text, emojis: note.excerpt_emojis, remote_emoji_note_id }
+                },
+                _ => rsx! { {Message::ReplyParentEmpty.text()} },
+            }
+        }
     };
     if new_tab {
         rsx! { Link { to: crate::ui::Route::NotePage { id: note.public_id }, class: "reply-parent",

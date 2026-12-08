@@ -12,32 +12,43 @@ use dioxus::prelude::*;
 use lucide_dioxus::MessageCircle;
 
 #[component]
-pub fn PublicNoteCard(note: Note, #[props(default = false)] expanded: bool) -> Element {
+pub fn PublicNoteCard(
+    note: Note,
+    #[props(default = false)] expanded: bool,
+    #[props(default)] thread_card: bool,
+) -> Element {
     let state = use_context::<super::AppState>();
     if (state.account)().is_some() {
-        return rsx! { super::feed::NoteCard { note, expanded } };
+        return rsx! { super::feed::NoteCard { note, expanded, thread_card } };
     }
     if state.deleted_notes.read().contains(&note.id) {
         return rsx! { div { class: "deleted-note", "삭제된 글입니다." } };
     }
     if !note.pure_renote {
-        return rsx! { GuestNoteCard { key: "{note.id}", note, expanded } };
+        return rsx! { GuestNoteCard { key: "{note.id}", note, expanded, thread_card } };
     }
     let Some(original) = available_renote_target(&note, state).cloned() else {
         return rsx! { UnavailableRenote { actor: note.author } };
     };
-    rsx! { GuestNoteCard { key: "{original.id}", note: original, expanded, renote_actor: note.author } }
+    rsx! { GuestNoteCard { key: "{original.id}", note: original, expanded, renote_actor: note.author, thread_card } }
 }
 
 #[component]
-fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> Element {
+fn GuestNoteCard(
+    note: Note,
+    expanded: bool,
+    renote_actor: Option<Account>,
+    thread_card: bool,
+) -> Element {
     let reveal = use_signal(|| expanded);
     let interactive = (use_context::<super::AppState>().interactive)();
     let people = reaction_people_id(&note);
     rsx! {
         article { class: "note-card", "data-note-id": "{note.id}",
             if let Some(actor) = renote_actor { RenoteAttribution { actor } }
-            if let Some(parent) = &note.reply_parent { ReplyParentContext { note: parent.clone() } }
+            if !thread_card {
+                if let Some(parent) = &note.reply_parent { ReplyParentContext { note: parent.clone() } }
+            }
             NoteHeading { id: note.id.clone(), author: note.author.clone(), public_id: note.public_id.clone(), created_at: note.created_at.clone(), edited: note.edited, visibility: note.visibility, source_url: note.source_url.clone(), site: note.source_site.clone(), detailed: expanded }
             if let Some(cw) = &note.cw {
                 ContentWarning { title: cw.clone(), revealed: reveal }

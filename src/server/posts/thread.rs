@@ -6,12 +6,16 @@ use crate::models::{
 };
 use crate::server::{
     auth, db,
-    feeds::page,
+    feeds::{page, PAGE_SIZE},
     note_access::visible_notes,
     note_row::NoteRow,
-    schema::{note_redrafts, notes},
+    schema::{mutes, note_redrafts, notes},
 };
-use diesel::{pg::Pg, prelude::*};
+use diesel::{
+    pg::Pg,
+    prelude::*,
+    sql_types::{BigInt, Text},
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
@@ -96,6 +100,73 @@ pub async fn thread_as(id: String, viewer: Option<&str>) -> Result<NoteThread, S
     let mut conn = db::connection().await?;
     read_thread(&mut conn, &id, viewer).await
 }
+#[derive(QueryableByName)]
+struct AncestorId {
+    #[diesel(sql_type = Text)]
+    id: String,
+}
+
+async fn ancestors(
+    conn: &mut AsyncPgConnection,
+    content: &Note,
+    viewer: Option<&str>,
+) -> Result<Vec<Note>, ServerFnError> {
+    let Some(parent) = content.reply_to.as_deref() else {
+        return Ok(Vec::new());
+    };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Diesel has no recursive CTE builder; the walk is bounded before permission-filtered hydration"
+    )]
+    let ids = diesel::sql_query(
+        "WITH RECURSIVE chain AS (
+            SELECT id, reply_to, ARRAY[$2::text, id::text] AS path, 1::bigint AS depth
+            FROM notes WHERE id = $1 AND id <> $2
+            UNION ALL
+            SELECT n.id, n.reply_to, chain.path || n.id::text, chain.depth + 1
+            FROM chain JOIN notes n ON n.id = chain.reply_to
+            WHERE chain.depth < $3 AND NOT (n.id::text = ANY(chain.path))
+        )
+        SELECT id FROM chain ORDER BY depth",
+    )
+    .bind::<Text, _>(parent)
+    .bind::<Text, _>(&content.id)
+    .bind::<BigInt, _>(PAGE_SIZE)
+    .load::<AncestorId>(conn)
+    .await
+    .map_err(db::internal)?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut query = visible_notes(viewer)
+        .filter(notes::id.eq_any(ids.iter().map(|row| row.id.clone()).collect::<Vec<_>>()));
+    if let Some(viewer) = viewer {
+        query = query.filter(
+            notes::author_id.ne_all(
+                mutes::table
+                    .filter(mutes::muter_id.eq(viewer.to_owned()))
+                    .select(mutes::muted_id),
+            ),
+        );
+    }
+    let rows = query
+        .select(NoteRow::as_select())
+        .load::<NoteRow>(conn)
+        .await
+        .map_err(db::internal)?;
+    let mut rows: std::collections::HashMap<_, _> =
+        rows.into_iter().map(|row| (row.id.clone(), row)).collect();
+    let mut ordered = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Some(row) = rows.remove(&id.id) else {
+            break;
+        };
+        ordered.push(row);
+    }
+    ordered.reverse();
+    hydrate(conn, ordered, viewer).await
+}
 
 pub(super) async fn read_thread(
     conn: &mut AsyncPgConnection,
@@ -108,6 +179,7 @@ pub(super) async fn read_thread(
         .pop()
         .ok_or_else(|| auth::error(404, "글을 찾을 수 없습니다."))?;
     let content = note.renote_target.as_deref().unwrap_or(&note);
+    let ancestors = ancestors(conn, content, viewer).await?;
     let replies = if content.pure_renote {
         FeedPage {
             items: Vec::new(),
@@ -124,6 +196,7 @@ pub(super) async fn read_thread(
     };
     Ok(NoteThread {
         share: share::note(&note, viewer),
+        ancestors,
         note,
         replies,
     })

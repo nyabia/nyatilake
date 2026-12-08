@@ -364,18 +364,30 @@ pub(super) fn DraftAttachment(
     let ratio = selected
         .stored_attachment()
         .and_then(crate::ui::shared::attachment_ratio);
+    let image = selected.kind == PreviewKind::Image;
+    let toggle = selected.sensitive.then(|| {
+        let blurhash = if revealed {
+            None
+        } else {
+            selected.stored_attachment().and_then(|file| file.blurhash.clone())
+        };
+        rsx! {
+            crate::ui::shared::ConcealedAttachment { sensitive: true, image, revealed, blurhash, on_toggle }
+        }
+    });
+    let (before, after) = if image {
+        (None, toggle)
+    } else {
+        (toggle, None)
+    };
+
     rsx! {
         div { class: "note-attachment", style: ratio,
-            if selected.sensitive && !revealed {
-                crate::ui::shared::ConcealedAttachment { sensitive: true,
-                    blurhash: selected.stored_attachment().and_then(|file| file.blurhash.clone()), on_reveal: on_toggle }
-            } else {
-                if selected.sensitive {
-                    button { r#type: "button", class: "text-button", aria_expanded: true,
-                        onclick: move |_| on_toggle.call(()), {i18n::Message::AttachmentHide.text()} }
-                }
+            {before}
+            if !selected.sensitive || revealed {
                 DraftMedia { selected, on_view }
             }
+            {after}
         }
     }
 }

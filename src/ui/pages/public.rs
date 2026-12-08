@@ -166,7 +166,10 @@ pub(super) fn NoteDetail(id: String) -> Element {
                     PublicBackLink {}
                 }
                 div { class: "thread-content",
-                    div { class: "thread-note", aria_current: "location", PublicNoteCard { note: thread.note, expanded: true } }
+                    for note in thread.ancestors {
+                        PublicNoteCard { key: "{note.id}", note, thread_card: true }
+                    }
+                    div { class: "thread-note", aria_current: "location", PublicNoteCard { note: thread.note, expanded: true, thread_card: true } }
                     if let Some((note_id, reply_count)) = conversation {
                         section { class: "thread-replies", aria_labelledby: "replies-heading",
                             h2 { id: "replies-heading", class: "replies-heading detail-section-heading", "답글" }
@@ -383,7 +386,7 @@ fn PublicNotes(
                 if replies { p { class: "thread-empty", "아직 답글이 없어요." } }
                 else { p { class: "thread-empty", "표시할 글이 없어요." } }
             }
-            for note in page.items { PublicNoteCard { key: "{note.id}", note } }
+            for note in page.items { PublicNoteCard { key: "{note.id}", note, thread_card: replies } }
             if let Some(message) = error() { ErrorNotice { message } }
             if page.next_cursor.is_some() { button { class: "load-more", disabled: busy(), onclick: more, if busy() { "불러오는 중" } else if replies { "이전 답글" } else { "이전 글" } ArrowDown {} } }
         }

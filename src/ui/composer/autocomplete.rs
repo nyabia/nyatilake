@@ -6,6 +6,7 @@ use crate::{
     models::search::MentionSuggestion,
     ui::{
         i18n::Message,
+        local_domain,
         shared::{unicode_catalog, SuggestionAvatar, UnicodeEmoji},
     },
 };
@@ -540,6 +541,7 @@ pub(super) fn SuggestionList(
 ) -> Element {
     let (token, choices) = menu.as_ref();
     let emoji = token.is_emoji();
+    let local_host = if emoji { String::new() } else { local_domain() };
     let place = use_caret_placement(id.clone());
     let unicode_label = Message::EmojiUnicode.text();
     let custom_label = Message::EmojiCustom.text();
@@ -565,7 +567,14 @@ pub(super) fn SuggestionList(
                             Suggestion::Account(account) => rsx! {
                                 SuggestionAvatar { subject: account.avatar.clone() }
                                 span { class: "composer-suggestion-account-label",
-                                    strong { "{account.display_name}" } small { "@{account.handle()}" }
+                                    strong { "{account.display_name}" }
+                                    small {
+                                        if let Some(host) = account.avatar.host.as_deref().or_else(|| (!local_host.is_empty()).then_some(local_host.as_str())) {
+                                            "@{account.username}@{host}"
+                                        } else {
+                                            "@{account.username}"
+                                        }
+                                    }
                                 }
                             },
                             Suggestion::Custom(name) => rsx! {

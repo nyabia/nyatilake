@@ -194,11 +194,29 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     assert_eq!(both.items.len(), 2);
     assert_eq!(&both.items[0], original);
     assert_eq!(&both.items[1], activity);
+    diesel::update(notes::table.find("boost_parent"))
+        .set((
+            notes::reply_to.eq(Some("boost_extra_01")),
+            notes::cw.eq(Some("Parent warning")),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
     let thread = read_thread(&mut conn, "boost_activity", viewer)
         .await
         .unwrap();
     assert_eq!(thread.note.id, "boost_activity");
+    assert_eq!(
+        thread
+            .ancestors
+            .iter()
+            .map(|note| note.id.as_str())
+            .collect::<Vec<_>>(),
+        ["boost_extra_01", "boost_parent"]
+    );
+    assert_eq!(thread.ancestors[1].cw.as_deref(), Some("Parent warning"));
+
     let parent = thread
         .note
         .renote_target
@@ -213,7 +231,7 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
     );
     assert_eq!(
         parent.body,
-        crate::models::note::ReplyParentBody::Text("Parent".into())
+        crate::models::note::ReplyParentBody::Warning("Parent warning".into())
     );
     assert_eq!(thread.replies.items[0].id, "boost_reply");
     assert_eq!(
@@ -221,11 +239,74 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
         Some("r")
     );
     assert!(original.own_publish_receipt.is_none());
+
     let guest = read_thread(&mut conn, "boost_reply", None).await.unwrap();
+    assert_eq!(
+        guest
+            .ancestors
+            .iter()
+            .map(|note| note.id.as_str())
+            .collect::<Vec<_>>(),
+        ["boost_extra_01", "boost_parent", "boost_original"]
+    );
     assert!(serde_json::to_value(&guest.note)
         .unwrap()
         .get("own_publish_receipt")
         .is_none());
+    diesel::update(notes::table.find("boost_parent"))
+        .set(notes::visibility.eq("specified"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let hidden = read_thread(&mut conn, "boost_reply", viewer).await.unwrap();
+    assert_eq!(
+        hidden
+            .ancestors
+            .iter()
+            .map(|note| note.id.as_str())
+            .collect::<Vec<_>>(),
+        ["boost_original"]
+    );
+    let owner = read_thread(&mut conn, "boost_reply", Some("boost_sharer"))
+        .await
+        .unwrap();
+    assert_eq!(owner.ancestors.len(), 3);
+    let hidden_guest = read_thread(&mut conn, "boost_reply", None).await.unwrap();
+    assert_eq!(
+        hidden_guest
+            .ancestors
+            .iter()
+            .map(|note| note.id.as_str())
+            .collect::<Vec<_>>(),
+        ["boost_original"]
+    );
+    diesel::update(notes::table.find("boost_parent"))
+        .set((
+            notes::visibility.eq("public"),
+            notes::deleted_at.eq(Some(Utc::now())),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let deleted = read_thread(&mut conn, "boost_reply", Some("boost_sharer"))
+        .await
+        .unwrap();
+    assert_eq!(
+        deleted
+            .ancestors
+            .iter()
+            .map(|note| note.id.as_str())
+            .collect::<Vec<_>>(),
+        ["boost_original"]
+    );
+    diesel::update(notes::table.find("boost_parent"))
+        .set((
+            notes::deleted_at.eq(None::<chrono::DateTime<Utc>>),
+            notes::cw.eq(None::<String>),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
 
     let quote = read_thread(&mut conn, "boost_original", viewer)
         .await
@@ -246,6 +327,7 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
         .author
         .extension_properties
         .contains_key(CAT_IRI));
+
     diesel::update(notes::table.find("boost_parent"))
         .set(notes::visibility.eq("home"))
         .execute(&mut conn)
@@ -1083,7 +1165,8 @@ async fn profile_handles_match_cached_and_imported_accounts() {
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
 async fn reply_scope_is_independent_without_disclosing_private_thread_participants() {
-    use crate::server::schema::note_mentions;
+    use crate::models::note::ReplyParentBody;
+    use crate::server::schema::{custom_emojis, note_mentions};
     use clap::Parser;
 
     crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
@@ -1104,11 +1187,23 @@ async fn reply_scope_is_independent_without_disclosing_private_thread_participan
                 (
                     accounts::id.eq(id),
                     accounts::username.eq(id),
-                    accounts::display_name.eq(id),
+                    accounts::display_name.eq(if id == "reply_parent" {
+                        "원글 :reply_parent_glyph:"
+                    } else {
+                        id
+                    }),
                     accounts::password_hash.eq("!"),
                 )
             }),
         )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(custom_emojis::table)
+        .values((
+            custom_emojis::name.eq("reply_parent_glyph"),
+            custom_emojis::mime_type.eq("image/png"),
+        ))
         .execute(&mut conn)
         .await
         .unwrap();
@@ -1117,7 +1212,9 @@ async fn reply_scope_is_independent_without_disclosing_private_thread_participan
             notes::id.eq("reply_target"),
             notes::author_id.eq("reply_parent"),
             notes::audience_id.eq("reply_parent"),
-            notes::text.eq("parent"),
+            notes::text
+                .eq("원문 `:reply_parent_glyph:` **:reply_parent_glyph:** :reply_parent_missing:"),
+            notes::is_mfm.eq(true),
             notes::visibility.eq("home"),
             notes::request_id.eq("reply_target"),
         ))
@@ -1283,21 +1380,47 @@ async fn reply_scope_is_independent_without_disclosing_private_thread_participan
         child.reply_to.is_none() && child.reply_to_handle.is_none() && child.reply_parent.is_none()
     );
     assert!(visible_row(&mut conn, None, "reply_target").await.is_err());
+
+    let viewer = Some("reply_writer");
+    let row = visible_row(&mut conn, viewer, &widened).await.unwrap();
+    let parent = hydrate(&mut conn, vec![row], viewer)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .reply_parent
+        .unwrap();
+    assert_eq!(
+        parent.body,
+        ReplyParentBody::Text(
+            "원문 :reply_parent_glyph: :reply_parent_glyph: :reply_parent_missing:".into()
+        )
+    );
+    assert_eq!(parent.name_emojis.len(), 1);
+    assert_eq!(parent.name_emojis[0].url, "/emoji-icons/reply_parent_glyph");
+    assert_eq!(parent.excerpt_emojis.len(), 1);
+    assert_eq!(
+        parent.excerpt_emojis[0].start,
+        "원문 :reply_parent_glyph: ".len()
+    );
+    assert_eq!(parent.excerpt_emojis[0].name, "reply_parent_glyph");
+
     diesel::update(notes::table.find("reply_target"))
         .set(notes::cw.eq("경고"))
         .execute(&mut conn)
         .await
         .unwrap();
-    let authorized = read_thread(&mut conn, &widened, Some("reply_writer"))
+    let row = visible_row(&mut conn, viewer, &widened).await.unwrap();
+    let parent = hydrate(&mut conn, vec![row], viewer)
         .await
         .unwrap()
-        .note;
-    let parent = authorized.reply_parent.unwrap();
+        .pop()
+        .unwrap()
+        .reply_parent
+        .unwrap();
     assert_eq!(parent.visibility, Visibility::Specified);
-    assert_eq!(
-        parent.body,
-        crate::models::note::ReplyParentBody::Warning("경고".into())
-    );
+    assert_eq!(parent.body, ReplyParentBody::Warning("경고".into()));
+    assert!(parent.excerpt_emojis.is_empty());
     assert_eq!(
         notices::table
             .filter(notices::note_id.eq(&widened))
@@ -1399,4 +1522,163 @@ async fn reply_scope_is_independent_without_disclosing_private_thread_participan
         .await
         .unwrap();
     assert_eq!(notified, ["reply_body"]);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn thread_ancestor_page_stops_at_visibility_deletion_mute_and_cycles() {
+    use clap::Parser;
+    super::super::CONFIG.get_or_init(|| super::super::config::Config::parse_from(["test"]));
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+    diesel::insert_into(accounts::table)
+        .values(["deep_viewer", "deep_author", "deep_muted"].map(|id| {
+            (
+                accounts::id.eq(id),
+                accounts::username.eq(id),
+                accounts::display_name.eq(id),
+                accounts::password_hash.eq("!"),
+            )
+        }))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+    let last = PAGE_SIZE + 5;
+    let boundary = last - 10;
+    for n in 0..=last {
+        let id = format!("deep_{n:02}");
+        let author = if n == boundary {
+            "deep_muted"
+        } else {
+            "deep_author"
+        };
+        diesel::insert_into(notes::table)
+            .values((
+                notes::id.eq(&id),
+                notes::author_id.eq(author),
+                notes::audience_id.eq(author),
+                notes::text.eq(&id),
+                notes::visibility.eq("public"),
+                notes::request_id.eq(&id),
+                notes::reply_to.eq((n > 0).then(|| format!("deep_{:02}", n - 1))),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    let focus = format!("deep_{last:02}");
+    let viewer = Some("deep_viewer");
+    let thread = read_thread(&mut conn, &focus, viewer).await.unwrap();
+    assert_eq!(
+        thread
+            .ancestors
+            .iter()
+            .map(|note| note.id.clone())
+            .collect::<Vec<_>>(),
+        (last - PAGE_SIZE..last)
+            .map(|n| format!("deep_{n:02}"))
+            .collect::<Vec<_>>()
+    );
+    let older = read_thread(&mut conn, &thread.ancestors[0].public_id, viewer)
+        .await
+        .unwrap();
+    assert_eq!(older.ancestors.len(), (last - PAGE_SIZE) as usize);
+
+    let boundary_id = format!("deep_{boundary:02}");
+    diesel::update(notes::table.find(&boundary_id))
+        .set(notes::visibility.eq("specified"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let hidden = read_thread(&mut conn, &focus, viewer).await.unwrap();
+    assert_eq!(hidden.ancestors.len(), 9);
+    assert!(hidden.ancestors.iter().all(|note| note.id != boundary_id));
+    assert_eq!(
+        read_thread(&mut conn, &focus, None)
+            .await
+            .unwrap()
+            .ancestors
+            .len(),
+        9
+    );
+    assert_eq!(
+        read_thread(&mut conn, &focus, Some("deep_muted"))
+            .await
+            .unwrap()
+            .ancestors
+            .len(),
+        PAGE_SIZE as usize
+    );
+
+    diesel::update(notes::table.find(&boundary_id))
+        .set((
+            notes::visibility.eq("public"),
+            notes::deleted_at.eq(Some(Utc::now())),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        read_thread(&mut conn, &focus, viewer)
+            .await
+            .unwrap()
+            .ancestors
+            .len(),
+        9
+    );
+    diesel::update(notes::table.find(&boundary_id))
+        .set(notes::deleted_at.eq(None::<chrono::DateTime<Utc>>))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(mutes::table)
+        .values((
+            mutes::muter_id.eq("deep_viewer"),
+            mutes::muted_id.eq("deep_muted"),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        read_thread(&mut conn, &focus, viewer)
+            .await
+            .unwrap()
+            .ancestors
+            .len(),
+        9
+    );
+    assert_eq!(
+        read_thread(&mut conn, &boundary_id, viewer)
+            .await
+            .unwrap()
+            .note
+            .id,
+        boundary_id
+    );
+    diesel::delete(
+        mutes::table
+            .filter(mutes::muter_id.eq("deep_viewer"))
+            .filter(mutes::muted_id.eq("deep_muted")),
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    diesel::update(notes::table.find("deep_05"))
+        .set(notes::reply_to.eq(Some("deep_08")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let cycle = read_thread(&mut conn, "deep_08", viewer).await.unwrap();
+    assert_eq!(
+        cycle
+            .ancestors
+            .iter()
+            .map(|note| note.id.as_str())
+            .collect::<Vec<_>>(),
+        ["deep_05", "deep_06", "deep_07"]
+    );
 }

@@ -205,14 +205,19 @@ def check_thread_navigation(call, session, origin, timeout):
     if missing:
         return "실패", missing
     target = call(session + "/execute/sync", {"script": """
-        const link = document.querySelector('.thread-note a.reply-parent');
+        const cardSelector = '.thread-content > .note-card[data-note-id="' + CSS.escape(arguments[1]) + '"]';
+        const card = document.querySelector(cardSelector);
+        const link = card?.querySelector('a.note-time');
         if (link?.pathname !== arguments[0] || !link.querySelector('time[datetime]')) return null;
-        return '.thread-note .note-card[data-note-id="' + CSS.escape(arguments[1]) + '"]';
+        return [
+            cardSelector,
+            '.thread-note .note-card[data-note-id="' + CSS.escape(arguments[1]) + '"]',
+        ];
     """, "args": [parent, parent_id]})
     if not target:
         return "실패", ["답글 원문 링크 또는 게시 시각"]
     missing = call(session + "/execute/async", {"script": TRANSITION, "args": [
-        ".public-layout", ".thread-note", parent, target, timeout * 1000]})
+        ".public-layout", target[0], parent, target[1], timeout * 1000]})
     return "실패" if missing else "통과", missing
 
 

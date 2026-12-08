@@ -159,6 +159,7 @@ impl Source {
                 public_id: self.public_id.unwrap_or_else(|| note_path_id(&self.id)),
                 id: self.id,
                 author: author.display_name.clone(),
+                author_name_emojis: author.name_emojis.clone(),
                 author_avatar: self.quoted.then(|| {
                     AvatarSubject::new(
                         &author.username,

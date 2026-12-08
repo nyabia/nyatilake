@@ -2,7 +2,9 @@ use super::{
     areas::InlineComposer,
     composer::publishing::{use_publication_origin, use_publish_feed, TransferStatus},
     i18n::{view_reply_count, Message},
-    note_navigation::{card_body_clicked, use_note_link, Column, NoteLink, NotePlacement},
+    note_navigation::{
+        card_body_clicked, profile_link, use_note_link, Column, NoteLink, NotePlacement,
+    },
     shared::*,
     AppState, Route,
 };
@@ -32,6 +34,7 @@ pub fn NoteCard(
     #[props(default)] expanded: bool,
     #[props(default)] timeline: bool,
     #[props(default)] global: bool,
+    #[props(default)] thread_card: bool,
 ) -> Element {
     let state = use_context::<AppState>();
     // Thread/profile results can beat the create response too. Never correlate by body.
@@ -44,12 +47,12 @@ pub fn NoteCard(
     }
     let timeline_entry = timeline.then(|| note.id.clone());
     if !note.pure_renote {
-        return rsx! { InteractiveNoteCard { key: "{note.id}", note, expanded, timeline_entry, global } };
+        return rsx! { InteractiveNoteCard { key: "{note.id}", note, expanded, timeline_entry, global, thread_card } };
     }
     let Some(original) = available_renote_target(&note, state).cloned() else {
         return rsx! { UnavailableRenote { actor: note.author } };
     };
-    rsx! { InteractiveNoteCard { key: "{original.id}", note: original, expanded, renote_actor: note.author, timeline_entry, global } }
+    rsx! { InteractiveNoteCard { key: "{original.id}", note: original, expanded, renote_actor: note.author, timeline_entry, global, thread_card } }
 }
 
 enum RenoteAction {
@@ -65,6 +68,7 @@ fn InteractiveNoteCard(
     renote_actor: Option<Account>,
     timeline_entry: Option<String>,
     global: bool,
+    thread_card: bool,
 ) -> Element {
     let mut state = use_context::<AppState>();
     let overlay = state
@@ -213,7 +217,9 @@ fn InteractiveNoteCard(
             "data-timeline-entry": timeline_entry, tabindex: tab_index,
             onclick: move |event| { if app_card && !expanded && card_body_clicked(&event) { open_note.call(event); } },
             if let Some(actor) = renote_actor { RenoteAttribution { actor } }
-            if let Some(parent) = &note.reply_parent { ReplyParentContext { note: parent.clone() } }
+            if !thread_card {
+                if let Some(parent) = &note.reply_parent { ReplyParentContext { note: parent.clone() } }
+            }
             NoteHeading { id: note.id.clone(), author: note.author.clone(), public_id: note.public_id.clone(), created_at: note.created_at.clone(), edited: note.edited, visibility: note.visibility, source_url: note.source_url.clone(), site: note.source_site.clone(), detailed: expanded }
             if !note.recipient_handles.is_empty() {
                 small {class:"reply-context","수신자 " {note.recipient_handles.iter().map(|h|format!("@{h}")).collect::<Vec<_>>().join(", ")}}
@@ -931,9 +937,7 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
                                 h3 { class: "follow-requests-heading", id: "follow-requests-heading-{scope}", "받은 팔로우 신청" }
                                 for request in page.items {
                                     div { class: "notification", key: "{request.id}",
-                                        Avatar { account: request.account.clone() }
-                                        div { class: "notification-content",
-                                            p { Link { to: Route::AppProfile { username: request.account.handle() }, strong { DisplayName { account: request.account.clone() } } } " 님이 팔로우를 신청했어요." }
+                                        NotificationContents { actor: request.account.clone(), action: Message::NotificationFollowRequest,
                                             small { class: "notification-request-handle", "@{request.account.handle()}" }
                                             div { class: "notification-request-actions",
                                                 button { class: "button button-small", aria_label: format!("@{} 님의 팔로우 신청 승인", request.account.handle()), disabled: reviewing(), onclick: {
@@ -975,28 +979,58 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
 #[component]
 fn NotificationRow(item: Notification, page: Signal<Option<NotificationPage>>) -> Element {
     let state = use_context::<AppState>();
-    let data = page.read();
+    let page = page.read();
     let note_id = item.note_id.as_deref();
-    let deleted = note_id.is_some_and(|id| state.deleted_notes.read().contains(id));
-    let public_id = data.as_ref().and_then(|page| {
-        let id = note_id?;
-        if item.kind == "reply" {
-            page.reply_notes
-                .get(id)
-                .map(|note| note.public_id.as_str())
-                .or_else(|| page.notes.get(id).map(|note| note.public_id.as_str()))
-        } else {
-            page.notes.get(id).map(|note| note.public_id.as_str())
-        }
-    });
-    let readable = !deleted && public_id.is_some();
-    let (_, open_note) = use_note_link(
-        note_id.unwrap_or_default().to_owned(),
-        public_id.unwrap_or_default().to_owned(),
-    );
-    if deleted {
+    if note_id.is_some_and(|id| state.deleted_notes.read().contains(id)) {
         return rsx! {};
     }
+    let target = page.as_ref().zip(note_id);
+    let full_note = match item.kind.as_str() {
+        "reply" => Some(target.and_then(|(page, id)| page.reply_notes.get(id))),
+        "quote" => Some(target.and_then(|(page, id)| page.quote_notes.get(id))),
+        _ => None,
+    };
+    if let Some(full_note) = full_note {
+        let Some(note) = full_note else {
+            return rsx! {};
+        };
+        // Reuse timeline geometry and leave navigation to the card.
+        return rsx! {
+            div { class: if item.read { "feed-page notification-note" } else { "feed-page notification-note unread" },
+                if !item.read { span { class: "sr-only", {Message::NotificationUnread.text()} " " } }
+                NoteCard { note: note.clone() }
+            }
+        };
+    }
+    let excerpt =
+        target.and_then(|(page, id)| page.notes.get(id).map(|note| (id.to_owned(), note.clone())));
+    rsx! { BasicNotification { item, excerpt } }
+}
+
+#[component]
+fn BasicNotification(item: Notification, excerpt: Option<(String, NotificationNote)>) -> Element {
+    let (id, public_id) = excerpt
+        .as_ref()
+        .map(|(id, note)| (id.clone(), note.public_id.clone()))
+        .unwrap_or_default();
+    let (_, open_note) = use_note_link(id, public_id);
+    let readable = excerpt.is_some();
+    let reaction = item.reaction.map(|emoji| {
+        let label = emoji.clone();
+        let by = format!("@{}", item.actor.handle());
+        let icon_url = item.reaction_icon_url;
+        let glyph = rsx! { ReactionLabel { emoji: emoji.clone(), icon_url: icon_url.clone() } };
+        rsx! {
+            div { class: "notification-reaction",
+                crate::mfm_view::EmojiBubble {
+                    label,
+                    by,
+                    glyph,
+                    ReactionLabel { emoji, icon_url }
+                }
+            }
+        }
+    });
     rsx! {
         div {
             class: match (item.read, readable) {
@@ -1008,57 +1042,61 @@ fn NotificationRow(item: Notification, page: Signal<Option<NotificationPage>>) -
             onclick: move |event| {
                 if readable && card_body_clicked(&event) { open_note.call(event); }
             },
-            Avatar { account: item.actor.clone() }
-            div { class: "notification-content",
-                p {
-                    if !item.read { span { class: "sr-only", {Message::NotificationUnread.text()} " " } }
-                    Link { to: Route::AppProfile { username: item.actor.handle() }, strong { DisplayName { account: item.actor.clone() } } }
-                    " " {notification_action(&item.kind).text()}
-                    if let Some(emoji) = &item.reaction {
-                        " " span { class: "notification-reaction",
-                            crate::mfm_view::EmojiBubble {
-                                label: emoji.clone(), by: format!("@{}", item.actor.handle()),
-                                glyph: rsx! { ReactionLabel { emoji: emoji.clone(), icon_url: item.reaction_icon_url.clone() } },
-                                ReactionLabel { emoji: emoji.clone(), icon_url: item.reaction_icon_url.clone() }
-                            }
-                        }
-                    }
-                }
-                if let Some(welcome) = &item.welcome { p { class: "follow-welcome-text", "{welcome}" } }
-                if let (Some(id), Some(page_data)) = (note_id, data.as_ref()) {
-                    if item.kind == "reply" && page_data.reply_notes.contains_key(id) {
-                        NotificationReplyBody { page, note_id: id.to_owned() }
-                    } else if let Some(note) = page_data.notes.get(id) {
-                        NotificationNoteLink { id: id.to_owned(), note: note.clone() }
-                    }
-                }
-                time { datetime: "{item.created_at}", "{readable_time(&item.created_at)}" }
+            NotificationContents { actor: item.actor, action: notification_action(&item.kind), unread: !item.read, created_at: item.created_at,
+                if let Some(welcome) = item.welcome { p { class: "follow-welcome-text", "{welcome}" } }
+                if let Some(reaction) = reaction { {reaction} }
+                if let Some((id, note)) = excerpt { NotificationNoteLink { id, note } }
             }
         }
     }
 }
 
 #[component]
-fn NotificationReplyBody(page: Signal<Option<NotificationPage>>, note_id: String) -> Element {
-    let reveal = use_signal(|| false);
-    let page = page.read();
-    let Some(note) = page
-        .as_ref()
-        .and_then(|page| page.reply_notes.get(&note_id))
-    else {
-        return rsx! {};
+fn NotificationContents(
+    actor: Account,
+    action: Message,
+    #[props(default)] unread: bool,
+    created_at: Option<String>,
+    children: Element,
+) -> Element {
+    let handle = actor.handle();
+    let profile = profile_link(handle.clone());
+    let icon = match action {
+        Message::NotificationFollow | Message::NotificationFollowRequest => {
+            Some(rsx! { UserPlus {} })
+        }
+        Message::NotificationFollowWelcome => Some(rsx! { MessageCircle {} }),
+        Message::NotificationMention => Some(rsx! { AtSign {} }),
+        Message::NotificationRenote => Some(rsx! { Repeat2 {} }),
+        _ => None,
     };
     rsx! {
-        if let Some(parent) = &note.reply_parent {
-            ReplyParentContext { note: parent.clone() }
+        div { class: "notification-avatar",
+            Link { to: profile.clone(), aria_label: "{actor.display_name} 프로필",
+                Avatar { account: actor.clone() }
+            }
+            if let Some(icon) = icon {
+                span { class: "notification-action-icon", aria_hidden: true, {icon} }
+            }
         }
-        article { class: "notification-reply-body",
-            {note_contents(note, reveal, true)}
-        }
-        NoteLink { id: note_id, public_id: note.public_id.clone(), class: "notification-open-note",
-            {Message::NotificationOpenNote.text()}
+        div { class: "notification-content",
+            div { class: "notification-heading",
+                p { class: "notification-summary",
+                    if unread { span { class: "sr-only", {Message::NotificationUnread.text()} " " } }
+                    Link { to: profile, title: "@{handle}", strong { DisplayName { account: actor } } }
+                    " " {action.text()}
+                }
+                if let Some(created_at) = created_at { NotificationTime { created_at } }
+            }
+            {children}
         }
     }
+}
+
+#[component]
+fn NotificationTime(created_at: String) -> Element {
+    let (label, full_time) = use_relative_time(&created_at);
+    rsx! { time { class: "notification-time", datetime: created_at, title: full_time, "{label}" } }
 }
 
 /// The preview deliberately inherits the note link rather than creating links of its own.
@@ -1104,10 +1142,8 @@ fn notification_action(kind: &str) -> Message {
     match kind {
         "follow" => Message::NotificationFollow,
         "follow_welcome" => Message::NotificationFollowWelcome,
-        "reply" => Message::NotificationReply,
         "mention" => Message::NotificationMention,
         "renote" => Message::NotificationRenote,
-        "quote" => Message::NotificationQuote,
         _ => Message::NotificationReaction,
     }
 }

@@ -1,10 +1,6 @@
-use super::{
-    concealed_attachment::AttachmentBlurhash, focus_image_opener, ConcealedAttachment, ImageViewer,
-    Message,
-};
+use super::{focus_image_opener, ConcealedAttachment, ImageViewer, Message};
 use crate::models::note::Attachment;
 use dioxus::prelude::*;
-use lucide_dioxus::{Eye, EyeOff};
 use std::rc::Rc;
 
 struct Selection {
@@ -94,11 +90,12 @@ fn NoteAttachment(
         return rsx! { NoteImageAttachment { attachment, visible, on_toggle, on_open } };
     }
 
+    let ratio = attachment_ratio(&attachment);
     rsx! {
-        div { class: "note-attachment", style: attachment_ratio(&attachment),
+        div { class: "note-attachment", style: ratio,
             if !visible {
-                ConcealedAttachment { sensitive: attachment.sensitive,
-                    blurhash: attachment.blurhash.clone(), on_reveal: on_toggle }
+                ConcealedAttachment { sensitive: attachment.sensitive, image: attachment.mime_type.starts_with("image/"),
+                    blurhash: attachment.blurhash, on_toggle }
             } else if attachment.unavailable || attachment.url.is_empty() {
                 span { if attachment.alt.is_empty() { "첨부를 볼 수 없습니다." } else { "{attachment.alt} · 첨부를 볼 수 없습니다." } }
             } else {
@@ -148,17 +145,6 @@ fn NoteImageAttachment(
         "note-attachment-image-{}",
         dioxus::core::current_scope_id().0
     );
-    let label = match (visible, attachment.sensitive) {
-        (true, _) => Message::AttachmentImageHide,
-        (false, true) => Message::AttachmentImageRevealSensitive,
-        (false, false) => Message::AttachmentImageReveal,
-    }
-    .text();
-    let control_label = if attachment.alt.is_empty() {
-        label.clone()
-    } else {
-        format!("{label} · {}", attachment.alt)
-    };
 
     let ratio = attachment_ratio(&attachment);
     rsx! {
@@ -189,20 +175,11 @@ fn NoteImageAttachment(
                             }
                         }
                     }
-                } else {
-                    div { class: "attachment-image-placeholder", "data-sensitive": "{attachment.sensitive}",
-                        aria_hidden: "true",
-                        if attachment.sensitive { AttachmentBlurhash { blurhash: attachment.blurhash } }
-                    }
                 }
             }
-            div { class: "attachment-image-controls",
-                button { r#type: "button", class: "attachment-visibility-toggle text-button",
-                    aria_label: control_label, aria_controls: &id, aria_expanded: visible,
-                    onclick: move |event| { event.stop_propagation(); on_toggle.call(()); },
-                    span { aria_hidden: "true", if visible { EyeOff {} } else { Eye {} } }
-                    "{label}"
-                }
+            ConcealedAttachment {
+                sensitive: attachment.sensitive, image: true, revealed: visible,
+                alt: attachment.alt, controls: id.clone(), blurhash: attachment.blurhash, on_toggle
             }
         }
     }
@@ -230,14 +207,17 @@ mod tests {
         };
         assert!(!viewable_image(&attachment, false));
         assert!(viewable_image(&attachment, true));
+
         attachment.sensitive = false;
         assert!(viewable_image(&attachment, false));
         assert!(!viewable_image(&attachment, true));
+
         attachment.unavailable = true;
         assert!(!viewable_image(&attachment, false));
         attachment.unavailable = false;
         attachment.mime_type = "video/mp4".into();
         assert!(!viewable_image(&attachment, false));
+
         attachment.mime_type = "image/webp".into();
         attachment.url.clear();
         assert!(!viewable_image(&attachment, false));
