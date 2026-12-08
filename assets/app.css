@@ -1255,10 +1255,10 @@
   .unicode-emoji { display:inline-block; inline-size:auto; block-size:1.4em; max-inline-size:min(8em,45vw); object-fit:contain; vertical-align:-0.3em; }
   .reaction .unicode-emoji { block-size:1.5em; }
   .reaction-unicode-emoji { font-size:1.15em; line-height:1.3; }
-  .note-card .note-body { --inline-custom-emoji-height:1.75em; }
-  .note-card .note-body img.unicode-emoji { block-size:1.625em; }
+  :is(.note-body,.composer-preview > .mfm) { --inline-custom-emoji-height:1.75em; }
+  :is(.note-body,.composer-preview > .mfm) img.unicode-emoji { block-size:1.625em; }
   .note-card .reaction-list .reaction-chip-preview img { block-size:1.75em; }
-  .note-card :is(.note-body,.reaction-chip-preview) span.unicode-emoji {
+  :is(.note-body,.composer-preview > .mfm,.note-card .reaction-chip-preview) span.unicode-emoji {
     font-size:1.2em; line-height:1; block-size:auto; vertical-align:-.12em;
   }
   .note-poll {

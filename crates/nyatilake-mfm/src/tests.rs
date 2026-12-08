@@ -61,6 +61,51 @@ fn blocks_and_literal_regions() {
 }
 
 #[test]
+fn quoted_rows_preserve_authored_spacing_in_text_and_html() {
+    for (source, plain, html) in [
+        (
+            "> > 인용\n> 야호",
+            "인용\n야호",
+            "<blockquote><blockquote>인용</blockquote>야호</blockquote>",
+        ),
+        (
+            "> > 인용\n> \n> 야호",
+            "인용\n\n야호",
+            "<blockquote><blockquote>인용</blockquote><br>야호</blockquote>",
+        ),
+        (
+            "> > 인용\n> \n> \n> 야호",
+            "인용\n\n\n야호",
+            "<blockquote><blockquote>인용</blockquote><br><br>야호</blockquote>",
+        ),
+        (
+            "앞\n\n> 가\n\n> 나\n뒤",
+            "앞\n\n가\n\n나\n뒤",
+            "앞<br><br><blockquote>가</blockquote><br><blockquote>나</blockquote>뒤",
+        ),
+        (
+            "> 앞\n> > 중간\n> 뒤",
+            "앞\n중간\n뒤",
+            "<blockquote>앞<br><blockquote>중간</blockquote>뒤</blockquote>",
+        ),
+        (
+            "> \n> > 가\n> ",
+            "\n가\n",
+            "<blockquote><br><blockquote>가</blockquote><br></blockquote>",
+        ),
+        (
+            "<center>가</center>\n\n> 나",
+            "가\n\n나",
+            "<div>가</div><br><blockquote>나</blockquote>",
+        ),
+    ] {
+        let document = parse(source);
+        assert_eq!(to_plain_text(&document), plain, "{source:?}");
+        assert_eq!(to_html(&document), html, "{source:?}");
+    }
+}
+
+#[test]
 fn unsafe_html_urls_and_unknown_functions_stay_text() {
     let source = "<script>alert(1)</script> [누르기](javascript:alert(1)) $[fg.color=red;display:none 비밀] $[not-supported **원문**] \\(a * b\\)";
     let document = parse(source);
@@ -75,7 +120,7 @@ fn unsafe_html_urls_and_unknown_functions_stay_text() {
 }
 
 #[test]
-fn effects_are_allowlisted_bounded_and_preserve_unsupported_source() {
+fn effects_are_allowlisted_and_preserve_unsupported_source() {
     let document =
         parse("$[spin.speed=2s,left :cat:] $[fg.color=0f766e **초록**] $[scale.x=999 huge]");
     let Node::Function { effect, children } = &document.nodes[0] else {
@@ -84,11 +129,8 @@ fn effects_are_allowlisted_bounded_and_preserve_unsupported_source() {
     assert_eq!(effect.class(), "mfm-effect mfm-spin");
     assert!(effect.style().contains("--mfm-speed:2s"));
     assert!(matches!(&children[0], Node::CustomEmoji(name) if name == "cat"));
-    assert_eq!(to_plain_text(&document), ":cat: 초록 $[scale.x=999 huge]");
-    assert_eq!(
-        to_html(&document),
-        ":cat: <strong>초록</strong> $[scale.x=999 huge]"
-    );
+    assert_eq!(to_plain_text(&document), ":cat: 초록 huge");
+    assert_eq!(to_html(&document), ":cat: <strong>초록</strong> huge");
     assert!(STYLES.contains("prefers-reduced-motion"));
 }
 
@@ -180,7 +222,7 @@ fn multiline_sparkle_and_centered_art_keep_their_authored_rows() {
 }
 
 #[test]
-fn art_supports_alpha_and_signed_scale_without_unbounded_values() {
+fn art_supports_alpha_and_finite_signed_geometry() {
     let document = parse("$[fg.color=6efc $[bg.color=132d $[scale.x=-1.25,y=0.125 ◁◇]]]");
     let mut nodes = document.nodes.as_slice();
     for style in [
@@ -197,12 +239,59 @@ fn art_supports_alpha_and_signed_scale_without_unbounded_values() {
     assert_eq!(nodes, [Node::Text("◁◇".into())]);
 
     for source in [
-        "$[scale.x=-4.01 ignored]",
+        "$[position.x=1e999 ignored]",
+        "$[rotate.deg=12deg ignored]",
+        "$[scale.x=1;opacity:0 ignored]",
         "$[scale.x=NaN ignored]",
         "$[fg.color=132dz ignored]",
         "$[bg.color=132dd ignored]",
     ] {
         assert_eq!(to_plain_text(&parse(source)), source);
+    }
+}
+
+#[test]
+fn cross_line_art_keeps_nested_transforms_and_readable_federation_fallback() {
+    let document = parse(include_str!("../fixtures/position-art.mfm"));
+    assert!(!document.limited);
+    assert_eq!(
+        to_html(&document),
+        "Frame top<br>┤<br>🪟<br>:tile:<br>offscreen<br>Frame bottom signature<br>"
+    );
+    assert_eq!(custom_emoji_names(&document), ["tile"].into());
+    let Node::Function { effect, children } = &document.nodes[2] else {
+        panic!("expected artwork group");
+    };
+    assert_eq!(effect.style(), "transform:translate(1em,0em);");
+    for (index, transforms) in [
+        (
+            0,
+            &[
+                "transform:translate(12.5em,2em);",
+                "transform:scale(-7.5,5.5);",
+            ][..],
+        ),
+        (
+            2,
+            &[
+                "transform:translate(10em,1em);",
+                "transform:rotate(-405deg);",
+                "transform:scale(2,0.75);",
+            ][..],
+        ),
+        (
+            4,
+            &["transform:translate(9em,-1.5em);", "transform:scale(1,-1);"][..],
+        ),
+    ] {
+        let mut branch = &children[index];
+        for &transform in transforms {
+            let Node::Function { effect, children } = branch else {
+                panic!("missing {transform} at row {index}");
+            };
+            assert_eq!(effect.style(), transform);
+            branch = &children[0];
+        }
     }
 }
 
@@ -280,6 +369,10 @@ fn border_effect_validates_css_arguments() {
             "$[border.width=2.5,style=dashed,color=abcd,radius=8,noclip x]",
             "border:2.5px dashed #abcd;border-radius:8px;",
         ),
+        (
+            "$[border.width=999,radius=2048 x]",
+            "border:999px solid var(--accent,#0f766e);border-radius:2048px;overflow:clip;",
+        ),
     ] {
         let document = parse(source);
         let [Node::Function { effect, .. }] = document.nodes.as_slice() else {
@@ -289,7 +382,7 @@ fn border_effect_validates_css_arguments() {
     }
 
     for source in [
-        "$[border.width=999 x]",
+        "$[border.width=-1 x]",
         "$[border.radius=NaN x]",
         "$[border.style=solid;display:none x]",
         "$[border.color=abc;background:red x]",

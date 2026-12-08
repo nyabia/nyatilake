@@ -15,10 +15,12 @@ mod render;
 mod tests;
 
 pub use effects::{Effect, STYLES};
-pub use parser::{is_valid_acct, parse, MAX_ANIMATIONS, MAX_DEPTH, MAX_INPUT_BYTES, MAX_NODES};
+pub use parser::{
+    is_valid_acct, parse, MAX_ACCT_BYTES, MAX_ANIMATIONS, MAX_DEPTH, MAX_INPUT_BYTES, MAX_NODES,
+};
 pub use render::{
-    custom_emoji_names, is_display_emoji, is_safe_url, plain_text, to_html, to_plain_text,
-    visit_text, TextPart,
+    custom_emoji_names, is_display_emoji, is_safe_url, layout_nodes, plain_text, to_html,
+    to_plain_text, visit_text, TextPart,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]

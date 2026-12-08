@@ -116,27 +116,27 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
                 if horizontal || !vertical { -1 } else { 1 },
                 if vertical { -1 } else { 1 }
             );
-            "mfm-effect"
+            "mfm-effect mfm-geometry"
         }
 
         "rotate" => {
-            let degrees = take_number(&mut args, "deg", 90.0, -360.0, 360.0)?;
+            let degrees = take_number(&mut args, "deg", 90.0)?;
             style = format!("transform:rotate({degrees}deg);");
-            "mfm-effect"
+            "mfm-effect mfm-geometry"
         }
 
         "scale" => {
-            let x = take_number(&mut args, "x", 1.0, -4.0, 4.0)?;
-            let y = take_number(&mut args, "y", 1.0, -4.0, 4.0)?;
+            let x = take_number(&mut args, "x", 1.0)?;
+            let y = take_number(&mut args, "y", 1.0)?;
             style = format!("transform:scale({x},{y});");
-            "mfm-effect"
+            "mfm-effect mfm-geometry"
         }
 
         "position" => {
-            let x = take_number(&mut args, "x", 0.0, -2.0, 2.0)?;
-            let y = take_number(&mut args, "y", 0.0, -2.0, 2.0)?;
+            let x = take_number(&mut args, "x", 0.0)?;
+            let y = take_number(&mut args, "y", 0.0)?;
             style = format!("transform:translate({x}em,{y}em);");
-            "mfm-effect"
+            "mfm-effect mfm-geometry"
         }
 
         "fg" | "bg" => {
@@ -154,9 +154,11 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
         }
 
         "border" => {
-            // Keep federated decoration within the renderer's layout limits.
-            let width = take_number(&mut args, "width", 1.0, 0.0, 64.0)?;
-            let radius = take_number(&mut args, "radius", 0.0, 0.0, 1024.0)?;
+            let width = take_number(&mut args, "width", 1.0)?;
+            let radius = take_number(&mut args, "radius", 0.0)?;
+            if width < 0.0 || radius < 0.0 {
+                return None;
+            }
             let border_style = match take_value(&mut args, "style") {
                 None => "solid",
                 Some(Some(value))
@@ -270,15 +272,13 @@ fn take_seconds<'a>(
 fn take_number<'a>(
     args: &mut Vec<(&'a str, Option<&'a str>)>,
     name: &str,
-    default: f32,
-    min: f32,
-    max: f32,
-) -> Option<f32> {
+    default: f64,
+) -> Option<f64> {
     let Some(value) = take_value(args, name) else {
         return Some(default);
     };
-    let number: f32 = value?.parse().ok()?;
-    (number.is_finite() && (min..=max).contains(&number)).then_some(number)
+    let number: f64 = value?.parse().ok()?;
+    number.is_finite().then_some(number)
 }
 
 /// Shared stylesheet for the Dioxus adapter. The containing note clips effects

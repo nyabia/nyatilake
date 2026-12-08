@@ -10,7 +10,7 @@ use crate::ui::{
     local_domain, profile_error_message, profile_link, AppState, EmojiText, Route, Twemoji,
 };
 use dioxus::prelude::*;
-use nyatilake_mfm::{is_safe_url, parse, Document, Node, STYLES};
+use nyatilake_mfm::{is_safe_url, layout_nodes, parse, Document, Node, STYLES};
 use std::collections::BTreeMap;
 
 mod inline_emoji;
@@ -131,7 +131,8 @@ pub fn Mfm(
         mention_media: Some(&mention_media),
         ..Default::default()
     };
-    rsx! { div { class: "mfm", {render_nodes(&parsed.read().nodes, context)} } }
+    let document = parsed.read();
+    render_document(&document, context)
 }
 
 /// Renders an already parsed document, so one parse can also feed link collection.
@@ -156,7 +157,7 @@ pub fn MfmParsed(
         inspect: inspect_emojis,
         inert: preview,
     };
-    rsx! { div { class: "mfm", {render_nodes(&document.nodes, context)} } }
+    render_document(&document, context)
 }
 
 /// Destinations the rendered document presents as links, in order, without
@@ -507,11 +508,13 @@ pub fn MfmPreview(text: String) -> Element {
             .unwrap_or_default()
     });
     let images = matches().unwrap_or_default();
+    let document = parsed.read();
     let context = RenderContext {
         images: &images,
+        single_emoji: single_mfm_emoji(&document, &images),
         ..Default::default()
     };
-    rsx! { div { class: "mfm", {render_nodes(&parsed.read().nodes, context)} } }
+    render_document(&document, context)
 }
 
 #[component]
@@ -545,20 +548,18 @@ pub fn ExcerptWithEmojis(
     rsx! { {parts.into_iter()} EmojiText { text: tail.to_owned() } }
 }
 
-fn render_nodes(nodes: &[Node], context: RenderContext<'_>) -> Element {
-    rsx! { for (index, node) in nodes.iter().enumerate() {
-        if !center_boundary(nodes, index) {
-            Fragment { key: "{index}", {render_node(node, context)} }
-        }
-    } }
+fn render_document(document: &Document, context: RenderContext<'_>) -> Element {
+    rsx! { div { class: "mfm", {render_nodes(&document.nodes, context)} } }
 }
 
-fn center_boundary(nodes: &[Node], index: usize) -> bool {
-    matches!(nodes[index], Node::Newline)
-        && (matches!(
-            index.checked_sub(1).and_then(|i| nodes.get(i)),
-            Some(Node::Center(_))
-        ) || matches!(nodes.get(index + 1), Some(Node::Center(_))))
+fn render_nodes(nodes: &[Node], context: RenderContext<'_>) -> Element {
+    render_flow(nodes, context, false)
+}
+
+fn render_flow(nodes: &[Node], context: RenderContext<'_>, quoted: bool) -> Element {
+    rsx! { for (index, node) in layout_nodes(nodes, quoted).enumerate() {
+        Fragment { key: "{index}", {render_node(node, context)} }
+    } }
 }
 
 fn render_node(node: &Node, context: RenderContext<'_>) -> Element {
@@ -574,7 +575,7 @@ fn render_node(node: &Node, context: RenderContext<'_>) -> Element {
         Node::CodeBlock { code, language } => rsx! { pre { code {
             "data-language": language.as_deref().unwrap_or(""), "{code}"
         } } },
-        Node::Quote(children) => rsx! { blockquote { {render_nodes(children, context)} } },
+        Node::Quote(children) => rsx! { blockquote { {render_flow(children, context, true)} } },
         Node::Center(children) => {
             rsx! { div { class: "mfm-center", {render_nodes(children, context)} } }
         }
@@ -640,17 +641,91 @@ mod tests {
             .expect("sparkle must not replace its child link");
         assert_eq!(link.value().attr("href"), Some("https://example.org/"));
         assert_eq!(link.text().collect::<String>(), "Sparkle link");
+
         assert_eq!(
             fragment.select(&select(".mfm-sparkle-content br")).count(),
             2
         );
-        assert_eq!(fragment.select(&select(".mfm > br")).count(), 2);
+        assert!(fragment
+            .select(&select(".mfm-center + br"))
+            .next()
+            .is_none());
         assert_eq!(
             fragment
                 .select(&select(".mfm-sparkle [aria-hidden='true']"))
                 .count(),
             3
         );
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn nested_quote_ssr_keeps_only_authored_blank_rows() {
+        let select = scraper::Selector::parse(".mfm > blockquote").unwrap();
+        for (source, blanks) in [
+            ("> > 인용\n> 야호", 0),
+            ("> > 인용\n> \n> 야호", 1),
+            ("> > 인용\n> \n> \n> 야호", 2),
+        ] {
+            let html = dioxus::ssr::render_element(rsx! { MfmParsed {
+                document: parse(source), remote_emoji_note_id: None,
+            } });
+            let fragment = scraper::Html::parse_fragment(&html);
+            let outer = fragment.select(&select).next().unwrap();
+            let mut children = outer.child_elements();
+            let inner = children.next().unwrap();
+            assert_eq!(inner.value().name(), "blockquote");
+            assert_eq!(inner.text().collect::<String>(), "인용");
+            assert_eq!(
+                children
+                    .map(|child| child.value().name())
+                    .collect::<Vec<_>>(),
+                vec!["br"; blanks]
+            );
+            assert_eq!(outer.text().collect::<String>(), "인용야호");
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn cross_line_geometry_ssr_keeps_one_frame_in_notes_and_previews() {
+        for preview in [false, true] {
+            let document = parse(include_str!(
+                "../crates/nyatilake-mfm/fixtures/position-art.mfm"
+            ));
+            let html = dioxus::ssr::render_element(rsx! { MfmParsed {
+                document, body_emojis: vec!["tile".to_owned()],
+                remote_emoji_note_id: Some("fixture".to_owned()), author_host: Some("example.org".to_owned()),
+                preview, inspect_emojis: !preview,
+            } });
+            let fragment = scraper::Html::parse_fragment(&html);
+            let select = |css| scraper::Selector::parse(css).unwrap();
+            let group = fragment
+                .select(&select(".mfm > .mfm-geometry"))
+                .next()
+                .unwrap();
+            assert_eq!(group.select(&select(":scope > br")).count(), 2);
+            assert_eq!(
+                group
+                    .select(&select(
+                        ".mfm-geometry[style='transform:rotate(-405deg);'] img.unicode-emoji"
+                    ))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                group
+                    .select(&select(
+                        ".mfm-geometry[style='transform:scale(1,-1);'] img.inline-custom-emoji"
+                    ))
+                    .next()
+                    .unwrap()
+                    .value()
+                    .attr("src"),
+                Some("/remote-note-emoji-icons/fixture/tile")
+            );
+            assert!(!html.contains("$["));
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub const MAX_DEPTH: usize = 16;
 /// Maximum interpreted tokens, including speculative parses during backtracking.
 pub const MAX_NODES: usize = 4096;
 pub const MAX_ANIMATIONS: usize = 32;
+pub const MAX_ACCT_BYTES: usize = 320;
 
 /// Complete editor input may contain unfinished MFM. Ordinary grammar failures
 /// backtrack into literal text. A resource limit cuts off every alternative and
@@ -581,7 +582,7 @@ fn acct<'s>(i: &mut Input<'s, '_>) -> ModalResult<&'s str> {
 /// Checks a bare acct (`user` or `user@host[:port]`) against the exact mention
 /// grammar, so handle validation and mention parsing never disagree.
 pub fn is_valid_acct(source: &str) -> bool {
-    if source.is_empty() || source.len() > 320 {
+    if source.is_empty() || source.len() > MAX_ACCT_BYTES {
         return false;
     }
     let budget = Budget {

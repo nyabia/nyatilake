@@ -1,0 +1,6 @@
+Frame top
+$[position.x=1 $[position.x=12.5,y=2 $[scale.x=-7.5,y=5.5 $[bg.color=39a ┤]]]
+$[position.x=10,y=1 $[rotate.deg=-405 $[scale.x=2,y=.75 🪟]]]
+$[position.x=9,y=-1.5 $[flip.v :tile:]]]
+$[position.y=-16 offscreen]
+Frame bottom $[scale.x=0 signature]

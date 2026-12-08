@@ -1,16 +1,30 @@
-.mfm { overflow-wrap:anywhere; white-space:pre-wrap; overflow:hidden; isolation:isolate; line-height:1.65; }
+.mfm { display:flow-root; overflow-wrap:anywhere; white-space:pre-wrap; overflow:clip; isolation:isolate; line-height:1.65; }
 .mfm a { color:var(--accent, #0f766e); text-decoration:underline; text-underline-offset:.18em; }
 .mfm pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:.65em 0; padding:.8em 1em; border-radius:.65rem; background:rgba(100,116,139,.1); }
 .mfm code { font-family:ui-monospace,monospace; font-size:.88em; background:rgba(100,116,139,.1); border-radius:.25rem; padding:.1em .25em; }
 .mfm pre code { background:none; padding:0; }
 .mfm blockquote { margin:.65em 0; padding:.15em 0 .15em .9em; border-inline-start:3px solid #94a3b8; opacity:.85; }
+.mfm:not(.html-body) blockquote { margin-block:0; padding-block:0; }
 .mfm .mfm-center { display:block; text-align:center; }
 .mfm .mfm-mention, .mfm .mfm-hashtag { color:var(--accent, #0f766e); }
 .mfm .mfm-custom-emoji { font-size:.95em; border-radius:.25em; background:rgba(100,116,139,.09); }
 .mfm .mfm-effect, .mfm .mfm-sparkle, .mfm .mfm-sparkle-content {
     display: inline-block;
-    max-width: 100%;
 }
+
+/* Misskey 5163caea: style.scss, MkCustomEmoji.vue and MkEmoji.vue.
+ * SPDX-FileCopyrightText: syuilo and misskey-project
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Transforms paint outside their normal line boxes. Keep the artwork's em
+ * grid independent of feed/preview emoji sizing and of inspection controls.
+ */
+.mfm .mfm-geometry { line-height:1.35; --inline-custom-emoji-height:2em; }
+.mfm-geometry :is(.body-emoji-trigger,.body-emoji-linked) {
+    display:inline-block; line-height:0; vertical-align:middle; max-inline-size:none;
+}
+.mfm-geometry .inline-custom-emoji { display:block; max-width:none; }
+.mfm-geometry img.unicode-emoji { block-size:1.25em; vertical-align:-.25em; }
+.mfm-geometry span.unicode-emoji { font-size:1.25em; line-height:1; block-size:auto; vertical-align:-.2em; }
 
 /* Misskey 5163caea, packages/frontend/src/style.scss (MFM zoom).
  * SPDX-FileCopyrightText: syuilo and misskey-project

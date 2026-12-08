@@ -107,18 +107,41 @@ fn text_nodes<'a>(nodes: &'a [Node], visit: &mut impl FnMut(TextPart<'a>)) {
     }
 }
 
+/// Nodes for HTML line layout. The AST retains the original line breaks for text
+/// consumers; a block already ends its own line, so don't end it again with a br.
+pub fn layout_nodes(nodes: &[Node], quoted: bool) -> impl Iterator<Item = &Node> {
+    let trailing_quote_row = quoted && matches!(nodes.last(), None | Some(Node::Newline));
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, node)| {
+            if matches!(node, Node::Newline)
+                && index > 0
+                && matches!(
+                    nodes[index - 1],
+                    Node::Quote(_) | Node::Center(_) | Node::CodeBlock { .. }
+                )
+            {
+                None
+            } else {
+                Some(node)
+            }
+        })
+        .chain(trailing_quote_row.then_some(&Node::Newline))
+}
+
 /// Portable HTML for future external/federated views. This escapes all user
 /// strings and only emits fixed tags and HTTP(S) links. It has no raw-HTML path,
 /// remote emoji URLs, inline CSS, scripts or assumptions about local routes.
 /// Decorative effects become their readable content in this portable output.
 pub fn to_html(document: &Document) -> String {
     let mut output = String::new();
-    html_nodes(&document.nodes, &mut output);
+    html_nodes(&document.nodes, &mut output, false);
     output
 }
 
-fn html_nodes(nodes: &[Node], output: &mut String) {
-    for node in nodes {
+fn html_nodes(nodes: &[Node], output: &mut String, quoted: bool) {
+    for node in layout_nodes(nodes, quoted) {
         match node {
             Node::Text(text)
             | Node::Plain(text)
@@ -149,7 +172,7 @@ fn html_nodes(nodes: &[Node], output: &mut String) {
             Node::Small(children) => wrap("small", children, output),
             Node::Quote(children) => wrap("blockquote", children, output),
             Node::Center(children) => wrap("div", children, output),
-            Node::Function { children, .. } => html_nodes(children, output),
+            Node::Function { children, .. } => html_nodes(children, output, false),
 
             Node::Url(url) => {
                 if is_safe_url(url) {
@@ -163,10 +186,10 @@ fn html_nodes(nodes: &[Node], output: &mut String) {
             Node::Link { url, children, .. } => {
                 if is_safe_url(url) {
                     link_open(url, output);
-                    html_nodes(children, output);
+                    html_nodes(children, output, false);
                     output.push_str("</a>");
                 } else {
-                    html_nodes(children, output);
+                    html_nodes(children, output, false);
                 }
             }
         }
@@ -177,7 +200,7 @@ fn wrap(tag: &str, children: &[Node], output: &mut String) {
     output.push('<');
     output.push_str(tag);
     output.push('>');
-    html_nodes(children, output);
+    html_nodes(children, output, tag == "blockquote");
     output.push_str("</");
     output.push_str(tag);
     output.push('>');
