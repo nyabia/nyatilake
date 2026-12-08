@@ -189,27 +189,30 @@ def check_thread_navigation(call, session, origin, timeout):
             if (!response.ok) throw new Error('public preview');
             const page = await response.json();
             const note = page.items.map(note => note.pure_renote ? note.renote_target : note)
-                .find(note => note?.reply_to && note.public_id);
-            return note ? '/notes/' + encodeURIComponent(note.public_id) : '';
+                .find(note => note?.reply_to && note.reply_parent && note.public_id);
+            const path = id => '/notes/' + encodeURIComponent(id);
+            if (!note) return [];
+            if (note.reply_parent?.id !== note.reply_to) throw new Error('parent projection');
+            return [path(note.public_id), path(note.reply_parent.public_id), note.reply_parent.id];
         }).then(done, () => done(null));
     """, "args": []})
     if reply is None:
         return "실패", ["공개 최신 글 API"]
     if not reply:
-        return "미검증 · 최근 공개 글에 답글 없음", []
-    missing = check_route(call, session, origin + reply, timeout)
+        return "미검증 · 최근 공개 글에 원문을 볼 수 있는 답글 없음", []
+    child, parent, parent_id = reply
+    missing = check_route(call, session, origin + child, timeout)
     if missing:
         return "실패", missing
     target = call(session + "/execute/sync", {"script": """
-        const card = document.querySelector('.thread-parent .note-card');
-        if (!card) return null;
-        return [card.querySelector('.note-time').pathname,
-                '.thread-note .note-card[data-note-id="' + CSS.escape(card.dataset.noteId) + '"]'];
-    """, "args": []})
+        const link = document.querySelector('.thread-note a.reply-parent');
+        if (link?.pathname !== arguments[0] || !link.querySelector('time[datetime]')) return null;
+        return '.thread-note .note-card[data-note-id="' + CSS.escape(arguments[1]) + '"]';
+    """, "args": [parent, parent_id]})
     if not target:
-        return "미검증 · 공개된 상위 글 없음", []
+        return "실패", ["답글 원문 링크 또는 게시 시각"]
     missing = call(session + "/execute/async", {"script": TRANSITION, "args": [
-        ".public-layout", ".thread-parent", target[0], target[1], timeout * 1000]})
+        ".public-layout", ".thread-note", parent, target, timeout * 1000]})
     return "실패" if missing else "통과", missing
 
 

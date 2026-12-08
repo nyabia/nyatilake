@@ -31,7 +31,9 @@ mod image_viewer;
 mod note_attachments;
 mod note_fold;
 mod note_heading;
+mod reply_parent;
 pub(super) use image_viewer::{focus_image_opener, ImageViewer};
+pub(super) use reply_parent::ReplyParentContext;
 mod concealed_attachment;
 pub(super) use concealed_attachment::ConcealedAttachment;
 pub(super) use note_attachments::NoteAttachments;
@@ -158,16 +160,6 @@ pub(super) fn ColumnTitle(label: String, children: Element) -> Element {
                 },
                 {children} span { "{label}" }
             }
-        }
-    }
-}
-
-#[component]
-pub(super) fn ReplyAttribution(parent: String, handle: Option<String>) -> Element {
-    rsx! {
-        super::note_navigation::NoteLink { id: parent, class: "reply-context reply-parent",
-            span { aria_hidden: "true", CornerDownRight {} }
-            span { {super::i18n::reply_attribution(handle.as_deref())} }
         }
     }
 }

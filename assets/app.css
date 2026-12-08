@@ -1640,13 +1640,32 @@
     overflow-wrap:anywhere;
   }
   .reply-parent {
-    display:inline-flex;
-    max-inline-size:100%;
+    display:grid;
+    grid-template-columns:2em minmax(0,1fr);
+    align-items:center;
+    column-gap:0.5em;
+    min-inline-size:0;
+    padding-inline-start:0.5em;
     border-inline-start:2px solid var(--border);
-    padding-inline-start:0.5rem;
+    color:var(--ink);
+    font-size:0.875em;
+    line-height:1.3;
+    opacity:0.8;
   }
-  .reply-parent svg { flex:none; width:1em; height:1em; }
-  .reply-parent:hover, .reply-parent:focus-visible { color:var(--teal-dark); text-decoration:underline; }
+  .note-card > .reply-parent { grid-column:1/-1; margin-block-end:0.5rem; }
+  .reply-parent .avatar { grid-row:span 2; inline-size:2em; block-size:2em; font-size:inherit; border-radius:50%; }
+  .reply-parent-line { display:flex; align-items:baseline; gap:0.375em; min-inline-size:0; }
+  .reply-parent-name, .reply-parent-handle, .reply-parent-excerpt {
+    min-inline-size:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .reply-parent-handle, .reply-parent time, .reply-parent-relation { color:var(--muted); }
+  .reply-parent time { flex:none; margin-inline-start:auto; white-space:nowrap; }
+  .reply-parent-relation { flex:none; font-size:0.9em; }
+  .reply-parent-scope { flex:none; color:var(--muted); }
+  .reply-parent-scope svg { inline-size:1em; block-size:1em; vertical-align:-0.125em; }
+  .reply-parent:hover .reply-parent-name, .reply-parent:focus-visible .reply-parent-name { text-decoration:underline; }
+  .reply-parent:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
+  .composer-reply-parent { padding:0.5rem 1rem; background:var(--bg); border-block-end:1px solid var(--border); }
   .reaction-list {
     display:flex;
     align-items:center;
@@ -2310,6 +2329,9 @@
     padding:0.75rem 0.875rem;
     border-inline-start:0.1875rem solid transparent;
     border-bottom:1px solid var(--border);
+  }
+  .notification-clickable {
+    cursor:pointer;
   }
   .notification.unread {
     background:var(--teal-soft);
@@ -3000,15 +3022,6 @@
   .thread-content > :not(:last-child) {
     border-block-end:1px solid var(--border);
   }
-  .thread-parent-label {
-    display:flex;
-    align-items:center;
-    gap:0.375rem;
-    padding:0.5rem 0.875rem;
-    background:var(--teal-soft);
-    color:var(--teal-dark);
-    font-size:0.75rem;
-  }
   .thread-empty {
     color:var(--muted);
     padding:0.75rem 0.875rem;
@@ -3021,7 +3034,6 @@
   .profile-field-check > input {
     margin:0; width:1.125rem; height:1.125rem; flex:none; accent-color:var(--teal);
   }
-  .thread-parent > .note-card:last-child,
   .thread-note > .note-card:last-child,
   .public-notes > .note-card:last-child {
     border-bottom:0;

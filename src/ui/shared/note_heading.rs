@@ -34,6 +34,10 @@ pub(in crate::ui) fn use_note_header_context() {
     });
 }
 
+pub(super) fn use_local_note_domain() -> String {
+    use_context::<NoteHeaderContext>().local_domain
+}
+
 #[component]
 pub(in crate::ui) fn RenoteAttribution(actor: Account) -> Element {
     let profile = profile_link(actor.handle());
@@ -68,9 +72,9 @@ pub(in crate::ui) fn NoteHeading(
     site: Option<NoteSite>,
     detailed: bool,
 ) -> Element {
-    let context = use_context::<NoteHeaderContext>();
+    let local_domain = use_local_note_domain();
     let profile = profile_link(author.handle());
-    let domain = author.host.as_deref().unwrap_or(&context.local_domain);
+    let domain = author.host.as_deref().unwrap_or(&local_domain);
     let full_handle = if domain.is_empty() {
         format!("@{}", author.username)
     } else {
@@ -91,25 +95,7 @@ pub(in crate::ui) fn NoteHeading(
         }
         span { class: "note-site-name", "{site_name}" }
     };
-    let display_timezone = crate::ui::time::use_display_timezone();
-    let now = (context.now)();
-    let (time_label, full_time) = if let Some(local) =
-        crate::ui::time::local_instant(&created_at, &display_timezone)
-    {
-        let elapsed = now - local.timestamp();
-        let label = if detailed {
-            let stamp = local.format("%Y-%m-%d %H:%M");
-            note_age(elapsed).map_or_else(|| stamp.to_string(), |age| format!("{stamp} ({age})"))
-        } else {
-            (elapsed < 604800)
-                .then(|| note_age(elapsed))
-                .flatten()
-                .unwrap_or_else(|| local.format("%Y.%m.%d").to_string())
-        };
-        (label, crate::ui::time::hover_time(&local))
-    } else {
-        (created_at.clone(), created_at.clone())
-    };
+    let (time_label, full_time) = use_note_time(&created_at, detailed);
     let history_id = edited.then(|| public_id.clone());
     rsx! {
         div { class: "note-heading",
@@ -150,6 +136,25 @@ pub(in crate::ui) fn NoteHeading(
             }
         }
     }
+}
+
+pub(super) fn use_note_time(created_at: &str, detailed: bool) -> (String, String) {
+    let timezone = crate::ui::time::use_display_timezone();
+    let now = (use_context::<NoteHeaderContext>().now)();
+    let Some(local) = crate::ui::time::local_instant(created_at, &timezone) else {
+        return (created_at.to_owned(), created_at.to_owned());
+    };
+    let elapsed = now - local.timestamp();
+    let label = if detailed {
+        let stamp = local.format("%Y-%m-%d %H:%M");
+        note_age(elapsed).map_or_else(|| stamp.to_string(), |age| format!("{stamp} ({age})"))
+    } else {
+        (elapsed < 604800)
+            .then(|| note_age(elapsed))
+            .flatten()
+            .unwrap_or_else(|| local.format("%Y.%m.%d").to_string())
+    };
+    (label, crate::ui::time::hover_time(&local))
 }
 
 #[component]

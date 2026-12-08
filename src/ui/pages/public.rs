@@ -166,12 +166,6 @@ pub(super) fn NoteDetail(id: String) -> Element {
                     PublicBackLink {}
                 }
                 div { class: "thread-content",
-                    if let (Some(parent), Some(_)) = (thread.parent, &conversation) {
-                        div { class: "thread-parent",
-                            p { class: "thread-parent-label", Reply {} "답글을 남긴 글" }
-                            PublicNoteCard { note: parent }
-                        }
-                    }
                     div { class: "thread-note", aria_current: "location", PublicNoteCard { note: thread.note, expanded: true } }
                     if let Some((note_id, reply_count)) = conversation {
                         section { class: "thread-replies", aria_labelledby: "replies-heading",

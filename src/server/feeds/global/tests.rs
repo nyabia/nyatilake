@@ -171,6 +171,7 @@ async fn global_timeline_filters_discovery_and_paginates() {
         .any(|note| note.author.id == "gt_remote" && !note.author.following));
     let quote = head.items.iter().find(|note| note.id == id(22)).unwrap();
     assert!(quote.has_renote && quote.renote.is_none() && quote.reply_to.is_none());
+    assert!(quote.reply_parent.is_none());
 
     assert_eq!(head.next_cursor.as_deref(), Some(id(5).as_str()));
     let tail = page_global(&mut conn, VIEWER, head.next_cursor, Some(&id(38)))

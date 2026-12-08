@@ -13,8 +13,8 @@ use crate::{
     models::{
         account::Account,
         feed::FeedKind,
-        note::{Note, Visibility},
-        notifications::{NotificationBody, NotificationNote, NotificationPage},
+        note::{Note, ReplyParentBody, Visibility},
+        notifications::{Notification, NotificationBody, NotificationNote, NotificationPage},
     },
 };
 use dioxus::core::current_scope_id;
@@ -74,6 +74,19 @@ fn InteractiveNoteCard(
         .filter(|updated| !global || updated.visibility == Visibility::Public)
         .cloned();
     let note = if let Some(mut updated) = overlay {
+        // Never restore a removed parent or reveal the body behind either snapshot's warning.
+        updated.reply_parent =
+            note.reply_parent
+                .zip(updated.reply_parent)
+                .and_then(|(listed, fresh)| {
+                    if listed.id != fresh.id || listed.visibility != fresh.visibility {
+                        None
+                    } else if matches!(listed.body, ReplyParentBody::Warning(_)) {
+                        Some(listed)
+                    } else {
+                        Some(fresh)
+                    }
+                });
         // Generic lookups can contain context outside the global feed's scope.
         if global {
             updated.renote = note.renote;
@@ -200,7 +213,7 @@ fn InteractiveNoteCard(
             "data-timeline-entry": timeline_entry, tabindex: tab_index,
             onclick: move |event| { if app_card && !expanded && card_body_clicked(&event) { open_note.call(event); } },
             if let Some(actor) = renote_actor { RenoteAttribution { actor } }
-            if let Some(parent) = &note.reply_to { ReplyAttribution { parent: parent.clone(), handle: note.reply_to_handle.clone() } }
+            if let Some(parent) = &note.reply_parent { ReplyParentContext { note: parent.clone() } }
             NoteHeading { id: note.id.clone(), author: note.author.clone(), public_id: note.public_id.clone(), created_at: note.created_at.clone(), edited: note.edited, visibility: note.visibility, source_url: note.source_url.clone(), site: note.source_site.clone(), detailed: expanded }
             if !note.recipient_handles.is_empty() {
                 small {class:"reply-context","수신자 " {note.recipient_handles.iter().map(|h|format!("@{h}")).collect::<Vec<_>>().join(", ")}}
@@ -951,39 +964,76 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
                     if page.items.iter().any(|item| !item.read) { button { class: "mark-read", onclick: move |_| { spawn(async move { match api::notifications::read_notifications().await { Ok(()) => fetch.call(None), Err(err) => error.set(Some(err.to_string())) } }); }, CheckCheck {} "모두 읽음으로 표시" } }
                     if page.items.is_empty() && no_requests { EmptyState { kind: "notifications", title: "알림이 없어요", description: "답글, 리노트, 리액션, 새 팔로우가 여기에 표시돼요." } }
                     for item in &page.items {
-                        if item.note_id.as_ref().is_none_or(|id| !state.deleted_notes.read().contains(id)) {
-                            div { class: if item.read { "notification" } else { "notification unread" }, key: "{item.id}",
-                                Avatar { account: item.actor.clone() }
-                                div { class: "notification-content",
-                                    p {
-                                        if !item.read { span { class: "sr-only", {Message::NotificationUnread.text()} " " } }
-                                        Link { to: Route::AppProfile { username: item.actor.handle() }, strong { DisplayName { account: item.actor.clone() } } }
-                                        " " {notification_action(&item.kind).text()}
-                                        if let Some(emoji) = &item.reaction {
-                                            " " span { class: "notification-reaction",
-                                                crate::mfm_view::EmojiBubble {
-                                                    label: emoji.clone(), by: format!("@{}", item.actor.handle()),
-                                                    glyph: rsx! { ReactionLabel { emoji: emoji.clone(), icon_url: item.reaction_icon_url.clone() } },
-                                                    ReactionLabel { emoji: emoji.clone(), icon_url: item.reaction_icon_url.clone() }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if let Some(welcome) = &item.welcome { p { class: "follow-welcome-text", "{welcome}" } }
-                                    if let Some(id) = &item.note_id {
-                                        if item.kind == "reply" && page.reply_notes.contains_key(id) {
-                                            NotificationReplyBody { page: data, note_id: id.clone() }
-                                        } else if let Some(note) = page.notes.get(id) {
-                                            NotificationNoteLink { id: id.clone(), note: note.clone() }
-                                        }
-                                    }
-                                    time { datetime: "{item.created_at}", "{readable_time(&item.created_at)}" }
-                                }
-                            }
-                        }
+                        NotificationRow { key: "{item.id}", item: item.clone(), page: data }
                     }
                     if let Some(cursor) = page.next_cursor.clone() { button { class: "load-more", disabled: busy(), onclick: move |_| fetch.call(Some(cursor.clone())), "이전 알림", ArrowDown {} } }
                 } else if busy() { Loading {} }
+            }
+        }
+    }
+}
+
+#[component]
+fn NotificationRow(item: Notification, page: Signal<Option<NotificationPage>>) -> Element {
+    let state = use_context::<AppState>();
+    let data = page.read();
+    let note_id = item.note_id.as_deref();
+    let deleted = note_id.is_some_and(|id| state.deleted_notes.read().contains(id));
+    let public_id = data.as_ref().and_then(|page| {
+        let id = note_id?;
+        if item.kind == "reply" {
+            page.reply_notes
+                .get(id)
+                .map(|note| note.public_id.as_str())
+                .or_else(|| page.notes.get(id).map(|note| note.public_id.as_str()))
+        } else {
+            page.notes.get(id).map(|note| note.public_id.as_str())
+        }
+    });
+    let readable = !deleted && public_id.is_some();
+    let (_, open_note) = use_note_link(
+        note_id.unwrap_or_default().to_owned(),
+        public_id.unwrap_or_default().to_owned(),
+    );
+    if deleted {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            class: match (item.read, readable) {
+                (true, true) => "notification notification-clickable",
+                (false, true) => "notification unread notification-clickable",
+                (true, false) => "notification",
+                (false, false) => "notification unread",
+            },
+            onclick: move |event| {
+                if readable && card_body_clicked(&event) { open_note.call(event); }
+            },
+            Avatar { account: item.actor.clone() }
+            div { class: "notification-content",
+                p {
+                    if !item.read { span { class: "sr-only", {Message::NotificationUnread.text()} " " } }
+                    Link { to: Route::AppProfile { username: item.actor.handle() }, strong { DisplayName { account: item.actor.clone() } } }
+                    " " {notification_action(&item.kind).text()}
+                    if let Some(emoji) = &item.reaction {
+                        " " span { class: "notification-reaction",
+                            crate::mfm_view::EmojiBubble {
+                                label: emoji.clone(), by: format!("@{}", item.actor.handle()),
+                                glyph: rsx! { ReactionLabel { emoji: emoji.clone(), icon_url: item.reaction_icon_url.clone() } },
+                                ReactionLabel { emoji: emoji.clone(), icon_url: item.reaction_icon_url.clone() }
+                            }
+                        }
+                    }
+                }
+                if let Some(welcome) = &item.welcome { p { class: "follow-welcome-text", "{welcome}" } }
+                if let (Some(id), Some(page_data)) = (note_id, data.as_ref()) {
+                    if item.kind == "reply" && page_data.reply_notes.contains_key(id) {
+                        NotificationReplyBody { page, note_id: id.to_owned() }
+                    } else if let Some(note) = page_data.notes.get(id) {
+                        NotificationNoteLink { id: id.to_owned(), note: note.clone() }
+                    }
+                }
+                time { datetime: "{item.created_at}", "{readable_time(&item.created_at)}" }
             }
         }
     }
@@ -1000,6 +1050,9 @@ fn NotificationReplyBody(page: Signal<Option<NotificationPage>>, note_id: String
         return rsx! {};
     };
     rsx! {
+        if let Some(parent) = &note.reply_parent {
+            ReplyParentContext { note: parent.clone() }
+        }
         article { class: "notification-reply-body",
             {note_contents(note, reveal, true)}
         }

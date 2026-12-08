@@ -536,6 +536,10 @@ messages! {
     MobileLiveReconnect => "mobile-live-reconnect",
     QuoteHasNested => "quote-has-nested",
     QuoteOpenOriginal => "quote-open-original",
+    ReplyParentRelation => "reply-parent-relation",
+    ReplyParentWarning => "reply-parent-warning",
+    ReplyParentEmpty => "reply-parent-empty",
+    ReplyParentNewTab => "reply-parent-new-tab",
     NavigationMore => "navigation-more",
     NavigationAccount => "navigation-account",
     SwitchToSingle => "navigation-switch-to-single",
@@ -829,17 +833,6 @@ pub(super) fn publish_upload(key: &'static str, ordinal: usize, total: usize) ->
     args.set("ordinal", ordinal as i64);
     args.set("total", total as i64);
     format_message(key, Some(&args))
-}
-
-pub(super) fn reply_attribution(handle: Option<&str>) -> String {
-    match handle {
-        Some(handle) => {
-            let mut args = FluentArgs::new();
-            args.set("handle", handle);
-            format_message("note-reply-to-author", Some(&args))
-        }
-        None => format_message("note-reply-parent", None),
-    }
 }
 
 pub(super) fn view_reply_count(count: i64) -> String {

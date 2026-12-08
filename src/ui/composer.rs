@@ -5,7 +5,7 @@ use crate::{
     models::{
         compose::{CreateNote, PollDraft},
         mentions::mention_handles,
-        note::{Attachment, Note, NoteRevision, Visibility},
+        note::{Attachment, Note, NoteRevision, ReplyParentSummary, Visibility},
     },
 };
 use dioxus::core::current_scope_id;
@@ -1001,7 +1001,9 @@ pub fn Composer(
                 }
             }
 
-            if let Some(note) = parent.as_ref() { ReplyContext { note: note.clone() } }
+            if let Some(note) = parent.as_ref() {
+                div { class: "composer-reply-parent", ReplyParentContext { note: ReplyParentSummary::from(note), new_tab: true } }
+            }
             if let Some(session) = redraft_session.as_ref() {
                 RedraftContext { session: session.clone(), retry: EventHandler::new(move |_| state.retry_redraft()) }
             }
@@ -1639,48 +1641,6 @@ fn VisibilityPicker(
                         span { "{visibility_label(scope)}" }
                         if Some(scope) == value { Check {} }
                     }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn ReplyContext(note: Note) -> Element {
-    let reveal = use_signal(|| false);
-    rsx! {
-        section { class: "composer-reply-context", aria_label: "답글 대상", tabindex: "0",
-            div { class: "composer-reply-author",
-                Avatar { account: note.author.clone() }
-                span { strong { "{note.author.display_name}" } small { "@{note.author.handle()}" } }
-                VisibilityIcon { value: note.visibility }
-            }
-            if let Some(title) = note.cw.as_ref() {
-                ContentWarning { title: title.clone(), revealed: reveal }
-            }
-
-            if note.cw.is_none() || reveal() {
-                if let Some(title) = &note.title { strong { "{title}" } }
-                if !note.text.is_empty() || note.html.is_some() {
-                    NoteBody {
-                        text: note.text, is_mfm: note.is_mfm, body_emojis: note.body_emojis,
-                        html_emojis: note.html_emojis, note_id: note.id.clone(), remote: note.author.host.is_some(),
-                        html: note.html, author_host: note.author.host.clone(),
-                        mfm_mention_urls: note.mfm_mention_urls,
-                        mention_icons: note.mention_icons,
-                        extension_properties: note.author.extension_properties,
-                    }
-                }
-                if let Some(poll) = note.poll {
-                    ul { class: "draft-poll-choices", aria_label: "투표 선택지",
-                        for (index, choice) in poll.choices.iter().enumerate() {
-                            li { key: "{index}", "{choice.text}" }
-                        }
-                    }
-                }
-                if note.has_renote { SharedNote { preview: note.renote } }
-                if !note.attachments.is_empty() {
-                    NoteAttachments { attachments: note.attachments }
                 }
             }
         }

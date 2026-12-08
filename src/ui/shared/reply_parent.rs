@@ -1,0 +1,63 @@
+use super::{
+    note_heading::{use_local_note_domain, use_note_time},
+    visibility_label, AvatarSize, AvatarView, Message, VisibilityIcon,
+};
+use crate::{
+    models::note::{ReplyParentBody, ReplyParentSummary},
+    ui::{note_navigation::NoteLink, AppState},
+};
+use dioxus::prelude::*;
+
+#[component]
+pub(in crate::ui) fn ReplyParentContext(
+    note: ReplyParentSummary,
+    #[props(default)] new_tab: bool,
+) -> Element {
+    let state = use_context::<AppState>();
+    let (label, full_time) = use_note_time(&note.created_at, false);
+    let local_domain = use_local_note_domain();
+    if state.deleted_notes.read().contains(&note.id) {
+        return rsx! {};
+    }
+
+    let changes = state.changed_notes.read();
+    let latest = changes.get(&note.id);
+    if latest.is_some_and(|latest| latest.visibility != note.visibility) {
+        return rsx! {};
+    }
+    let body = if let Some(warning) = latest.and_then(|latest| latest.cw.as_deref()) {
+        ReplyParentBody::from_source(warning, true, false)
+    } else {
+        note.body
+    };
+    let handle = if note.avatar.host.is_none() && !local_domain.is_empty() {
+        format!("@{}@{local_domain}", note.handle)
+    } else {
+        format!("@{}", note.handle)
+    };
+    let content = rsx! {
+            AvatarView { subject: note.avatar, size: AvatarSize::Compact }
+            span { class: "reply-parent-line",
+                strong { class: "reply-parent-name", title: "{note.display_name}", "{note.display_name}" }
+                span { class: "reply-parent-handle", title: handle.clone(), "{handle}" }
+                time { datetime: note.created_at, title: full_time, "{label}" }
+            }
+            span { class: "reply-parent-line",
+                span { class: "reply-parent-relation", {Message::ReplyParentRelation.text()} }
+                span { class: "reply-parent-scope", title: visibility_label(note.visibility), aria_label: visibility_label(note.visibility), VisibilityIcon { value: note.visibility } }
+                span { class: "reply-parent-excerpt",
+                    match body {
+                        ReplyParentBody::Warning(warning) => rsx! { {Message::ReplyParentWarning.text()} if !warning.trim().is_empty() { ": {warning}" } },
+                        ReplyParentBody::Text(text) if !text.trim().is_empty() => rsx! { "{text}" },
+                        _ => rsx! { {Message::ReplyParentEmpty.text()} },
+                    }
+                }
+            }
+    };
+    if new_tab {
+        rsx! { Link { to: crate::ui::Route::NotePage { id: note.public_id }, class: "reply-parent",
+        new_tab: true, rel: "noopener", title: Message::ReplyParentNewTab.text(), {content} } }
+    } else {
+        rsx! { NoteLink { id: note.id, public_id: note.public_id, class: "reply-parent", {content} } }
+    }
+}

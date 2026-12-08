@@ -1,4 +1,5 @@
 mod batches;
+mod parents;
 mod previews;
 
 use super::reactions::{reaction_icon_route, remote_reaction_icons};
@@ -165,33 +166,9 @@ async fn hydrate_with_context(
         .await
         .map_err(db::internal)?;
     let ids: Vec<_> = rows.iter().map(|n| n.id.as_str()).collect();
-    let parents: Vec<_> = rows
-        .iter()
-        .filter_map(|row| row.reply_to.as_deref())
-        .collect();
-
-    let visible_parents: HashMap<String, String> = if parents.is_empty() {
-        HashMap::new()
-    } else {
-        notes::table
-            .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
-            .filter(
-                notes::id.eq_any(
-                    context_notes(viewer)
-                        .filter(notes::id.eq_any(parents))
-                        .select(notes::id),
-                ),
-            )
-            .select((
-                notes::id,
-                concat_ws("@", accounts::username, accounts::host),
-            ))
-            .load::<(String, String)>(conn)
-            .await
-            .map_err(db::internal)?
-            .into_iter()
-            .collect()
-    };
+    let parents = parents::load(conn, &rows, viewer, context_notes)
+        .await
+        .map_err(db::internal)?;
     let shares: Vec<_> = rows
         .iter()
         .filter(|r| r.renote_of.is_some())
@@ -238,6 +215,7 @@ async fn hydrate_with_context(
         .iter()
         .map(|n| n.author_id.clone())
         .chain(previews.iter().map(|source| source.author_id.clone()))
+        .chain(parents.iter().map(|source| source.author_id.clone()))
         .collect();
     let users = accounts::table
         .filter(accounts::id.eq_any(&author_ids))
@@ -309,8 +287,15 @@ async fn hydrate_with_context(
             )
         })
         .collect();
-    // The same visibility-filtered batch covers full note and visible quote authors.
     federation::actor::apply_remote_avatars(conn, viewer, authors.values_mut()).await;
+    let visible_parents: HashMap<_, _> = parents
+        .into_iter()
+        .filter_map(|source| {
+            let author = authors.get(source.author_id.as_str())?;
+            let parent = source.project(author);
+            Some((parent.id.clone(), parent))
+        })
+        .collect();
 
     let mut attachment_map = batches::local_attachments(conn, &ids, &rows, &user_map).await?;
     let remote_ids: Vec<_> = rows
@@ -629,6 +614,11 @@ async fn hydrate_with_context(
                 created_at: row.created_at.to_rfc3339(),
                 edited: edited.contains(&row.id),
                 reply_to_handle: row
+                    .reply_to
+                    .as_ref()
+                    .and_then(|id| visible_parents.get(id))
+                    .map(|parent| parent.handle.clone()),
+                reply_parent: row
                     .reply_to
                     .as_ref()
                     .and_then(|id| visible_parents.get(id))

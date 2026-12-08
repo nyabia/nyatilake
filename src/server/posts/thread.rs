@@ -118,23 +118,6 @@ pub(super) async fn read_thread(
         .pop()
         .ok_or_else(|| auth::error(404, "글을 찾을 수 없습니다."))?;
     let content = note.renote_target.as_deref().unwrap_or(&note);
-    let parent = if let Some(parent_id) = content.reply_to.as_ref().filter(|_| !content.pure_renote)
-    {
-        let parent = visible_notes(viewer)
-            .filter(notes::id.eq(parent_id.clone()))
-            .select(NoteRow::as_select())
-            .first::<NoteRow>(conn)
-            .await
-            .optional()
-            .map_err(db::internal)?;
-        match parent {
-            Some(parent) => hydrate(conn, vec![parent], viewer).await?.pop(),
-            None => None,
-        }
-    } else {
-        None
-    };
-
     let replies = if content.pure_renote {
         FeedPage {
             items: Vec::new(),
@@ -152,7 +135,6 @@ pub(super) async fn read_thread(
     Ok(NoteThread {
         share: share::note(&note, viewer),
         note,
-        parent,
         replies,
     })
 }

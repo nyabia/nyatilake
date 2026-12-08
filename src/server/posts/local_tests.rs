@@ -199,7 +199,22 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
         .await
         .unwrap();
     assert_eq!(thread.note.id, "boost_activity");
-    assert_eq!(thread.parent.unwrap().id, "boost_parent");
+    let parent = thread
+        .note
+        .renote_target
+        .as_ref()
+        .unwrap()
+        .reply_parent
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        (&*parent.id, &*parent.handle, &*parent.display_name),
+        ("boost_parent", "boost_sharer", "Sharer")
+    );
+    assert_eq!(
+        parent.body,
+        crate::models::note::ReplyParentBody::Text("Parent".into())
+    );
     assert_eq!(thread.replies.items[0].id, "boost_reply");
     assert_eq!(
         thread.replies.items[0].own_publish_receipt.as_deref(),
@@ -269,7 +284,7 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
         let thread = read_thread(conn, "boost_activity", viewer).await.unwrap();
         assert!(thread.note.renote_target.is_none(), "{case}");
         assert!(thread.note.renote.is_none(), "{case}");
-        assert!(thread.parent.is_none(), "{case}");
+        assert!(thread.note.reply_parent.is_none(), "{case}");
         assert!(thread.replies.items.is_empty(), "{case}");
     }
 
@@ -282,6 +297,11 @@ async fn pure_renotes_hydrate_original_and_preserve_activity_ids() {
         .await
         .unwrap();
     assert_original_hidden(&mut conn, viewer, "mute").await;
+    let child = read_thread(&mut conn, "boost_reply", viewer)
+        .await
+        .unwrap()
+        .note;
+    assert!(child.reply_parent.is_none() && child.reply_to.is_none());
     diesel::delete(
         mutes::table
             .filter(mutes::muter_id.eq("boost_reader"))
@@ -1259,8 +1279,25 @@ async fn reply_scope_is_independent_without_disclosing_private_thread_participan
         .unwrap()
         .pop()
         .unwrap();
-    assert!(child.reply_to.is_none() && child.reply_to_handle.is_none());
+    assert!(
+        child.reply_to.is_none() && child.reply_to_handle.is_none() && child.reply_parent.is_none()
+    );
     assert!(visible_row(&mut conn, None, "reply_target").await.is_err());
+    diesel::update(notes::table.find("reply_target"))
+        .set(notes::cw.eq("경고"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let authorized = read_thread(&mut conn, &widened, Some("reply_writer"))
+        .await
+        .unwrap()
+        .note;
+    let parent = authorized.reply_parent.unwrap();
+    assert_eq!(parent.visibility, Visibility::Specified);
+    assert_eq!(
+        parent.body,
+        crate::models::note::ReplyParentBody::Warning("경고".into())
+    );
     assert_eq!(
         notices::table
             .filter(notices::note_id.eq(&widened))

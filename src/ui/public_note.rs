@@ -3,7 +3,7 @@ use super::{
     i18n::{view_reply_count, Message},
     shared::{
         available_renote_target, ContentWarning, NoteBody, NoteHeading, NotePollView,
-        RenoteAttribution, ReplyAttribution, SharedNote, UnavailableRenote,
+        RenoteAttribution, ReplyParentContext, SharedNote, UnavailableRenote,
     },
     Route,
 };
@@ -37,9 +37,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
     rsx! {
         article { class: "note-card", "data-note-id": "{note.id}",
             if let Some(actor) = renote_actor { RenoteAttribution { actor } }
-            if let Some(parent) = &note.reply_to {
-                ReplyAttribution { parent: parent.clone(), handle: note.reply_to_handle.clone() }
-            }
+            if let Some(parent) = &note.reply_parent { ReplyParentContext { note: parent.clone() } }
             NoteHeading { id: note.id.clone(), author: note.author.clone(), public_id: note.public_id.clone(), created_at: note.created_at.clone(), edited: note.edited, visibility: note.visibility, source_url: note.source_url.clone(), site: note.source_site.clone(), detailed: expanded }
             if let Some(cw) = &note.cw {
                 ContentWarning { title: cw.clone(), revealed: reveal }

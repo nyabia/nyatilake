@@ -8,6 +8,11 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod reply_parent;
+#[cfg(feature = "server")]
+pub(crate) use reply_parent::REPLY_EXCERPT_CHARS;
+pub use reply_parent::{ReplyParentBody, ReplyParentSummary};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Visibility {
@@ -179,6 +184,8 @@ pub struct Note {
     pub reply_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_parent: Option<ReplyParentSummary>,
     pub attachments: Vec<Attachment>,
     pub reactions: Vec<Reaction>,
     pub reply_count: i64,
@@ -207,7 +214,6 @@ pub struct NoteThread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<ShareMetadata>,
     pub note: Note,
-    pub parent: Option<Note>,
     pub replies: FeedPage,
 }
 
