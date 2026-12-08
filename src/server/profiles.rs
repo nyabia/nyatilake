@@ -1,3 +1,7 @@
+mod mentions;
+
+pub(super) use mentions::MentionBatch;
+
 use super::{
     accounts::UserRow,
     auth, db,
@@ -6,11 +10,10 @@ use super::{
     schema::accounts,
     sql::{federation_has_rule, lower},
 };
-use crate::models::{account::ProfileView, mentions::mfm_mention_logo_hosts};
+use crate::models::{account::ProfileView, mentions::MentionTargets};
 use diesel::{prelude::*, sql_types::Bool};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
-use std::collections::BTreeMap;
 
 pub async fn profile(
     username: String,
@@ -157,25 +160,15 @@ pub async fn profile_as(
     let (pinned_notes, notes) =
         super::profile_pins::profile_feed(&mut conn, &user.id, viewer, before).await?;
 
-    // A local bio renders MFM, so its mentions get the same decorative logos:
-    // one batch of mentioned domains, one cache lookup, no per-mention request.
-    let mention_icons = if profile_user.host.is_none() {
-        let hosts = mfm_mention_logo_hosts(&profile_user.bio, None, local_domain);
-        let host_refs: Vec<&str> = hosts.iter().map(String::as_str).collect();
-        let profiles = super::federation::site_profile::labels(&mut conn, &host_refs)
-            .await
-            .map_err(db::internal)?;
-        hosts
-            .into_iter()
-            .filter(|host| profiles.get(host).is_some_and(|site| site.has_icon))
-            .map(|host| {
-                let src = format!("/site-icons/{host}");
-                (host, src)
-            })
-            .collect()
+    let targets = if profile_user.host.is_none() {
+        MentionTargets::mfm(&profile_user.bio, None, local_domain, None)
     } else {
-        BTreeMap::new()
+        MentionTargets::default()
     };
+    let mention_media = MentionBatch::load(&mut conn, viewer, [&targets])
+        .await
+        .map_err(db::internal)?
+        .for_targets(targets);
 
     let profile_fields =
         super::profile_fields::for_profile(&mut conn, &user.id, user.host.is_none()).await?;
@@ -185,7 +178,7 @@ pub async fn profile_as(
         relationship,
         notes,
         pinned_notes,
-        mention_icons,
+        mention_media,
         profile_fields,
     })
 }

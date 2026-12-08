@@ -1572,7 +1572,7 @@ fn RedraftContext(session: RedraftSession, retry: EventHandler<()>) -> Element {
                             html_emojis: original.html_emojis, note_id: original.id.clone(), remote: original.author.host.is_some(),
                             html: original.html, author_host: original.author.host.clone(),
                             mfm_mention_urls: original.mfm_mention_urls,
-                            mention_icons: original.mention_icons,
+                            mention_media: original.mention_media,
                             extension_properties: original.author.extension_properties,
                         }
                     }

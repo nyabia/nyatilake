@@ -347,7 +347,7 @@ fn note_contents(note: &Note, reveal: Signal<bool>, fold_tall: bool) -> Element 
                     html_emojis: note.html_emojis.clone(), html: note.html.clone(),
                     embeds: true, author_host: note.author.host.clone(), fold_tall,
                     mfm_mention_urls: note.mfm_mention_urls.clone(),
-                    mention_icons: note.mention_icons.clone(),
+                    mention_media: note.mention_media.clone(),
                     extension_properties: note.author.extension_properties.clone(),
                     link_card: note.link_card.clone(),
                 }

@@ -267,7 +267,24 @@ pub async fn suggest_mentions(query: String) -> Result<Vec<Account>, ServerFnErr
         .await
         .map_err(db::internal)?;
 
-    with_relationships(&mut conn, &viewer.id, &rows).await
+    let mut accounts = with_relationships(&mut conn, &viewer.id, &rows).await?;
+    let remote_ids: Vec<_> = rows
+        .iter()
+        .filter(|row| row.host.is_some())
+        .map(|row| row.id.as_str())
+        .collect();
+    let mut avatars =
+        super::federation::actor::cached_avatar_urls(&mut conn, Some(&viewer.id), &remote_ids)
+            .await
+            .map_err(db::internal)?;
+    for account in &mut accounts {
+        if account.host.is_some() {
+            account.avatar_url = avatars.remove(&account.id);
+        } else if let Some(src) = &mut account.avatar_url {
+            src.push_str("?local=true");
+        }
+    }
+    Ok(accounts)
 }
 
 #[cfg(test)]

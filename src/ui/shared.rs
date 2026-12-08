@@ -210,7 +210,7 @@ pub fn NoteBody(
     #[props(default)]
     author_host: Option<String>,
     #[props(default)] mfm_mention_urls: std::collections::BTreeMap<String, String>,
-    #[props(default)] mention_icons: std::collections::BTreeMap<String, String>,
+    #[props(default)] mention_media: crate::models::mentions::MentionMedia,
     #[props(default)] extension_properties: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Element {
     let (mut text, mut html, mut html_emojis) = (text, html, html_emojis);
@@ -273,12 +273,12 @@ pub fn NoteBody(
     let remote_emoji_note_id = remote.then_some(note_id);
     let content = match (html, is_mfm) {
         (Some(body), _) => rsx! {
-            crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, mention_icons, author_host, inspect_emojis: !preview, preview }
+            crate::mfm_view::HtmlBodyView { body, remote_emoji_note_id, mention_media, author_host, inspect_emojis: !preview, preview }
         },
         (None, true) => rsx! {
             crate::mfm_view::MfmParsed {
                 document: document.unwrap_or_default(), body_emojis, remote_emoji_note_id,
-                author_host, mfm_mention_urls, mention_icons, inspect_emojis: !preview, preview,
+                author_host, mfm_mention_urls, mention_media, inspect_emojis: !preview, preview,
             }
         },
         (None, false) => rsx! {
@@ -511,6 +511,7 @@ pub fn SharedNote(preview: Option<RenotePreview>) -> Element {
                     NoteBody {
                         preview: note.html.is_none(),
                         note_id: note.id.clone(), text: note.excerpt, html: note.html, html_emojis: note.excerpt_emojis,
+                        mention_media: note.mention_media,
                         remote: note.author_avatar.as_ref().map_or(note.remote_emojis, |author| author.host.is_some()),
                         author_host: note.author_avatar.as_ref().and_then(|author| author.host.clone()),
                         extension_properties: note.author_avatar.as_ref().map(|author| author.extension_properties.clone()).unwrap_or_default(),

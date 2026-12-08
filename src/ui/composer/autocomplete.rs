@@ -565,7 +565,9 @@ pub(super) fn SuggestionList(
                         match choice {
                             Suggestion::Account(account) => rsx! {
                                 Avatar { account: (**account).clone() }
-                                span { strong { "{account.display_name}" } small { "@{account.handle()}" } }
+                                span { class: "composer-suggestion-account-label",
+                                    strong { "{account.display_name}" } small { "@{account.handle()}" }
+                                }
                             },
                             Suggestion::Custom(name) => rsx! {
                                 img { class: "emoji-catalog-image", src: "/emoji-icons/{name}", alt: "" }

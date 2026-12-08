@@ -215,7 +215,7 @@ pub(in crate::server) async fn by_note(
                     let Some(account) = known.get(href) else {
                         continue;
                     };
-                    let handle = account.as_ref().map(|acct| acct.to_ascii_lowercase());
+                    let handle = account.clone();
                     mfm_mention_aliases
                         .entry(label)
                         .and_modify(|previous| {

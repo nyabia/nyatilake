@@ -322,7 +322,7 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
 
     match result {
         Ok(Some(_)) if identicon => default_picture(&path, username.contains('.')),
-        Ok(Some(Avatar { id: Some(id), .. })) => media::serve(Path(id), headers).await,
+        Ok(Some(Avatar { id: Some(id), .. })) => media::serve_media(id, headers, false).await,
         Ok(Some(Avatar { pending: false, .. })) => (
             StatusCode::FOUND,
             [

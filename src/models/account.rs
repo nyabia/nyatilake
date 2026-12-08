@@ -115,9 +115,11 @@ pub struct ProfileView {
     pub notes: FeedPage,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_notes: Vec<Note>,
-    /// Same-origin logo source per peer domain mentioned in the bio.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub mention_icons: BTreeMap<String, String>,
+    #[serde(
+        default,
+        skip_serializing_if = "super::mentions::MentionMedia::is_empty"
+    )]
+    pub mention_media: super::mentions::MentionMedia,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profile_fields: Vec<ProfileField>,
 }

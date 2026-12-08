@@ -98,6 +98,11 @@ pub struct RenotePreview {
     pub warning_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<HtmlBody>,
+    #[serde(
+        default,
+        skip_serializing_if = "super::mentions::MentionMedia::is_empty"
+    )]
+    pub mention_media: super::mentions::MentionMedia,
     /// Sorted zero-based Text leaf ordinals in this quote's HTML; never source IDs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub literal_leaves: Vec<usize>,
@@ -161,10 +166,11 @@ pub struct Note {
     /// Original web links for declared, unindexed remote mentions in MFM.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mfm_mention_urls: BTreeMap<String, String>,
-    /// Same-origin logo source for each resolved mention handle whose peer has a
-    /// cached site icon. Absent handles render without a logo.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub mention_icons: BTreeMap<String, String>,
+    #[serde(
+        default,
+        skip_serializing_if = "super::mentions::MentionMedia::is_empty"
+    )]
+    pub mention_media: super::mentions::MentionMedia,
     pub cw: Option<String>,
     pub visibility: Visibility,
     pub created_at: String,

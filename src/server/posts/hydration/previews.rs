@@ -177,6 +177,7 @@ impl Source {
                 warning_only: self.cw,
                 has_nested_quote: self.nested,
                 html: None,
+                mention_media: Default::default(),
                 literal_leaves: Vec::new(),
             },
             html,
@@ -193,7 +194,15 @@ pub(super) struct Projected {
 }
 
 impl Projected {
-    pub fn for_share(&self, pure: bool) -> Option<RenotePreview> {
+    pub fn mention_body(&self) -> Option<&HtmlBody> {
+        self.html.as_ref()
+    }
+
+    pub fn for_share(
+        &self,
+        pure: bool,
+        mention_media: Option<&crate::models::mentions::MentionMedia>,
+    ) -> Option<RenotePreview> {
         (pure || self.quoted).then(|| {
             let mut preview = self.summary.clone();
             if pure {
@@ -202,6 +211,9 @@ impl Projected {
                 preview.has_nested_quote = false;
             } else {
                 preview.html = self.html.clone();
+                if let Some(media) = mention_media {
+                    preview.mention_media.clone_from(media);
+                }
                 preview.literal_leaves.clone_from(&self.literal_leaves);
             }
             preview

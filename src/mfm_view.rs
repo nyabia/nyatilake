@@ -3,7 +3,7 @@
 use crate::api;
 use crate::models::{
     emoji::{is_emoji_name, EmojiOccurrence},
-    mentions::{inline_label, mention_logo_host, mention_parts, plain_label},
+    mentions::{mention_parts, plain_label, MentionMedia},
     note_html::{mention_acct, HtmlBlock, HtmlBody, HtmlInline},
 };
 use crate::ui::{
@@ -23,7 +23,7 @@ struct RenderContext<'a> {
     remote: Option<&'a str>,
     author: Option<&'a str>,
     guest_urls: Option<&'a BTreeMap<String, String>>,
-    mention_icons: Option<&'a BTreeMap<String, String>>,
+    mention_media: Option<&'a MentionMedia>,
     single_emoji: Option<&'a str>,
     inspect: bool,
     inert: bool,
@@ -35,10 +35,6 @@ impl RenderContext<'_> {
             inert: true,
             ..self
         }
-    }
-
-    fn logo(self, handle: Option<&str>, label: &str) -> Option<MentionLogo> {
-        mention_logo(handle, label, self.mention_icons?)
     }
 
     fn emoji(self, name: &str) -> Element {
@@ -125,14 +121,14 @@ pub fn Mfm(
     /// to that origin, not to us. `None` renders mentions as a local author wrote them.
     #[props(default)]
     author_host: Option<String>,
-    #[props(default)] mention_icons: BTreeMap<String, String>,
+    #[props(default)] mention_media: MentionMedia,
 ) -> Element {
     let parsed = use_memo(use_reactive(&text, |value| parse(&value)));
     let context = RenderContext {
         images: &body_emojis,
         remote: remote_emoji_note_id.as_deref(),
         author: author_host.as_deref(),
-        mention_icons: Some(&mention_icons),
+        mention_media: Some(&mention_media),
         ..Default::default()
     };
     rsx! { div { class: "mfm", {render_nodes(&parsed.read().nodes, context)} } }
@@ -146,7 +142,7 @@ pub fn MfmParsed(
     remote_emoji_note_id: Option<String>,
     #[props(default)] author_host: Option<String>,
     #[props(default)] mfm_mention_urls: BTreeMap<String, String>,
-    #[props(default)] mention_icons: BTreeMap<String, String>,
+    #[props(default)] mention_media: MentionMedia,
     #[props(default)] inspect_emojis: bool,
     #[props(default)] preview: bool,
 ) -> Element {
@@ -155,7 +151,7 @@ pub fn MfmParsed(
         remote: remote_emoji_note_id.as_deref(),
         author: author_host.as_deref(),
         guest_urls: Some(&mfm_mention_urls),
-        mention_icons: Some(&mention_icons),
+        mention_media: Some(&mention_media),
         single_emoji: single_mfm_emoji(&document, &body_emojis),
         inspect: inspect_emojis,
         inert: preview,
@@ -202,29 +198,62 @@ fn collect_document_links(nodes: &[Node], urls: &mut Vec<String>) {
     }
 }
 
-/// Where a mention's decorative logo comes from: this instance's icon
-/// for a resolved local account, else the peer's cached same-origin
-/// `/site-icons` route. The route is keyed by the mentioned account's own
-/// domain, never the note author's.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum MentionLogo {
-    Local,
-    Peer(String),
+#[derive(Clone, Debug, PartialEq)]
+struct MentionPresentation {
+    parts: Option<(String, Option<String>, Option<String>)>,
+    avatar: Option<String>,
+    icon: Option<String>,
 }
 
-/// Logo for a resolved mention handle. `None` when there is no resolved handle
-/// and no domain to name, or when the peer has no cached icon, so no request is
-/// made for it.
-fn mention_logo(
-    handle: Option<&str>,
-    label: &str,
-    icons: &BTreeMap<String, String>,
-) -> Option<MentionLogo> {
-    if handle.is_some_and(|handle| !handle.contains('@')) {
-        return Some(MentionLogo::Local);
-    }
-    let host = mention_logo_host(handle, label)?;
-    icons.get(&host).cloned().map(MentionLogo::Peer)
+fn mention_presentation(
+    handle: Option<String>,
+    label: Option<&str>,
+    media: Option<&MentionMedia>,
+) -> (Option<String>, MentionPresentation) {
+    let account = handle
+        .as_ref()
+        .and_then(|handle| media?.accounts.get(handle));
+    let handle = match account {
+        Some(account) => Some(account.handle.clone()),
+        None => handle,
+    };
+    let parts = if let Some(account) = account {
+        let (user, domain) = account
+            .handle
+            .split_once('@')
+            .map_or((account.handle.as_str(), None), |(user, host)| {
+                (user, Some(host))
+            });
+        let suffix = label
+            .and_then(|label| label.trim().split_once(char::is_whitespace))
+            .map(|(_, suffix)| suffix.trim())
+            .filter(|suffix| !suffix.is_empty())
+            .map(str::to_owned);
+        Some((
+            format!("@{user}"),
+            domain.map(|host| format!("@{host}")),
+            suffix,
+        ))
+    } else {
+        label
+            .filter(|label| !label.trim().is_empty())
+            .map(|label| mention_parts(handle.as_deref(), label))
+    };
+    let icon = parts
+        .as_ref()
+        .and_then(|parts| parts.1.as_deref()?.strip_prefix('@'))
+        .map(str::to_ascii_lowercase)
+        .filter(|host| media.is_some_and(|media| media.site_icons.contains(host)))
+        .map(|host| format!("/site-icons/{host}?local=true"));
+    let avatar = account.and_then(|account| account.avatar_url.clone());
+    (
+        handle,
+        MentionPresentation {
+            parts,
+            avatar,
+            icon,
+        },
+    )
 }
 
 /// Typed projection of a remote HTML body. No original markup reaches the page,
@@ -233,7 +262,7 @@ fn mention_logo(
 pub fn HtmlBodyView(
     body: HtmlBody,
     remote_emoji_note_id: Option<String>,
-    #[props(default)] mention_icons: BTreeMap<String, String>,
+    #[props(default)] mention_media: MentionMedia,
     #[props(default)] author_host: Option<String>,
     #[props(default)] inspect_emojis: bool,
     #[props(default)] preview: bool,
@@ -241,7 +270,7 @@ pub fn HtmlBodyView(
     let context = RenderContext {
         remote: remote_emoji_note_id.as_deref(),
         author: author_host.as_deref(),
-        mention_icons: Some(&mention_icons),
+        mention_media: Some(&mention_media),
         single_emoji: single_html_emoji(&body),
         inspect: inspect_emojis,
         inert: preview,
@@ -308,12 +337,14 @@ fn render_inline(node: &HtmlInline, context: RenderContext<'_>) -> Element {
             external_url,
             children,
         } => {
-            let label = plain_label(children);
-            let label_text = label.clone().unwrap_or_else(|| inline_label(children));
-            let logo = context.logo(acct.as_deref(), &label_text);
+            let (handle, presentation) = mention_presentation(
+                acct.clone(),
+                plain_label(children).as_deref(),
+                context.mention_media,
+            );
             rsx! {
-                MentionLink { handle: acct.clone(), guest_url: external_url.clone(),
-                    label, logo, {render_inlines(children, context.inside_link())}
+                MentionLink { handle, guest_url: external_url.clone(),
+                    presentation, {render_inlines(children, context.inside_link())}
                 }
             }
         }
@@ -324,8 +355,7 @@ fn render_inline(node: &HtmlInline, context: RenderContext<'_>) -> Element {
 fn MentionLink(
     handle: Option<String>,
     guest_url: Option<String>,
-    #[props(default)] label: Option<String>,
-    #[props(default)] logo: Option<MentionLogo>,
+    presentation: MentionPresentation,
     children: Element,
 ) -> Element {
     let signed_in =
@@ -333,38 +363,49 @@ fn MentionLink(
     if let Some(url) = guest_url.filter(|_| !signed_in) {
         return rsx! { a {
             href: url, target: "_blank", rel: "nofollow noopener noreferrer",
-            class: "mfm-mention", {mention_content(handle.as_deref(), label, logo, children)}
+            class: "mfm-mention", {mention_content(presentation, children)}
         } };
     }
     let Some(handle) = handle else {
         return rsx! { span { class: "mfm-mention",
-            {mention_content(None, label, logo, children)}
+            {mention_content(presentation, children)}
         } };
     };
     if signed_in && handle.contains('@') {
-        return rsx! { RemoteMentionLink { key: "{handle}", handle, label, logo, {children} } };
+        return rsx! { RemoteMentionLink { key: "{handle}", handle, presentation, {children} } };
     }
-    rsx! { Link { to: profile_link(handle.clone()), class: "mfm-mention",
-        {mention_content(Some(&handle), label, logo, children)}
+    rsx! { Link { to: profile_link(handle), class: "mfm-mention",
+        {mention_content(presentation, children)}
     } }
 }
 
-/// Label markup plus the decorative server logo. Only a plain label is split
-/// into name and domain; rich source markup renders as-is with the logo after it.
-fn mention_content(
-    handle: Option<&str>,
-    label: Option<String>,
-    logo: Option<MentionLogo>,
-    children: Element,
-) -> Element {
-    let parts = label
-        .filter(|label| !label.trim().is_empty())
-        .map(|label| mention_parts(handle, &label));
+fn mention_content(presentation: MentionPresentation, children: Element) -> Element {
+    let MentionPresentation {
+        parts,
+        avatar,
+        icon,
+    } = presentation;
     rsx! {
         if let Some((name, domain, suffix)) = parts {
-            span { class: "mfm-mention-name", "{name}" }
+            span { class: "mfm-mention-name",
+                if let Some(user) = name.strip_prefix('@') {
+                    "@"
+                    if let Some(src) = avatar {
+                        MentionImage { class: "mfm-mention-avatar", src }
+                    }
+                    "{user}"
+                } else {
+                    "{name}"
+                }
+            }
             if let Some(domain) = domain {
-                span { class: "mfm-mention-domain", "{domain}" }
+                span { class: "mfm-mention-domain",
+                    "@"
+                    if let Some(src) = icon {
+                        MentionImage { class: "mfm-mention-icon", src }
+                    }
+                    {domain.trim_start_matches('@')}
+                }
             }
             if let Some(suffix) = suffix {
                 span { class: "mfm-mention-suffix", " {suffix}" }
@@ -372,26 +413,17 @@ fn mention_content(
         } else {
             {children}
         }
-        if let Some(logo) = logo {
-            MentionLogoView { logo }
-        }
     }
 }
 
-/// Decorative peer logo. A cached route that still fails removes the image
-/// instead of leaving the browser's broken-image placeholder.
 #[component]
-fn MentionLogoView(logo: MentionLogo) -> Element {
-    let mut failed = use_signal(|| false);
+fn MentionImage(class: &'static str, src: String) -> Element {
+    let mut failed = use_signal(|| None::<String>);
     rsx! {
-        if !failed() {
-            if let MentionLogo::Peer(src) = &logo {
-                img { class: "mfm-mention-icon", src: "{src}", alt: "", aria_hidden: "true",
-                    loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
-                    onerror: move |_| failed.set(true)
-                }
-            } else {
-                crate::ui::site_icon::LocalSiteIcon { class: "mfm-mention-icon" }
+        if failed.read().as_deref() != Some(src.as_str()) {
+            img { class, src: src.clone(), alt: "", aria_hidden: "true",
+                loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
+                onerror: move |_| failed.set(Some(src.clone()))
             }
         }
     }
@@ -400,8 +432,7 @@ fn MentionLogoView(logo: MentionLogo) -> Element {
 #[component]
 fn RemoteMentionLink(
     handle: String,
-    #[props(default)] label: Option<String>,
-    #[props(default)] logo: Option<MentionLogo>,
+    presentation: MentionPresentation,
     children: Element,
 ) -> Element {
     let state = use_context::<AppState>();
@@ -445,7 +476,7 @@ fn RemoteMentionLink(
                     }
                 });
             },
-            {mention_content(Some(&handle), label, logo, children)}
+            {mention_content(presentation, children)}
         }
         if pending() {
             span { class: "mention-feedback", role: "status", "프로필 찾는 중…" }
@@ -554,8 +585,9 @@ fn render_node(node: &Node, context: RenderContext<'_>) -> Element {
                 .as_ref()
                 .and_then(|handle| context.guest_urls?.get(handle))
                 .cloned();
-            let logo = context.logo(handle.as_deref(), acct);
-            rsx! { MentionLink { handle, guest_url, label: Some(acct.clone()), logo, "{acct}" } }
+            let (handle, presentation) =
+                mention_presentation(handle, Some(acct), context.mention_media);
+            rsx! { MentionLink { handle, guest_url, presentation, "{acct}" } }
         }
         Node::Hashtag(tag) => rsx! { span { class: "mfm-hashtag", "#{tag}" } },
         Node::CustomEmoji(name) if context.images.iter().any(|image| image == name) => {
@@ -679,53 +711,62 @@ mod tests {
     }
 
     #[test]
-    fn only_a_known_domain_gets_a_logo() {
-        let icons = BTreeMap::from([(
-            "peer.example".to_string(),
-            "/site-icons/peer.example".to_string(),
-        )]);
-        assert_eq!(
-            mention_logo(Some("cat@peer.example"), "@cat@peer.example", &icons),
-            Some(MentionLogo::Peer("/site-icons/peer.example".into()))
+    fn mention_media_uses_the_resolved_account_and_its_own_domain() {
+        let media = MentionMedia {
+            accounts: BTreeMap::from([(
+                "label@author.example".into(),
+                crate::models::mentions::MentionAccount {
+                    handle: "Seen@peer.example".into(),
+                    avatar_url: Some("/profile-media/1/avatar?local=true".into()),
+                },
+            )]),
+            site_icons: ["peer.example".into(), "author.example".into()].into(),
+        };
+        let (route, badge) = mention_presentation(
+            Some("label@author.example".into()),
+            Some("@label@author.example (bot)"),
+            Some(&media),
         );
-        // A resolved local handle uses the bundled icon.
+
+        assert_eq!(route.as_deref(), Some("Seen@peer.example"));
         assert_eq!(
-            mention_logo(Some("friend"), "@friend", &icons),
-            Some(MentionLogo::Local)
+            badge.parts,
+            Some((
+                "@Seen".into(),
+                Some("@peer.example".into()),
+                Some("(bot)".into())
+            ))
         );
-        // The peer's own domain is what the route is keyed by, not the author's.
         assert_eq!(
-            mention_logo(Some("cat@peer.example"), "@cat@author.example", &icons),
-            Some(MentionLogo::Peer("/site-icons/peer.example".into()))
+            badge.avatar.as_deref(),
+            Some("/profile-media/1/avatar?local=true")
         );
-        // No cached icon, no request.
         assert_eq!(
-            mention_logo(Some("dog@peer.example"), "@dog@peer.example", &icons),
-            None
+            badge.icon.as_deref(),
+            Some("/site-icons/peer.example?local=true")
         );
-        // An unresolved label with a stated domain still resolves a cached logo.
-        assert_eq!(
-            mention_logo(None, "@cat@peer.example", &icons),
-            Some(MentionLogo::Peer("/site-icons/peer.example".into()))
-        );
-        // No domain at all: no invented domain, no logo.
-        assert_eq!(mention_logo(None, "@unknown", &icons), None);
-        assert_eq!(mention_logo(None, "", &icons), None);
     }
 
     #[test]
-    fn rich_labels_keep_their_markup() {
-        let children = vec![
-            HtmlInline::Text("@cat".into()),
-            HtmlInline::Emoji {
-                name: "blob".into(),
-            },
-        ];
-        assert_eq!(plain_label(&children), None);
-        assert_eq!(inline_label(&children), "@cat:blob:");
-        assert_eq!(
-            plain_label(&[HtmlInline::Text("@cat".into())]),
-            Some("@cat".into())
-        );
+    fn unresolved_or_avatarless_mentions_keep_their_text_without_a_fake_avatar() {
+        let media = MentionMedia {
+            accounts: BTreeMap::from([(
+                "friend".into(),
+                crate::models::mentions::MentionAccount {
+                    handle: "friend".into(),
+                    avatar_url: None,
+                },
+            )]),
+            ..Default::default()
+        };
+        for name in ["friend", "unknown"] {
+            let label = format!("@{name}");
+            let (_, badge) = mention_presentation(Some(name.into()), Some(&label), Some(&media));
+            assert_eq!(badge.parts, Some((format!("@{name}"), None, None)));
+            assert_eq!((badge.avatar, badge.icon), (None, None));
+        }
+        // Rich source children remain the fallback if the actor cannot be resolved.
+        let (_, badge) = mention_presentation(None, None, Some(&media));
+        assert_eq!(badge.parts, None);
     }
 }

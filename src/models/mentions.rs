@@ -1,7 +1,29 @@
 use super::note_html::HtmlInline;
 #[cfg(feature = "server")]
 use super::note_html::{mention_acct, HtmlBlock, HtmlBody};
-use std::collections::BTreeSet;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MentionMedia {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, MentionAccount>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub site_icons: BTreeSet<String>,
+}
+
+impl MentionMedia {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.accounts.is_empty() && self.site_icons.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MentionAccount {
+    pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+}
 
 pub fn mention_handles(text: &str) -> Vec<String> {
     mfm_handles(text, true)
@@ -57,6 +79,7 @@ pub(crate) fn reply_mfm_handles(
         .into_iter()
         .filter_map(|handle| mention_acct(&format!("@{handle}"), author_host, local_domain))
         .filter_map(|handle| aliases.get(&handle).cloned().unwrap_or(Some(handle)))
+        .map(|handle| handle.to_ascii_lowercase())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -98,9 +121,7 @@ pub(crate) fn reply_html_handles(body: &HtmlBody) -> Vec<String> {
     handles.into_iter().collect()
 }
 
-/// The text of a mention label when its children carry no markup. Any rich
-/// child (bold, emoji, nested link) keeps the original children untouched, so
-/// the caller renders the emitter's own label instead of a rebuilt one.
+/// The text of a mention label when the emitter used no rich markup.
 pub fn plain_label(children: &[HtmlInline]) -> Option<String> {
     let mut text = String::new();
     for child in children {
@@ -111,34 +132,6 @@ pub fn plain_label(children: &[HtmlInline]) -> Option<String> {
         }
     }
     (!text.is_empty()).then_some(text)
-}
-
-/// Flattened text of a mention label, for reading the handle out of markup that
-/// is too rich to rebuild. Rendering still keeps the original children.
-pub fn inline_label(children: &[HtmlInline]) -> String {
-    fn flatten(children: &[HtmlInline], text: &mut String) {
-        for child in children {
-            match child {
-                HtmlInline::Text(value) | HtmlInline::Verbatim(value) | HtmlInline::Code(value) => {
-                    text.push_str(value)
-                }
-                HtmlInline::Break => text.push(' '),
-                HtmlInline::Emoji { name } => {
-                    text.push(':');
-                    text.push_str(name);
-                    text.push(':');
-                }
-                HtmlInline::Bold(children)
-                | HtmlInline::Italic(children)
-                | HtmlInline::Strike(children)
-                | HtmlInline::Link { children, .. }
-                | HtmlInline::Mention { children, .. } => flatten(children, text),
-            }
-        }
-    }
-    let mut text = String::new();
-    flatten(children, &mut text);
-    text
 }
 
 /// Split a display label into the account name, the account's own domain, and
@@ -186,112 +179,113 @@ pub fn mention_parts(
     )
 }
 
-/// Peer host whose cached server logo may decorate a rendered mention. A
-/// resolved local account uses this instance's bundled icon instead (`None`);
-/// a resolved remote account uses its own stored domain; an unresolved label
-/// uses the domain it states, or none, so no domain is invented and no request
-/// is made for an unknown one.
-pub fn mention_logo_host(handle: Option<&str>, label: &str) -> Option<String> {
-    if handle.is_some_and(|handle| !handle.contains('@')) {
-        return None;
-    }
-    let (_, domain, _) = mention_parts(handle, label);
-    let host = domain?.trim_start_matches('@').to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
+#[cfg(any(feature = "server", test))]
+fn mention_logo_host(handle: Option<&str>, label: &str) -> Option<String> {
+    let host = if let Some(handle) = handle {
+        handle.split_once('@')?.1
+    } else {
+        let token = label
+            .trim_start()
+            .strip_prefix('@')
+            .unwrap_or(label.trim_start());
+        let (user, domain) = token.split_whitespace().next()?.split_once('@')?;
+        if user.is_empty() {
+            return None;
+        }
+        domain
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-/// Distinct peer hosts that may have a cached logo for the MFM mentions in
-/// `text`, resolved exactly as the renderer resolves them.
 #[cfg(feature = "server")]
-pub fn mfm_mention_logo_hosts(
-    text: &str,
-    author_host: Option<&str>,
-    local_domain: &str,
-) -> Vec<String> {
-    use nyatilake_mfm::Node;
-    fn visit(
-        nodes: &[Node],
+#[derive(Default)]
+pub(crate) struct MentionTargets {
+    pub accounts: BTreeMap<String, String>,
+    pub hosts: BTreeSet<String>,
+}
+
+#[cfg(feature = "server")]
+impl MentionTargets {
+    pub fn mfm(
+        text: &str,
         author_host: Option<&str>,
         local_domain: &str,
-        hosts: &mut BTreeSet<String>,
-    ) {
-        for node in nodes {
-            match node {
-                Node::Mention(raw) => {
-                    let handle = mention_acct(raw, author_host, local_domain);
-                    if let Some(host) = mention_logo_host(handle.as_deref(), raw) {
-                        hosts.insert(host);
-                    }
-                }
-                Node::Bold(children)
-                | Node::Italic(children)
-                | Node::Strike(children)
-                | Node::Small(children)
-                | Node::Quote(children)
-                | Node::Center(children)
-                | Node::Link { children, .. }
-                | Node::Function { children, .. } => {
-                    visit(children, author_host, local_domain, hosts)
-                }
-                _ => {}
-            }
+        aliases: Option<&BTreeMap<String, Option<String>>>,
+    ) -> Self {
+        let mut targets = Self::default();
+        if !text.contains('@') {
+            return targets;
         }
+        for token in mfm_handles(text, false) {
+            let Some(handle) = mention_acct(&format!("@{token}"), author_host, local_domain) else {
+                continue;
+            };
+            targets.insert_handle(&handle, aliases);
+        }
+        targets
     }
-    let mut hosts = BTreeSet::new();
-    visit(
-        &nyatilake_mfm::parse(text).nodes,
-        author_host,
-        local_domain,
-        &mut hosts,
-    );
-    hosts.into_iter().collect()
-}
 
-/// Distinct peer hosts that may have a cached logo for the declared mentions
-/// in a projected remote HTML body.
-#[cfg(feature = "server")]
-pub fn html_mention_logo_hosts(body: &HtmlBody) -> Vec<String> {
-    fn inline(children: &[HtmlInline], hosts: &mut BTreeSet<String>) {
-        for child in children {
-            match child {
-                HtmlInline::Mention { acct, children, .. } => {
-                    let label = plain_label(children).unwrap_or_else(|| inline_label(children));
-                    if let Some(host) = mention_logo_host(acct.as_deref(), &label) {
-                        hosts.insert(host);
+    pub fn html(body: &HtmlBody, aliases: Option<&BTreeMap<String, Option<String>>>) -> Self {
+        type Aliases<'a> = Option<&'a BTreeMap<String, Option<String>>>;
+
+        fn inlines(children: &[HtmlInline], aliases: Aliases<'_>, targets: &mut MentionTargets) {
+            for child in children {
+                match child {
+                    HtmlInline::Mention {
+                        acct: Some(acct), ..
+                    } => targets.insert_handle(acct, aliases),
+                    HtmlInline::Mention {
+                        acct: None,
+                        children,
+                        ..
+                    } => {
+                        if let Some(host) =
+                            plain_label(children).and_then(|label| mention_logo_host(None, &label))
+                        {
+                            targets.hosts.insert(host);
+                        }
                     }
-                    inline(children, hosts);
+                    HtmlInline::Bold(children)
+                    | HtmlInline::Italic(children)
+                    | HtmlInline::Strike(children) => inlines(children, aliases, targets),
+                    _ => {}
                 }
-                HtmlInline::Bold(children)
-                | HtmlInline::Italic(children)
-                | HtmlInline::Strike(children)
-                | HtmlInline::Link { children, .. } => inline(children, hosts),
-                _ => {}
             }
         }
-    }
-    fn collect(node: &HtmlBlock, hosts: &mut BTreeSet<String>) {
-        match node {
-            HtmlBlock::Paragraph { children } => inline(children, hosts),
-            HtmlBlock::Quote { children } => {
-                for child in children {
-                    collect(child, hosts);
-                }
-            }
-            HtmlBlock::List { items, .. } => {
-                for item in items {
-                    for child in item {
-                        collect(child, hosts);
+        fn blocks(children: &[HtmlBlock], aliases: Aliases<'_>, targets: &mut MentionTargets) {
+            for child in children {
+                match child {
+                    HtmlBlock::Paragraph { children } => inlines(children, aliases, targets),
+                    HtmlBlock::Quote { children } => blocks(children, aliases, targets),
+                    HtmlBlock::List { items, .. } => {
+                        for item in items {
+                            blocks(item, aliases, targets);
+                        }
                     }
+                    HtmlBlock::Code { .. } | HtmlBlock::Source { .. } => {}
                 }
             }
-            HtmlBlock::Code { .. } | HtmlBlock::Source { .. } => {}
+        }
+        let mut targets = Self::default();
+        blocks(&body.blocks, aliases, &mut targets);
+        targets
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.accounts.is_empty() && self.hosts.is_empty()
+    }
+
+    fn insert_handle(&mut self, key: &str, aliases: Option<&BTreeMap<String, Option<String>>>) {
+        let handle = match aliases.and_then(|map| map.get(key)) {
+            Some(Some(handle)) => handle.as_str(),
+            Some(None) => return,
+            None => key,
+        };
+        self.accounts.insert(key.to_owned(), handle.to_owned());
+        if let Some(host) = mention_logo_host(Some(handle), "") {
+            self.hosts.insert(host);
         }
     }
-    let mut hosts = BTreeSet::new();
-    for root in &body.blocks {
-        collect(root, &mut hosts);
-    }
-    hosts.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -405,7 +399,7 @@ mod tests {
 
     #[test]
     fn only_a_known_domain_names_a_logo_host() {
-        // A resolved local handle uses the bundled icon, not a peer route.
+        // Local mentions have no separate site domain.
         assert_eq!(mention_logo_host(Some("friend"), "@friend"), None);
         assert_eq!(
             mention_logo_host(Some("cat@peer.example"), "@cat"),
@@ -434,7 +428,6 @@ mod tests {
             },
         ];
         assert_eq!(plain_label(&children), None);
-        assert_eq!(inline_label(&children), "@cat:blob:");
         assert_eq!(
             plain_label(&[HtmlInline::Text("@cat".into())]),
             Some("@cat".into())
@@ -443,17 +436,41 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[test]
-    fn logo_hosts_follow_the_resolved_renderer() {
-        assert_eq!(
-            mfm_mention_logo_hosts(
-                "@cat@peer.example @friend @bird@peer.example:8481",
-                Some("author.example"),
-                "local.example"
+    fn mention_targets_follow_interactive_body_nodes_and_bound_identities() {
+        let aliases = BTreeMap::from([
+            (
+                "cat@peer.example".into(),
+                Some("Cat@canonical.example".into()),
             ),
-            ["author.example", "peer.example", "peer.example:8481"]
+            ("conflict@author.example".into(), None),
+        ]);
+        let mfm = MentionTargets::mfm(
+            "@cat@peer.example @friend @local@local.example @conflict [@inside](https://peer.example) `@code`",
+            Some("author.example"),
+            "local.example",
+            Some(&aliases),
         );
-        assert!(mfm_mention_logo_hosts("@friend@local.example", None, "local.example").is_empty());
-        // A rich label still names its account's own domain.
-        assert_eq!(html_mention_logo_hosts(&mention_body()), ["peer.example"]);
+        assert_eq!(
+            mfm.accounts,
+            BTreeMap::from([
+                ("cat@peer.example".into(), "Cat@canonical.example".into()),
+                (
+                    "friend@author.example".into(),
+                    "friend@author.example".into()
+                ),
+                ("local".into(), "local".into()),
+            ]),
+        );
+        assert_eq!(
+            mfm.hosts,
+            BTreeSet::from(["author.example".into(), "canonical.example".into()]),
+        );
+
+        let html = MentionTargets::html(&mention_body(), None);
+        assert_eq!(
+            html.accounts,
+            BTreeMap::from([("cat@peer.example".into(), "cat@peer.example".into())]),
+        );
+        assert_eq!(html.hosts, BTreeSet::from(["peer.example".into()]));
     }
 }

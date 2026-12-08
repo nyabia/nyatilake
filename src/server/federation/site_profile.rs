@@ -13,14 +13,18 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
-    extract::Path,
-    http::{HeaderMap, StatusCode},
+    extract::{Path, Query},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use reqwest_middleware::ClientWithMiddleware;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, future::Future, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    time::Duration,
+};
 use url::Url;
 
 pub(crate) async fn labels(
@@ -63,6 +67,47 @@ pub(crate) async fn labels(
         .collect())
 }
 
+pub(in crate::server) async fn cached_icon_hosts(
+    conn: &mut AsyncPgConnection,
+    hosts: &[&str],
+) -> QueryResult<HashSet<String>> {
+    use federation_site_profiles as site;
+    let mut available = HashSet::new();
+    if hosts.is_empty() || !crate::server::config().federation_enabled {
+        return Ok(available);
+    }
+    let has_legacy = site::icon.is_not_null();
+    let rows = site::table
+        .filter(site::host.eq_any(hosts))
+        .filter(site::icon_source.is_not_null().or(has_legacy))
+        .select((site::host, site::icon_source, has_legacy))
+        .load::<(String, Option<String>, bool)>(conn)
+        .await?;
+
+    let mut candidates = Vec::new();
+    for (host, source, legacy) in rows {
+        if let Some(source) = icon_source(source.as_deref()) {
+            candidates.push((host, remote_cache::public_id("site-icons", source.as_str())));
+        } else if legacy {
+            available.insert(host);
+        }
+    }
+    let keys: Vec<_> = candidates.iter().map(|(_, key)| key.as_str()).collect();
+    let fresh = remote_cache::fresh_ids(conn, &keys).await?;
+    available.extend(
+        candidates
+            .into_iter()
+            .filter_map(|(host, key)| fresh.contains(&key).then_some(host)),
+    );
+    Ok(available)
+}
+
+fn icon_source(source: Option<&str>) -> Option<Url> {
+    source
+        .and_then(|source| Url::parse(source).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+}
+
 async fn fill_response(
     scope: &str,
     source: &str,
@@ -78,7 +123,11 @@ async fn fill_response(
     }
 }
 
-pub(crate) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Response {
+pub(in crate::server) async fn icon(
+    Path(host): Path<String>,
+    Query(mode): Query<remote_cache::LocalMedia>,
+    headers: HeaderMap,
+) -> Response {
     if !crate::server::config().federation_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -106,11 +155,7 @@ pub(crate) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Respon
     };
     // A cached copy can outlive a moderation change, so the peer source is
     // vetted on cache hits as well as on fills.
-    let source = row
-        .0
-        .as_deref()
-        .and_then(|url| Url::parse(url).ok())
-        .filter(|url| matches!(url.scheme(), "http" | "https"));
+    let source = icon_source(row.0.as_deref());
     let vetted = if let Some(url) = &source {
         policy::allowed(&mut conn, url, false)
             .await
@@ -127,6 +172,18 @@ pub(crate) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Respon
         return StatusCode::NOT_FOUND.into_response();
     }
     match (source, row.1) {
+        (Some(url), _) if mode.local => {
+            remote_cache::respond_public_cached("site-icons", url.as_str(), &headers).await
+        }
+        (None, Some(icon)) if mode.local => (
+            [
+                (header::CONTENT_TYPE, "image/webp"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "private, no-store"),
+            ],
+            icon,
+        )
+            .into_response(),
         (Some(url), _) => {
             let source = url.as_str().to_owned();
             fill_response("site-icons", &source, &headers, fill_icon(url)).await

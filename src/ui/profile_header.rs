@@ -73,7 +73,7 @@ pub(super) fn ProfileLookupError(
 pub(super) fn ProfileHeader(
     user: Account,
     relationship: Option<Relationship>,
-    #[props(default)] mention_icons: std::collections::BTreeMap<String, String>,
+    #[props(default)] mention_media: crate::models::mentions::MentionMedia,
     profile_fields: Vec<ProfileField>,
     #[props(default)] on_change: EventHandler<()>,
 ) -> Element {
@@ -113,7 +113,7 @@ pub(super) fn ProfileHeader(
             div { class: "profile-details",
                 div { class: "profile-top", Avatar { account: account.clone(), large: true } }
                 h1 { DisplayName { account: account.clone() } } p { class: "profile-username", "@{account.handle()}" }
-                if !account.bio.is_empty() { div { class: "profile-bio", if account.host.is_some() { "{account.bio}" } else { Mfm { text: account.bio, mention_icons } } } }
+                if !account.bio.is_empty() { div { class: "profile-bio", if account.host.is_some() { "{account.bio}" } else { Mfm { text: account.bio, mention_media } } } }
                 if let Some(welcome) = account.extension_properties.get(crate::models::account::FOLLOW_WELCOME).and_then(crate::models::account::follow_welcome) {
                     div { class: "profile-welcome", strong { {crate::ui::i18n::Message::FollowWelcomeTitle.text()} } p { "{welcome}" } }
                 }

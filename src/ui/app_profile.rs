@@ -47,7 +47,7 @@ fn AppProfileDetail(username: String) -> Element {
     };
     let blocked = profile.relationship.as_ref().is_some_and(|rel| rel.blocked);
     rsx! {
-        ProfileHeader { user: profile.user, relationship: profile.relationship, mention_icons: profile.mention_icons, profile_fields: profile.profile_fields }
+        ProfileHeader { user: profile.user, relationship: profile.relationship, mention_media: profile.mention_media, profile_fields: profile.profile_fields }
         if verified != version() {
             Loading {}
         } else if blocked {

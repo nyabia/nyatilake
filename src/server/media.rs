@@ -20,7 +20,7 @@ use dioxus::{
     prelude::ServerFnError,
     server::axum::{
         body::Body,
-        extract::Path,
+        extract::{Path, Query},
         http::{header, HeaderMap, StatusCode},
         response::{IntoResponse, Response},
     },
@@ -543,8 +543,16 @@ async fn public_note_media(note: &str) -> Result<bool, ServerFnError> {
     .map_err(db::internal)
 }
 
-pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Response {
-    match response(id, headers).await {
+pub(super) async fn serve(
+    Path(id): Path<String>,
+    Query(mode): Query<super::remote_cache::LocalMedia>,
+    headers: HeaderMap,
+) -> Response {
+    serve_media(id, headers, mode.local).await
+}
+
+pub(super) async fn serve_media(id: String, headers: HeaderMap, local: bool) -> Response {
+    match response(id, headers, local).await {
         Ok(response) => response,
         Err(_) => (StatusCode::NOT_FOUND, "첨부를 찾을 수 없습니다.").into_response(),
     }
@@ -640,9 +648,9 @@ async fn preview_response(id: String, headers: HeaderMap) -> Result<Response, Se
     revalidate::stored(key, "image/webp", size as u64, &headers).await
 }
 
-async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnError> {
+async fn response(id: String, headers: HeaderMap, local: bool) -> Result<Response, ServerFnError> {
     let (row, profile, anonymous) = load(id, &headers).await?;
-    if super::config().uses_public_media() {
+    if !local && super::config().uses_public_media() {
         let public_scope = match &row.note_id {
             Some(note) => public_note_media(note).await?,
             None if anonymous => profile,

@@ -106,6 +106,48 @@ impl Cached {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub(in crate::server) struct LocalMedia {
+    #[serde(default)]
+    pub local: bool,
+}
+
+pub(in crate::server) async fn respond_public_cached(
+    scope: &str,
+    source: &str,
+    headers: &HeaderMap,
+) -> Response {
+    let id = public_id(scope, source);
+    match load(&id).await {
+        Ok(Some(entry)) if entry.fresh => Cached::from(entry)
+            .respond(headers, false)
+            .await
+            .into_response(),
+        Ok(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
+pub(in crate::server) fn public_id(scope: &str, source: &str) -> String {
+    data_encoding::HEXLOWER.encode(&identity(scope, source, Visibility::Public))
+}
+
+pub(in crate::server) async fn fresh_ids(
+    conn: &mut diesel_async::AsyncPgConnection,
+    ids: &[&str],
+) -> QueryResult<std::collections::HashSet<String>> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    remote_cache::table
+        .filter(remote_cache::id.eq_any(ids))
+        .filter(remote_cache::refresh_after.gt(now.into_sql::<Timestamptz>()))
+        .select(remote_cache::id)
+        .load(conn)
+        .await
+        .map(|rows: Vec<String>| rows.into_iter().collect())
+}
+
 /// Read-through access to the one sanitized copy of `source` under `scope`
 /// for `visibility`.
 ///
@@ -475,8 +517,9 @@ mod tests {
             expected
         );
 
-        let proxied = entry.respond(&HeaderMap::new(), false).await.unwrap();
+        let proxied = respond_public_cached("profile/1", &source, &HeaderMap::new()).await;
         assert_eq!(proxied.status(), StatusCode::OK);
+        assert!(proxied.headers().get(header::LOCATION).is_none());
         assert_eq!(proxied.headers()[header::CONTENT_TYPE], "image/webp");
         assert_eq!(proxied.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         assert_eq!(
@@ -573,6 +616,9 @@ mod tests {
                 .await
                 .unwrap();
         }
+        let expired = respond_public_cached("profile/1", &source, &HeaderMap::new()).await;
+        assert_eq!(expired.status(), StatusCode::NOT_FOUND);
+
         cleanup().await.unwrap();
         for key in [&entry.key, &restricted.key] {
             assert!(outboxed(&mut conn, key).await, "{key}");

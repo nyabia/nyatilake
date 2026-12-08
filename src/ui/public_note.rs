@@ -54,7 +54,7 @@ fn GuestNoteCard(note: Note, expanded: bool, renote_actor: Option<Account>) -> E
                         fold_tall: !expanded,
                         link_card: note.link_card.clone(),
                         mfm_mention_urls: note.mfm_mention_urls.clone(),
-                        mention_icons: note.mention_icons.clone(),
+                        mention_media: note.mention_media.clone(),
                         extension_properties: note.author.extension_properties.clone(),
                     }
                 }

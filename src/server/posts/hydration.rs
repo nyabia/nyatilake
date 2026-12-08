@@ -4,9 +4,7 @@ mod previews;
 use super::reactions::{reaction_icon_route, remote_reaction_icons};
 use crate::models::{
     emoji::{is_emoji_name, local_emoji_name},
-    mentions::{
-        html_mention_logo_hosts, mfm_mention_logo_hosts, reply_html_handles, reply_mfm_handles,
-    },
+    mentions::{reply_html_handles, reply_mfm_handles, MentionTargets},
     note::{Note, Reaction},
     note_id::note_path_id,
 };
@@ -17,6 +15,7 @@ use crate::server::{
     note_access::{parse_visibility, visible_notes, visible_to},
     note_history,
     note_row::NoteRow,
+    profiles::MentionBatch,
     schema::{
         accounts, blocks, follows, misskey_note_recipients as recipients, note_mentions,
         note_revisions, notes, reactions,
@@ -29,7 +28,6 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
-use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 
 diesel::define_sql_function! { #[sql_name = "left"] fn text_prefix(value: Text, length: Integer) -> Text; }
@@ -428,56 +426,9 @@ async fn hydrate_with_context(
         .await
         .map_err(db::internal)?;
 
-    // Mention logos: one batch of resolved mention domains per note, then one
-    // batched cache lookup for the distinct peer hosts. The logo belongs to the
-    // mentioned account's own domain, not the note author's or the whole badge.
     let local_domain = url::Url::parse(&crate::server::config().public_url)
         .map(|url| url[url::Position::BeforeHost..url::Position::AfterPort].to_ascii_lowercase())
         .unwrap_or_default();
-    let mut note_mention_hosts: HashMap<String, Vec<String>> = HashMap::new();
-    for row in &rows {
-        let author_host = user_map
-            .get(&row.author_id)
-            .and_then(|author| author.host.as_deref());
-        let mut hosts = if row.is_mfm {
-            mfm_mention_logo_hosts(&row.text, author_host, &local_domain)
-        } else {
-            Vec::new()
-        };
-        if let Some(body) = remote_body_icons
-            .get(&row.id)
-            .and_then(|body| body.body.as_ref())
-        {
-            hosts.extend(html_mention_logo_hosts(body));
-        }
-        hosts.sort_unstable();
-        hosts.dedup();
-        if !hosts.is_empty() {
-            note_mention_hosts.insert(row.id.clone(), hosts);
-        }
-    }
-    let mut mention_hosts: Vec<String> = note_mention_hosts.values().flatten().cloned().collect();
-    mention_hosts.sort_unstable();
-    mention_hosts.dedup();
-    let mention_host_refs: Vec<&str> = mention_hosts.iter().map(String::as_str).collect();
-    let mention_profiles = federation::site_profile::labels(conn, &mention_host_refs)
-        .await
-        .map_err(db::internal)?;
-    let mention_icons: HashMap<String, BTreeMap<String, String>> = note_mention_hosts
-        .into_iter()
-        .map(|(id, hosts)| {
-            let icons = hosts
-                .into_iter()
-                .filter(|host| mention_profiles.get(host).is_some_and(|site| site.has_icon))
-                .map(|host| {
-                    let src = format!("/site-icons/{host}");
-                    (host, src)
-                })
-                .collect();
-            (id, icons)
-        })
-        .collect();
-
     let no_icons = HashSet::new();
     let body_icons = |id: &str| {
         if local_body_sources.contains(id) {
@@ -505,6 +456,51 @@ async fn hydrate_with_context(
             Some((id, preview))
         })
         .collect();
+
+    let note_targets: HashMap<_, _> = rows
+        .iter()
+        .filter_map(|row| {
+            let remote = remote_body_icons.get(&row.id);
+            let targets = if let Some(body) = remote.and_then(|r| r.body.as_ref()) {
+                MentionTargets::html(body, None)
+            } else if row.is_mfm {
+                let author_host = user_map
+                    .get(&row.author_id)
+                    .and_then(|author| author.host.as_deref());
+                let aliases = remote.map(|r| &r.mfm_mention_aliases);
+                MentionTargets::mfm(&row.text, author_host, &local_domain, aliases)
+            } else {
+                return None;
+            };
+            (!targets.is_empty()).then(|| (row.id.clone(), targets))
+        })
+        .collect();
+    let quote_targets: Vec<_> = renotes
+        .iter()
+        .filter_map(|(id, quote)| {
+            let aliases = remote_body_icons.get(id).map(|r| &r.mfm_mention_aliases);
+            let targets = MentionTargets::html(quote.mention_body()?, aliases);
+            (!targets.is_empty()).then_some((id.as_str(), targets))
+        })
+        .collect();
+    let mentions = MentionBatch::load(
+        conn,
+        viewer,
+        note_targets
+            .values()
+            .chain(quote_targets.iter().map(|(_, targets)| targets)),
+    )
+    .await
+    .map_err(db::internal)?;
+    let quote_mention_media: HashMap<_, _> = quote_targets
+        .into_iter()
+        .map(|(id, targets)| (id, mentions.for_targets(targets)))
+        .collect();
+    let mut note_mention_media: HashMap<_, _> = note_targets
+        .into_iter()
+        .map(|(id, targets)| (id, mentions.for_targets(targets)))
+        .collect();
+
     let remote_icons =
         remote_reaction_icons(conn, counts.iter().map(|(_, emoji, _)| emoji.as_str())).await?;
 
@@ -606,8 +602,11 @@ async fn hydrate_with_context(
                     .as_ref()
                     .filter(|_| !blocked_shares.contains(&row.id))
                     .filter(|id| !row.pure_renote || target_positions.contains_key(*id))
-                    .and_then(|id| renotes.get(id))
-                    .and_then(|preview| preview.for_share(row.pure_renote)),
+                    .and_then(|id| {
+                        renotes
+                            .get(id)?
+                            .for_share(row.pure_renote, quote_mention_media.get(id.as_str()))
+                    }),
                 renote_target: None,
                 has_renote: row.renote_of.is_some(),
                 public_id: row.misskey_id.unwrap_or_else(|| note_path_id(&row.id)),
@@ -624,7 +623,7 @@ async fn hydrate_with_context(
                 body_emojis,
                 html_emojis,
                 mfm_mention_urls,
-                mention_icons: mention_icons.get(&row.id).cloned().unwrap_or_default(),
+                mention_media: note_mention_media.remove(&row.id).unwrap_or_default(),
                 cw: row.cw,
                 visibility: parse_visibility(&row.visibility),
                 created_at: row.created_at.to_rfc3339(),

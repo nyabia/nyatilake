@@ -4259,11 +4259,7 @@
 
 }
 
-/* Mentions: a converted mention is a profile link, not a text link. Keep the
-   keyboard focus outline; the account name and its own domain are separate,
-   and the domain is a slightly darker shade of the accent that stays readable
-   against the note surface in both themes. The peer logo is decorative,
-   same-origin, and sits right after the label. Unlayered on purpose so the MFM
+/* Keep keyboard focus on the native mention link. Unlayered so the MFM
    stylesheet's `.mfm a` underline cannot win. */
 .mfm .mfm-mention,
 .mfm .mfm-mention:hover,
@@ -4288,15 +4284,20 @@ html[data-theme="dark"] .mfm .mfm-mention-domain {
 .mfm .mfm-mention-suffix {
   color:var(--muted);
 }
-.mfm .mfm-mention-icon {
+.mfm :is(.mfm-mention-avatar,.mfm-mention-icon) {
   display:inline-block;
-  flex:none;
   inline-size:1em;
   block-size:1em;
-  margin-inline-start:0.3em;
+  margin-inline:0.2em;
+  vertical-align:-0.14em;
+}
+.mfm .mfm-mention-avatar {
+  border-radius:50%;
+  object-fit:cover;
+}
+.mfm .mfm-mention-icon {
   border-radius:0.2em;
   object-fit:contain;
-  vertical-align:-0.14em;
 }
 
 .search-content {
@@ -5392,7 +5393,7 @@ html[data-theme="dark"] .mfm .mfm-mention-domain {
   max-inline-size:min(17rem,var(--suggestion-viewport-width,calc(100vw - 8px)));
   font-size:0.875rem;
 }
-.composer-account-suggestions > li > span {
+.composer-suggestion-account-label {
   min-inline-size:0;
 }
 .composer-account-suggestions :is(strong,small) {
@@ -5401,11 +5402,10 @@ html[data-theme="dark"] .mfm .mfm-mention-domain {
   text-overflow:ellipsis;
   white-space:nowrap;
 }
-.composer-suggestions .avatar {
+.composer-account-suggestions .avatar {
   inline-size:1.5rem;
   block-size:1.5rem;
   flex:none;
-  object-fit:contain;
 }
 .composer-emoji-suggestions {
   display:grid;

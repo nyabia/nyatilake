@@ -3,7 +3,7 @@ use super::super::schema::{
     site_settings,
 };
 use super::super::sql::federation_has_rule;
-use super::super::{auth, config};
+use super::super::{auth, config, remote_cache};
 use super::{db, identity, instance, network, policy, public_key};
 use crate::server::accounts::UserRow;
 use anyhow::{anyhow, ensure};
@@ -15,12 +15,12 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
-    extract::Path,
+    extract::{Path, Query},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 use url::Url;
 use uuid::Uuid;
 
@@ -589,6 +589,37 @@ pub(crate) async fn apply_remote_avatars<'a>(
     }
 }
 
+pub(in crate::server) async fn cached_avatar_urls(
+    conn: &mut AsyncPgConnection,
+    viewer: Option<&str>,
+    ids: &[&str],
+) -> QueryResult<HashMap<String, String>> {
+    if ids.is_empty() || !config().federation_enabled {
+        return Ok(HashMap::new());
+    }
+
+    let candidates: Vec<_> = asset_rows(conn, ids, viewer, false)
+        .await
+        .into_iter()
+        .filter_map(|row| {
+            let avatar = profile_images_from(row.icon.as_ref(), None).avatar?;
+            let key =
+                remote_cache::public_id(&format!("profile/{}", row.account_id), avatar.as_str());
+            Some((row.account_id, key))
+        })
+        .collect();
+    let keys: Vec<_> = candidates.iter().map(|(_, key)| key.as_str()).collect();
+    let fresh = remote_cache::fresh_ids(conn, &keys).await?;
+    Ok(candidates
+        .into_iter()
+        .filter(|(_, key)| fresh.contains(key))
+        .map(|(id, _)| {
+            let url = format!("/profile-media/{id}/avatar?local=true");
+            (id, url)
+        })
+        .collect())
+}
+
 static PROFILE_FETCHES: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
 
@@ -634,8 +665,9 @@ async fn fetch_profile_image(
 /// Same-origin local path for one remote account's proxyed profile image.
 /// Bytes come from the managed sanitized mirror in object storage, filled
 /// lazily from the peer; the peer URL never reaches the browser.
-pub async fn profile_media(
+pub(in crate::server) async fn profile_media(
     Path((account, slot)): Path<(String, String)>,
+    Query(mode): Query<remote_cache::LocalMedia>,
     headers: HeaderMap,
 ) -> Response {
     let denied = StatusCode::NOT_FOUND.into_response();
@@ -672,6 +704,11 @@ pub async fn profile_media(
         return denied;
     }
     drop(conn);
+    let scope = format!("profile/{account}");
+    if mode.local {
+        return remote_cache::respond_public_cached(&scope, url.as_str(), &headers).await;
+    }
+
     // The permit is taken inside the fill future so a cache hit never
     // spends a fetch slot; the shared validator decides from the bytes.
     let fill_actor = actor_uri.clone();
@@ -688,7 +725,7 @@ pub async fn profile_media(
         fetch_profile_image(&fill_url, &fill_actor, "image/*", permit).await
     };
     let cached = match super::super::remote_cache::get_or_fill(
-        &format!("profile/{account}"),
+        &scope,
         url.as_str(),
         // Avatars and banners decorate public posts: safe to publish.
         super::super::remote_cache::Visibility::Public,
