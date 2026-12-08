@@ -15,7 +15,7 @@
 | [기존 도메인에서 교체](20261119-in-place-replacement.md) | `implemented` | 웹 URL·연합 식별자 보존을 교체 기준으로 정하고 클라이언트 API와 저장소 범위를 정리했다. |
 | [이관 식별자](20261119-misskey-identifiers.md) | `implemented` | 이전 웹·연합 URI와 서명 키를 보존하고 내부 페이지 커서를 시간순으로 유지한다. |
 | [기존 미디어 주소](20261119-legacy-media-urls.md) | `implemented` | 외부 서버가 받은 경로와 공개 정책을 보존하며, 내부 버킷·객체 키는 독립적으로 전환한다. |
-| [원격 비공개 첨부](20261119-private-attachments.md) | `implemented` | 개인 수신함으로 보낸 파일별 링크를 현재 글 권한으로 검증한다. |
+| [원격 비공개 첨부](20261119-private-attachments.md) | `implemented` (앱 프록시의 로컬 파일) | 개인별 링크 검사는 앱이 로컬 사용자의 제한 첨부를 제공할 때 적용한다. 원격 사본과 S3 직접 조회는 [미디어 조회 원칙](../../CORE_PRINCIPLES.md#미디어-조회)을 따른다. |
 | [분할 WASM 공유 데이터](20261119-split-wasm-data.md) | `implemented` | 공개 화면의 공유 데이터를 초기 WASM에서 읽고 앱·관리 모듈은 지연 로딩한다. |
 | [본문 상속과 UI 상대 단위](20261119-relative-ui-sizing.md) | `implemented` | 본문은 루트에서 정한 크기를 상속하고 주변 조작과 레이아웃도 사용자 글꼴과 함께 커진다. |
 | [글 조작과 설정 탐색](20261120-note-actions-and-settings.md) | `implemented` | 글에서 리노트와 인용을 직접 실행하고 설정은 주소가 있는 섹션으로 나눈다. |
