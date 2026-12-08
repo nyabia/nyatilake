@@ -950,8 +950,8 @@
     object-fit:cover;
     background:var(--bg);
   }
-  .composer-preview .note-attachments[data-count="1"] img {
-    aspect-ratio:auto;
+  .composer-preview .note-attachments[data-count="1"] img.pending-preview {
+    aspect-ratio:var(--attachment-ratio,1.4);
     object-fit:contain;
   }
   .sensitive-choice {
@@ -2113,18 +2113,22 @@
     width:100%; min-height:6rem; border:0; background:var(--surface-sunken); color:var(--ink);
   }
   .attachment-reveal[data-sensitive="true"] {
-    aspect-ratio:1.4; max-height:20.625rem;
+    aspect-ratio:var(--attachment-ratio,1.4); max-height:20.625rem;
     background:linear-gradient(135deg,var(--surface-sunken),var(--hover-border));
   }
   .attachment-image-placeholder {
-    position:relative; overflow:hidden; aspect-ratio:1.4; max-block-size:20.625rem;
+    position:relative; overflow:hidden;
     background:var(--surface-sunken);
   }
   .attachment-image-placeholder[data-sensitive="true"] {
     background:linear-gradient(135deg,var(--surface-sunken),var(--hover-border));
   }
-  .note-attachments[data-count="1"] .attachment-image-placeholder {
-    aspect-ratio:var(--attachment-image-ratio,1.4);
+  :is(.attachment-link,.attachment-image-placeholder) {
+    aspect-ratio:1.4;
+    max-block-size:20.625rem;
+  }
+  .note-attachments[data-count="1"] :is(.attachment-link,.attachment-image-placeholder) {
+    aspect-ratio:var(--attachment-ratio,1.4);
   }
   :is(.attachment-reveal,.attachment-image-placeholder) canvas {
     position:absolute; inset:0; width:100%; height:100%; pointer-events:none;
@@ -2140,7 +2144,15 @@
   .attachment-visibility-toggle { min-block-size:2.75rem; text-align:start; }
   .attachment-visibility-toggle > span { flex:none; }
   .note-attachment video,.note-attachment audio { display: block; max-width: 100%; }
+  .note-attachment video {
+    inline-size:100%;
+    aspect-ratio:var(--attachment-ratio,16 / 9);
+    max-block-size:20.625rem;
+    object-fit:contain;
+    background:var(--surface-sunken);
+  }
   .attachment-link {
+    position:relative;
     display:block;
     inline-size:100%;
     padding:0;
@@ -2156,9 +2168,9 @@
   /* A failed thumbnail keeps the same button usable: the explicit open action
      replaces the image instead of retrying the viewer bytes automatically. */
   .attachment-open-fallback {
+    position:absolute; inset:0;
     display:grid;
     place-items:center;
-    min-block-size:8rem;
     padding:1rem;
     color:var(--muted);
     font-size:0.85em;
@@ -2219,18 +2231,16 @@
   .attachment-viewer-position { margin-inline-end:.5rem; color:#c7c8ca; }
   @media (max-width:34em) { .attachment-viewer-actions :is(a,button) > span { display:none; } }
   .attachment-link img {
+    position:absolute; inset:0;
     display:block;
     width:100%;
-    height:auto;
-    max-height:20.625rem;
+    height:100%;
     object-fit:cover;
-    aspect-ratio:1.4;
   }
   .attachment-link:hover img {
     filter:brightness(1.04);
   }
-  .note-attachments[data-count="1"] img {
-    aspect-ratio:auto;
+  .note-attachments[data-count="1"] .attachment-link img {
     object-fit:contain;
   }
   .inline-confirm {
@@ -5904,7 +5914,7 @@ html[data-theme="dark"] .youtube-embed-cover:hover {
   }
 }
 
-.note-link-card { display: flex; align-items: center; gap: .625em; max-width: 32em; min-width: 0; margin-block: .45em; padding: .4em; border: 1px solid var(--line); border-radius: .55em; color: inherit; text-decoration: none; }
+.note-link-card { display: flex; align-items: center; gap: .625em; max-width: 32em; min-width: 0; margin-block: .45em; padding: .4em; border: 1px solid var(--hover-border); border-radius: .55em; color: inherit; text-decoration: none; }
 .note-link-card-thumb { display: grid; place-items: center; flex: 0 0 3.5em; width: 3.5em; height: 3.5em; object-fit: cover; border-radius: .3em; background: var(--surface); }
 .note-link-card-copy { display: grid; min-width: 0; gap: .06em; line-height: 1.2; }
 .note-link-card-copy > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -18,6 +18,11 @@ fn available_image(attachment: &Attachment) -> bool {
         && attachment.mime_type.starts_with("image/")
 }
 
+pub(in crate::ui) fn attachment_ratio(attachment: &Attachment) -> Option<String> {
+    let (width, height) = attachment.width.zip(attachment.height)?;
+    (width > 0 && height > 0).then(|| format!("--attachment-ratio:{width} / {height}"))
+}
+
 fn viewable_image(attachment: &Attachment, toggled: bool) -> bool {
     attachment.sensitive == toggled && available_image(attachment)
 }
@@ -90,7 +95,7 @@ fn NoteAttachment(
     }
 
     rsx! {
-        div { class: "note-attachment",
+        div { class: "note-attachment", style: attachment_ratio(&attachment),
             if !visible {
                 ConcealedAttachment { sensitive: attachment.sensitive,
                     blurhash: attachment.blurhash.clone(), on_reveal: on_toggle }
@@ -155,18 +160,9 @@ fn NoteImageAttachment(
         format!("{label} · {}", attachment.alt)
     };
 
-    let ratio = if visible {
-        None
-    } else {
-        attachment
-            .width
-            .zip(attachment.height)
-            .filter(|&(width, height)| width > 0 && height > 0)
-            .map(|(width, height)| format!("--attachment-image-ratio:{width} / {height}"))
-    };
-
+    let ratio = attachment_ratio(&attachment);
     rsx! {
-        div { class: "note-attachment",
+        div { class: "note-attachment", style: ratio,
             div { id: &id,
                 if visible {
                     button { r#type: "button", class: "attachment-link", aria_label: if attachment.alt.is_empty() { "첨부 그림 크게 보기" } else { "첨부 그림 크게 보기 · {attachment.alt}" },
@@ -195,7 +191,7 @@ fn NoteImageAttachment(
                     }
                 } else {
                     div { class: "attachment-image-placeholder", "data-sensitive": "{attachment.sensitive}",
-                        aria_hidden: "true", style: ratio,
+                        aria_hidden: "true",
                         if attachment.sensitive { AttachmentBlurhash { blurhash: attachment.blurhash } }
                     }
                 }

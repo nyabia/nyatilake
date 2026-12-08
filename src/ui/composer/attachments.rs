@@ -361,8 +361,11 @@ pub(super) fn DraftAttachment(
     on_toggle: EventHandler<()>,
     on_view: EventHandler<Rc<MountedData>>,
 ) -> Element {
+    let ratio = selected
+        .stored_attachment()
+        .and_then(crate::ui::shared::attachment_ratio);
     rsx! {
-        div { class: "note-attachment",
+        div { class: "note-attachment", style: ratio,
             if selected.sensitive && !revealed {
                 crate::ui::shared::ConcealedAttachment { sensitive: true,
                     blurhash: selected.stored_attachment().and_then(|file| file.blurhash.clone()), on_reveal: on_toggle }

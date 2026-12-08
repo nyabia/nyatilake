@@ -36,7 +36,7 @@ pub(super) use image_viewer::{focus_image_opener, ImageViewer};
 pub(super) use reply_parent::ReplyParentContext;
 mod concealed_attachment;
 pub(super) use concealed_attachment::ConcealedAttachment;
-pub(super) use note_attachments::NoteAttachments;
+pub(super) use note_attachments::{attachment_ratio, NoteAttachments};
 mod query_search;
 pub(super) use query_search::QuerySearchForm;
 mod search_select;
