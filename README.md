@@ -18,6 +18,8 @@ NyatiLake(냐티레이크)는 ActivityPub 마이크로블로깅 서버입니다.
 
 컨테이너로 설치할 때는 `ghcr.io/nyabia/nyatilake:v0.1.0`처럼 릴리스 버전을 지정하세요. 미릴리스 변경을 시험하려면 버전 대신 `:edge`를 씁니다. 두 태그 모두 Linux amd64·arm64를 지원합니다.
 
+개발본에서는 글 속 멘션과 작성창의 계정 추천에 프로필 사진이 표시됩니다. 답글에는 원문의 작성자·시간·본문 한 줄이 붙고, 알림에서도 원문과 답글을 각각 열 수 있습니다. 열람할 수 없는 원문은 표시하지 않습니다.
+
 ### 연합 경계
 
 NyatiLake는 다른 서버와 WebFinger와 ActivityPub으로 통신합니다. 그렇다고 Misskey 클라이언트 API까지 호환하는 것은 아닙니다. 어떤 글과 활동을 주고받는지는 [연합 지원 범위](docs/federation-support.md)에, 다른 제품과 실제로 주고받아 확인한 항목은 [연합 검증](docs/federation-testing.md)에 정리했습니다. 기존 Misskey 도메인을 그대로 쓸 계획이라면 새 서버를 열기 전에 [이관 절차](docs/cutover.md)를 먼저 확인하세요.
