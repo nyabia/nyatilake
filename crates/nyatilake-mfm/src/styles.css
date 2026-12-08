@@ -86,8 +86,12 @@
 .mfm .mfm-blur:hover, .mfm .mfm-blur:focus { filter:none; }
 @media (prefers-reduced-motion:reduce) {
     .mfm .mfm-effect { animation:none!important; }
-    .mfm .mfm-sparkle, .mfm .mfm-sparkle-content { display:contents; }
-    .mfm .mfm-sparkle-particles { display:none; }
+    .mfm .mfm-sparkle-particles > span {
+        left:var(--mfm-star-x1);
+        top:var(--mfm-star-y1);
+        scale:calc(var(--mfm-star-size) / 2);
+        animation:mfm-sparkle-fade 4s ease-in-out var(--mfm-star-delay,0s) infinite both;
+    }
     .mfm .mfm-rainbow {
         background-image:linear-gradient(to right, red, orange, yellow, lime, cyan, blue, magenta);
         background-clip:text;
@@ -229,6 +233,11 @@
     0% { rotate:0deg; scale:0; }
     37.5% { scale:var(--mfm-star-size); }
     75%, 100% { rotate:360deg; scale:0; }
+}
+
+@keyframes mfm-sparkle-fade {
+    0%, 100% { opacity:0; }
+    50% { opacity:.75; }
 }
 
 .inline-custom-emoji {
