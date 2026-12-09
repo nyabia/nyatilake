@@ -33,6 +33,8 @@ dc up -d --wait
 
 이미지에는 같은 빌드에서 나온 최적화 서버와 브라우저 자산이 들어간다. 첫 빌드는 Rust·Dioxus와 의존성을 내려받아 두 대상을 컴파일한다. 자원이 작은 운영 호스트에는 같은 CPU 아키텍처의 빌드 호스트에서 만든 이미지를 옮겨도 된다. 호스트 포트가 사용 중이면 `.env.river`에서 `RIVER_PORT`를 바꾸고 프록시 대상에도 반영한다. 비밀번호 파일은 처음 한 번 생성하고 볼륨과 함께 보관한다. PostgreSQL 최초 초기화에서 만든 앱 계정은 이 DB를 소유한다. 기본 Silo 구성의 앱은 `nyatilake` 버킷 하나를 사용한다.
 
+PostgreSQL 연결 풀의 기본 상한은 앱 프로세스당 8개다. 시험용 Compose에서는 `.env.river`에 `RIVER_DB_POOL_SIZE`를 1~30 사이로 지정하고 `dc up -d --wait`로 적용한다. 직접 실행할 때는 `DB_POOL_SIZE` 또는 `--db-pool-size`를 쓴다. `all`은 웹과 워커가 한 풀을 공유하지만 별도 `web`·`worker` 프로세스는 각각 풀을 쓴다. 복제본과 DB를 사용하는 CLI의 연결 수를 합산하고 마이그레이션용 연결과 다른 DB 클라이언트가 쓸 여유도 남긴다.
+
 외부 S3/R2를 쓸 때는 하나의 `RIVER_S3_BUCKET`과 `RIVER_S3_REGION`(R2: `auto`), `RIVER_S3_ENDPOINT`, `RIVER_S3_ACCESS_KEY_ID`, `RIVER_S3_SECRET_ACCESS_KEY`를 설정한다. `RIVER_S3_ENDPOINT`는 앱의 읽기·쓰기용이다. 브라우저용 `RIVER_S3_PUBLIC_BASE_URL`은 서버의 `S3_PUBLIC_BASE_URL`에 전달된다.
 
 첫 웹 가입자가 이 서버의 관리자가 된다. 처음에는 HTTPS 프록시 접근을 운영자에게만 열고, 설정한 도메인의 공개 홈에서 **첫 관리자 계정 만들기**를 선택한다. 가입을 마치면 초기 설정이 끝나고 일반 공개 가입은 닫혀 있다.

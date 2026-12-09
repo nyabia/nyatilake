@@ -12,6 +12,7 @@ services:
     environment:
       PUBLIC_URL: ${RIVER_PUBLIC_URL:?Set the public origin}
       DATABASE_URL: postgres://nyatilake:${RIVER_DB_PASSWORD:?Set a hex database password}@postgres:5432/nyatilake
+      DB_POOL_SIZE: ${RIVER_DB_POOL_SIZE:-8}
       NATS_URL: nats://nats:4222
       S3_BUCKET: ${RIVER_S3_BUCKET:-nyatilake}
       S3_REGION: ${RIVER_S3_REGION:-us-east-1}

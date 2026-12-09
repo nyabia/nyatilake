@@ -279,6 +279,20 @@ mod tests {
     use super::MediaBase;
 
     #[test]
+    fn db_pool_size_accepts_only_configured_range() {
+        use clap::Parser;
+
+        for size in ["1", "30"] {
+            let config = super::Config::parse_from(["test", "--db-pool-size", size]);
+            assert!(config.validate().is_ok(), "rejected {size}");
+        }
+        for size in ["0", "31"] {
+            let config = super::Config::parse_from(["test", "--db-pool-size", size]);
+            assert!(config.validate().is_err(), "accepted {size}");
+        }
+    }
+
+    #[test]
     fn note_attachment_limits_default_and_validate() {
         use clap::Parser;
         let config = super::Config::parse_from(["test"]);

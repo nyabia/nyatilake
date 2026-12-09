@@ -15,15 +15,19 @@ pub type ConnectionHandle = deadpool::Object<AsyncPgConnection>;
 static POOL: OnceLock<Pool> = OnceLock::new();
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
+fn build_pool(database_url: &str, max_connections: usize) -> Result<Pool, ServerFnError> {
+    let manager = AsyncDieselConnectionManager::<AsyncPgConnection>::new(database_url);
+    Pool::builder(manager)
+        .max_size(max_connections)
+        .build()
+        .map_err(internal)
+}
+
 pub async fn init_pool(database_url: &str, max_connections: usize) -> Result<(), ServerFnError> {
     if POOL.get().is_some() {
         return Ok(());
     }
-    let manager = AsyncDieselConnectionManager::<AsyncPgConnection>::new(database_url);
-    let pool = Pool::builder(manager)
-        .max_size(max_connections)
-        .build()
-        .map_err(internal)?;
+    let pool = build_pool(database_url, max_connections)?;
     let _connection = pool.get().await.map_err(internal)?;
     let _ = POOL.set(pool);
     Ok(())
@@ -92,5 +96,61 @@ impl From<diesel::result::Error> for TransactionError {
 impl From<ServerFnError> for TransactionError {
     fn from(error: ServerFnError) -> Self {
         Self(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diesel::{sql_types::Integer, IntoSql};
+    use diesel_async::{AsyncConnection, RunQueryDsl};
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn pool_recycles_completed_work_and_discards_cancelled_transaction() {
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        let pool = build_pool(&url, 1).unwrap();
+
+        let mut conn = pool.get().await.unwrap();
+        let original = deadpool::Object::id(&conn);
+        let value: i32 = diesel::select(1_i32.into_sql::<Integer>())
+            .get_result(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(value, 1);
+        let value = conn
+            .transaction::<i32, diesel::result::Error, _>(async |conn| {
+                diesel::select(2_i32.into_sql::<Integer>())
+                    .get_result::<i32>(conn)
+                    .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(value, 2);
+        drop(conn);
+
+        let mut conn = pool.get().await.unwrap();
+        assert_eq!(deadpool::Object::id(&conn), original);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        {
+            let transaction = conn.transaction::<(), diesel::result::Error, _>(async |_conn| {
+                let _ = started_tx.send(());
+                std::future::pending().await
+            });
+            tokio::pin!(transaction);
+            tokio::select! {
+                result = &mut transaction => panic!("transaction ended unexpectedly: {result:?}"),
+                result = started_rx => result.unwrap(),
+            }
+        }
+        drop(conn);
+
+        let mut conn = pool.get().await.unwrap();
+        assert_ne!(deadpool::Object::id(&conn), original);
+        let value: i32 = diesel::select(3_i32.into_sql::<Integer>())
+            .get_result(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(value, 3);
     }
 }
