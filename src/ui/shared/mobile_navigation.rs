@@ -1,4 +1,4 @@
-use super::{Brand, ErrorNotice, Message};
+use super::{Brand, ErrorNotice, Message, NotificationNavIcon, NOTIFICATION_UNREAD_DESCRIPTION};
 use crate::{
     api,
     models::preferences::DisplayMode,
@@ -10,8 +10,8 @@ use crate::{
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{
-    Activity, ArrowLeft, Bell, Bookmark, Columns3, House, LogOut, Menu, PanelTop, PencilLine,
-    Search, Settings2, ShieldCheck, X,
+    Activity, ArrowLeft, Bell, Bookmark, Columns3, House, LayoutGrid, LogOut, Menu, PanelTop,
+    PencilLine, Search, Settings2, ShieldCheck, X,
 };
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -86,6 +86,10 @@ pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
             if account.is_some() {
                 MobilePrimary {}
                 MobileOtherColumns {}
+                Link { to: Route::Widgets {}, class: nav_class(active == "widgets"),
+                    aria_current: (active == "widgets").then_some("page"),
+                    LayoutGrid {} span { {Message::DeckWidget.text()} }
+                }
                 NotificationsLink { active: active == "notifications" }
                 ComposeLauncher {}
                 if state.live.read().as_str() == crate::ui::app::live::LIVE_RECONNECTING {
@@ -157,10 +161,15 @@ pub(super) fn NotificationsLink(
     active: bool,
     #[props(default)] on_navigate: Option<EventHandler<()>>,
 ) -> Element {
+    let state = use_context::<AppState>();
+    let unread = (state.unread_notifications)();
     rsx! {
         Link { to: Route::Notifications {}, aria_label: "알림", title: "알림",
+            aria_describedby: unread.then_some(NOTIFICATION_UNREAD_DESCRIPTION),
             onclick: move |_| { if let Some(close) = on_navigate { close.call(()); } },
-            class: nav_class(active), aria_current: active.then_some("page"), Bell {} span { "알림" } }
+            class: nav_class(active), aria_current: active.then_some("page"),
+            NotificationNavIcon { unread, Bell {} } span { "알림" }
+        }
     }
 }
 

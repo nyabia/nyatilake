@@ -4,8 +4,9 @@ mod panel;
 use super::{
     feed::NoteCard,
     i18n::Message,
+    note_navigation::{NotePlacement, Workspace},
     shared::{EmptyState, ErrorNotice, Loading},
-    AppState,
+    AppState, Route,
 };
 use crate::api::bookmarks;
 use dioxus::prelude::*;
@@ -13,56 +14,75 @@ use lucide_dioxus::{FolderCog, FolderPlus};
 use std::rc::Rc;
 
 #[component]
-pub(super) fn SavedNotes() -> Element {
+pub(super) fn SavedNotes(folder: Option<String>) -> Element {
     let state = use_context::<AppState>();
-    let Some(owner) = state.account.read().as_ref().map(|a| a.id.clone()) else {
-        return rsx! {};
-    };
-    rsx! { SavedByOwner { key: "{owner}", owner: owner.clone() } }
+    let account = state.account.read();
+    rsx! {
+        for owner in account.iter().map(|account| &account.id) {
+            SavedByOwner { key: "{owner}", owner: owner.clone(), folder: folder.clone() }
+        }
+    }
 }
 
 #[component]
-fn SavedByOwner(owner: String) -> Element {
+fn SavedByOwner(owner: String, folder: Option<String>) -> Element {
     let state = use_context::<AppState>();
-    let mut filter = use_signal(String::new);
     let mut trigger = use_signal(|| None::<Rc<MountedData>>);
     let load_owner = owner.clone();
     let mut folders = use_resource(move || {
-        let _ = (state.bookmark_revision)();
-        bookmarks::folders(load_owner.clone(), None)
+        let revision = (state.bookmark_revision)();
+        let request = bookmarks::folders(load_owner.clone(), None);
+        async move { (revision, request.await) }
     });
     let result = folders.read();
-    let items = result.as_ref().and_then(|result| result.as_ref().ok());
+    let revision = (state.bookmark_revision)();
+    let snapshot = result.as_ref();
+    let items = snapshot.and_then(|(_, result)| result.as_ref().ok());
+    let current = snapshot
+        .filter(|(loaded, _)| *loaded == revision && !folders.pending())
+        .map(|(_, result)| result);
     let has_folders = items.is_some_and(|items| !items.is_empty());
-    let current = filter.read();
-    let selected = items
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|folder| folder.id.as_str() == current.as_str())
-        })
-        .map(|folder| folder.id.clone());
+    let selected = folder.as_ref().and_then(|id| {
+        current
+            .and_then(|result| result.as_ref().ok())
+            .map(|items| items.iter().any(|folder| &folder.id == id))
+    });
+    let route = use_route::<Route>();
+    let router = router();
+    let missing = match route {
+        Route::BookmarkFolder { ref folder_id }
+            if selected == Some(false) && folder.as_ref() == Some(folder_id) =>
+        {
+            Some(route)
+        }
+        _ => None,
+    };
+    use_effect(use_reactive!(|missing| {
+        // A hidden bookmark feed must not replace its open note.
+        if missing
+            .as_ref()
+            .is_some_and(|route| *route == router.current::<Route>())
+        {
+            router.replace(Route::Bookmarks {});
+        }
+    }));
 
     rsx! {
         section { class: "settings-content search-content bookmarks-content",
             header { class: "bookmark-heading",
                 h1 { {Message::Bookmarks.text()} }
-                if let Some(items) = items {
+                if items.is_some() {
                     div { class: "bookmark-folder-tools",
-                        if has_folders {
-                            label { class: "bookmark-folder-filter",
-                                span { {Message::BookmarkView.text()} }
-                                select { onchange: move |event| filter.set(event.value()),
-                                    option { value: "", selected: selected.is_none(), {Message::BookmarkAll.text()} }
-                                    for folder in items {
-                                        option { key: "{folder.id}", value: "{folder.id}", selected: selected.as_ref() == Some(&folder.id), "{folder.name}" }
-                                    }
-                                }
-                            }
-                        }
                         button { r#type: "button", class: "text-button bookmark-folder-launch",
-                            aria_haspopup: "dialog", onmounted: move |event| trigger.set(Some(event.data())),
-                            onclick: move |_| state.bookmark_actions.open_folders(has_folders, trigger.peek().clone()),
+                            aria_haspopup: "dialog", aria_disabled: current.is_none(),
+                            onmounted: move |event| trigger.set(Some(event.data())),
+                            onclick: move |_| {
+                                if folders.peek().as_ref().is_some_and(|(loaded, result)| {
+                                    *loaded == *state.bookmark_revision.peek() && result.is_ok()
+                                }) {
+                                    state.bookmark_actions.open_folders(has_folders, trigger.peek().clone());
+                                }
+                            },
                             span { aria_hidden: "true",
                                 if has_folders { FolderCog {} } else { FolderPlus {} }
                             }
@@ -71,27 +91,57 @@ fn SavedByOwner(owner: String) -> Element {
                     }
                 }
             }
-            if let Some(Err(err)) = result.as_ref() {
+            if has_folders || folder.is_some() {
+                nav { class: "query-tabs bookmark-folder-filter", aria_label: Message::BookmarkView.text(),
+                    Link { class: "query-tab", to: Route::Bookmarks {}, aria_current: folder.is_none().then_some("page"),
+                        {Message::BookmarkAll.text()}
+                    }
+                    if let Some(items) = items {
+                        for item in items {
+                            Link { key: "{item.id}", class: "query-tab", to: Route::BookmarkFolder { folder_id: item.id.clone() },
+                                aria_current: (folder.as_ref() == Some(&item.id)).then_some("page"), "{item.name}"
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(Err(err)) = current {
                 ErrorNotice { message: err.to_string() }
                 button { r#type: "button", class: "button button-small", onclick: move |_| folders.restart(), {Message::BookmarksRetry.text()} }
             }
-            SavedPage { key: "{selected:?}", owner: owner.clone(), folder: selected.clone() }
+            if folder.is_none() || selected == Some(true) {
+                // A new folder or bookmark revision needs a fresh cursor stack and request.
+                for folder in [&folder] {
+                    SavedPage { key: "{folder:?}:{revision}", owner: owner.clone(), folder: folder.clone() }
+                }
+            } else if !current.is_some_and(Result::is_err) {
+                Loading {}
+            }
         }
     }
 }
 
 #[component]
 fn SavedPage(owner: String, folder: Option<String>) -> Element {
-    let state = use_context::<AppState>();
+    use_context_provider(|| NotePlacement {
+        from: Workspace::Bookmarks(folder.clone()),
+        ..Default::default()
+    });
     let mut cursors = use_signal(Vec::<String>::new);
     let mut page = use_resource(move || {
-        let _revision = (state.bookmark_revision)();
         let before = cursors.read().last().cloned();
-        bookmarks::page(owner.clone(), folder.clone(), before)
+        let request = bookmarks::page(owner.clone(), folder.clone(), before.clone());
+        async move { (before, request.await) }
     });
-    let result = page.read();
+    let current = cursors.read();
+    let depth = current.len();
+    let loaded = page.read();
+    let result = loaded
+        .as_ref()
+        .filter(|(before, _)| before.as_ref() == current.last() && !page.pending())
+        .map(|(_, result)| result);
     rsx! {
-            match result.as_ref() {
+            match result {
                 Some(Ok(notes)) => rsx! {
                     if notes.items.is_empty() {
                         EmptyState { title: Message::BookmarksEmpty.text(), description: Message::BookmarksHint.text(), kind: "bookmarks" }
@@ -102,13 +152,17 @@ fn SavedPage(owner: String, folder: Option<String>) -> Element {
                             }
                         }
                     }
-                    if !cursors.read().is_empty() || notes.next_cursor.is_some() {
+                    if depth != 0 || notes.next_cursor.is_some() {
                         nav { class: "pager", aria_label: Message::Bookmarks.text(),
-                            if !cursors.read().is_empty() {
-                                button { r#type: "button", class: "button", onclick: move |_| { cursors.write().pop(); }, {Message::BookmarksPrevious.text()} }
+                            if depth != 0 {
+                                button { r#type: "button", class: "button", onclick: move |_| {
+                                    if cursors.peek().len() == depth { cursors.write().pop(); }
+                                }, {Message::BookmarksPrevious.text()} }
                             }
                             if let Some(cursor) = notes.next_cursor.clone() {
-                                button { r#type: "button", class: "button", onclick: move |_| cursors.write().push(cursor.clone()), {Message::BookmarksNext.text()} }
+                                button { r#type: "button", class: "button", onclick: move |_| {
+                                    if cursors.peek().len() == depth { cursors.write().push(cursor.clone()); }
+                                }, {Message::BookmarksNext.text()} }
                             }
                         }
                     }
@@ -119,5 +173,29 @@ fn SavedPage(owner: String, folder: Option<String>) -> Element {
                 },
                 None => rsx! { Loading {} },
             }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Route;
+
+    #[test]
+    fn bookmark_urls_distinguish_all_and_two_folders() {
+        let all = "/bookmarks";
+        assert_eq!(all.parse::<Route>().unwrap(), Route::Bookmarks {});
+        assert_eq!(Route::Bookmarks {}.to_string(), all);
+
+        for folder_id in [
+            "0198d211-8137-7e30-8d7b-a74f68ed103a",
+            "0198d211-8137-7e30-8d7b-a74f68ed103b",
+        ] {
+            let url = format!("{all}/{folder_id}");
+            let route = Route::BookmarkFolder {
+                folder_id: folder_id.to_owned(),
+            };
+            assert_eq!(url.parse::<Route>().unwrap(), route);
+            assert_eq!(route.to_string(), url);
+        }
     }
 }

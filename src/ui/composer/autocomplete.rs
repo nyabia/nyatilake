@@ -26,6 +26,7 @@ const LIMIT: usize = 5;
 enum CompletionKind {
     Account,
     Emoji,
+    Mfm { keep_body: bool },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -43,11 +44,27 @@ pub(super) enum Suggestion {
         emoji: &'static str,
         name: &'static str,
     },
+    Mfm(&'static str),
 }
 
 impl Completion {
     fn is_emoji(&self) -> bool {
         self.kind == CompletionKind::Emoji
+    }
+
+    #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+    fn insertion<'a>(&self, value: &'a str) -> (&'a str, Option<u32>) {
+        let CompletionKind::Mfm { keep_body } = self.kind else {
+            return (value, None);
+        };
+        let header_end = value.len() - " ]".len();
+        let caret = self.range.start + header_end as u32 + 1;
+        let replacement = if keep_body {
+            &value[..header_end]
+        } else {
+            value
+        };
+        (replacement, Some(caret))
     }
 }
 
@@ -57,6 +74,7 @@ impl Suggestion {
             Self::Account(account) => format!("@{} ", account.handle()),
             Self::Custom(name) => format!(":{name}:"),
             Self::Unicode { emoji, .. } => (*emoji).into(),
+            Self::Mfm(header) => format!("$[{header} ]"),
         }
     }
 }
@@ -67,7 +85,7 @@ type Menu = Option<Rc<SuggestionMenu>>;
 #[derive(Clone, Copy)]
 pub(super) struct SuggestionResults {
     mentions: Resource<Menu>,
-    emojis: Memo<Menu>,
+    local: Memo<Menu>,
     preload: Signal<bool>,
 }
 
@@ -97,14 +115,33 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
     let account_char = |ch: char| name_char(ch) || matches!(ch, '@' | ':' | '[' | ']');
     let shortcode_char = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+');
     let emoji_char = |ch: char| ch.is_alphanumeric() || shortcode_char(ch);
+    let function_char = |ch: char| ch.is_ascii_alphanumeric();
 
     let before = &text[..cursor];
     let rest = &text[cursor..];
     let account_start = before.trim_end_matches(account_char).len();
     let account_candidate = before[account_start..].trim_start_matches('[');
     let emoji_start = before.trim_end_matches(emoji_char).len();
+    let function_start = before.trim_end_matches(function_char).len();
 
-    let (kind, start, end) = if account_candidate.strip_prefix('@').is_some_and(|handle| {
+    let (kind, start, end) = if let Some(prefix) = before[..function_start].strip_suffix("$[") {
+        let tail = rest.trim_start_matches(function_char);
+        // Replacing the name could make existing arguments invalid.
+        if tail.starts_with('.') {
+            return None;
+        }
+        let closing = if tail.starts_with(" ]") {
+            2
+        } else {
+            usize::from(tail.starts_with(']'))
+        };
+        let keep_body = closing == 0 && mfm_body_ahead(tail)?;
+        (
+            CompletionKind::Mfm { keep_body },
+            prefix.len(),
+            text.len() - tail.len() + closing,
+        )
+    } else if account_candidate.strip_prefix('@').is_some_and(|handle| {
         let (user, host) = handle.split_once('@').unwrap_or((handle, ""));
         user.chars().all(name_char) && mention_host_tail(host).is_empty()
     }) {
@@ -133,8 +170,10 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
         (CompletionKind::Emoji, marker, cursor + suffix + closing)
     };
 
-    let query = &text[start + 1..cursor];
-    if query.is_empty() || query.len() > 254 {
+    let mfm = matches!(kind, CompletionKind::Mfm { .. });
+    let marker_len = if mfm { 2 } else { 1 };
+    let query = &text[start + marker_len..cursor];
+    if query.len() > 254 || (query.is_empty() && !mfm) {
         return None;
     }
     Some(Completion {
@@ -143,6 +182,27 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
         range: text[..start].encode_utf16().count() as u32
             ..text[..end].encode_utf16().count() as u32,
     })
+}
+
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+fn mfm_body_ahead(tail: &str) -> Option<bool> {
+    if !tail.contains(']') {
+        return Some(false);
+    }
+    let body = tail.strip_prefix(' ')?;
+    let mut nested = 0;
+    for (index, byte) in body.bytes().enumerate() {
+        match byte {
+            b'[' => nested += 1,
+            b']' if nested == 0 => return Some(true),
+            b']' => nested -= 1,
+            // Brackets in opaque regions don't determine the function boundary.
+            b'`' => return None,
+            b'<' if body[index..].starts_with("<plain>") => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
@@ -213,10 +273,14 @@ pub(super) fn insert(
         } else {
             _value
         };
+        let (value, caret) = _token.map_or((value, None), |token| token.insertion(value));
 
         editor
             .set_range_text_with_start_and_end_and_mode(value, start, end, "end")
             .ok()?;
+        if let Some(caret) = caret {
+            let _ = editor.set_selection_range(caret, caret);
+        }
         let _ = editor.focus();
         Some(editor.value())
     }
@@ -325,6 +389,16 @@ fn emoji_choices(query: &str, local: &[LocalEmoji]) -> Vec<Suggestion> {
     choices
 }
 
+fn mfm_choices(query: &str) -> Vec<Suggestion> {
+    nyatilake_mfm::FUNCTION_HEADERS
+        .iter()
+        .copied()
+        .filter(|header| header.starts_with(query))
+        .take(LIMIT)
+        .map(Suggestion::Mfm)
+        .collect()
+}
+
 async fn fetch_mentions(token: Completion) -> Menu {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     gloo_timers::future::TimeoutFuture::new(120).await;
@@ -342,7 +416,7 @@ pub(super) fn use_completion_suggestions(
     mut selected: Signal<Option<usize>>,
 ) -> SuggestionResults {
     let preload = use_signal(|| false);
-    let local = use_resource(move || {
+    let emoji_catalog = use_resource(move || {
         let load = preload();
         async move {
             if !load {
@@ -359,26 +433,29 @@ pub(super) fn use_completion_suggestions(
         completion
             .read()
             .as_ref()
-            .filter(|token| !token.is_emoji())
+            .filter(|token| token.kind == CompletionKind::Account)
             .cloned()
     });
     let mentions = use_resource(move || {
         let token = mention();
         async move { fetch_mentions(token?).await }
     });
-    let emojis = use_memo(move || {
-        let token = completion
-            .read()
-            .as_ref()
-            .filter(|token| token.is_emoji())
-            .cloned()?;
-        let local = local.read();
-        let choices = emoji_choices(&token.query, local.as_deref().unwrap_or_default());
-        (!choices.is_empty()).then(|| Rc::new((token, choices)))
+    let local = use_memo(move || {
+        let current = completion.read();
+        let token = current.as_ref()?;
+        let choices = match token.kind {
+            CompletionKind::Account => return None,
+            CompletionKind::Emoji => {
+                let catalog = emoji_catalog.read();
+                emoji_choices(&token.query, catalog.as_deref().unwrap_or_default())
+            }
+            CompletionKind::Mfm { .. } => mfm_choices(&token.query),
+        };
+        (!choices.is_empty()).then(|| Rc::new((token.clone(), choices)))
     });
     SuggestionResults {
         mentions,
-        emojis,
+        local,
         preload,
     }
 }
@@ -389,10 +466,9 @@ pub(super) fn current_suggestions(
 ) -> Menu {
     let current = completion.read();
     let token = current.as_ref()?;
-    let menu = if token.is_emoji() {
-        (suggestions.emojis)()
-    } else {
-        suggestions.mentions.read().as_ref()?.clone()
+    let menu = match token.kind {
+        CompletionKind::Account => suggestions.mentions.read().as_ref()?.clone(),
+        CompletionKind::Emoji | CompletionKind::Mfm { .. } => (suggestions.local)(),
     };
     menu.filter(|menu| menu.0 == *token)
 }
@@ -541,14 +617,27 @@ pub(super) fn SuggestionList(
 ) -> Element {
     let (token, choices) = menu.as_ref();
     let emoji = token.is_emoji();
-    let local_host = if emoji { String::new() } else { local_domain() };
+    let local_host = if token.kind == CompletionKind::Account {
+        local_domain()
+    } else {
+        String::new()
+    };
+    let list_label = match token.kind {
+        CompletionKind::Account => "계정 추천".into(),
+        CompletionKind::Emoji => "이모지 추천".into(),
+        CompletionKind::Mfm { .. } => Message::ComposerMfmSuggestions.text(),
+    };
     let place = use_caret_placement(id.clone());
     let unicode_label = Message::EmojiUnicode.text();
     let custom_label = Message::EmojiCustom.text();
     rsx! {
         ul {
-            class: if emoji { "composer-suggestions composer-emoji-suggestions" } else { "composer-suggestions composer-account-suggestions" },
-            id: &id, role: "listbox", aria_label: if emoji { "이모지 추천" } else { "계정 추천" },
+            class: match token.kind {
+                CompletionKind::Account => "composer-suggestions composer-account-suggestions",
+                CompletionKind::Emoji => "composer-suggestions composer-emoji-suggestions",
+                CompletionKind::Mfm { .. } => "composer-suggestions",
+            },
+            id: &id, role: "listbox", aria_label: list_label,
             aria_orientation: if emoji { "horizontal" } else { "vertical" },
             onmounted: place,
             for (index, choice) in choices.iter().enumerate() {
@@ -556,7 +645,7 @@ pub(super) fn SuggestionList(
                 let label = match choice {
                     Suggestion::Custom(_) => Some(format!("{value} · {custom_label}")),
                     Suggestion::Unicode { emoji, name } => Some(format!("{emoji} · {name} · {unicode_label}")),
-                    Suggestion::Account(_) => None,
+                    Suggestion::Account(_) | Suggestion::Mfm(_) => None,
                 };
                 rsx! {
                     li { key: "{value}", id: "{id}-{index}", role: "option", aria_selected: Some(index) == selected,
@@ -585,6 +674,7 @@ pub(super) fn SuggestionList(
                                 span { class: "composer-unicode-suggestion", aria_hidden: true, "{emoji}" }
                                 span { class: "emoji-catalog-code", aria_hidden: true, "{name}" }
                             },
+                            Suggestion::Mfm(header) => rsx! { code { "$[{header}]" } },
                         }
                     }
                 }}
@@ -619,6 +709,79 @@ mod tests {
         assert_eq!(host.range, 0..13);
         assert!(completion_at("name@example", 12).is_none());
         assert!(completion_at("https://site", 12).is_none());
+    }
+
+    #[test]
+    fn mfm_completion_filters_supported_names_from_typed_prefix() {
+        let open = completion_at("$[", 2).unwrap();
+        assert!(!mfm_choices(&open.query).is_empty());
+        let token = completion_at("$[sp", 4).unwrap();
+        let values: Vec<_> = mfm_choices(&token.query)
+            .iter()
+            .map(Suggestion::value)
+            .collect();
+        assert_eq!(values, ["$[spin ]", "$[sparkle ]"]);
+        assert!(mfm_choices("search").is_empty());
+        assert!(completion_at("$[fg.", 5).is_none());
+        assert!(completion_at("$[spin.speed", 12).is_none());
+        assert!(completion_at("$[spin 본문", 9).is_none());
+    }
+
+    #[test]
+    fn mfm_pick_replaces_partial_header_and_leaves_caret_inside_after_unicode() {
+        let source = "한글 😀 $[spar]뒤";
+        let token = completion_at(source, 10).unwrap();
+        let value = mfm_choices(&token.query)
+            .into_iter()
+            .find(|choice| matches!(choice, Suggestion::Mfm("sparkle")))
+            .unwrap()
+            .value();
+        let (editor, caret) = apply_mfm_pick(source, &token, &value);
+        assert_eq!(editor, "한글 😀 $[sparkle ]뒤");
+        assert_eq!(caret, 16);
+
+        let source = "한글 😀 $[spa 뒤";
+        let token = completion_at(source, 11).unwrap();
+        let (editor, caret) = apply_mfm_pick(source, &token, &value);
+        assert_eq!(editor, "한글 😀 $[sparkle ] 뒤");
+        assert_eq!(caret, 16);
+    }
+
+    #[test]
+    fn mfm_pick_in_existing_header_keeps_nested_body_and_surrounding_text() {
+        let source = "한글 😀 $[spin 앞 $[tada 안] 뒤] 끝";
+        let token = completion_at(source, 10).unwrap();
+        let value = Suggestion::Mfm("sparkle").value();
+        let (editor, caret) = apply_mfm_pick(source, &token, &value);
+        assert_eq!(editor, "한글 😀 $[sparkle 앞 $[tada 안] 뒤] 끝");
+        assert_eq!(caret, 16);
+
+        assert!(completion_at("한글 😀 $[spin.speed=2s 본문] 끝", 10).is_none());
+        assert!(completion_at("한글 😀 $[spin 앞 $[tada 안] 끝", 10).is_none());
+    }
+
+    fn apply_mfm_pick(source: &str, token: &Completion, value: &str) -> (String, u32) {
+        let (replacement, caret) = token.insertion(value);
+        let mut editor: Vec<_> = source.encode_utf16().collect();
+        editor.splice(
+            token.range.start as usize..token.range.end as usize,
+            replacement.encode_utf16(),
+        );
+        (String::from_utf16(&editor).unwrap(), caret.unwrap())
+    }
+
+    #[test]
+    fn suggested_mfm_headers_render_when_given_a_body() {
+        for header in nyatilake_mfm::FUNCTION_HEADERS {
+            let document = nyatilake_mfm::parse(&format!("$[{header} 본문]"));
+            assert!(
+                matches!(
+                    document.nodes.as_slice(),
+                    [nyatilake_mfm::Node::Function { .. }]
+                ),
+                "{header}"
+            );
+        }
     }
 
     #[test]

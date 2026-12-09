@@ -1,0 +1,1 @@
+DROP INDEX notifications_account_unread_idx;

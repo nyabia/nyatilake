@@ -60,7 +60,8 @@ pub(super) fn AppLayout() -> Element {
     let active = match use_route::<super::Route>() {
         super::Route::SearchPage { .. } => "search",
         super::Route::Notifications {} => "notifications",
-        super::Route::Bookmarks {} => "bookmarks",
+        super::Route::Widgets {} => "widgets",
+        super::Route::Bookmarks {} | super::Route::BookmarkFolder { .. } => "bookmarks",
         super::Route::AppProfile { .. } => "profile",
         _ => "home",
     };
@@ -274,9 +275,10 @@ fn AppWorkspace() -> Element {
         _ => None,
     };
     let source = match &route {
-        Route::Notifications {} => Workspace::Timeline,
+        Route::Notifications {} | Route::Widgets {} => Workspace::Timeline,
         Route::SearchPage { query } => Workspace::Search(query.clone()),
-        Route::Bookmarks {} => Workspace::Bookmarks,
+        Route::Bookmarks {} => Workspace::Bookmarks(None),
+        Route::BookmarkFolder { folder_id } => Workspace::Bookmarks(Some(folder_id.clone())),
         Route::AppProfile { username } => Workspace::Profile(username.clone()),
         _ => placement
             .as_ref()
@@ -298,8 +300,8 @@ fn AppWorkspace() -> Element {
                 div { key: "{query}", hidden: detail, AppSearch { query: query.clone() } }
             }
         }
-        if source == Workspace::Bookmarks {
-            div { hidden: detail, AppBookmarks {} }
+        if let Workspace::Bookmarks(folder) = &source {
+            div { hidden: detail, super::bookmarks::SavedNotes { folder: folder.clone() } }
         }
         if let Workspace::Profile(username) = &source {
             for username in [username] {
@@ -319,15 +321,6 @@ fn AppSearch(query: super::search::SearchQuery) -> Element {
         ..Default::default()
     });
     rsx! { super::search::Search { query } }
-}
-
-#[component]
-fn AppBookmarks() -> Element {
-    use_context_provider(|| super::note_navigation::NotePlacement {
-        from: Workspace::Bookmarks,
-        ..Default::default()
-    });
-    rsx! { super::bookmarks::SavedNotes {} }
 }
 
 #[component]
@@ -492,6 +485,12 @@ pub fn Notifications() -> Element {
 
 #[component]
 pub fn Bookmarks() -> Element {
+    rsx! {}
+}
+
+#[component]
+pub fn BookmarkFolder(folder_id: String) -> Element {
+    let _ = folder_id;
     rsx! {}
 }
 

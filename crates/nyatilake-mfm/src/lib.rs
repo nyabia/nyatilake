@@ -14,7 +14,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-pub use effects::{Effect, STYLES};
+pub use effects::{Effect, FUNCTION_HEADERS, STYLES};
 pub use parser::{
     is_valid_acct, parse, MAX_ACCT_BYTES, MAX_ANIMATIONS, MAX_DEPTH, MAX_INPUT_BYTES, MAX_NODES,
 };

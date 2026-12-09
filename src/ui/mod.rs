@@ -93,9 +93,11 @@ macro_rules! app_routes {
 app_routes! {
     Timeline {},
     Notifications {},
+    Widgets {},
     AppNote { id: String },
     SearchPage { query: search::SearchQuery },
     Bookmarks {},
+    BookmarkFolder { folder_id: String },
     AppProfile { username: String },
     Settings { section: SettingsSection },
     Admin { query: admin::AdminQuery },
@@ -173,12 +175,16 @@ mod generated_routes {
         Timeline {},
         #[route("/app/notifications")]
         Notifications {},
+        #[route("/app/widgets", Timeline)]
+        Widgets {},
         #[route("/app/note/:id")]
         AppNote { id: String },
         #[route("/search?:..query")]
         SearchPage { query: search::SearchQuery },
         #[route("/bookmarks")]
         Bookmarks {},
+        #[route("/bookmarks/:folder_id")]
+        BookmarkFolder { folder_id: String },
         #[route("/app/profile/:username")]
         AppProfile { username: String },
         #[end_layout]
@@ -239,6 +245,7 @@ pub struct AppState {
     pub local_incoming: Signal<u64>,
     global_incoming: Signal<u64>,
     pub notifications_incoming: Signal<u64>,
+    unread_notifications: Signal<bool>,
     pub follow_requests_incoming: Signal<u64>,
     pub follow_locked: Signal<bool>,
     pub visible_notes: Signal<HashMap<String, usize>>,
@@ -313,6 +320,7 @@ impl AppState {
             self.changed_notes.write().clear();
             self.deleted_notes.write().clear();
             if viewer_changed {
+                self.unread_notifications.set(false);
                 self.clear_publications();
                 self.default_visibility.set(None);
                 self.default_visibility_ready.set(false);
@@ -1041,6 +1049,7 @@ pub fn App() -> Element {
         local_incoming: Signal::new(0),
         global_incoming: Signal::new(0),
         notifications_incoming: Signal::new(0),
+        unread_notifications: Signal::new(session.as_ref().is_some_and(|s| s.unread_notifications)),
         follow_requests_incoming: Signal::new(0),
         follow_locked: Signal::new(false),
 
@@ -1123,6 +1132,7 @@ pub fn App() -> Element {
         document::Link { rel: "stylesheet", href: STYLES }
         document::Link { rel: "stylesheet", href: EXTENSION_AVATAR }
         crate::mfm_view::MfmStyles {}
+        span { id: shared::NOTIFICATION_UNREAD_DESCRIPTION, hidden: true, {i18n::Message::NotificationUnread.text()} }
         SessionConnection { recover_session }
         Router::<Route> {}
         bookmarks::actions::BookmarkOverlays {}

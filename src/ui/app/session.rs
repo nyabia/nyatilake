@@ -13,6 +13,8 @@ pub(in crate::ui) struct SessionView {
     pub(in crate::ui) default_visibility: Option<Visibility>,
     #[serde(default)]
     pub(in crate::ui) default_visibility_ready: bool,
+    #[serde(default)]
+    pub(in crate::ui) unread_notifications: bool,
     pub(in crate::ui) max_upload_bytes: u64,
 }
 
@@ -29,6 +31,9 @@ impl SessionView {
             let preferences = crate::server::settings::preferences_for(&user.id).await;
             let default_visibility_ready = preferences.is_ok();
             let preferences = preferences.unwrap_or_default();
+            let unread_notifications = crate::server::notifications::unread_notifications(&user.id)
+                .await
+                .unwrap_or_default();
             Ok(Some(Self {
                 account: user.account(false),
                 display_mode: user.display_mode(),
@@ -36,6 +41,7 @@ impl SessionView {
                 appearance: preferences.appearance,
                 default_visibility: preferences.default_visibility,
                 default_visibility_ready,
+                unread_notifications,
                 max_upload_bytes: crate::server::config().upload_limit_bytes,
             }))
         }
@@ -56,6 +62,7 @@ impl SessionView {
                 appearance: settings.appearance,
                 default_visibility: settings.default_visibility,
                 default_visibility_ready: true,
+                unread_notifications: false,
                 max_upload_bytes: settings.max_upload_bytes,
             },
             _ => Self {
@@ -65,6 +72,7 @@ impl SessionView {
                 appearance: Appearance::default(),
                 default_visibility: None,
                 default_visibility_ready: false,
+                unread_notifications: false,
                 max_upload_bytes: DEFAULT_UPLOAD_BYTES,
             },
         };
@@ -74,6 +82,9 @@ impl SessionView {
 #[component]
 pub(in crate::ui) fn SessionConnection(recover_session: bool) -> Element {
     let state = use_context::<AppState>();
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    use_unread_notifications(state);
+
     let mut quote_context = use_signal(|| None::<(String, bool, u64)>);
     use_effect(move || {
         let account = (state.account)().map(|account| account.id);
@@ -125,4 +136,38 @@ pub(in crate::ui) fn SessionConnection(recover_session: bool) -> Element {
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
     let _ = recover_session;
     rsx! { if let Some(account) = (state.account)() { LiveUpdates { key: "{account.id}", account_id: account.id } } }
+}
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+fn use_unread_notifications(mut state: AppState) {
+    let _refresh = use_resource(move || {
+        let viewer = (state.viewer_revision)();
+        let revision = (state.notifications_incoming)();
+        let account_id = state
+            .account
+            .peek()
+            .as_ref()
+            .map(|account| account.id.clone());
+        async move {
+            let Some(account_id) = account_id else { return };
+            let result = crate::api::notifications::unread_notifications(account_id).await;
+            if (
+                *state.viewer_revision.peek(),
+                *state.notifications_incoming.peek(),
+            ) != (viewer, revision)
+            {
+                return;
+            }
+
+            match result {
+                Ok(unread) if unread != *state.unread_notifications.peek() => {
+                    state.unread_notifications.set(unread);
+                }
+                Err(error) => {
+                    state.expire_session(viewer, &error);
+                }
+                _ => {}
+            }
+        }
+    });
 }

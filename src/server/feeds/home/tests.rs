@@ -68,11 +68,11 @@ async fn sparse_pages_find_older_visible_notes_across_the_window() {
         INSERT INTO mutes (muter_id,muted_id) VALUES ('reader','muted');
         INSERT INTO notes (id,author_id,audience_id,text,visibility,request_id)
         SELECT lpad(n::text,3,'0'), author, author, '',
-               CASE WHEN n IN (21,25,155,301) THEN 'specified' ELSE 'public' END, n::text
+               CASE WHEN n IN (21,25,155,301,302) THEN 'specified' ELSE 'public' END, n::text
         FROM generate_series(1,302) n
         CROSS JOIN LATERAL (SELECT CASE WHEN n=302 THEN 'reader' WHEN n=300 OR n BETWEEN 28 AND 154 OR n BETWEEN 156 AND 174 THEN 'muted'
                                         WHEN n<=27 THEN 'followed' ELSE 'outside' END) a(author);
-        INSERT INTO misskey_note_recipients (account_id,note_id) VALUES ('reader','025'),('reader','155'),('reader','301');
+        INSERT INTO misskey_note_recipients (account_id,note_id) VALUES ('reader','025'),('reader','155'),('reader','301'),('reader','302');
         INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES('archive','archive','Archive','!','town.example');
         INSERT INTO follows(follower_id,followee_id) VALUES('reader','archive');
         INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,reference_only)

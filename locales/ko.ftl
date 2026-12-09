@@ -89,6 +89,8 @@ public-preview-empty = 아직 공개된 글이 없어요.
 public-preview-error = 공개 글을 불러오지 못했어요.
 public-preview-retry = 다시 시도
 
+composer-mfm-suggestions = MFM 함수 추천
+
 emoji-catalog = 커스텀 이모지
 emoji-picker = 이모지 선택
 emoji-picker-search-label = 이모지 검색
@@ -461,6 +463,9 @@ deck-retry = 다시 불러오기
 deck-retry-edit = 변경 다시 적용
 deck-dismiss = 변경 취소
 deck-widget = 위젯
+single-column-navigation = 칼럼 선택
+widget-tab-empty-hint = 넓은 화면에서 덱으로 전환한 뒤 위젯 칼럼을 추가하고, 위젯 편집에서 표시할 위젯을 골라 주세요.
+widget-tab-back-to-timeline = 타임라인으로
 deck-widget-container = 위젯 칼럼
 deck-widget-options = 위젯 편집
 deck-widget-name = 칼럼 이름

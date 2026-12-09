@@ -93,7 +93,7 @@ async fn receive_live_updates(
         if event.global {
             state.global_incoming += 1;
         }
-        if event.notifications || event.reset {
+        if event.notifications || event.reset || !event.deleted_ids.is_empty() {
             state.notifications_incoming += 1;
         }
         if event.bookmarks || event.reset || !event.deleted_ids.is_empty() {

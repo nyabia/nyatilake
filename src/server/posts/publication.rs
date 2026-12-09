@@ -143,7 +143,8 @@ pub(super) async fn prepare_recipients(
         mention_handles(&input.text)
     };
     direct::normalize_handles(&mut mentions);
-    let sender = is_reply.then(|| user.username.to_ascii_lowercase());
+    let sender = (is_reply && input.visibility != Visibility::Specified)
+        .then(|| user.username.to_ascii_lowercase());
     if let Some(sender) = &sender {
         mentions.retain(|handle| handle != sender);
     }

@@ -66,6 +66,23 @@ fn hide_popover(id: &str) {
     let _ = eval.send(id);
 }
 
+pub(super) const NOTIFICATION_UNREAD_DESCRIPTION: &str = "notification-unread-description";
+
+#[component]
+pub(super) fn NotificationUnreadDot() -> Element {
+    rsx! { span { class: "notification-unread-dot", aria_hidden: "true" } }
+}
+
+#[component]
+pub(super) fn NotificationNavIcon(unread: bool, children: Element) -> Element {
+    rsx! {
+        span { class: "notification-nav-icon", aria_hidden: "true",
+            {children}
+            if unread { NotificationUnreadDot {} }
+        }
+    }
+}
+
 #[component]
 fn SidebarMore(
     notifications_active: bool,
@@ -91,12 +108,15 @@ fn SidebarMore(
         }
     };
     let label = Message::NavigationMore.text();
+    let state = use_context::<AppState>();
+    let unread = close_drawer.is_none() && (state.unread_notifications)();
 
     rsx! {
         button { id: trigger, class: if notifications_active { "nav-item active" } else { "nav-item" },
             r#type: "button", aria_label: &label, title: &label, aria_controls: menu,
+            aria_describedby: unread.then_some(NOTIFICATION_UNREAD_DESCRIPTION),
             "popovertarget": menu, "data-shortcut-guide-return": "",
-            Ellipsis {} span { "{label}" }
+            NotificationNavIcon { unread, Ellipsis {} } span { "{label}" }
         }
         div { id: menu, class: "sidebar-menu", popover: "auto", role: "group", aria_label: label,
             mobile_navigation::AdminLink { on_navigate: leave }
@@ -143,13 +163,21 @@ fn SidebarAccount(
 }
 
 #[component]
-pub(super) fn ColumnTitle(label: String, children: Element) -> Element {
+pub(super) fn ColumnTitle(
+    label: String,
+    #[props(default)] notifications: bool,
+    children: Element,
+) -> Element {
+    let state = use_context::<AppState>();
+    let unread = notifications && (state.unread_notifications)();
     let action = super::i18n::column_top_label(&label);
     let scope = dioxus::core::current_scope_id().0;
     rsx! {
         h2 {
             button { id: "column-title-{scope}", r#type: "button", class: "column-title-button",
-                aria_label: "{action}", title: "{action}", onclick: move |_| {
+                aria_label: "{action}", title: "{action}",
+                aria_describedby: unread.then_some(NOTIFICATION_UNREAD_DESCRIPTION),
+                onclick: move |_| {
                     let eval = document::eval(r#"
                         const button = document.getElementById('column-title-' + await dioxus.recv());
                         const card = button?.closest('.deck-cell, .deck-fallback, .feed-column');
@@ -159,7 +187,8 @@ pub(super) fn ColumnTitle(label: String, children: Element) -> Element {
                     "#);
                     let _ = eval.send(scope);
                 },
-                {children} span { "{label}" }
+                if notifications { NotificationNavIcon { unread, {children} } } else { {children} }
+                span { "{label}" }
             }
         }
     }
@@ -801,7 +830,7 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                     }
                 }
             }
-            main { class: if matches!(active.as_str(), "home" | "notifications") { "app-main timeline-main" } else { "app-main" }, aria_label: match active.as_str() { "settings" => "설정".to_owned(), "profile" => "프로필".to_owned(), "search" => "검색".to_owned(), "notifications" => "알림".to_owned(), "bookmarks" => Message::Bookmarks.text(), _ => "타임라인".to_owned() },
+            main { class: if matches!(active.as_str(), "home" | "notifications" | "widgets") { "app-main timeline-main" } else { "app-main" }, aria_label: match active.as_str() { "settings" => "설정".to_owned(), "profile" => "프로필".to_owned(), "search" => "검색".to_owned(), "notifications" => "알림".to_owned(), "widgets" => Message::DeckWidget.text(), "bookmarks" => Message::Bookmarks.text(), _ => "타임라인".to_owned() },
                 if let Some(message) = mode_error() { ErrorNotice { message } }
                 {children}
             }

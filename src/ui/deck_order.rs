@@ -430,7 +430,10 @@ fn DeckCard(
         section { id: "deck-cell-{cell.id}", class: "feed-slot deck-cell {height} {width_class}", style, "data-shortcut-key": "{cell.id}",
             onpointerdown: move |_| select.call(pointer_id.clone()), onfocusin: move |_| select.call(focus_id.clone()),
             header { class: "deck-cell-heading",
-                super::shared::ColumnTitle { label: label.to_string(), {kind_icon(&cell.kind)} }
+                super::shared::ColumnTitle {
+                    label: label.to_string(), notifications: column == Some(Column::Notifications),
+                    {kind_icon(&cell.kind)}
+                }
                 div { class: "deck-cell-heading-actions",
                     if shown {
                         ColumnInfo { key: "{rendering_key}", label: cell_label.clone(),
@@ -477,6 +480,71 @@ fn DeckCard(
                 }
                 if let Some(id) = note_id {
                     TimelineNote { id, column: column.unwrap_or_default(), placement, origin }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn SingleWidgets(shown: bool) -> Element {
+    let DeckSession {
+        sync,
+        viewer,
+        retry,
+        widget_names,
+        ..
+    } = use_context::<DeckSession>();
+    let saved = sync.saved.read();
+    let names = widget_names.read();
+    let mut groups = saved
+        .iter()
+        .flat_map(|saved| cells(&saved.layout))
+        .filter_map(|cell| match &cell.kind {
+            DeckKind::Widgets { widgets, .. } if !widgets.is_empty() => Some((&cell.id, widgets)),
+            _ => None,
+        })
+        .peekable();
+    let configured = groups.peek().is_some();
+    let (widgets, retry_widgets) = use_widgets(viewer, shown && configured);
+    if !shown {
+        return VNode::empty();
+    }
+
+    rsx! {
+        section { class: "feed-column single-widget-panel",
+            header { class: "column-heading",
+                h2 { LayoutGrid {} {Message::DeckWidget.text()} }
+            }
+            div { class: "feed-scroll single-widget-scroll",
+                TransferStatus { origin: PublicationOrigin::Page(Route::Widgets {}) }
+                if sync.failed_to_load() {
+                    SyncNotice { sync, retry }
+                } else if saved.is_none() {
+                    Loading { label: Message::DeckLoading.text() }
+                } else if !configured {
+                    div { class: "empty-state",
+                        span { class: "empty-icon", LayoutGrid {} }
+                        h3 { {Message::DeckWidgetEmpty.text()} }
+                        p { {Message::WidgetTabEmptyHint.text()} }
+                        Link { class: "button button-small", to: Route::Timeline {}, {Message::WidgetTabBackToTimeline.text()} }
+                    }
+                } else if matches!(widgets, Widgets::Loading) {
+                    Loading { label: Message::DeckWidgetLoading.text() }
+                } else if matches!(widgets, Widgets::Failed) {
+                    div { class: "deck-sync", role: "alert",
+                        span { {Message::DeckWidgetLoadError.text()} }
+                        button { r#type: "button", class: "button button-small",
+                            onclick: move |_| retry_widgets.call(()), {Message::DeckRetry.text()}
+                        }
+                    }
+                } else {
+                    for (id, ids) in groups {
+                        section { class: "single-widget-group", key: "{id}",
+                            h3 { {names[id].as_str()} }
+                            WidgetContents { widgets: widgets.clone(), ids: ids.clone() }
+                        }
+                    }
                 }
             }
         }

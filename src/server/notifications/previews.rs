@@ -269,7 +269,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn mixed_notification_page_hydrates_visible_full_notes_and_legacy_previews() {
-        use super::super::{hydrate_notifications, visible_notifications, NoticeRow};
+        use super::super::{hydrate_notifications, unread_for, visible_notifications, NoticeRow};
         use crate::models::notifications::NotificationPage;
         use crate::server::schema::{blocks, mutes, notifications as notices};
         use chrono::Utc;
@@ -541,5 +541,25 @@ mod tests {
         assert_eq!(withdrawn.reply_notes["np_quoted"].text, "Quoting comment");
         assert_eq!(withdrawn.notes["np_quoted"], initial.notes["np_quoted"]);
         assert!(!withdrawn.notes.contains_key("np_quote_only"));
+
+        let oldest = &initial.items[0].id;
+        diesel::update(
+            notices::table
+                .filter(notices::id.eq_any(initial.items.iter().skip(1).map(|item| &item.id))),
+        )
+        .set(notices::read_at.eq(Utc::now()))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        assert!(unread_for(&mut conn, "np_reader").await.unwrap());
+        assert!(!unread_for(&mut conn, "np_actor").await.unwrap());
+
+        diesel::update(notices::table.find(oldest))
+            .set(notices::read_at.eq(Utc::now()))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        // Hidden notices for this same account are still stored unread.
+        assert!(!unread_for(&mut conn, "np_reader").await.unwrap());
     }
 }

@@ -127,9 +127,11 @@ pub(in crate::ui) fn DeckScope(
     children: Element,
 ) -> Element {
     let mut mobile = use_mobile_columns();
+    let widgets_page = matches!(use_route::<Route>(), Route::Widgets {});
     let access = match (mobile.narrow)() {
-        Some(true) => DeckAccess::Mobile,
+        Some(true) => DeckAccess::ReadOnly,
         Some(false) if desktop_visible => DeckAccess::Desktop,
+        Some(false) if widgets_page => DeckAccess::ReadOnly,
         _ => DeckAccess::Hidden,
     };
     let (sync, retry, change) = use_deck_sync(viewer.clone(), access);

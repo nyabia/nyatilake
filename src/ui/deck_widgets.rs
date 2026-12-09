@@ -1,4 +1,7 @@
-use super::Route;
+use super::{
+    shared::{NotificationUnreadDot, NOTIFICATION_UNREAD_DESCRIPTION},
+    AppState, Route,
+};
 use crate::extensions::{DeckWidget, WidgetDestination, WidgetModule, WidgetValue};
 use chrono::{Datelike, NaiveDate};
 use dioxus::prelude::*;
@@ -15,6 +18,7 @@ pub(super) fn WidgetView(widget: DeckWidget) -> Element {
 
 #[component]
 fn ModuleView(module: Rc<WidgetModule>) -> Element {
+    let state = use_context::<AppState>();
     use_surface(module, prepare_clock, |module, sample| {
         let mut times = sample.times.iter();
         rsx! {
@@ -28,8 +32,15 @@ fn ModuleView(module: Rc<WidgetModule>) -> Element {
                                 MonthGrid { today }
                             }
                         },
-                        WidgetValue::Shortcut { label, destination } => rsx! {
-                            Link { to: shortcut_route(*destination), class: "button deck-widget-shortcut", "{label}" }
+                        WidgetValue::Shortcut { label, destination } => {
+                            let unread = *destination == WidgetDestination::Notifications && (state.unread_notifications)();
+                            rsx! {
+                                Link { to: shortcut_route(*destination), class: "button deck-widget-shortcut",
+                                    aria_describedby: unread.then_some(NOTIFICATION_UNREAD_DESCRIPTION),
+                                    "{label}"
+                                    if unread { NotificationUnreadDot {} }
+                                }
+                            }
                         },
                     }
                 }

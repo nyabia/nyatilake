@@ -35,7 +35,7 @@ struct Pending {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum DeckAccess {
     Hidden,
-    Mobile,
+    ReadOnly,
     Desktop,
 }
 

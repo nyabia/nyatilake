@@ -97,7 +97,7 @@ pub(super) enum Workspace {
     #[default]
     Timeline,
     Search(super::search::SearchQuery),
-    Bookmarks,
+    Bookmarks(Option<String>),
     Profile(String),
 }
 
@@ -188,7 +188,9 @@ mod browser {
             Ok(Route::Timeline {}
                 | Route::SearchPage { .. }
                 | Route::Bookmarks {}
+                | Route::BookmarkFolder { .. }
                 | Route::Notifications {}
+                | Route::Widgets {}
                 | Route::AppNote { .. }
                 | Route::AppProfile { .. })
         )
@@ -240,7 +242,7 @@ mod browser {
                 let kind = match &from {
                     Workspace::Timeline => 0,
                     Workspace::Search(_) => 1,
-                    Workspace::Bookmarks => 2,
+                    Workspace::Bookmarks(_) => 2,
                     Workspace::Profile(_) => 3,
                 };
                 state.push(&JsValue::from(kind));
@@ -250,6 +252,9 @@ mod browser {
                     }
                     Workspace::Search(query) => {
                         state.push(&JsValue::from(Route::SearchPage { query }.to_string()));
+                    }
+                    Workspace::Bookmarks(Some(folder)) => {
+                        state.push(&JsValue::from(folder));
                     }
                     _ => {}
                 }
@@ -276,7 +281,7 @@ mod browser {
                     };
                     Workspace::Search(query)
                 }
-                2 => Workspace::Bookmarks,
+                2 => Workspace::Bookmarks(state.get(5).as_string()),
                 3 => Workspace::Profile(state.get(5).as_string()?),
                 _ => return None,
             };

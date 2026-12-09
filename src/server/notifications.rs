@@ -87,6 +87,20 @@ pub(super) fn visible_notifications(viewer: &str) -> notices::BoxedQuery<'static
         .into_boxed()
 }
 
+pub(crate) async fn unread_notifications(viewer: &str) -> Result<bool, ServerFnError> {
+    let mut conn = db::connection().await?;
+    unread_for(&mut conn, viewer).await
+}
+
+async fn unread_for(conn: &mut AsyncPgConnection, viewer: &str) -> Result<bool, ServerFnError> {
+    diesel::select(diesel::dsl::exists(
+        visible_notifications(viewer).filter(notices::read_at.is_null()),
+    ))
+    .get_result(conn)
+    .await
+    .map_err(db::internal)
+}
+
 pub(super) async fn hydrate_notifications(
     conn: &mut AsyncPgConnection,
     rows: Vec<NoticeRow>,

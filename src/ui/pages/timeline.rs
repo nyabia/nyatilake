@@ -1,5 +1,7 @@
 use super::public::NoteDetail;
 use super::*;
+use crate::ui::deck_order::SingleWidgets;
+use crate::ui::shared::{NotificationNavIcon, NOTIFICATION_UNREAD_DESCRIPTION};
 
 fn use_timeline_shortcuts() {
     let mut listener = use_signal(|| None::<document::Eval>);
@@ -154,7 +156,10 @@ pub fn Timeline(
     shown: bool,
 ) -> Element {
     let state = use_context::<AppState>();
-    let notifications = matches!(use_route::<Route>(), Route::Notifications {});
+    let route = use_route::<Route>();
+    let notifications = matches!(route, Route::Notifications {});
+    let widgets_page = matches!(route, Route::Widgets {});
+    let timeline_shown = shown && !notifications && !widgets_page;
     let narrow = (use_context::<MobileColumns>().narrow)();
     let desktop = narrow == Some(false);
     let viewer = (state.viewer_revision)();
@@ -164,16 +169,21 @@ pub fn Timeline(
         if deck {
             DeckWorkspace { key: "{viewer}",
                 note_id: if notifications { None } else { note_id.clone() },
-                placement: placement.clone(), shown: shown && !notifications,
+                placement: placement.clone(), shown: timeline_shown,
             }
         }
         if narrow == Some(true) {
-            MobileWorkspace { key: "{viewer}", note_id: note_id.clone(), placement: placement.clone(), shown, notifications }
+            MobileWorkspace { key: "{viewer}", note_id: note_id.clone(), placement: placement.clone(), shown: shown && !widgets_page, notifications }
         } else if narrow.is_none() && shown {
             Loading {}
         }
         if !deck {
-            SingleTimeline { key: "{viewer}", note_id, placement, desktop, shown: shown && !notifications }
+            SingleTimeline { key: "{viewer}", note_id, placement, desktop, shown: shown && !notifications, widgets_page }
+        }
+        if widgets_page && (narrow == Some(true) || (deck && desktop)) {
+            div { class: if desktop { "workspace single-mode" } else { "workspace mobile-workspace" },
+                SingleWidgets { shown }
+            }
         }
         if notifications && desktop {
             div { class: "workspace notifications-mode",
@@ -193,10 +203,14 @@ fn SingleTimeline(
     placement: Option<NotePlacement>,
     desktop: bool,
     shown: bool,
+    widgets_page: bool,
 ) -> Element {
-    let interactive = (use_context::<AppState>().interactive)();
+    let state = use_context::<AppState>();
+    let interactive = (state.interactive)();
     let mut selected = use_single_column();
     let route = use_route::<Route>();
+    let nav = navigator();
+    let feeds_shown = shown && !widgets_page;
     let detail = note_id.is_some();
     let target = placement
         .as_ref()
@@ -212,32 +226,44 @@ fn SingleTimeline(
     } else {
         PublicationOrigin::Feed(active)
     };
-    let shortcuts = shown && !detail && interactive;
+    let shortcuts = feeds_shown && !detail && interactive;
     if !desktop {
         return VNode::empty();
     }
+    let unread = !detail && (state.unread_notifications)();
 
     rsx! {
         div { class: "workspace single-mode", hidden: !shown,
             if !detail {
-                nav { class: "feed-tabs", aria_label: "타임라인 선택",
+                nav { class: "feed-tabs", aria_label: Message::SingleColumnNavigation.text(),
                     for column in Column::ALL {
                         button { key: "{column.key()}", r#type: "button", aria_label: column.label(), title: column.label(),
-                            class: if active == column { "selected" } else { "" }, aria_pressed: active == column,
-                            onclick: move |_| selected.set(column),
-                            ColumnIcon { column } "{column.label()}"
+                            aria_describedby: (column == Column::Notifications && unread).then_some(NOTIFICATION_UNREAD_DESCRIPTION),
+                            class: if !widgets_page && active == column { "selected" } else { "" }, aria_pressed: !widgets_page && active == column,
+                            onclick: move |_| {
+                                selected.set(column);
+                                if widgets_page {
+                                    nav.push(Route::Timeline {});
+                                }
+                            },
+                            if column == Column::Notifications { NotificationNavIcon { unread, Bell {} } } else { ColumnIcon { column } }
+                            "{column.label()}"
                         }
                     }
-                    if shown {
+                    Link { to: Route::Widgets {}, class: if widgets_page { "selected" } else { "" },
+                        aria_current: widgets_page.then_some("page"),
+                        LayoutGrid {} {Message::DeckWidget.text()}
+                    }
+                    if feeds_shown {
                         ColumnInfo { key: "{active.key()}", label: active.label(), kind: ColumnInfoKind::Feed(active) }
                     }
                 }
             }
-            div { class: "feed-columns", "data-timeline-shortcuts": shortcuts.then_some(""),
+            div { class: "feed-columns", hidden: widgets_page, "data-timeline-shortcuts": shortcuts.then_some(""),
                 "data-shortcut-key": active.key(),
                 for column in Column::ALL {
                     div { key: "{column.key()}", class: "feed-slot", "data-shortcut-key": column.key(), hidden: active != column,
-                        TimelineFeed { column, active: shown && active == column, shown: shown && !detail && active == column }
+                        TimelineFeed { column, active: feeds_shown && active == column, shown: feeds_shown && !detail && active == column }
                         if active == column {
                             if let Some(id) = &note_id {
                                 TimelineNote { id: id.clone(), column, placement: placement.clone(), origin: origin.clone() }
@@ -246,6 +272,7 @@ fn SingleTimeline(
                     }
                 }
             }
+            SingleWidgets { shown: shown && widgets_page }
         }
     }
 }

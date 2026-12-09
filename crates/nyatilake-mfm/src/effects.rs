@@ -1,5 +1,50 @@
 //! Effect declarations are generated from a small allowlist, never from raw CSS.
 
+macro_rules! function_catalog {
+    ($($kind:ident => $name:literal $(+ $args:literal)?),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        enum Function {
+            $($kind),+
+        }
+
+        impl Function {
+            fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$kind),)+
+                    _ => None,
+                }
+            }
+        }
+
+        /// Suggested MFM headers, including starter values for mandatory arguments.
+        pub const FUNCTION_HEADERS: &[&str] = &[$(concat!($name $(, $args)?)),+];
+    };
+}
+
+function_catalog! {
+    Tada => "tada",
+    Jelly => "jelly",
+    Twitch => "twitch",
+    Shake => "shake",
+    Spin => "spin",
+    Jump => "jump",
+    Bounce => "bounce",
+    Rainbow => "rainbow",
+    Sparkle => "sparkle",
+    X2 => "x2",
+    X3 => "x3",
+    X4 => "x4",
+    Flip => "flip",
+    Rotate => "rotate",
+    Scale => "scale",
+    Position => "position",
+    Fg => "fg" + ".color=000",
+    Bg => "bg" + ".color=fff",
+    Border => "border",
+    Font => "font" + ".serif",
+    Blur => "blur",
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effect {
     name: String,
@@ -38,6 +83,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
         return None;
     }
     let (name, args) = header.split_once('.').unwrap_or((header, ""));
+    let function = Function::from_name(name)?;
     let mut args: Vec<(&str, Option<&str>)> = if args.is_empty() {
         Vec::new()
     } else {
@@ -64,16 +110,17 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
     }
 
     let mut style = String::new();
-    let class = match name {
-        "tada" | "jelly" | "twitch" | "shake" | "spin" | "jump" | "bounce" | "rainbow" => {
-            let (class, default_speed) = match name {
-                "tada" => ("mfm-effect mfm-tada", "1s"),
-                "jelly" => ("mfm-effect mfm-jelly", "1s"),
-                "twitch" => ("mfm-effect mfm-twitch", "0.5s"),
-                "shake" => ("mfm-effect mfm-shake", "0.5s"),
-                "jump" => ("mfm-effect mfm-jump", "0.75s"),
-                "bounce" => ("mfm-effect mfm-bounce", "0.75s"),
-                "spin" => {
+    use Function::*;
+    let class = match function {
+        Tada | Jelly | Twitch | Shake | Spin | Jump | Bounce | Rainbow => {
+            let (class, default_speed) = match function {
+                Tada => ("mfm-effect mfm-tada", "1s"),
+                Jelly => ("mfm-effect mfm-jelly", "1s"),
+                Twitch => ("mfm-effect mfm-twitch", "0.5s"),
+                Shake => ("mfm-effect mfm-shake", "0.5s"),
+                Jump => ("mfm-effect mfm-jump", "0.75s"),
+                Bounce => ("mfm-effect mfm-bounce", "0.75s"),
+                Spin => {
                     let left = take_flag(&mut args, "left")?;
                     let alternate = take_flag(&mut args, "alternate")?;
                     let x = take_flag(&mut args, "x")?;
@@ -104,11 +151,11 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             class
         }
 
-        "x2" => "mfm-size mfm-x2",
-        "x3" => "mfm-size mfm-x3",
-        "x4" => "mfm-size mfm-x4",
+        X2 => "mfm-size mfm-x2",
+        X3 => "mfm-size mfm-x3",
+        X4 => "mfm-size mfm-x4",
 
-        "flip" => {
+        Flip => {
             let horizontal = take_flag(&mut args, "h")?;
             let vertical = take_flag(&mut args, "v")?;
             style = format!(
@@ -119,32 +166,32 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             "mfm-effect mfm-geometry"
         }
 
-        "rotate" => {
+        Rotate => {
             let degrees = take_number(&mut args, "deg", 90.0)?;
             style = format!("transform:rotate({degrees}deg);");
             "mfm-effect mfm-geometry"
         }
 
-        "scale" => {
+        Scale => {
             let x = take_number(&mut args, "x", 1.0)?;
             let y = take_number(&mut args, "y", 1.0)?;
             style = format!("transform:scale({x},{y});");
             "mfm-effect mfm-geometry"
         }
 
-        "position" => {
+        Position => {
             let x = take_number(&mut args, "x", 0.0)?;
             let y = take_number(&mut args, "y", 0.0)?;
             style = format!("transform:translate({x}em,{y}em);");
             "mfm-effect mfm-geometry"
         }
 
-        "fg" | "bg" => {
+        Fg | Bg => {
             let color = take_value(&mut args, "color")??;
             if !matches!(color.len(), 3 | 4 | 6) || !color.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return None;
             }
-            let property = if name == "fg" {
+            let property = if matches!(function, Fg) {
                 "color"
             } else {
                 "background-color"
@@ -153,7 +200,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             "mfm-effect"
         }
 
-        "border" => {
+        Border => {
             let width = take_number(&mut args, "width", 1.0)?;
             let radius = take_number(&mut args, "radius", 0.0)?;
             if width < 0.0 || radius < 0.0 {
@@ -199,7 +246,7 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             "mfm-effect"
         }
 
-        "font" => {
+        Font => {
             if args.len() != 1 || args[0].1.is_some() {
                 return None;
             }
@@ -215,10 +262,9 @@ pub(crate) fn parse_effect(header: &str) -> Option<Effect> {
             "mfm-effect"
         }
 
-        "sparkle" => "mfm-sparkle",
+        Sparkle => "mfm-sparkle",
 
-        "blur" => "mfm-effect mfm-blur",
-        _ => return None,
+        Blur => "mfm-effect mfm-blur",
     };
 
     if !args.is_empty() {

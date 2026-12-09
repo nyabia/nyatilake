@@ -881,6 +881,27 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
     let mut data = use_signal(|| None::<NotificationPage>);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let mut marking_read = use_signal(|| false);
+    let mark_read = use_callback(move |()| {
+        if *marking_read.peek() {
+            return;
+        }
+        marking_read.set(true);
+        error.set(None);
+        let viewer = *state.viewer_revision.peek();
+        let mut state = state;
+        spawn(async move {
+            let result = api::notifications::read_notifications().await;
+            if viewer == *state.viewer_revision.peek() {
+                match result {
+                    Ok(()) => state.notifications_incoming += 1,
+                    Err(err) => error.set(Some(err.to_string())),
+                }
+            }
+            marking_read.set(false);
+        });
+    });
+
     let mut seen = use_signal(|| ((state.incoming)(), (state.notifications_incoming)()));
     let mut current_before = use_signal(|| None::<String>);
 
@@ -919,7 +940,7 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
         section { class: if active { "feed-column notification-column" } else { "feed-column hidden-column" },
             if shown && standalone {
                 header { class: "column-heading",
-                    ColumnTitle { label: Column::Notifications.label(), Bell {} }
+                    ColumnTitle { label: Column::Notifications.label(), notifications: true, Bell {} }
                     ColumnInfo { label: Column::Notifications.label(), kind: ColumnInfoKind::Feed(Column::Notifications) }
                 }
             }
@@ -963,8 +984,12 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
                     button { class: "button retry-button", onclick: move |_| fetch.call(current_before.peek().clone()), "다시 시도" }
                 }
 
+                if (state.unread_notifications)() {
+                    button { class: "mark-read", disabled: marking_read(), onclick: move |_| mark_read.call(()),
+                        CheckCheck {} "모두 읽음으로 표시"
+                    }
+                }
                 if let Some(page) = notification_page.as_ref() {
-                    if page.items.iter().any(|item| !item.read) { button { class: "mark-read", onclick: move |_| { spawn(async move { match api::notifications::read_notifications().await { Ok(()) => fetch.call(None), Err(err) => error.set(Some(err.to_string())) } }); }, CheckCheck {} "모두 읽음으로 표시" } }
                     if page.items.is_empty() && no_requests { EmptyState { kind: "notifications", title: "알림이 없어요", description: "답글, 리노트, 리액션, 새 팔로우가 여기에 표시돼요." } }
                     for item in &page.items {
                         NotificationRow { key: "{item.id}", item: item.clone(), page: data }

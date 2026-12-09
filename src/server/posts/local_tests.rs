@@ -1467,7 +1467,7 @@ async fn reply_scope_is_independent_without_disclosing_private_thread_participan
         .unwrap();
     for (text, request) in [
         (
-            "[@reply_parent](https://peer.example/@reply_parent) @reply_writer",
+            "[@reply_parent](https://peer.example/@reply_parent) `@reply_writer`",
             "auto_empty",
         ),
         ("안녕하세요 @reply_selected", "auto_outside"),
@@ -1522,6 +1522,166 @@ async fn reply_scope_is_independent_without_disclosing_private_thread_participan
         .await
         .unwrap();
     assert_eq!(notified, ["reply_body"]);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn self_addressed_direct_notes_keep_delivery_and_reads_private() {
+    use crate::server::{
+        feeds::{local_notes, page_global},
+        schema::federation_deliveries,
+    };
+    use clap::Parser;
+    use diesel_async::SimpleAsyncConnection;
+    use dioxus::prelude::ServerFnError;
+
+    const AUTHOR: &str = "self_dm_author";
+    const FOLLOWER: &str = "self_dm_follower";
+    crate::server::CONFIG.get_or_init(|| {
+        crate::server::config::Config::parse_from(["test", "--federation-enabled"])
+    });
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+    #[expect(clippy::disallowed_methods, reason = "one static fixture for the local and remote followers")]
+    conn.batch_execute(
+        "INSERT INTO accounts(id,username,display_name,password_hash,host) VALUES
+            ('self_dm_author','self_dm_author','Author','!',NULL),
+            ('self_dm_follower','self_dm_follower','Follower','!',NULL),
+            ('self_dm_remote','self_dm_remote','Remote','!','peer.example');
+         INSERT INTO follows(follower_id,followee_id)
+            VALUES ('self_dm_follower','self_dm_author'), ('self_dm_remote','self_dm_author');
+         INSERT INTO federation_actors(account_id,actor_uri,inbox_uri,raw_json) VALUES
+            ('self_dm_remote','https://peer.example/u/self_dm_remote','https://peer.example/inbox','{}');",
+    )
+    .await
+    .unwrap();
+    let user = accounts::table
+        .find(AUTHOR)
+        .select(UserRow::as_select())
+        .first::<UserRow>(&mut conn)
+        .await
+        .unwrap();
+
+    let mut ids = Vec::<String>::new();
+    for (request, text, reply, explicit) in [
+        ("dm-root", "@self_dm_author 개인 메모", false, None),
+        ("dm-auto-reply", "@self_dm_author 이어서", true, None),
+        (
+            "dm-manual-reply",
+            "@self_dm_follower @self_dm_remote@peer.example 예시",
+            true,
+            Some(vec!["@SELF_DM_AUTHOR".into()]),
+        ),
+        (
+            "dm-explicit-root",
+            "또 다른 개인 메모",
+            false,
+            Some(vec![AUTHOR.into()]),
+        ),
+    ] {
+        let mut input = CreateNote {
+            text: text.into(),
+            visibility: Visibility::Specified,
+            request_id: request.into(),
+            reply_to: if reply {
+                ids.as_slice().first().cloned()
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+        if reply {
+            input.reply_recipient_handles = explicit;
+        } else {
+            input.recipient_handles = explicit.unwrap_or_default();
+        }
+        publication::validate_note(&input).unwrap();
+        let mentions = publication::prepare_recipients(&mut input, &user)
+            .await
+            .unwrap();
+        let id = publication::create_prepared_locked(
+            &mut conn,
+            &user.id,
+            publication::Prepared {
+                input,
+                mentions,
+                execution: None,
+            },
+        )
+        .await
+        .unwrap();
+        let owner = read_thread(&mut conn, &id, Some(AUTHOR)).await.unwrap();
+        assert_eq!(owner.note.recipient_handles, [AUTHOR]);
+        for viewer in [None, Some(FOLLOWER)] {
+            assert!(matches!(
+                read_thread(&mut conn, &id, viewer).await,
+                Err(ServerFnError::ServerError { code: 404, .. })
+            ));
+        }
+        ids.push(id);
+    }
+
+    let mut invalid = CreateNote {
+        text: "수신 범위를 넓히는 답글".into(),
+        visibility: Visibility::Specified,
+        request_id: "dm-invalid-reply".into(),
+        reply_to: ids.as_slice().first().cloned(),
+        recipient_handles: vec![AUTHOR.into(), FOLLOWER.into()],
+        ..Default::default()
+    };
+    let mentions = publication::prepare_recipients(&mut invalid, &user)
+        .await
+        .unwrap();
+    let result = publication::create_prepared_locked(
+        &mut conn,
+        &user.id,
+        publication::Prepared {
+            input: invalid,
+            mentions,
+            execution: None,
+        },
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(db::TransactionError(ServerFnError::ServerError {
+            code: 403,
+            ..
+        }))
+    ));
+
+    for (viewer, expected) in [(AUTHOR, 1), (FOLLOWER, 0)] {
+        let rows = social_rows(&mut conn, viewer, None, None).await.unwrap();
+        for id in &ids {
+            assert_eq!(rows.iter().filter(|row| &row.id == id).count(), expected);
+        }
+    }
+    let local = local_notes(AUTHOR, None)
+        .filter(notes::id.eq_any(&ids))
+        .count()
+        .get_result::<i64>(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(local, 0);
+    let global = page_global(&mut conn, AUTHOR, None, None).await.unwrap();
+    assert!(!global.items.iter().any(|note| ids.contains(&note.id)));
+
+    let notifications = notices::table
+        .filter(notices::note_id.eq_any(&ids))
+        .count()
+        .get_result::<i64>(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(notifications, 0);
+    let deliveries = federation_deliveries::table
+        .filter(federation_deliveries::actor_id.eq(AUTHOR))
+        .count()
+        .get_result::<i64>(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(deliveries, 0);
 }
 
 #[tokio::test]

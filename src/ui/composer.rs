@@ -200,7 +200,7 @@ pub fn Composer(
     let private_scope_change =
         replying && private_reply_scope_changed(parent_visibility, visibility());
     let reply_mention_count = if replying {
-        reply.read().recipients(&text.read()).len()
+        reply.read().recipients(&text.read(), visibility()).len()
     } else {
         0
     };
@@ -712,7 +712,10 @@ pub fn Composer(
         }
         if draft_visibility == Visibility::Specified
             && replying
-            && reply.peek().recipients(&draft_text).is_empty()
+            && reply
+                .peek()
+                .recipients(&draft_text, draft_visibility)
+                .is_empty()
         {
             error.set(Some(
                 "본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into(),
@@ -1307,7 +1310,7 @@ pub fn Composer(
                                 else { format!("본문 멘션 · {reply_mention_count}명 (자동)") },
                             aria_pressed: reply.read().manual, disabled: input_disabled,
                             onclick: move |_| {
-                                reply.write().toggle(&mut text.write());
+                                reply.write().toggle(&mut text.write(), visibility());
                                 invalidate_request.call(());
                             },
                             Users {}

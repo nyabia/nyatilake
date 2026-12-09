@@ -190,9 +190,6 @@ async fn select_scoped(
         }
         rows.into_iter().map(|(id, _)| id).collect()
     };
-    if ids.iter().any(|id| id == author) {
-        return Err(auth::error(400, "자신은 수신자로 지정할 수 없습니다."));
-    }
 
     if (!allow_empty && ids.is_empty()) || ids.len() > 32 {
         return Err(auth::error(

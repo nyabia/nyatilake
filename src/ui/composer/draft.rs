@@ -196,7 +196,7 @@ impl ReplyDraft {
         &self,
         visibility: Visibility,
     ) -> Option<(Vec<String>, Option<Vec<String>>)> {
-        let Some(mut handles) = self.manual_override() else {
+        let Some(handles) = self.manual_override() else {
             return Some((Vec::new(), None));
         };
         if visibility != Visibility::Specified {
@@ -204,7 +204,6 @@ impl ReplyDraft {
         }
 
         // An old server ignores the new field and can fall back to the original participants.
-        handles.retain(|handle| !self.handle_key(handle).eq_ignore_ascii_case(&self.sender));
         if !handles
             .iter()
             .any(|handle| nyatilake_mfm::is_valid_acct(self.handle_key(handle)))
@@ -222,13 +221,15 @@ impl ReplyDraft {
             .map_or(token, |(name, _)| name)
     }
 
-    pub(super) fn recipients(&self, text: &str) -> Vec<String> {
+    pub(super) fn recipients(&self, text: &str, visibility: Visibility) -> Vec<String> {
         let mut handles = self
             .manual_override()
             .unwrap_or_else(|| crate::models::mentions::reply_text_handles(text));
         handles.retain_mut(|handle| {
             let token = self.handle_key(handle);
-            if !nyatilake_mfm::is_valid_acct(token) || token.eq_ignore_ascii_case(&self.sender) {
+            if !nyatilake_mfm::is_valid_acct(token)
+                || (visibility != Visibility::Specified && token.eq_ignore_ascii_case(&self.sender))
+            {
                 return false;
             }
             *handle = token.to_ascii_lowercase();
@@ -254,9 +255,9 @@ impl ReplyDraft {
             .is_empty()
     }
 
-    pub(super) fn toggle(&mut self, text: &mut String) {
+    pub(super) fn toggle(&mut self, text: &mut String, visibility: Visibility) {
         if !self.manual {
-            let live = self.recipients(text);
+            let live = self.recipients(text, visibility);
             self.input.clear();
             for handle in live {
                 if !self.input.is_empty() {
@@ -462,30 +463,30 @@ mod tests {
             ..ReplyDraft::default()
         };
         assert_eq!(
-            draft.recipients(&draft.prefix),
+            draft.recipients(&draft.prefix, Visibility::Home),
             ["old@peer.example", "writer"]
         );
 
         let mut text = "@writer @new @me@lake.example 안녕하세요".to_owned();
-        assert_eq!(draft.recipients(&text), ["new", "writer"]);
+        assert_eq!(draft.recipients(&text, Visibility::Home), ["new", "writer"]);
         assert!(draft.manual_override().is_none());
-        draft.toggle(&mut text);
+        draft.toggle(&mut text, Visibility::Home);
         assert_eq!(draft.input, "@new @writer");
         assert_eq!(text, "@writer @new @me@lake.example 안녕하세요");
 
         draft.input = "@manual".into();
         text = "다른 문장 @typed".into();
-        assert_eq!(draft.recipients(&text), ["manual"]);
+        assert_eq!(draft.recipients(&text, Visibility::Home), ["manual"]);
         assert_eq!(draft.manual_override().unwrap(), ["@manual"]);
-        draft.toggle(&mut text);
-        assert_eq!(draft.recipients(&text), ["typed"]);
+        draft.toggle(&mut text, Visibility::Home);
+        assert_eq!(draft.recipients(&text, Visibility::Home), ["typed"]);
         assert!(draft.manual_override().is_none());
 
         let mut text = format!("{}안녕하세요", draft.prefix);
-        draft.toggle(&mut text);
+        draft.toggle(&mut text, Visibility::Home);
         assert_eq!(text, "안녕하세요");
-        draft.toggle(&mut text);
-        assert!(draft.recipients(&text).is_empty());
+        draft.toggle(&mut text, Visibility::Home);
+        assert!(draft.recipients(&text, Visibility::Home).is_empty());
     }
 
     #[test]
@@ -496,7 +497,7 @@ mod tests {
             manual: true,
             ..ReplyDraft::default()
         };
-        for invalid in ["", " @ME@LAKE.EXAMPLE, @me ", "not!valid"] {
+        for invalid in ["", "not!valid"] {
             draft.input = invalid.into();
             assert_eq!(draft.manual_recipient_fields(Visibility::Specified), None);
         }
@@ -504,7 +505,7 @@ mod tests {
             draft.manual_recipient_fields(Visibility::Home),
             Some((Vec::new(), Some(vec!["not!valid".into()]))),
         );
-        draft.input = "@ME@lake.example, @other@peer.example, not!valid".into();
+        draft.input = "@other@peer.example, not!valid".into();
         assert_eq!(
             draft.manual_recipient_fields(Visibility::Specified),
             Some((vec!["@other@peer.example".into(), "not!valid".into()], None)),
@@ -518,6 +519,23 @@ mod tests {
         assert_eq!(
             draft.manual_recipient_fields(Visibility::Specified),
             Some((Vec::new(), None)),
+        );
+    }
+
+    #[test]
+    fn specified_reply_keeps_own_handle_when_switching_to_manual_recipients() {
+        let mut draft = ReplyDraft {
+            sender: "me".into(),
+            local_domain: "lake.example".into(),
+            ..ReplyDraft::default()
+        };
+        let mut text = String::from("내게 보내는 답글 @ME@LAKE.EXAMPLE");
+        assert_eq!(draft.recipients(&text, Visibility::Specified), ["me"]);
+        draft.toggle(&mut text, Visibility::Specified);
+        assert_eq!(draft.input, "@me");
+        assert_eq!(
+            draft.manual_recipient_fields(Visibility::Specified),
+            Some((vec!["@me".into()], None)),
         );
     }
 }
