@@ -1308,8 +1308,7 @@
   .reaction-unicode-emoji { font-size:1.15em; line-height:1.3; }
   :is(.note-body,.composer-preview > .mfm) { --inline-custom-emoji-height:1.75em; }
   :is(.note-body,.composer-preview > .mfm) img.unicode-emoji { block-size:1.625em; }
-  .note-card .reaction-list .reaction-chip-preview img { block-size:1.75em; }
-  :is(.note-body,.composer-preview > .mfm,.note-card .reaction-chip-preview) span.unicode-emoji {
+  :is(.note-body,.composer-preview > .mfm) span.unicode-emoji {
     font-size:1.2em; line-height:1; block-size:auto; vertical-align:-.12em;
   }
   .note-poll {
@@ -1749,6 +1748,17 @@
     opacity:1;
   }
   .reaction-chip-preview { display:inline-flex; min-inline-size:0; overflow-wrap:anywhere; }
+  .reaction .reaction-chip-preview > img {
+    block-size:2em;
+    inline-size:auto;
+    max-inline-size:min(8em,45vw);
+    object-fit:contain;
+  }
+  .reaction-chip-preview > :is(span.unicode-emoji,.reaction-unicode-emoji) {
+    font-size:2em;
+    line-height:1;
+    block-size:auto;
+  }
   .reaction-people-trigger { flex:none; }
   .reaction-people-trigger svg { inline-size:1rem; block-size:1rem; }
   .reaction-people-trigger[aria-expanded="true"] {
