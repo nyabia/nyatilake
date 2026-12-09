@@ -39,7 +39,7 @@ pub(crate) mod youtube;
 use crate::api;
 use crate::models::{
     account::Account,
-    compose::RedraftSeed,
+    compose::{QuoteComposerSettings, RedraftSeed},
     feed::FeedKind,
     note::{Note, Visibility},
     preferences::{Appearance, DisplayMode, UserSettings},
@@ -229,6 +229,60 @@ enum SessionStatus {
     Unavailable,
 }
 
+#[derive(Default)]
+enum QuoteSettingsLoad {
+    #[default]
+    Unloaded,
+    Loading {
+        cached: Option<QuoteComposerSettings>,
+        retrying: bool,
+    },
+    Ready(QuoteComposerSettings),
+    Failed(Option<QuoteComposerSettings>),
+}
+
+impl QuoteSettingsLoad {
+    fn cached(&self) -> Option<&QuoteComposerSettings> {
+        match self {
+            Self::Unloaded => None,
+            Self::Loading { cached, .. } | Self::Failed(cached) => cached.as_ref(),
+            Self::Ready(settings) => Some(settings),
+        }
+    }
+
+    fn ready(&self) -> Option<&QuoteComposerSettings> {
+        match self {
+            Self::Ready(settings) => Some(settings),
+            _ => None,
+        }
+    }
+
+    fn pending(&self) -> bool {
+        matches!(self, Self::Loading { .. })
+    }
+
+    fn failed(&self) -> bool {
+        matches!(self, Self::Failed(_) | Self::Loading { retrying: true, .. })
+    }
+
+    fn complete(&self, result: Result<QuoteComposerSettings, ServerFnError>) -> Self {
+        match result {
+            Ok(mut settings) => {
+                settings.notice_dismissed |= self
+                    .cached()
+                    .is_some_and(|previous| previous.notice_dismissed);
+                Self::Ready(settings)
+            }
+            Err(_) => Self::Failed(self.cached().cloned()),
+        }
+    }
+}
+
+struct SettingsEpochs {
+    default_visibility: u64,
+    mobile_primary_feed: u64,
+}
+
 #[derive(Clone, Copy)]
 pub struct AppState {
     pub interactive: Signal<bool>,
@@ -260,10 +314,8 @@ pub struct AppState {
     default_visibility_ready: Signal<bool>,
     default_visibility_epoch: Signal<u64>,
     last_published: Signal<Option<Visibility>>,
-    quote_settings: Signal<Option<(bool, bool)>>,
+    quote_settings: Signal<QuoteSettingsLoad>,
     quote_settings_epoch: Signal<u64>,
-    quote_settings_pending: Signal<bool>,
-    quote_settings_failed: Signal<bool>,
     quote_notice_saving: Signal<bool>,
     quote_notice_error: Signal<bool>,
     pub sidebar_expanded: Signal<Option<bool>>,
@@ -325,10 +377,8 @@ impl AppState {
                 self.default_visibility.set(None);
                 self.default_visibility_ready.set(false);
                 self.default_visibility_epoch += 1;
-                self.quote_settings.set(None);
-                self.quote_settings_pending.set(false);
+                self.quote_settings.set(QuoteSettingsLoad::Unloaded);
                 self.quote_settings_epoch += 1;
-                self.quote_settings_failed.set(false);
                 self.quote_notice_error.set(false);
                 self.mobile_primary_feed.set(FeedKind::Home);
                 self.mobile_primary_feed_saving.set(false);
@@ -375,12 +425,19 @@ impl AppState {
         }
         false
     }
-    fn refresh_quote_settings(mut self) {
+    fn refresh_quote_settings(self) {
         if self.account.peek().is_none() {
             return;
         }
+        let cached = self.quote_settings.peek().cached().cloned();
+        self.load_quote_settings(cached);
+    }
+
+    fn load_quote_settings(mut self, cached: Option<QuoteComposerSettings>) {
+        let retrying = self.quote_settings.peek().failed();
         self.quote_settings_epoch += 1;
-        self.quote_settings_pending.set(true);
+        self.quote_settings
+            .set(QuoteSettingsLoad::Loading { cached, retrying });
         let epoch = *self.quote_settings_epoch.peek();
         let viewer = *self.viewer_revision.peek();
         dioxus::core::spawn_forever(async move {
@@ -389,20 +446,8 @@ impl AppState {
             {
                 return;
             }
-            self.quote_settings_pending.set(false);
-            match result {
-                Ok(settings) => {
-                    let dismissed = settings.notice_dismissed
-                        || self
-                            .quote_settings
-                            .peek()
-                            .is_some_and(|previous| previous.1);
-                    self.quote_settings
-                        .set(Some((settings.allow_quotes, dismissed)));
-                    self.quote_settings_failed.set(false);
-                }
-                Err(_) => self.quote_settings_failed.set(true),
-            }
+            let next = self.quote_settings.peek().complete(result);
+            self.quote_settings.set(next);
         });
     }
 
@@ -421,10 +466,15 @@ impl AppState {
             self.quote_notice_saving.set(false);
             match result {
                 Ok(()) => {
-                    self.quote_settings_epoch += 1;
-                    let allow = self.quote_settings.peek().is_none_or(|settings| settings.0);
-                    self.quote_settings.set(Some((allow, true)));
-                    self.refresh_quote_settings();
+                    let allow_quotes = self
+                        .quote_settings
+                        .peek()
+                        .cached()
+                        .is_none_or(|settings| settings.allow_quotes);
+                    self.load_quote_settings(Some(QuoteComposerSettings {
+                        allow_quotes,
+                        notice_dismissed: true,
+                    }));
                 }
                 Err(_) => self.quote_notice_error.set(true),
             }
@@ -479,27 +529,23 @@ impl AppState {
         }
     }
 
-    fn settings_epochs(self) -> (u64, u64) {
-        (
-            *self.default_visibility_epoch.peek(),
-            *self.mobile_primary_feed_epoch.peek(),
-        )
+    fn settings_epochs(self) -> SettingsEpochs {
+        SettingsEpochs {
+            default_visibility: *self.default_visibility_epoch.peek(),
+            mobile_primary_feed: *self.mobile_primary_feed_epoch.peek(),
+        }
     }
 
-    fn apply_settings(
-        mut self,
-        settings: UserSettings,
-        (visibility_epoch, mobile_feed_epoch): (u64, u64),
-    ) {
+    fn apply_settings(mut self, settings: UserSettings, epochs: SettingsEpochs) {
         self.follow_locked.set(settings.follow_locked);
         self.set_account(Some(settings.account));
         self.mode.set(settings.display_mode);
         self.appearance.set(settings.appearance);
         self.max_upload_bytes.set(settings.max_upload_bytes);
-        if *self.default_visibility_epoch.peek() == visibility_epoch {
+        if *self.default_visibility_epoch.peek() == epochs.default_visibility {
             self.set_default_visibility(settings.default_visibility);
         }
-        if *self.mobile_primary_feed_epoch.peek() == mobile_feed_epoch
+        if *self.mobile_primary_feed_epoch.peek() == epochs.mobile_primary_feed
             && *self.mobile_primary_feed.peek() != settings.mobile_primary_feed
         {
             self.mobile_primary_feed.set(settings.mobile_primary_feed);
@@ -1075,10 +1121,8 @@ pub fn App() -> Element {
                 .as_ref()
                 .and_then(|s| composer::last_scope(&s.account.id)),
         ),
-        quote_settings: Signal::new(None),
+        quote_settings: Signal::new(QuoteSettingsLoad::default()),
         quote_settings_epoch: Signal::new(0),
-        quote_settings_pending: Signal::new(false),
-        quote_settings_failed: Signal::new(false),
         quote_notice_saving: Signal::new(false),
         quote_notice_error: Signal::new(false),
 

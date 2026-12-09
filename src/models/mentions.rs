@@ -4,6 +4,10 @@ use super::note_html::{mention_acct, HtmlBlock, HtmlBody};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) const MAX_NOTE_MENTIONS: usize = 32;
+#[cfg(feature = "server")]
+pub(crate) const MAX_DIRECT_RECIPIENTS: usize = 32;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MentionMedia {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

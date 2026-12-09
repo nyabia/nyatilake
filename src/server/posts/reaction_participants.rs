@@ -1,5 +1,5 @@
 use crate::server::{
-    feeds::PAGE_SIZE,
+    feeds::{MAX_CURSOR_BYTES, PAGE_SIZE},
     note_access::{can_view_note_with, guest_profile_visible, visible_notes},
 };
 use crate::{
@@ -41,7 +41,7 @@ async fn page(
             "글 또는 리액션 식별자가 올바르지 않습니다.",
         ));
     }
-    if before.is_some_and(|id| !(1..=64).contains(&id.len())) {
+    if before.is_some_and(|id| !(1..=MAX_CURSOR_BYTES).contains(&id.len())) {
         return Err(auth::error(400, "페이지 위치가 올바르지 않습니다."));
     }
 

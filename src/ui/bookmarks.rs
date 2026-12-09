@@ -8,10 +8,50 @@ use super::{
     shared::{EmptyState, ErrorNotice, Loading},
     AppState, Route,
 };
-use crate::api::bookmarks;
+use crate::{api::bookmarks, models::bookmark_folders::BookmarkFolder};
 use dioxus::prelude::*;
 use lucide_dioxus::{FolderCog, FolderPlus};
 use std::rc::Rc;
+
+struct FolderSnapshot {
+    revision: u64,
+    result: Result<Vec<BookmarkFolder>, ServerFnError>,
+}
+
+impl FolderSnapshot {
+    async fn load(revision: u64, owner: String, note_id: Option<String>) -> Self {
+        Self {
+            revision,
+            result: bookmarks::folders(owner, note_id).await,
+        }
+    }
+
+    fn current(&self, revision: u64) -> Option<&Result<Vec<BookmarkFolder>, ServerFnError>> {
+        (self.revision == revision).then_some(&self.result)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FolderSelection {
+    All,
+    Unconfirmed,
+    Present,
+    Missing,
+}
+
+impl FolderSelection {
+    fn resolve(
+        id: Option<&str>,
+        current: Option<&Result<Vec<BookmarkFolder>, ServerFnError>>,
+    ) -> Self {
+        match (id, current) {
+            (None, _) => Self::All,
+            (Some(id), Some(Ok(items))) if items.iter().any(|item| item.id == id) => Self::Present,
+            (Some(_), Some(Ok(_))) => Self::Missing,
+            (Some(_), _) => Self::Unconfirmed,
+        }
+    }
+}
 
 #[component]
 pub(super) fn SavedNotes(folder: Option<String>) -> Element {
@@ -31,27 +71,22 @@ fn SavedByOwner(owner: String, folder: Option<String>) -> Element {
     let load_owner = owner.clone();
     let mut folders = use_resource(move || {
         let revision = (state.bookmark_revision)();
-        let request = bookmarks::folders(load_owner.clone(), None);
-        async move { (revision, request.await) }
+        FolderSnapshot::load(revision, load_owner.clone(), None)
     });
     let result = folders.read();
     let revision = (state.bookmark_revision)();
     let snapshot = result.as_ref();
-    let items = snapshot.and_then(|(_, result)| result.as_ref().ok());
+    let items = snapshot.and_then(|snapshot| snapshot.result.as_ref().ok());
     let current = snapshot
-        .filter(|(loaded, _)| *loaded == revision && !folders.pending())
-        .map(|(_, result)| result);
+        .and_then(|snapshot| snapshot.current(revision))
+        .filter(|_| !folders.pending());
     let has_folders = items.is_some_and(|items| !items.is_empty());
-    let selected = folder.as_ref().and_then(|id| {
-        current
-            .and_then(|result| result.as_ref().ok())
-            .map(|items| items.iter().any(|folder| &folder.id == id))
-    });
+    let selected = FolderSelection::resolve(folder.as_deref(), current);
     let route = use_route::<Route>();
     let router = router();
     let missing = match route {
         Route::BookmarkFolder { ref folder_id }
-            if selected == Some(false) && folder.as_ref() == Some(folder_id) =>
+            if selected == FolderSelection::Missing && folder.as_ref() == Some(folder_id) =>
         {
             Some(route)
         }
@@ -77,10 +112,11 @@ fn SavedByOwner(owner: String, folder: Option<String>) -> Element {
                             aria_haspopup: "dialog", aria_disabled: current.is_none(),
                             onmounted: move |event| trigger.set(Some(event.data())),
                             onclick: move |_| {
-                                if folders.peek().as_ref().is_some_and(|(loaded, result)| {
-                                    *loaded == *state.bookmark_revision.peek() && result.is_ok()
-                                }) {
-                                    state.bookmark_actions.open_folders(has_folders, trigger.peek().clone());
+                                if folders.pending() { return; }
+                                let snapshot = folders.peek();
+                                let revision = *state.bookmark_revision.peek();
+                                if let Some(Ok(items)) = snapshot.as_ref().and_then(|snapshot| snapshot.current(revision)) {
+                                    state.bookmark_actions.open_folders(!items.is_empty(), trigger.peek().clone());
                                 }
                             },
                             span { aria_hidden: "true",
@@ -109,7 +145,7 @@ fn SavedByOwner(owner: String, folder: Option<String>) -> Element {
                 ErrorNotice { message: err.to_string() }
                 button { r#type: "button", class: "button button-small", onclick: move |_| folders.restart(), {Message::BookmarksRetry.text()} }
             }
-            if folder.is_none() || selected == Some(true) {
+            if matches!(selected, FolderSelection::All | FolderSelection::Present) {
                 // A new folder or bookmark revision needs a fresh cursor stack and request.
                 for folder in [&folder] {
                     SavedPage { key: "{folder:?}:{revision}", owner: owner.clone(), folder: folder.clone() }
@@ -178,7 +214,23 @@ fn SavedPage(owner: String, folder: Option<String>) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::Route;
+    use super::{FolderSelection, FolderSnapshot, Route};
+
+    #[test]
+    fn only_a_current_successful_folder_list_can_prove_a_folder_missing() {
+        let snapshot = FolderSnapshot {
+            revision: 1,
+            result: Ok(Vec::new()),
+        };
+        assert_eq!(
+            FolderSelection::resolve(Some("folder"), snapshot.current(2)),
+            FolderSelection::Unconfirmed,
+        );
+        assert_eq!(
+            FolderSelection::resolve(Some("folder"), snapshot.current(1)),
+            FolderSelection::Missing,
+        );
+    }
 
     #[test]
     fn bookmark_urls_distinguish_all_and_two_folders() {

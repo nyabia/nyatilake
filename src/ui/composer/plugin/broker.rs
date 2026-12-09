@@ -2,10 +2,9 @@ use super::{
     attachment_limit_error, AttachmentActions, EditorCommand, EditorControls, Invocation,
     Workbench, UNAVAILABLE,
 };
-use crate::ui::{
-    composer::attachments::{PendingFile, MAX_ATTACHMENTS},
-    shared::bytes_label,
-    AppState,
+use crate::{
+    models::compose::MAX_ATTACHMENTS,
+    ui::{composer::attachments::PendingFile, shared::bytes_label, AppState},
 };
 use dioxus::prelude::*;
 use futures_util::future::{select, Either};

@@ -52,7 +52,7 @@ pub(super) fn use_deck_sync(
     let retry_viewer = viewer.clone();
     let retry = use_callback(move |_| {
         opened_as.set(access);
-        sync.retry(retry_viewer.clone(), access == DeckAccess::Desktop);
+        sync.retry(retry_viewer.clone(), access);
     });
     let submit_viewer = viewer.clone();
     let change = use_callback(move |change| sync.submit(submit_viewer.clone(), change));
@@ -66,7 +66,7 @@ pub(super) fn use_deck_sync(
             && matches!(*sync.phase.read(), Phase::Idle)
         {
             opened_as.set(access);
-            sync.read(viewer.clone(), access == DeckAccess::Desktop);
+            sync.read(viewer.clone(), access);
         }
     }));
     (sync, retry, change)
@@ -81,13 +81,13 @@ impl DeckSync {
         matches!(*self.phase.read(), Phase::LoadFailed)
     }
 
-    fn read(mut self, viewer: Viewer, migrate_legacy: bool) {
+    fn read(mut self, viewer: Viewer, access: DeckAccess) {
         if !viewer.current() {
             return;
         }
         self.phase.set(Phase::Reading);
         spawn(async move {
-            let result = load(&viewer, migrate_legacy).await;
+            let result = load(&viewer, access).await;
             if !viewer.current() {
                 return;
             }
@@ -179,12 +179,12 @@ impl DeckSync {
         }
     }
 
-    fn retry(mut self, viewer: Viewer, migrate_legacy: bool) {
+    fn retry(mut self, viewer: Viewer, access: DeckAccess) {
         let phase = self.phase.peek();
         match &*phase {
             Phase::LoadFailed => {
                 drop(phase);
-                self.read(viewer, migrate_legacy);
+                self.read(viewer, access);
             }
             Phase::RefreshFailed(pending) => {
                 let pending = pending.clone();
@@ -245,15 +245,21 @@ pub(super) fn SyncNotice(sync: DeckSync, retry: Callback<()>) -> Element {
     }
 }
 
-async fn load(viewer: &Viewer, migrate_legacy: bool) -> Result<SavedDeck, ServerFnError> {
+async fn load(viewer: &Viewer, access: DeckAccess) -> Result<SavedDeck, ServerFnError> {
     let receipt = api::settings::deck_layout(viewer.account.to_string()).await?;
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    if migrate_legacy && receipt.revision == 0 && viewer.current() {
+    if access == DeckAccess::Desktop && receipt.revision == 0 && viewer.current() {
         let Some((storage, key, layout)) = legacy_for(&viewer.account, &receipt.layout) else {
             return Ok(receipt);
         };
 
-        return match api::settings::save_deck_layout(viewer.account.to_string(), 0, layout).await {
+        return match api::settings::save_deck_layout(
+            viewer.account.to_string(),
+            receipt.revision,
+            layout,
+        )
+        .await
+        {
             Ok(saved) => {
                 let _ = storage.remove_item(&key);
                 Ok(saved)
@@ -265,7 +271,7 @@ async fn load(viewer: &Viewer, migrate_legacy: bool) -> Result<SavedDeck, Server
         };
     }
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    let _ = migrate_legacy;
+    let _ = access;
     Ok(receipt)
 }
 

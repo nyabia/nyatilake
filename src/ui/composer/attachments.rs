@@ -1,12 +1,11 @@
 use crate::{
-    models::note::Attachment,
+    models::{compose::MAX_ATTACHMENTS, note::Attachment},
     ui::{i18n, image_crop_source::stored_image_id, preview_url::PreviewUrl, shared::bytes_label},
 };
 use dioxus::{html::FileData, prelude::*};
 use lucide_dioxus::*;
 use std::{collections::HashSet, rc::Rc};
 
-pub(super) const MAX_ATTACHMENTS: usize = 4;
 pub(super) const MEDIA_ACCEPT: &str = ".png,.apng,.jpeg,.jpg,.webp,.gif,.mp4,.mov,.mkv,.webm,.ogg,.oga,.opus,.mp3,image/png,image/apng,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,video/x-matroska,audio/ogg,audio/opus,audio/mpeg";
 
 #[derive(Clone, Copy, PartialEq)]

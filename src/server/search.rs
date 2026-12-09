@@ -7,8 +7,8 @@ use super::{
 use crate::models::{
     account::{Account, AvatarSubject},
     search::{
-        MentionSuggestion, SearchKind, SearchResults, MENTION_SUGGESTION_LIMIT,
-        NOTE_SEARCH_URL_LIMIT,
+        MentionSuggestion, SearchKind, SearchResults, MAX_SEARCH_TERM_CHARS,
+        MENTION_SUGGESTION_LIMIT, NOTE_SEARCH_URL_LIMIT,
     },
 };
 use diesel::{
@@ -17,8 +17,11 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use url::Url;
+
+const MIN_SEARCH_TERM_CHARS: usize = 2;
+const MAX_SEARCH_WORDS: usize = 8;
 
 pub async fn find(
     viewer: &str,
@@ -33,15 +36,19 @@ pub async fn find(
         None
     };
     if url.is_none()
-        && (!(2..=100).contains(&term.trim_start_matches('@').chars().count())
-            || term.split_whitespace().count() > 8)
+        && (!(MIN_SEARCH_TERM_CHARS..=MAX_SEARCH_TERM_CHARS)
+            .contains(&term.trim_start_matches('@').chars().count())
+            || term.split_whitespace().nth(MAX_SEARCH_WORDS).is_some())
     {
         return Err(auth::error(
             400,
             "검색어는 2~100자, 여덟 단어 이내로 입력해 주세요.",
         ));
     }
-    if before.as_ref().is_some_and(|id| id.len() > 64) {
+    if before
+        .as_ref()
+        .is_some_and(|id| id.len() > feeds::MAX_CURSOR_BYTES)
+    {
         return Err(auth::error(400, "검색 위치가 올바르지 않습니다."));
     }
 
@@ -81,15 +88,18 @@ pub async fn find(
 
     let mut rows = query
         .order(accounts::id.desc())
-        .limit(21)
+        .limit(feeds::PAGE_SIZE + 1)
         .select(AccountRow::as_select())
         .load::<AccountRow>(&mut conn)
         .await
         .map_err(db::internal)?;
 
-    let more = rows.len() > 20;
-    rows.truncate(20);
-    let next_cursor = more.then(|| rows.last().expect("non-empty page").id.clone());
+    let next_cursor = if rows.len() > feeds::PAGE_SIZE as usize {
+        rows.truncate(feeds::PAGE_SIZE as usize);
+        rows.last().map(|row| row.id.clone())
+    } else {
+        None
+    };
 
     Ok(SearchResults {
         accounts: with_relationships(&mut conn, viewer, &rows).await?,
@@ -265,29 +275,15 @@ pub async fn suggest_mentions(
             accounts::id.asc(),
         ))
         .limit(MENTION_SUGGESTION_LIMIT as i64)
-        .select((
-            accounts::id,
-            accounts::username,
-            accounts::display_name,
-            accounts::host,
-            accounts::avatar_media_id,
-            accounts::extension_properties,
-        ))
-        .load::<(
-            String,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            serde_json::Value,
-        )>(&mut conn)
+        .select(MentionCandidate::as_select())
+        .load::<MentionCandidate>(&mut conn)
         .await
         .map_err(db::internal)?;
 
     let remote_ids: Vec<_> = rows
         .iter()
-        .filter(|(_, _, _, host, _, _)| host.is_some())
-        .map(|(id, _, _, _, _, _)| id.as_str())
+        .filter(|row| row.host.is_some())
+        .map(|row| row.id.as_str())
         .collect();
     let mut avatars =
         super::federation::actor::cached_avatar_urls(&mut conn, Some(viewer), &remote_ids)
@@ -295,37 +291,42 @@ pub async fn suggest_mentions(
             .map_err(db::internal)?;
     Ok(rows
         .into_iter()
-        .map(
-            |(id, username, display_name, host, avatar_media_id, properties)| {
-                let avatar_url = if host.is_some() {
-                    avatars.remove(&id)
-                } else {
-                    avatar_media_id.as_deref().map(super::accounts::media_url)
-                };
-                mention_suggestion(username, display_name, host, avatar_url, &properties)
-            },
-        )
+        .map(|row| row.into_suggestion(&mut avatars))
         .collect())
 }
 
-fn mention_suggestion(
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = accounts, check_for_backend(diesel::pg::Pg))]
+struct MentionCandidate {
+    id: String,
     username: String,
     display_name: String,
     host: Option<String>,
-    avatar_url: Option<String>,
-    properties: &serde_json::Value,
-) -> MentionSuggestion {
-    let avatar = AvatarSubject::new(
-        &username,
-        &display_name,
-        avatar_url,
-        host,
-        super::federation::properties::public_projection(properties),
-    );
-    MentionSuggestion {
-        username,
-        display_name,
-        avatar,
+    avatar_media_id: Option<String>,
+    extension_properties: serde_json::Value,
+}
+
+impl MentionCandidate {
+    fn into_suggestion(self, remote_avatars: &mut HashMap<String, String>) -> MentionSuggestion {
+        let avatar_url = if self.host.is_some() {
+            remote_avatars.remove(&self.id)
+        } else {
+            self.avatar_media_id
+                .as_deref()
+                .map(super::accounts::media_url)
+        };
+        let avatar = AvatarSubject::new(
+            &self.username,
+            &self.display_name,
+            avatar_url,
+            self.host,
+            super::federation::properties::public_projection(&self.extension_properties),
+        );
+        MentionSuggestion {
+            username: self.username,
+            display_name: self.display_name,
+            avatar,
+        }
     }
 }
 
@@ -354,18 +355,20 @@ mod tests {
 
     #[test]
     fn suggestion_preserves_public_avatar_properties_and_handle() {
-        let suggestion = mention_suggestion(
-            "Cat".into(),
-            "Cat".into(),
-            Some("example.test".into()),
-            None,
-            &serde_json::json!({
+        let suggestion = MentionCandidate {
+            id: "candidate".into(),
+            username: "Cat".into(),
+            display_name: "Cat".into(),
+            host: Some("example.test".into()),
+            avatar_media_id: None,
+            extension_properties: serde_json::json!({
                 "https://misskey-hub.net/ns#isCat": true,
                 "https://example.test/ns#decoration": "star",
                 "password_hash": "secret",
                 "https://example.test/ns#nested": {"secret": true}
             }),
-        );
+        }
+        .into_suggestion(&mut HashMap::new());
         assert_eq!(suggestion.handle(), "Cat@example.test");
         assert_eq!(
             suggestion

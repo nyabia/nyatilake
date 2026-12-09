@@ -1,4 +1,5 @@
 use super::{actor::FederatedActor, identity, receive};
+use crate::models::mentions::MAX_DIRECT_RECIPIENTS;
 use crate::server::{
     outbox, polls,
     schema::{
@@ -146,7 +147,7 @@ pub(super) async fn update(
             .limit(33)
             .load::<(String, Option<String>)>(conn)
             .await?;
-        if recipients.is_empty() || recipients.len() > 32 {
+        if recipients.is_empty() || recipients.len() > MAX_DIRECT_RECIPIENTS {
             return Ok(());
         }
         let object_to = [

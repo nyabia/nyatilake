@@ -3,7 +3,10 @@ use crate::{
     api,
     mfm_view::MfmPreview,
     models::{
-        compose::{CreateNote, PollDraft},
+        compose::{
+            CreateNote, PollDraft, MAX_ATTACHMENTS, MAX_ATTACHMENT_ALT_CHARS, MAX_NOTE_BODY_CHARS,
+            MAX_NOTE_CW_CHARS,
+        },
         mentions::mention_handles,
         note::{Attachment, Note, NoteRevision, ReplyParentSummary, Visibility},
     },
@@ -25,6 +28,7 @@ use autocomplete::*;
 use caret::textarea;
 use dioxus::prelude::*;
 use dioxus_primitives::dialog::{DialogContent, DialogDescription, DialogRoot, DialogTitle};
+use draft::DraftRecipients;
 pub use draft::{DraftState, DraftValues, RedraftSession};
 pub(super) use edit::EditSession;
 use lucide_dioxus::*;
@@ -87,6 +91,17 @@ const QUOTE_SCOPE_REQUIRED: &str =
     "인용은 공개 또는 홈으로만 게시할 수 있어요. 공개 범위를 직접 골라 주세요.";
 const NEW_SCOPE_REQUIRED: &str =
     "기본 공개 범위를 확인하지 못했어요. 게시하려면 공개 범위를 직접 골라 주세요.";
+static NOTE_BODY_LIMIT_LABEL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    if MAX_NOTE_BODY_CHARS < 1_000 {
+        MAX_NOTE_BODY_CHARS.to_string()
+    } else {
+        format!(
+            "{},{:03}",
+            MAX_NOTE_BODY_CHARS / 1_000,
+            MAX_NOTE_BODY_CHARS % 1_000
+        )
+    }
+});
 
 #[component]
 pub fn Composer(
@@ -384,20 +399,24 @@ pub fn Composer(
             completion.set(next);
         }
     });
-    let pick = use_callback(move |(value, token): (String, Option<Completion>)| {
+    let pick = use_callback(move |pick: SuggestionPick| {
         if input_disabled {
             return;
         }
         if let Some(next) = editor
             .peek()
             .as_deref()
-            .and_then(|editor| insert(editor, &value, token.as_ref()))
+            .and_then(|editor| pick.insert(editor))
         {
             set_editor_text.call(next);
         }
         suggestion_dismiss(completion, selected);
     });
     use_suggestion_keys(editor, completion, suggestions, selected, pick);
+    let suggestion_menu = current_suggestions(completion, suggestions);
+    let controlled_listbox = suggestion_menu.as_ref().map(|_| completion_id.clone());
+    let active_suggestion =
+        active_suggestion_id(&completion_id, suggestion_menu.as_deref(), selected);
 
     use_effect(move || {
         if modal_open.is_some_and(|open| !open()) || attachment_actions.active.read().is_some() {
@@ -449,6 +468,8 @@ pub fn Composer(
     });
 
     let count = editor_text.chars().count();
+    let over_body_limit = count > MAX_NOTE_BODY_CHARS;
+    let body_limit_label = NOTE_BODY_LIMIT_LABEL.as_str();
     let submit_reply = reply_to.clone();
     // Modal composers are keyed by account and parent; keep the restoration
     // context without cloning the parent note on every keystroke.
@@ -507,41 +528,30 @@ pub fn Composer(
             inline_origin.clone()
         };
 
-        let (recipient_handles, reply_recipient_handles) = if let Some(session) = &redraft {
-            let seed = session.seed.as_ref().map(|seed| &seed.input);
-            if draft_visibility == Visibility::Specified {
-                (
-                    seed.map(|input| input.recipient_handles.clone())
-                        .unwrap_or_default(),
-                    None,
-                )
-            } else {
-                (
-                    Vec::new(),
-                    seed.and_then(|input| input.reply_recipient_handles.clone()),
-                )
-            }
+        let recipients = if let Some(session) = &redraft {
+            session
+                .seed
+                .as_ref()
+                .map_or(DraftRecipients::Automatic, |seed| {
+                    DraftRecipients::from_seed(&seed.input, draft_visibility)
+                })
         } else if submit_reply.is_some() {
-            let Some(fields) = reply.peek().manual_recipient_fields(draft_visibility) else {
+            let Some(recipients) = reply
+                .peek()
+                .publication_recipients(draft_visibility, private_scope_change)
+            else {
                 error.set(Some(
                     "본문에 수신자를 멘션하거나 사람 아이콘에서 직접 지정해 주세요.".into(),
                 ));
                 return;
             };
-            if private_scope_change
-                && draft_visibility != Visibility::Specified
-                && fields.1.is_none()
-            {
-                (fields.0, Some(Vec::new()))
-            } else {
-                fields
-            }
+            recipients
         } else {
-            (Vec::new(), None)
+            DraftRecipients::Automatic
         };
         let draft_text = text.peek().clone();
         let draft_poll = poll.peek().clone();
-        let draft_cw = cw_open()
+        let draft_cw = (*cw_open.peek())
             .then(|| cw.peek().clone())
             .filter(|value| !value.trim().is_empty());
         let id = match &redraft {
@@ -557,26 +567,25 @@ pub fn Composer(
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         };
+        let quote_settings = state.quote_settings.peek();
         if draft_visibility.supports_quotes()
             && allow_quotes.peek().is_none()
-            && (state.quote_settings.peek().is_none()
-                || *state.quote_settings_pending.peek()
-                || *state.quote_settings_failed.peek())
+            && quote_settings.ready().is_none()
         {
             error.set(Some(Message::QuoteSettingsLoadFailed.text()));
             return;
         }
 
         let seed = redraft.as_ref().and_then(|session| session.seed.as_ref());
-        let input = CreateNote {
-            recipient_handles,
-            reply_recipient_handles,
+        let mut input = CreateNote {
             text: draft_text,
             quote_id: seed.map_or_else(|| submit_quote.clone(), |seed| seed.input.quote_id.clone()),
             allow_quotes: draft_visibility.supports_quotes().then(|| {
                 quote_choice(
                     *allow_quotes.peek(),
-                    (*state.quote_settings.peek()).map(|settings| settings.0),
+                    quote_settings
+                        .cached()
+                        .map(|settings| settings.allow_quotes),
                 )
             }),
             poll: draft_poll,
@@ -586,6 +595,8 @@ pub fn Composer(
             request_id: id,
             ..Default::default()
         };
+        recipients.apply(&mut input);
+        drop(quote_settings);
         quote_warning.set(false);
         let target = redraft.map_or_else(
             || publishing::Target::Create {
@@ -691,16 +702,16 @@ pub fn Composer(
         if Some(draft_visibility) != display_scope {
             return;
         }
-        let draft_text = text.peek().clone();
-        let draft_poll = poll.peek().clone();
+        let draft_text = text.peek();
+        let draft_poll = poll.peek();
         let usable_files = files.peek().iter().any(|file| !file.unavailable());
         if !reply.peek().has_body(&draft_text) && !usable_files && draft_poll.is_none() {
             error.set(Some("글을 쓰거나 파일을 첨부해 주세요.".into()));
             return;
         }
 
-        if draft_text.chars().count() > 5000 {
-            error.set(Some("글은 5,000자까지 쓸 수 있어요.".into()));
+        if draft_text.chars().count() > MAX_NOTE_BODY_CHARS {
+            error.set(Some(format!("글은 {body_limit_label}자까지 쓸 수 있어요.")));
             return;
         }
         if draft_poll
@@ -737,6 +748,8 @@ pub fn Composer(
             ));
             return;
         }
+        drop(draft_text);
+        drop(draft_poll);
         // Only the ordinary replacement needs the destructive warning; an
         // early deletion already told the writer the original is gone.
         let needs_warning = redraft.as_ref().is_some_and(|session| {
@@ -936,13 +949,20 @@ pub fn Composer(
         .as_ref()
         .map(|id| format!("{id}-{edit_loaded}"))
         .unwrap_or_default();
-    let quote_settings = (state.quote_settings)();
+    let quote_settings = state.quote_settings.read();
     let editor_allow_quotes = if edit_active {
         edit_session.and_then(|session| session.allow_quotes)
     } else {
         display_scope
             .filter(|scope| scope.supports_quotes())
-            .map(|_| quote_choice(allow_quotes(), quote_settings.map(|settings| settings.0)))
+            .map(|_| {
+                quote_choice(
+                    allow_quotes(),
+                    quote_settings
+                        .cached()
+                        .map(|settings| settings.allow_quotes),
+                )
+            })
     };
     let quote_target = edit_target.clone();
 
@@ -1056,7 +1076,7 @@ pub fn Composer(
                         }
                     }
                     if editor_cw_open {
-                        input { class: "cw-title-input", aria_label: "내용 경고 제목", placeholder: "내용 경고 제목", maxlength: "200", value: "{editor_cw}", disabled: input_disabled,
+                        input { class: "cw-title-input", aria_label: "내용 경고 제목", placeholder: "내용 경고 제목", maxlength: MAX_NOTE_CW_CHARS as i64, value: "{editor_cw}", disabled: input_disabled,
                             onmounted: move |event| {
                                 if focus_cw() {
                                     focus_cw.set(false);
@@ -1098,8 +1118,8 @@ pub fn Composer(
                                 }); }
                             },
                             aria_autocomplete: "list",
-                            aria_controls: current_suggestions(completion, suggestions).map(|_| completion_id.clone()),
-                            aria_activedescendant: active_suggestion_id(&completion_id, completion, suggestions, selected),
+                            aria_controls: controlled_listbox,
+                            aria_activedescendant: active_suggestion,
                             oninput: move |event| { set_editor_text.call(event.value()); suggest.call(()); },
                             onclick: move |_| suggest.call(()),
                             onpaste: paste,
@@ -1118,7 +1138,7 @@ pub fn Composer(
                                 }
                             },
                         }
-                        if let Some(menu) = current_suggestions(completion, suggestions) {
+                        if let Some(menu) = suggestion_menu {
                             SuggestionList {
                                 id: completion_id.clone(),
                                 menu,
@@ -1152,7 +1172,7 @@ pub fn Composer(
                                         if selected.unavailable() {
                                             small { class: "muted", role: "status", "이 서버에서 원본 첨부를 다시 쓸 수 없어요. 빼고 게시합니다." }
                                         } else {
-                                            input { aria_label: "첨부 설명 · {selected.name()}", placeholder: "첨부 설명 (선택)", value: "{selected.alt}", maxlength: "1500", disabled: input_disabled,
+                                            input { aria_label: "첨부 설명 · {selected.name()}", placeholder: "첨부 설명 (선택)", value: "{selected.alt}", maxlength: MAX_ATTACHMENT_ALT_CHARS as i64, disabled: input_disabled,
                                                 oninput: move |event| { if let Some(file) = files.write().get_mut(index) { file.alt = event.value(); } invalidate_request.call(()); }
                                             }
                                             label { class: "composer-checkbox sensitive-choice",
@@ -1247,8 +1267,7 @@ pub fn Composer(
                     {Message::QuotePermission.text()}
                 }
                 if quote_warning_visible(quote_warning(), checked,
-                    quote_settings.filter(|_| !(state.quote_settings_pending)() && !(state.quote_settings_failed)())
-                        .map(|settings| settings.1)) {
+                    quote_settings.ready().map(|settings| settings.notice_dismissed)) {
                     div { class: "composer-direct-hint quote-warning", role: "status",
                         span { {Message::QuoteWarning.text()} }
                         button { class: "text-button", r#type: "button", disabled: (state.quote_notice_saving)(),
@@ -1260,11 +1279,11 @@ pub fn Composer(
                         }
                     }
                 }
-                if quote_warning() && !checked && (state.quote_settings_pending)() {
+                if quote_warning() && !checked && quote_settings.pending() {
                     p { class: "composer-direct-hint", role: "status", {Message::QuoteSettingsLoading.text()} }
                 }
             }
-            if (state.quote_settings_failed)() {
+            if quote_settings.failed() {
                 div { class: "composer-direct-hint", role: "status",
                     span { {Message::QuoteSettingsLoadFailed.text()} }
                     button { class: "text-button", r#type: "button",
@@ -1326,7 +1345,7 @@ pub fn Composer(
                             aria_pressed: poll.read().is_some(), disabled: input_disabled,
                             onclick: move |_| {
                                 let next = poll.peek().is_none().then(|| PollDraft {
-                                    choices: vec![String::new(), String::new()],
+                                    choices: vec![String::new(); PollDraft::MIN_CHOICES],
                                     ..Default::default()
                                 });
                                 poll.set(next);
@@ -1337,7 +1356,7 @@ pub fn Composer(
                         }
                     }
 
-                    ComposerEmojiPicker { disabled: input_disabled, on_pick: move |shortcode| pick.call((shortcode, None)) }
+                    ComposerEmojiPicker { disabled: input_disabled, on_pick: move |shortcode| pick.call(SuggestionPick::AtCaret(shortcode)) }
                     if modal_open.is_none() {
                         button { class: "icon-button", r#type: "button", title: "미리보기", aria_label: "미리보기",
                             aria_pressed: preview(), onclick: move |_| toggle_preview.call(()), PanelsTopLeft {} }
@@ -1378,9 +1397,9 @@ pub fn Composer(
                             }
                         }
                     }
-                    small { class: if count > 5000 { "character-count over" } else { "character-count" }, "{count} / 5,000" }
+                    small { class: if over_body_limit { "character-count over" } else { "character-count" }, "{count} / {body_limit_label}" }
                     button { class: "button button-primary", r#type: "submit",
-                        disabled: input_disabled || count > 5000 || if edit_active {
+                        disabled: input_disabled || over_body_limit || if edit_active {
                             edit_conflict
                         } else {
                             display_scope.is_none()
@@ -1677,5 +1696,39 @@ mod scope_tests {
         assert!(!quote_warning_visible(true, false, None));
         assert!(!quote_warning_visible(true, false, Some(true)));
         assert!(quote_warning_visible(true, false, Some(false)));
+    }
+
+    #[test]
+    fn quote_refresh_preserves_cached_choice_on_error_and_dismissal_on_success() {
+        use crate::{models::compose::QuoteComposerSettings, ui::QuoteSettingsLoad};
+        use dioxus::prelude::ServerFnError;
+
+        let cached = QuoteComposerSettings {
+            allow_quotes: false,
+            notice_dismissed: true,
+        };
+        let refresh = QuoteSettingsLoad::Loading {
+            cached: Some(cached.clone()),
+            retrying: false,
+        };
+        let failed = refresh.complete(Err(ServerFnError::ServerError {
+            code: 500,
+            message: "refresh failed".into(),
+            details: None,
+        }));
+        assert_eq!(failed.cached(), Some(&cached));
+        assert!(failed.ready().is_none());
+
+        let refreshed = failed.complete(Ok(QuoteComposerSettings {
+            allow_quotes: true,
+            notice_dismissed: false,
+        }));
+        assert_eq!(
+            refreshed.ready(),
+            Some(&QuoteComposerSettings {
+                allow_quotes: true,
+                notice_dismissed: true
+            })
+        );
     }
 }

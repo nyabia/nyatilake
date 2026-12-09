@@ -1,4 +1,5 @@
 use super::FederatedActor;
+use crate::models::mentions::{MAX_DIRECT_RECIPIENTS, MAX_NOTE_MENTIONS};
 use crate::server::{
     direct,
     federation::{
@@ -81,7 +82,10 @@ pub(super) async fn collect(
             .filter(|a| activity_addresses.contains(a))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
-        ensure!(shared.len() <= 32, "too many specified recipients");
+        ensure!(
+            shared.len() <= MAX_DIRECT_RECIPIENTS,
+            "too many specified recipients"
+        );
         let accounts = direct::addressed_accounts(
             conn,
             &shared.into_iter().collect::<Vec<_>>(),
@@ -125,7 +129,7 @@ pub(super) async fn collect(
     legacy_mentions.sort();
     legacy_mentions.dedup();
     ensure!(
-        mention_ids.len() + legacy_mentions.len() <= 32,
+        mention_ids.len() + legacy_mentions.len() <= MAX_NOTE_MENTIONS,
         "too many local mentions"
     );
 

@@ -1,4 +1,5 @@
 use super::{live, same_origin, FederatedActor, NOTE_HTML_BYTE_LIMIT, NOTE_HTML_WIDTH};
+use crate::models::compose::MAX_NOTE_BODY_CHARS;
 use crate::server::{
     direct,
     federation::{
@@ -200,7 +201,10 @@ pub(in crate::server::federation) async fn create_note(
         quoted.as_deref(),
     )
     .await?;
-    ensure!(text.chars().count() <= 5000, "note text too long");
+    ensure!(
+        text.chars().count() <= MAX_NOTE_BODY_CHARS,
+        "note text too long"
+    );
 
     let pending = note
         .get("inReplyTo")

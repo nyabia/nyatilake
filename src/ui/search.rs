@@ -1,7 +1,7 @@
 use super::{feed::NoteCard, route_query, shared::*, Route};
 use crate::{
     api,
-    models::search::{SearchKind, SearchResults, NOTE_SEARCH_URL_LIMIT},
+    models::search::{SearchKind, SearchResults, MAX_SEARCH_TERM_CHARS, NOTE_SEARCH_URL_LIMIT},
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronRight, Globe};
@@ -16,7 +16,7 @@ fn search_input_limit(kind: SearchKind) -> usize {
     if kind == SearchKind::Notes {
         NOTE_SEARCH_URL_LIMIT
     } else {
-        100
+        MAX_SEARCH_TERM_CHARS
     }
 }
 

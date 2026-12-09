@@ -25,6 +25,7 @@ use uuid::Uuid;
 const REQUEST: &str = "https://w3id.org/fep/044f#QuoteRequest";
 const REQUEST_PATH: &str = "/ap/quote-requests/";
 const AS: &str = "https://www.w3.org/ns/activitystreams";
+const OWNED_ENDPOINT_BYTE_LIMIT: usize = 2048;
 
 pub(super) fn is_request(kind: &str) -> bool {
     matches!(kind, "QuoteRequest" | REQUEST)
@@ -44,7 +45,7 @@ fn object_id(v: &Value) -> anyhow::Result<&str> {
 // Never let a remote request redirect a reply or a signed fetch off the sender's origin.
 fn owned_endpoint(uri: &Url, owner: &Url) -> bool {
     uri.origin() == owner.origin()
-        && uri.as_str().len() <= 2048
+        && uri.as_str().len() <= OWNED_ENDPOINT_BYTE_LIMIT
         && (uri.scheme() == "https"
             || crate::server::config()
                 .federation_test_origins
@@ -389,24 +390,30 @@ pub(super) async fn withdraw(
     actor: &FederatedActor,
     stamp: &str,
 ) -> anyhow::Result<bool> {
+    #[derive(Queryable)]
+    struct QuoteRequest {
+        quote_id: String,
+        target_id: String,
+        state: String,
+    }
     let row = requests::table
         .filter(requests::issuer_id.eq(&actor.account_id))
         .filter(requests::approval_uri.eq(stamp))
         .select((requests::quote_id, requests::target_id, requests::state))
         .for_update()
-        .first::<(String, String, String)>(conn)
+        .first::<QuoteRequest>(conn)
         .await
         .optional()?;
-    let Some((quote, original, state)) = row else {
+    let Some(request) = row else {
         return Ok(false);
     };
-    if state == "accepted" {
+    if request.state == "accepted" {
         let author = notes::table
-            .find(&quote)
+            .find(&request.quote_id)
             .select(notes::author_id)
             .first::<String>(conn)
             .await?;
-        deny(conn, &quote, &original, &author).await?;
+        deny(conn, &request.quote_id, &request.target_id, &author).await?;
     }
     Ok(true)
 }

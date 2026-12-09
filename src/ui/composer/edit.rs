@@ -1,5 +1,5 @@
 use super::{api, server_status, AppState, Attachment, Note, NoteRevision, PendingFile};
-use crate::ui::i18n::Message;
+use crate::{models::compose::MAX_NOTE_BODY_CHARS, ui::i18n::Message};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -174,7 +174,7 @@ impl AppState {
             let Some(revision) = session.revision else {
                 return;
             };
-            if session.text.chars().count() > 5000 {
+            if session.text.chars().count() > MAX_NOTE_BODY_CHARS {
                 return;
             }
             session.error = None;

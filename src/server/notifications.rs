@@ -4,7 +4,7 @@ pub mod write;
 use super::{
     accounts::AccountRow,
     auth, db, emojis,
-    feeds::PAGE_SIZE,
+    feeds::{MAX_CURSOR_BYTES, PAGE_SIZE},
     note_access::visible_notes,
     note_row::NoteRow,
     posts::{
@@ -248,7 +248,7 @@ pub async fn notifications(
 ) -> Result<NotificationPage, ServerFnError> {
     let mut query = visible_notifications(viewer);
     if let Some(before) = before {
-        if before.len() > 64 {
+        if before.len() > MAX_CURSOR_BYTES {
             return Err(auth::error(400, "페이지 위치가 올바르지 않습니다."));
         }
         query = query.filter(notices::id.lt(before));

@@ -2,33 +2,40 @@ use super::{
     auth, db,
     federation::outgoing,
     note_access, outbox,
-    schema::{note_poll_votes, note_polls, poll_deadlines},
+    schema::{accounts, note_poll_votes, note_polls, notes, poll_deadlines},
 };
 use crate::models::compose::PollDraft;
 use chrono::{DateTime, Utc};
 use diesel::{
+    pg::Pg,
     prelude::*,
-    sql_types::{Array, Bool, Integer, Nullable, Text, Timestamptz},
+    query_builder::{AstPass, Query, QueryFragment, QueryId},
+    sql_types::{Integer, Text, Timestamptz},
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 use serde_json::json;
 use std::collections::HashSet;
 
-const MAX_CHOICES: usize = 10;
+const DURATION_SECONDS: std::ops::RangeInclusive<i64> = 1..=(10 * 365 * 24 * 60 * 60);
+const EXPIRY_BATCH_SIZE: i64 = 16;
+
+diesel::define_sql_function! {
+    fn clock_timestamp() -> Timestamptz;
+}
+
 pub(super) fn validate(poll: &PollDraft) -> Result<(), ServerFnError> {
-    if !(2..=MAX_CHOICES).contains(&poll.choices.len())
-        || poll
-            .choices
-            .iter()
-            .any(|v| v.trim().is_empty() || v.trim() != v || v.chars().count() > 50)
+    if !(PollDraft::MIN_CHOICES..=PollDraft::MAX_CHOICES).contains(&poll.choices.len())
+        || poll.choices.iter().any(|v| {
+            v.trim().is_empty() || v.trim() != v || v.chars().count() > PollDraft::MAX_CHOICE_CHARS
+        })
         || poll.choices.iter().collect::<HashSet<_>>().len() != poll.choices.len()
     {
         return Err(auth::error(400,"서로 다른 선택지를 2~10개 입력해 주세요. 각 선택지는 앞뒤 공백 없이 50자까지 쓸 수 있어요."));
     }
     if poll
         .expires_in_seconds
-        .is_some_and(|seconds| !(1..=315_360_000).contains(&seconds))
+        .is_some_and(|seconds| !DURATION_SECONDS.contains(&seconds))
     {
         return Err(auth::error(
             400,
@@ -46,7 +53,7 @@ pub(super) async fn create(
     let end = poll
         .expires_in_seconds
         .map(|s| Utc::now() + chrono::Duration::seconds(s));
-    let votes = &[0; MAX_CHOICES][..poll.choices.len()];
+    let votes = &[0; PollDraft::MAX_CHOICES][..poll.choices.len()];
     diesel::insert_into(note_polls::table)
         .values((
             note_polls::note_id.eq(id),
@@ -66,28 +73,73 @@ pub(super) enum Choice<'a> {
     RemoteName(&'a str),
 }
 
+enum LockedPolls<Q> {
+    Vote(Q),
+    Due(Q),
+}
+
+impl<Q: Query> Query for LockedPolls<Q> {
+    type SqlType = Q::SqlType;
+}
+
+impl<Q> QueryId for LockedPolls<Q> {
+    type QueryId = ();
+    const HAS_STATIC_QUERY_ID: bool = false;
+}
+
+impl<Q: QueryFragment<Pg>> QueryFragment<Pg> for LockedPolls<Q> {
+    fn walk_ast<'b>(&'b self, mut out: AstPass<'_, 'b, Pg>) -> QueryResult<()> {
+        // Diesel cannot name lock targets; the joined account must not be locked.
+        let (query, lock) = match self {
+            Self::Vote(query) => (query, " FOR UPDATE OF notes, note_polls"),
+            Self::Due(query) => (query, " FOR UPDATE OF notes, poll_deadlines SKIP LOCKED"),
+        };
+        // Match the previous uncached SQL, including custom plans for the batch limit.
+        out.unsafe_to_cache_prepared();
+        query.walk_ast(out.reborrow())?;
+        out.push_sql(lock);
+        Ok(())
+    }
+}
+
+#[derive(Queryable)]
+struct VotePoll {
+    choices: Vec<String>,
+    multiple: bool,
+    expires_at: Option<DateTime<Utc>>,
+    local: bool,
+}
+
+async fn lock_vote_poll(conn: &mut AsyncPgConnection, id: &str) -> QueryResult<VotePoll> {
+    LockedPolls::Vote(
+        notes::table
+            .inner_join(note_polls::table.on(note_polls::note_id.eq(notes::id)))
+            .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
+            .filter(notes::id.eq(id))
+            .filter(notes::deleted_at.is_null())
+            .select((
+                note_polls::choices,
+                note_polls::multiple,
+                note_polls::expires_at,
+                accounts::host.is_null(),
+            )),
+    )
+    .get_result(conn)
+    .await
+}
+
 pub(super) async fn vote(
     conn: &mut AsyncPgConnection,
     id: &str,
     voter: &str,
     choice: Choice<'_>,
 ) -> Result<(), ServerFnError> {
-    #[derive(QueryableByName)]
-    struct Poll {
-        #[diesel(sql_type=Array<Text>)]
-        choices: Vec<String>,
-        #[diesel(sql_type=Bool)]
-        multiple: bool,
-        #[diesel(sql_type=Nullable<Timestamptz>)]
-        expires_at: Option<DateTime<Utc>>,
-        #[diesel(sql_type=Bool)]
-        local: bool,
-    }
-
     let missing = || auth::error(404, "투표를 찾을 수 없습니다.");
-    #[expect(clippy::disallowed_methods, reason = "Diesel cannot restrict FOR UPDATE to notes and polls without locking the joined account")]
-    let p=diesel::sql_query("SELECT p.choices,p.multiple,p.expires_at,a.host IS NULL local FROM notes n JOIN note_polls p ON p.note_id=n.id JOIN accounts a ON a.id=n.author_id WHERE n.id=$1 AND n.deleted_at IS NULL FOR UPDATE OF n,p")
-        .bind::<Text,_>(id).get_result::<Poll>(conn).await.optional().map_err(db::internal)?.ok_or_else(missing)?;
+    let p = lock_vote_poll(conn, id)
+        .await
+        .optional()
+        .map_err(db::internal)?
+        .ok_or_else(missing)?;
     if !note_access::can_view_note_with(conn, Some(voter), id).await? {
         return Err(missing());
     }
@@ -158,8 +210,9 @@ pub(super) async fn vote(
             clippy::disallowed_methods,
             reason = "Diesel changesets cannot assign to a single array subscript"
         )]
-        let increment =
-            diesel::sql_query("UPDATE note_polls SET votes[$2+1]=votes[$2+1]+1 WHERE note_id=$1");
+        let increment = diesel::sql_query(
+            "UPDATE note_polls SET votes[$2 + 1] = votes[$2 + 1] + 1 WHERE note_id = $1",
+        );
         increment
             .bind::<Text, _>(id)
             .bind::<Integer, _>(idx)
@@ -177,27 +230,44 @@ pub(super) async fn changed(conn: &mut AsyncPgConnection, id: &str) -> Result<()
     outbox::emit_event(conn, "poll.changed", id, 1, json!({"note_id":id})).await
 }
 
+#[derive(Queryable)]
+struct DuePoll {
+    note_id: String,
+    local: bool,
+}
+
+async fn lock_due_polls(conn: &mut AsyncPgConnection) -> QueryResult<Vec<DuePoll>> {
+    LockedPolls::Due(
+        poll_deadlines::table
+            .inner_join(notes::table.on(notes::id.eq(poll_deadlines::note_id)))
+            .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
+            .filter(poll_deadlines::expires_at.le(clock_timestamp()))
+            .order(poll_deadlines::expires_at)
+            .limit(EXPIRY_BATCH_SIZE)
+            .select((poll_deadlines::note_id, accounts::host.is_null())),
+    )
+    .load(conn)
+    .await
+}
+
 pub(super) async fn expire() -> Result<(), ServerFnError> {
-    #[derive(QueryableByName)]
-    struct Due {
-        #[diesel(sql_type=Text)]
-        id: String,
-        #[diesel(sql_type=Bool)]
-        local: bool,
-    }
     let mut conn = db::connection().await?;
-    (*conn).transaction::<(),db::TransactionError,_>(async |conn|{
-        #[expect(clippy::disallowed_methods, reason = "the FOR UPDATE OF notes and deadlines lock must skip locked pairs without locking the joined account")]
-        let due=diesel::sql_query("SELECT d.note_id id,a.host IS NULL local FROM poll_deadlines d JOIN notes n ON n.id=d.note_id JOIN accounts a ON a.id=n.author_id WHERE d.expires_at<=clock_timestamp() ORDER BY d.expires_at LIMIT 16 FOR UPDATE OF n,d SKIP LOCKED")
-            .load::<Due>(conn).await.map_err(db::internal)?;
-        for item in due{
-            outbox::ensure_outbox_budget(conn).await?;
-            changed(conn,&item.id).await?;
-            if item.local {outgoing::enqueue_question_update(conn,&item.id).await?;}
-            diesel::delete(poll_deadlines::table.find(&item.id)).execute(conn).await.map_err(db::internal)?;
-        }
-        Ok(())
-    }).await.map_err(|e|e.0)
+    (*conn)
+        .transaction::<(), db::TransactionError, _>(async |conn| {
+            for poll in lock_due_polls(conn).await? {
+                outbox::ensure_outbox_budget(conn).await?;
+                changed(conn, &poll.note_id).await?;
+                if poll.local {
+                    outgoing::enqueue_question_update(conn, &poll.note_id).await?;
+                }
+                diesel::delete(poll_deadlines::table.find(&poll.note_id))
+                    .execute(conn)
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.0)
 }
 
 pub(super) fn render(object: &mut serde_json::Value, poll: crate::models::note::NotePoll) {
@@ -212,7 +282,6 @@ pub(super) fn render(object: &mut serde_json::Value, poll: crate::models::note::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::schema::{accounts, notes};
     use clap::Parser;
 
     #[tokio::test]
@@ -294,5 +363,144 @@ mod tests {
                 .unwrap(),
             [1],
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn poll_lock_targets_leave_accounts_unlocked_and_skip_busy_expiries() {
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        let mut admin = AsyncPgConnection::establish(&url).await.unwrap();
+        let schema = format!("poll_locks_{}", uuid::Uuid::new_v4().simple());
+        #[expect(clippy::disallowed_methods, reason = "DDL identifiers cannot be bound")]
+        diesel::sql_query(format!("CREATE SCHEMA {schema}"))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+
+        let mut url = url::Url::parse(&url).unwrap();
+        url.query_pairs_mut()
+            .append_pair("options", &format!("-csearch_path={schema}"));
+        db::migrate(url.to_string(), None).await.unwrap();
+        let mut locker = AsyncPgConnection::establish(url.as_str()).await.unwrap();
+        let mut worker = AsyncPgConnection::establish(url.as_str()).await.unwrap();
+        let ids = ["busy_note", "busy_deadline", "ready", "future"];
+
+        diesel::insert_into(accounts::table)
+            .values((
+                accounts::id.eq("author"),
+                accounts::username.eq("author"),
+                accounts::display_name.eq("Author"),
+                accounts::password_hash.eq("!"),
+            ))
+            .execute(&mut locker)
+            .await
+            .unwrap();
+        diesel::insert_into(notes::table)
+            .values(ids.map(|id| {
+                (
+                    notes::id.eq(id),
+                    notes::author_id.eq("author"),
+                    notes::audience_id.eq("author"),
+                    notes::text.eq(""),
+                    notes::visibility.eq("public"),
+                    notes::request_id.eq(id),
+                )
+            }))
+            .execute(&mut locker)
+            .await
+            .unwrap();
+        let draft = PollDraft {
+            choices: ["one", "two"].map(str::to_owned).into(),
+            multiple: false,
+            expires_in_seconds: None,
+        };
+        for id in ids {
+            create(&mut locker, id, &draft).await.unwrap();
+        }
+        let now = Utc::now();
+        diesel::insert_into(poll_deadlines::table)
+            .values(
+                ids.into_iter()
+                    .zip([-3, -2, -1, 60])
+                    .map(|(id, minutes)| {
+                        (
+                            poll_deadlines::note_id.eq(id),
+                            poll_deadlines::expires_at.eq(now + chrono::Duration::minutes(minutes)),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .execute(&mut locker)
+            .await
+            .unwrap();
+
+        locker.begin_test_transaction().await.unwrap();
+        accounts::table
+            .find("author")
+            .select(accounts::id)
+            .for_update()
+            .get_result::<String>(&mut locker)
+            .await
+            .unwrap();
+        notes::table
+            .find("busy_note")
+            .select(notes::id)
+            .for_update()
+            .get_result::<String>(&mut locker)
+            .await
+            .unwrap();
+        poll_deadlines::table
+            .find("busy_deadline")
+            .select(poll_deadlines::note_id)
+            .for_update()
+            .get_result::<String>(&mut locker)
+            .await
+            .unwrap();
+
+        worker.begin_test_transaction().await.unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "bound the test if a vote wrongly locks the account"
+        )]
+        diesel_async::SimpleAsyncConnection::batch_execute(
+            &mut worker,
+            "SET LOCAL lock_timeout = '2s'",
+        )
+        .await
+        .unwrap();
+        let vote = lock_vote_poll(&mut worker, "future").await;
+        let due = lock_due_polls(&mut worker).await;
+        let note_lock = notes::table
+            .find("future")
+            .select(notes::id)
+            .for_update()
+            .skip_locked()
+            .get_result::<String>(&mut locker)
+            .await
+            .optional();
+        let poll_lock = note_polls::table
+            .find("future")
+            .select(note_polls::note_id)
+            .for_update()
+            .skip_locked()
+            .get_result::<String>(&mut locker)
+            .await
+            .optional();
+        drop((worker, locker));
+
+        #[expect(clippy::disallowed_methods, reason = "DDL identifiers cannot be bound")]
+        diesel::sql_query(format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        assert!(vote.unwrap().local);
+        assert_eq!(note_lock.unwrap(), None);
+        assert_eq!(poll_lock.unwrap(), None);
+        let due = due.unwrap();
+        let [poll] = due.as_slice() else {
+            panic!("only the unlocked, expired poll should be claimed");
+        };
+        assert_eq!(poll.note_id, "ready");
+        assert!(poll.local);
     }
 }

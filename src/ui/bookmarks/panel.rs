@@ -1,6 +1,6 @@
 use super::{
     actions::{FolderMode, FolderPanel},
-    AppState, ErrorNotice, Loading, Message,
+    AppState, ErrorNotice, FolderSnapshot, Loading, Message,
 };
 use crate::{
     api::bookmarks,
@@ -9,6 +9,8 @@ use crate::{
 use dioxus::prelude::*;
 use lucide_dioxus::{Folder, X};
 use std::rc::Rc;
+
+const FOLDER_NAME_MAX_UTF16_UNITS: i64 = 96;
 
 #[component]
 pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
@@ -36,7 +38,7 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
         let note = load_note.clone();
         async move {
             match revision {
-                Some(revision) => Some((revision, bookmarks::folders(owner, note).await)),
+                Some(revision) => Some(FolderSnapshot::load(revision, owner, note).await),
                 None => None,
             }
         }
@@ -58,9 +60,8 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
                 .peek()
                 .as_ref()
                 .and_then(Option::as_ref)
-                .is_some_and(|(revision, result)| {
-                    *revision == *state.bookmark_revision.peek() && result.is_ok()
-                })
+                .and_then(|snapshot| snapshot.current(*state.bookmark_revision.peek()))
+                .is_some_and(Result::is_ok)
         {
             return;
         }
@@ -126,9 +127,10 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
     let result = folders.read();
     let current = result.as_ref().and_then(Option::as_ref);
     let stale =
-        !first && current.is_none_or(|(revision, _)| *revision != (state.bookmark_revision)());
+        !first && current.is_none_or(|snapshot| snapshot.revision != (state.bookmark_revision)());
+    let result = current.map(|snapshot| &snapshot.result);
     let locked = busy() || stale;
-    let show_pick_hint = filing && matches!(current, Some((_, Ok(items))) if !items.is_empty());
+    let show_pick_hint = filing && matches!(result, Some(Ok(items)) if !items.is_empty());
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     let opener = panel.trigger;
     rsx! {
@@ -161,8 +163,8 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
                     p { id: "bookmark-folder-hint", class: "bookmark-folder-hint", {Message::BookmarkPickHint.text()} }
                 }
                 if !first {
-                    match current {
-                        Some((_, Ok(items))) => rsx! {
+                    match result {
+                        Some(Ok(items)) => rsx! {
                             if !items.is_empty() {
                                 ul { class: "bookmark-folder-list", aria_busy: locked,
                                     for folder in items {
@@ -190,7 +192,7 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
                                 }
                             }
                         },
-                        Some((_, Err(err))) => rsx! {
+                        Some(Err(err)) => rsx! {
                             ErrorNotice { message: err.to_string() }
                             button { r#type: "button", class: "text-button", onclick: move |_| folders.restart(), {Message::BookmarksRetry.text()} }
                         },
@@ -205,7 +207,7 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
                 },
                     label { class: "bookmark-folder-field",
                         span { {Message::BookmarkNewName.text()} }
-                        input { r#type: "text", autofocus: first, required: true, maxlength: "96", pattern: ".*\\S.*",
+                        input { r#type: "text", autofocus: first, required: true, maxlength: FOLDER_NAME_MAX_UTF16_UNITS, pattern: ".*\\S.*",
                             readonly: busy(), value: "{name}", oninput: move |event| name.set(event.value())
                         }
                     }

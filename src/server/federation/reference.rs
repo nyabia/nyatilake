@@ -14,6 +14,8 @@ use serde_json::Value;
 use std::sync::Arc;
 use url::Url;
 
+const REFERENCE_URI_BYTE_LIMIT: usize = 2048;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReferenceKind {
     ReplyParent,
@@ -79,7 +81,7 @@ impl Missing {
 
     pub fn remote(uri: &str, kind: ReferenceKind) -> Option<Self> {
         let uri = Url::parse(uri).ok()?;
-        (uri.as_str().len() <= 2048
+        (uri.as_str().len() <= REFERENCE_URI_BYTE_LIMIT
             && uri.origin() != Url::parse(&origin()).ok()?.origin()
             && matches!(uri.scheme(), "http" | "https")
             && uri.username().is_empty()
@@ -227,7 +229,7 @@ pub(super) async fn lock_objects(
     let uris = uris
         .into_iter()
         .flatten()
-        .filter(|s| s.len() <= 2048 && !s.starts_with(&local))
+        .filter(|s| s.len() <= REFERENCE_URI_BYTE_LIMIT && !s.starts_with(&local))
         .collect::<Vec<_>>();
     #[expect(
         clippy::disallowed_methods,

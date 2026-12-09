@@ -1,5 +1,5 @@
-use super::{attachments::MAX_ATTACHMENTS, DraftState};
-use crate::{extensions::AttachmentAction, ui::AppState};
+use super::DraftState;
+use crate::{extensions::AttachmentAction, models::compose::MAX_ATTACHMENTS, ui::AppState};
 use dioxus::prelude::*;
 use dioxus_primitives::dialog::DialogTitle;
 use lucide_dioxus::*;

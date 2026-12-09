@@ -12,6 +12,7 @@ pub enum SearchKind {
     Notes,
 }
 
+pub(crate) const MAX_SEARCH_TERM_CHARS: usize = 100;
 pub(crate) const NOTE_SEARCH_URL_LIMIT: usize = 2048;
 #[cfg(feature = "server")]
 pub(crate) const MENTION_SUGGESTION_LIMIT: usize = 8;

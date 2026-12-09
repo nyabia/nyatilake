@@ -42,12 +42,24 @@ pub(super) async fn read(
         return Ok(HashMap::new());
     }
 
-    #[expect(clippy::disallowed_methods, reason = "Diesel cannot use the bound ID array as a FROM relation or construct each viewer ballot array from a correlated subquery")]
-    let rows=diesel::sql_query("SELECT ids.id,h.title,p.choices,p.votes,p.multiple,p.expires_at,coalesce(p.totals_hidden,false) totals_hidden,
-        ARRAY(SELECT b.choice FROM note_poll_votes b WHERE b.note_id=p.note_id AND b.account_id=$2) AS mine
-        FROM unnest($1::text[]) ids(id) LEFT JOIN note_history h ON h.note_id=ids.id
-        LEFT JOIN note_polls p ON p.note_id=ids.id WHERE h.title IS NOT NULL OR p.note_id IS NOT NULL")
-        .bind::<Array<Text>,_>(ids).bind::<Nullable<Text>,_>(viewer).load::<Row>(conn).await?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a bound ID relation drives indexed title/poll joins and a correlated ballot array in one snapshot"
+    )]
+    let rows = diesel::sql_query(
+        "SELECT ids.id, h.title, p.choices, p.votes, p.multiple, p.expires_at,
+                coalesce(p.totals_hidden, false) AS totals_hidden,
+                ARRAY(SELECT b.choice FROM note_poll_votes b
+                      WHERE b.note_id = p.note_id AND b.account_id = $2) AS mine
+         FROM unnest($1::text[]) AS ids(id)
+         LEFT JOIN note_history h ON h.note_id = ids.id
+         LEFT JOIN note_polls p ON p.note_id = ids.id
+         WHERE h.title IS NOT NULL OR p.note_id IS NOT NULL",
+    )
+    .bind::<Array<Text>, _>(ids)
+    .bind::<Nullable<Text>, _>(viewer)
+    .load::<Row>(conn)
+    .await?;
 
     Ok(rows
         .into_iter()
@@ -80,11 +92,16 @@ pub(super) async fn read(
         .collect())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a data-modifying CTE deletes both rows atomically while reporting only the poll deletion count"
+)]
 pub(super) async fn clear(conn: &mut AsyncPgConnection, id: &str) -> QueryResult<usize> {
-    #[expect(clippy::disallowed_methods, reason = "a data-modifying CTE deletes both rows atomically while reporting only the poll deletion count")]
-    let deleted = diesel::sql_query("WITH removed AS (DELETE FROM note_history WHERE note_id=$1) DELETE FROM note_polls WHERE note_id=$1")
-        .bind::<Text, _>(id)
-        .execute(conn)
-        .await?;
-    Ok(deleted)
+    diesel::sql_query(
+        "WITH removed AS (DELETE FROM note_history WHERE note_id = $1)
+         DELETE FROM note_polls WHERE note_id = $1",
+    )
+    .bind::<Text, _>(id)
+    .execute(conn)
+    .await
 }

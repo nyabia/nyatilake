@@ -1,4 +1,7 @@
-use super::{publication::store_mentions, thread::note_for_url};
+use super::{
+    publication::{check_body_size, check_mention_count, store_mentions, MentionNotifications},
+    thread::note_for_url,
+};
 use crate::models::note::{NoteRevision, NoteRevisions};
 use crate::server::accounts::UserRow;
 use crate::server::{
@@ -17,14 +20,23 @@ use dioxus::prelude::ServerFnError;
 
 const HISTORY_PAGE_SIZE: usize = 20;
 
-fn revision_row(
-    (revision, at, body, cw): (i32, DateTime<Utc>, String, Option<String>),
-) -> NoteRevision {
-    NoteRevision {
-        revision,
-        revised_at: at.to_rfc3339(),
-        body,
-        cw,
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = rev, check_for_backend(diesel::pg::Pg))]
+struct RevisionRow {
+    revision: i32,
+    revised_at: DateTime<Utc>,
+    body: String,
+    cw: Option<String>,
+}
+
+impl From<RevisionRow> for NoteRevision {
+    fn from(row: RevisionRow) -> Self {
+        Self {
+            revision: row.revision,
+            revised_at: row.revised_at.to_rfc3339(),
+            body: row.body,
+            cw: row.cw,
+        }
     }
 }
 
@@ -46,18 +58,19 @@ pub(crate) async fn history(
             let mut rows = query
                 .order(rev::revision.desc())
                 .limit((HISTORY_PAGE_SIZE + 1) as i64)
-                .select((rev::revision, rev::revised_at, rev::body, rev::cw))
-                .load::<(i32, DateTime<Utc>, String, Option<String>)>(conn)
+                .select(RevisionRow::as_select())
+                .load::<RevisionRow>(conn)
                 .await?;
             let older_neighbor = if rows.len() > HISTORY_PAGE_SIZE {
-                rows.pop().map(revision_row)
+                rows.pop().map(NoteRevision::from)
             } else {
                 None
             };
             let next_before = older_neighbor
                 .as_ref()
-                .map(|_| rows[HISTORY_PAGE_SIZE - 1].0);
-            let mut items: Vec<_> = rows.into_iter().map(revision_row).collect();
+                .and(rows.last())
+                .map(|row| row.revision);
+            let mut items: Vec<_> = rows.into_iter().map(NoteRevision::from).collect();
             if items.is_empty() && before.is_none() {
                 items.push(NoteRevision {
                     revision: 0,
@@ -170,16 +183,6 @@ pub(in crate::server) async fn replace_locked(
     Ok(())
 }
 
-fn check_size(body: &str, cw: Option<&str>) -> Result<(), ServerFnError> {
-    if body.chars().count() > 5000 || cw.is_some_and(|s| s.chars().count() > 200) {
-        return Err(auth::error(
-            400,
-            "본문은 5000자, 내용 경고는 200자까지 작성할 수 있습니다.",
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) async fn edit(
     user: &UserRow,
     id: String,
@@ -189,7 +192,7 @@ pub(crate) async fn edit(
     allow_quotes: Option<bool>,
 ) -> Result<(), ServerFnError> {
     let cw = cw.filter(|s| !s.is_empty());
-    check_size(&body, cw.as_deref())?;
+    check_body_size(&body, cw.as_deref())?;
     let execution = if !body.is_empty() {
         let mut conn = db::connection().await?;
         let previous = notes::table
@@ -217,7 +220,7 @@ pub(crate) async fn edit(
         drop(conn);
         if previous != body {
             let execution = text_plugin::prepare(user, &mut body).await?;
-            check_size(&body, cw.as_deref())?;
+            check_body_size(&body, cw.as_deref())?;
             execution
         } else {
             None
@@ -319,13 +322,11 @@ pub(super) async fn edit_locked(
     if body_changed {
         let mut handles = crate::models::mentions::mention_handles(body);
         crate::server::direct::normalize_handles(&mut handles);
-        if handles.len() > 32 {
-            return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다.").into());
-        }
+        check_mention_count(&handles)?;
         diesel::delete(note_mentions::table.filter(note_mentions::note_id.eq(id)))
             .execute(conn)
             .await?;
-        store_mentions(conn, id, user_id, &handles, None).await?;
+        store_mentions(conn, id, user_id, &handles, MentionNotifications::Silent).await?;
     }
     outgoing::enqueue_edited(conn, id, at).await?;
     Ok(())

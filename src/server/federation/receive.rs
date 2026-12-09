@@ -24,6 +24,8 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
+const AUDIENCE_RECIPIENT_LIMIT: usize = 256;
+
 fn object_id(value: &Value) -> anyhow::Result<&str> {
     value
         .as_str()
@@ -66,13 +68,18 @@ async fn record(
         .execute(conn)
         .await?;
     if inserted == 0 {
+        #[derive(Queryable)]
+        struct Receipt {
+            actor_id: String,
+            digest: String,
+        }
         let existing = federation_receipts::table
             .filter(federation_receipts::activity_uri.eq(id))
             .select((federation_receipts::actor_id, federation_receipts::digest))
-            .get_result::<(String, String)>(conn)
+            .get_result::<Receipt>(conn)
             .await?;
         ensure!(
-            existing.0 == actor.account_id && existing.1 == digest,
+            existing.actor_id == actor.account_id && existing.digest == digest,
             "activity id reused with different content"
         );
     }
@@ -361,7 +368,7 @@ pub(super) fn addressed(value: &Value, field: &str) -> anyhow::Result<Vec<String
     match value.get(field) {
         None => Ok(vec![]),
         Some(Value::String(s)) => Ok(vec![s.clone()]),
-        Some(Value::Array(v)) if v.len() <= 256 => v
+        Some(Value::Array(v)) if v.len() <= AUDIENCE_RECIPIENT_LIMIT => v
             .iter()
             .map(|v| v.as_str().map(str::to_owned).context("invalid address"))
             .collect(),
@@ -534,6 +541,12 @@ async fn delete_note(
         .optional()?
         .context("unknown or foreign object")?;
 
+    #[derive(Queryable)]
+    struct DeletedNote {
+        pure_renote: bool,
+        renote_of: Option<String>,
+    }
+
     let deleted = diesel::update(
         notes::table
             .filter(notes::id.eq(&id))
@@ -546,19 +559,19 @@ async fn delete_note(
         notes::version.eq(notes::version + 1),
     ))
     .returning((notes::pure_renote, notes::renote_of))
-    .get_result::<(bool, Option<String>)>(conn)
+    .get_result::<DeletedNote>(conn)
     .await
     .optional()?;
-    if let Some((pure, original)) = deleted {
+    if let Some(deleted) = deleted {
         crate::server::profile_pins::note_deleted(conn, &actor.account_id, &id)
             .await
             .map_err(|_| super::inbox::Retryable)?;
-        if let Some(original) = original {
+        if let Some(original) = deleted.renote_of {
             notifications::write::retract_share_notice(
                 conn,
                 &id,
                 &actor.account_id,
-                pure,
+                deleted.pure_renote,
                 &original,
             )
             .await

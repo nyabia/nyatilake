@@ -1,12 +1,23 @@
 use super::note::{Attachment, Visibility};
 use serde::{Deserialize, Serialize};
 
+pub(crate) const MAX_NOTE_BODY_CHARS: usize = 5_000;
+pub(crate) const MAX_NOTE_CW_CHARS: usize = 200;
+pub(crate) const MAX_ATTACHMENTS: usize = 4;
+pub(crate) const MAX_ATTACHMENT_ALT_CHARS: usize = 1_500;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PollDraft {
     pub choices: Vec<String>,
     #[serde(default)]
     pub multiple: bool,
     pub expires_in_seconds: Option<i64>,
+}
+
+impl PollDraft {
+    pub(crate) const MIN_CHOICES: usize = 2;
+    pub(crate) const MAX_CHOICES: usize = 10;
+    pub(crate) const MAX_CHOICE_CHARS: usize = 50;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

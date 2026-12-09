@@ -17,6 +17,7 @@ use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
 pub(super) const PAGE_SIZE: i64 = 20;
+pub(super) const MAX_CURSOR_BYTES: usize = 64;
 
 pub(super) async fn page(
     conn: &mut AsyncPgConnection,
@@ -34,7 +35,7 @@ async fn page_rows(
     before: Option<String>,
 ) -> Result<Vec<NoteRow>, ServerFnError> {
     if let Some(before) = before {
-        if before.len() > 64 {
+        if before.len() > MAX_CURSOR_BYTES {
             return Err(auth::error(400, "페이지 위치가 올바르지 않습니다."));
         }
         query = query.filter(notes::id.lt(before));
@@ -168,7 +169,11 @@ pub async fn feed_as(
     ceiling: Option<String>,
     user: UserRow,
 ) -> Result<FeedPage, ServerFnError> {
-    if before.iter().chain(&ceiling).any(|id| id.len() > 64) {
+    if before
+        .iter()
+        .chain(&ceiling)
+        .any(|id| id.len() > MAX_CURSOR_BYTES)
+    {
         return Err(auth::error(400, "페이지 위치가 올바르지 않습니다."));
     }
     let mut conn = db::connection().await?;

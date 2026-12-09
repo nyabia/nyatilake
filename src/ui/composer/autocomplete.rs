@@ -14,6 +14,10 @@ use dioxus::prelude::*;
 use std::rc::Rc;
 
 const LIMIT: usize = 5;
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+const MAX_COMPLETION_QUERY_BYTES: usize = 254;
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+const MENTION_DEBOUNCE_MS: u32 = 120;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
@@ -79,7 +83,12 @@ impl Suggestion {
     }
 }
 
-type SuggestionMenu = (Completion, Vec<Suggestion>);
+#[derive(PartialEq)]
+pub(super) struct SuggestionMenu {
+    token: Completion,
+    choices: Vec<Suggestion>,
+}
+
 type Menu = Option<Rc<SuggestionMenu>>;
 
 #[derive(Clone, Copy)]
@@ -97,7 +106,26 @@ impl SuggestionResults {
     }
 }
 
-type PickSuggestion = EventHandler<(String, Option<Completion>)>;
+pub(super) enum SuggestionPick {
+    AtCaret(String),
+    FromMenu {
+        menu: Rc<SuggestionMenu>,
+        index: usize,
+    },
+}
+
+impl SuggestionPick {
+    pub(super) fn insert(self, editor: &MountedData) -> Option<String> {
+        match self {
+            Self::AtCaret(value) => insert(editor, &value, None),
+            Self::FromMenu { menu, index } => {
+                insert(editor, &menu.choices[index].value(), Some(&menu.token))
+            }
+        }
+    }
+}
+
+type PickSuggestion = EventHandler<SuggestionPick>;
 
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
 fn completion_at(text: &str, caret: u32) -> Option<Completion> {
@@ -173,7 +201,7 @@ fn completion_at(text: &str, caret: u32) -> Option<Completion> {
     let mfm = matches!(kind, CompletionKind::Mfm { .. });
     let marker_len = if mfm { 2 } else { 1 };
     let query = &text[start + marker_len..cursor];
-    if query.len() > 254 || (query.is_empty() && !mfm) {
+    if query.len() > MAX_COMPLETION_QUERY_BYTES || (query.is_empty() && !mfm) {
         return None;
     }
     Some(Completion {
@@ -241,11 +269,7 @@ pub(super) fn current_completion(_editor: &MountedData) -> Option<Completion> {
     None
 }
 
-pub(super) fn insert(
-    _editor: &MountedData,
-    _value: &str,
-    _token: Option<&Completion>,
-) -> Option<String> {
+fn insert(_editor: &MountedData, _value: &str, _token: Option<&Completion>) -> Option<String> {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
         let editor = textarea(_editor)?;
@@ -401,14 +425,14 @@ fn mfm_choices(query: &str) -> Vec<Suggestion> {
 
 async fn fetch_mentions(token: Completion) -> Menu {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    gloo_timers::future::TimeoutFuture::new(120).await;
+    gloo_timers::future::TimeoutFuture::new(MENTION_DEBOUNCE_MS).await;
     let choices = api::search::suggest_mention_accounts(token.query.clone())
         .await
         .ok()?
         .into_iter()
         .map(|account| Suggestion::Account(Box::new(account)))
         .collect::<Vec<_>>();
-    (!choices.is_empty()).then(|| Rc::new((token, choices)))
+    (!choices.is_empty()).then(|| Rc::new(SuggestionMenu { token, choices }))
 }
 
 pub(super) fn use_completion_suggestions(
@@ -451,7 +475,12 @@ pub(super) fn use_completion_suggestions(
             }
             CompletionKind::Mfm { .. } => mfm_choices(&token.query),
         };
-        (!choices.is_empty()).then(|| Rc::new((token.clone(), choices)))
+        (!choices.is_empty()).then(|| {
+            Rc::new(SuggestionMenu {
+                token: token.clone(),
+                choices,
+            })
+        })
     });
     SuggestionResults {
         mentions,
@@ -470,7 +499,7 @@ pub(super) fn current_suggestions(
         CompletionKind::Account => suggestions.mentions.read().as_ref()?.clone(),
         CompletionKind::Emoji | CompletionKind::Mfm { .. } => (suggestions.local)(),
     };
-    menu.filter(|menu| menu.0 == *token)
+    menu.filter(|menu| menu.token == *token)
 }
 
 pub(super) fn suggestion_dismiss(
@@ -485,13 +514,12 @@ pub(super) fn suggestion_dismiss(
 
 pub(super) fn active_suggestion_id(
     id: &str,
-    completion: Signal<Option<Completion>>,
-    suggestions: SuggestionResults,
+    menu: Option<&SuggestionMenu>,
     selected: Signal<Option<usize>>,
 ) -> Option<String> {
-    let menu = current_suggestions(completion, suggestions)?;
+    let menu = menu?;
     selected()
-        .filter(|&index| index < menu.1.len())
+        .filter(|&index| index < menu.choices.len())
         .map(|index| format!("{id}-{index}"))
 }
 
@@ -567,7 +595,7 @@ impl SuggestionKeys {
                 let Some(menu) = current_suggestions(completion, suggestions) else {
                     return;
                 };
-                let (token, choices) = menu.as_ref();
+                let SuggestionMenu { token, choices } = menu.as_ref();
                 let current = (*selected.peek()).filter(|&index| index < choices.len());
                 let last = choices.len() - 1;
                 let forward = || Some(current.map_or(0, |index| (index + 1) % choices.len()));
@@ -578,10 +606,10 @@ impl SuggestionKeys {
                     "ArrowUp" => selected.set(backward()),
                     "ArrowRight" if token.is_emoji() => selected.set(forward()),
                     "ArrowLeft" if token.is_emoji() => selected.set(backward()),
-                    "Enter" | "Tab" => pick.call((
-                        choices[current.unwrap_or_default()].value(),
-                        Some(token.clone()),
-                    )),
+                    "Enter" | "Tab" => pick.call(SuggestionPick::FromMenu {
+                        menu,
+                        index: current.unwrap_or_default(),
+                    }),
                     _ => return,
                 }
                 event.prevent_default();
@@ -615,7 +643,7 @@ pub(super) fn SuggestionList(
     #[props(!optional)] selected: Option<usize>,
     on_pick: PickSuggestion,
 ) -> Element {
-    let (token, choices) = menu.as_ref();
+    let SuggestionMenu { token, choices } = menu.as_ref();
     let emoji = token.is_emoji();
     let local_host = if token.kind == CompletionKind::Account {
         local_domain()
@@ -641,7 +669,7 @@ pub(super) fn SuggestionList(
             aria_orientation: if emoji { "horizontal" } else { "vertical" },
             onmounted: place,
             for (index, choice) in choices.iter().enumerate() {
-                { let value = choice.value(); let token = token.clone();
+                { let value = choice.value(); let menu = Rc::clone(&menu);
                 let label = match choice {
                     Suggestion::Custom(_) => Some(format!("{value} · {custom_label}")),
                     Suggestion::Unicode { emoji, name } => Some(format!("{emoji} · {name} · {unicode_label}")),
@@ -651,7 +679,7 @@ pub(super) fn SuggestionList(
                     li { key: "{value}", id: "{id}-{index}", role: "option", aria_selected: Some(index) == selected,
                         aria_label: label,
                         onpointerdown: move |event| event.prevent_default(),
-                        onclick: move |_| on_pick.call((value.clone(), Some(token.clone()))),
+                        onclick: move |_| on_pick.call(SuggestionPick::FromMenu { menu: Rc::clone(&menu), index }),
                         match choice {
                             Suggestion::Account(account) => rsx! {
                                 SuggestionAvatar { subject: account.avatar.clone() }

@@ -7,6 +7,7 @@ use super::{
     },
     sql::{federation_contact_allowed, federation_has_rule, lower},
 };
+use crate::models::mentions::MAX_DIRECT_RECIPIENTS;
 use diesel::{
     dsl::{exists, not},
     prelude::*,
@@ -108,7 +109,7 @@ pub(super) async fn select(
     handles: &[String],
     parent: Option<&str>,
 ) -> Result<Vec<String>, ServerFnError> {
-    select_scoped(conn, author, handles, parent, None, false).await
+    select_scoped(conn, author, handles, RecipientScope::Direct { parent }).await
 }
 
 pub(super) async fn select_reply(
@@ -117,21 +118,33 @@ pub(super) async fn select_reply(
     handles: &[String],
     audience: Option<&str>,
 ) -> Result<Vec<String>, ServerFnError> {
-    select_scoped(conn, author, handles, None, audience, true).await
+    select_scoped(
+        conn,
+        author,
+        handles,
+        RecipientScope::Reply {
+            followers_of: audience,
+        },
+    )
+    .await
+}
+
+enum RecipientScope<'a> {
+    Direct { parent: Option<&'a str> },
+    Reply { followers_of: Option<&'a str> },
 }
 
 async fn select_scoped(
     conn: &mut AsyncPgConnection,
     author: &str,
     handles: &[String],
-    parent: Option<&str>,
-    followers_of: Option<&str>,
-    allow_empty: bool,
+    scope: RecipientScope<'_>,
 ) -> Result<Vec<String>, ServerFnError> {
-    let members = if let Some(parent) = parent {
-        participants(conn, parent).await.map_err(db::internal)?
-    } else {
-        vec![]
+    let members = match scope {
+        RecipientScope::Direct {
+            parent: Some(parent),
+        } => Some(participants(conn, parent).await.map_err(db::internal)?),
+        _ => None,
     };
 
     let selected: BTreeSet<_> = handles
@@ -139,20 +152,23 @@ async fn select_scoped(
         .map(|s| s.trim().trim_start_matches('@').to_ascii_lowercase())
         .collect();
 
-    if selected.len() > 32
+    if selected.len() > MAX_DIRECT_RECIPIENTS
         || selected
             .iter()
             .any(|h| h.is_empty() || h.len() > nyatilake_mfm::MAX_ACCT_BYTES)
     {
         return Err(auth::error(
             400,
-            "수신자는 정확한 계정 주소로 32명까지 지정할 수 있습니다.",
+            format!(
+                "수신자는 정확한 계정 주소로 {MAX_DIRECT_RECIPIENTS}명까지 지정할 수 있습니다."
+            ),
         ));
     }
 
     let ids: Vec<String> = if selected.is_empty() {
         members
             .iter()
+            .flatten()
             .filter(|id| id.as_str() != author)
             .cloned()
             .collect()
@@ -191,14 +207,19 @@ async fn select_scoped(
         rows.into_iter().map(|(id, _)| id).collect()
     };
 
-    if (!allow_empty && ids.is_empty()) || ids.len() > 32 {
+    if (matches!(scope, RecipientScope::Direct { .. }) && ids.is_empty())
+        || ids.len() > MAX_DIRECT_RECIPIENTS
+    {
         return Err(auth::error(
             400,
-            "다이렉트 글을 받을 계정을 1~32명 멘션해 주세요.",
+            format!("다이렉트 글을 받을 계정을 1~{MAX_DIRECT_RECIPIENTS}명 멘션해 주세요."),
         ));
     }
 
-    if parent.is_some() && ids.iter().any(|id| !members.contains(id)) {
+    if members
+        .as_ref()
+        .is_some_and(|members| ids.iter().any(|id| !members.contains(id)))
+    {
         return Err(auth::error(
             403,
             "원래 수신 범위 안에서만 보낼 수 있습니다.",
@@ -208,7 +229,10 @@ async fn select_scoped(
     if ids.is_empty() {
         return Ok(ids);
     }
-    if let Some(audience) = followers_of {
+    if let RecipientScope::Reply {
+        followers_of: Some(audience),
+    } = scope
+    {
         let members = crate::server::schema::follows::table
             .filter(crate::server::schema::follows::followee_id.eq(audience))
             .select(crate::server::schema::follows::follower_id);

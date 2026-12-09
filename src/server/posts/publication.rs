@@ -1,8 +1,11 @@
 use super::{hydration::hydrate, redraft, renotes::lock_renote_pair};
 use crate::{
     models::{
-        compose::{CreateNote, QuoteComposerSettings},
-        mentions::{mention_handles, reply_text_handles},
+        compose::{
+            CreateNote, QuoteComposerSettings, MAX_ATTACHMENTS, MAX_ATTACHMENT_ALT_CHARS,
+            MAX_NOTE_BODY_CHARS, MAX_NOTE_CW_CHARS,
+        },
+        mentions::{mention_handles, reply_text_handles, MAX_DIRECT_RECIPIENTS, MAX_NOTE_MENTIONS},
         note::{Note, Visibility},
     },
     server::{
@@ -148,9 +151,7 @@ pub(super) async fn prepare_recipients(
     if let Some(sender) = &sender {
         mentions.retain(|handle| handle != sender);
     }
-    if mentions.len() > 32 {
-        return Err(auth::error(400, "멘션은 글 하나에 32명까지 가능합니다."));
-    }
+    check_mention_count(&mentions)?;
     if let Some(handles) = &mut input.reply_recipient_handles {
         direct::normalize_handles(handles);
         handles.retain(|handle| sender.as_ref() != Some(handle));
@@ -355,7 +356,10 @@ pub(super) async fn create_locked(
         &id,
         user_id,
         &mentions,
-        Some((primary_recipient, explicit)),
+        MentionNotifications::Except {
+            primary: primary_recipient,
+            explicit,
+        },
     )
     .await?;
     if let Some(author) = quote_author {
@@ -538,28 +542,40 @@ pub(super) async fn delete_locked(
     Ok(())
 }
 
+pub(super) fn check_mention_count(handles: &[String]) -> Result<(), ServerFnError> {
+    if handles.len() > MAX_NOTE_MENTIONS {
+        return Err(auth::error(
+            400,
+            format!("멘션은 글 하나에 {MAX_NOTE_MENTIONS}명까지 가능합니다."),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_body_size(body: &str, cw: Option<&str>) -> Result<(), ServerFnError> {
+    if body.chars().nth(MAX_NOTE_BODY_CHARS).is_some()
+        || cw.is_some_and(|s| s.chars().nth(MAX_NOTE_CW_CHARS).is_some())
+    {
+        return Err(auth::error(400, format!("본문은 {MAX_NOTE_BODY_CHARS}자, 내용 경고는 {MAX_NOTE_CW_CHARS}자까지 작성할 수 있습니다.")));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
-    if input.recipient_handles.len() > 32
+    if input.recipient_handles.len() > MAX_DIRECT_RECIPIENTS
         || input.visibility != Visibility::Specified && !input.recipient_handles.is_empty()
         || input
             .reply_recipient_handles
             .as_ref()
             .is_some_and(|handles| {
-                handles.len() > 32
+                handles.len() > MAX_DIRECT_RECIPIENTS
                     || input.reply_to.is_none()
                     || !input.recipient_handles.is_empty()
             })
     {
         return Err(auth::error(400, "수신자와 공개 범위를 확인해 주세요."));
     }
-    if input.text.chars().count() > 5000
-        || input.cw.as_ref().is_some_and(|cw| cw.chars().count() > 200)
-    {
-        return Err(auth::error(
-            400,
-            "본문은 5000자, 내용 경고는 200자까지 작성할 수 있습니다.",
-        ));
-    }
+    check_body_size(&input.text, input.cw.as_deref())?;
 
     if let Some(poll) = &input.poll {
         polls::validate(poll)?;
@@ -567,10 +583,13 @@ pub(super) fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
     if input.text.trim().is_empty() && input.attachment_ids.is_empty() && input.poll.is_none() {
         return Err(auth::error(400, "본문 또는 첨부 파일을 넣어 주세요."));
     }
-    if input.attachment_ids.len() > 4
+    if input.attachment_ids.len() > MAX_ATTACHMENTS
         || input.attachment_ids.iter().collect::<HashSet<_>>().len() != input.attachment_ids.len()
     {
-        return Err(auth::error(400, "첨부는 중복 없이 4개까지 가능합니다."));
+        return Err(auth::error(
+            400,
+            format!("첨부는 중복 없이 {MAX_ATTACHMENTS}개까지 가능합니다."),
+        ));
     }
 
     let sensitive = &input.sensitive_attachment_ids;
@@ -586,15 +605,17 @@ pub(super) fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
         ));
     }
 
-    if input.attachment_alts.len() > 4
-        || input
-            .attachment_alts
-            .iter()
-            .any(|(id, alt)| !input.attachment_ids.contains(id) || alt.chars().count() > 1500)
+    if input.attachment_alts.len() > MAX_ATTACHMENTS
+        || input.attachment_alts.iter().any(|(id, alt)| {
+            !input.attachment_ids.contains(id)
+                || alt.chars().nth(MAX_ATTACHMENT_ALT_CHARS).is_some()
+        })
     {
         return Err(auth::error(
             400,
-            "첨부한 파일의 대체 텍스트는 1500자까지 작성할 수 있습니다.",
+            format!(
+                "첨부한 파일의 대체 텍스트는 {MAX_ATTACHMENT_ALT_CHARS}자까지 작성할 수 있습니다."
+            ),
         ));
     }
     if input.request_id.is_empty() || input.request_id.len() > 128 {
@@ -603,13 +624,24 @@ pub(super) fn validate_note(input: &CreateNote) -> Result<(), ServerFnError> {
     Ok(())
 }
 
+pub(super) enum MentionNotifications<'a> {
+    Silent,
+    Except {
+        primary: Option<&'a str>,
+        explicit: &'a [String],
+    },
+}
+
 pub(super) async fn store_mentions(
     conn: &mut AsyncPgConnection,
     note_id: &str,
     author_id: &str,
     handles: &[String],
-    notify_except: Option<(Option<&str>, &[String])>,
+    notifications: MentionNotifications<'_>,
 ) -> Result<(), ServerFnError> {
+    if handles.is_empty() {
+        return Ok(());
+    }
     let usernames: Vec<_> = handles
         .iter()
         .map(|s| s.split('@').next().unwrap_or_default())
@@ -642,8 +674,8 @@ pub(super) async fn store_mentions(
             .execute(conn)
             .await
             .map_err(db::internal)?;
-        if notify_except
-            .is_some_and(|(primary, direct)| primary != Some(id.as_str()) && !direct.contains(&id))
+        if matches!(notifications, MentionNotifications::Except { primary, explicit }
+            if primary != Some(id.as_str()) && !explicit.contains(&id))
         {
             notify(conn, &id, author_id, "mention", Some(note_id), "").await?;
         }
@@ -674,6 +706,30 @@ mod tests {
         assert!(validate_note(&note).is_err());
         note.sensitive_attachment_ids.clear();
         note.attachment_ids = vec!["same".into(), "same".into()];
+        assert!(validate_note(&note).is_err());
+    }
+
+    #[test]
+    fn note_limits_count_unicode_scalars_and_bound_recipients() {
+        let mut note = CreateNote {
+            text: "글".repeat(MAX_NOTE_BODY_CHARS),
+            cw: Some("𐐀".repeat(MAX_NOTE_CW_CHARS)),
+            visibility: Visibility::Specified,
+            recipient_handles: (0..MAX_DIRECT_RECIPIENTS)
+                .map(|n| format!("user{n}"))
+                .collect(),
+            request_id: "boundary".into(),
+            ..Default::default()
+        };
+        assert!(validate_note(&note).is_ok());
+        note.text.push('글');
+        assert!(validate_note(&note).is_err());
+        note.text.pop();
+        note.cw.as_mut().unwrap().push('𐐀');
+        assert!(validate_note(&note).is_err());
+
+        note.cw = None;
+        note.recipient_handles.push("one_more".into());
         assert!(validate_note(&note).is_err());
     }
 }

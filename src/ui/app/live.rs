@@ -2,6 +2,9 @@ use super::super::*;
 
 pub(crate) const LIVE_RECONNECTING: &str = "다시 연결 중";
 
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+const MAX_CACHED_DELETED_NOTES: usize = 200;
+
 #[component]
 pub(super) fn LiveUpdates(account_id: String) -> Element {
     let state = use_context::<AppState>();
@@ -102,18 +105,21 @@ async fn receive_live_updates(
 
         for id in event.deleted_ids {
             state.changed_notes.write().remove(&id);
-            if state.deleted_notes.peek().len() >= 200 {
+            if state.deleted_notes.peek().len() >= MAX_CACHED_DELETED_NOTES {
                 state.deleted_notes.write().clear();
             }
             state.deleted_notes.write().insert(id);
         }
 
-        let ids: Vec<_> = event
-            .note_ids
-            .into_iter()
-            .filter(|id| state.visible_notes.peek().contains_key(id))
-            .take(200)
-            .collect();
+        let ids: Vec<_> = {
+            let visible_notes = state.visible_notes.peek();
+            event
+                .note_ids
+                .into_iter()
+                .filter(|id| visible_notes.contains_key(id))
+                .take(crate::models::note::MAX_NOTE_LOOKUP_IDS)
+                .collect()
+        };
         if !ids.is_empty() {
             match api::notes::lookup_notes(ids).await {
                 Ok(notes) if viewer_revision == *state.viewer_revision.peek() => {

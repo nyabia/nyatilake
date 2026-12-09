@@ -1,10 +1,42 @@
 use super::attachments::PendingFile;
 use crate::models::{
     account::Account,
-    compose::{PollDraft, RedraftSeed},
+    compose::{CreateNote, PollDraft, RedraftSeed},
+    mentions::MAX_NOTE_MENTIONS,
     note::{Note, Visibility},
 };
 use dioxus::prelude::*;
+
+const REPLY_PREFIX_MAX_BYTES: usize = 4_500;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DraftRecipients {
+    Automatic,
+    Direct(Vec<String>),
+    ReplyOverride(Vec<String>),
+}
+
+impl DraftRecipients {
+    pub(super) fn from_seed(seed: &CreateNote, visibility: Visibility) -> Self {
+        if visibility == Visibility::Specified {
+            Self::Direct(seed.recipient_handles.clone())
+        } else {
+            seed.reply_recipient_handles
+                .as_ref()
+                .map_or(Self::Automatic, |handles| {
+                    Self::ReplyOverride(handles.clone())
+                })
+        }
+    }
+
+    pub(super) fn apply(self, request: &mut CreateNote) {
+        match self {
+            Self::Automatic => {}
+            Self::Direct(handles) => request.recipient_handles = handles,
+            Self::ReplyOverride(handles) => request.reply_recipient_handles = Some(handles),
+        }
+    }
+}
 
 /// An open redraft of one of the viewer's own notes. The original stays
 /// visible until the replacement is published (or explicitly deleted from
@@ -148,13 +180,15 @@ pub(super) struct ReplyDraft {
 
 impl ReplyDraft {
     fn for_note(note: &Note, account: &Account) -> Self {
-        let author = note.author.handle().to_ascii_lowercase();
-        let viewer = account.handle().to_ascii_lowercase();
+        let mut author = note.author.handle();
+        let mut viewer = account.handle();
+        author.make_ascii_lowercase();
+        viewer.make_ascii_lowercase();
         let mut handles = Vec::new();
         let mut prefix = String::new();
         for handle in std::iter::once(&author).chain(&note.body_mention_handles) {
             if handle == &viewer
-                || handles.contains(handle)
+                || handles.contains(&handle)
                 || !nyatilake_mfm::is_valid_acct(handle)
                 || (note.visibility == Visibility::Specified
                     && handle != &author
@@ -165,10 +199,12 @@ impl ReplyDraft {
             {
                 continue;
             }
-            if handles.len() == 32 || prefix.len() + handle.len() + 2 > 4_500 {
+            if handles.len() == MAX_NOTE_MENTIONS
+                || prefix.len() + handle.len() + 2 > REPLY_PREFIX_MAX_BYTES
+            {
                 break;
             }
-            handles.push(handle.clone());
+            handles.push(handle);
             prefix.push('@');
             prefix.push_str(handle);
             prefix.push(' ');
@@ -192,15 +228,22 @@ impl ReplyDraft {
         })
     }
 
-    pub(super) fn manual_recipient_fields(
+    pub(super) fn publication_recipients(
         &self,
         visibility: Visibility,
-    ) -> Option<(Vec<String>, Option<Vec<String>>)> {
+        private_scope_change: bool,
+    ) -> Option<DraftRecipients> {
         let Some(handles) = self.manual_override() else {
-            return Some((Vec::new(), None));
+            return Some(
+                if private_scope_change && visibility != Visibility::Specified {
+                    DraftRecipients::ReplyOverride(Vec::new())
+                } else {
+                    DraftRecipients::Automatic
+                },
+            );
         };
         if visibility != Visibility::Specified {
-            return Some((Vec::new(), Some(handles)));
+            return Some(DraftRecipients::ReplyOverride(handles));
         }
 
         // An old server ignores the new field and can fall back to the original participants.
@@ -210,7 +253,7 @@ impl ReplyDraft {
         {
             return None;
         }
-        Some((handles, None))
+        Some(DraftRecipients::Direct(handles))
     }
 
     fn handle_key<'a>(&self, handle: &'a str) -> &'a str {
@@ -276,20 +319,20 @@ impl ReplyDraft {
 
 impl DraftState {
     pub(super) fn occupied(self) -> bool {
-        !self.text.read().is_empty()
-            || *self.cw_open.read()
-            || !self.cw.read().is_empty()
-            || !self.files.read().is_empty()
-            || self.poll.read().is_some()
-            || self.reply.read().manual
-            || *self.visibility_chosen.read()
-            || self.allow_quotes.read().is_some()
-            || self.restored_quote.read().is_some()
+        !self.text.peek().is_empty()
+            || *self.cw_open.peek()
+            || !self.cw.peek().is_empty()
+            || !self.files.peek().is_empty()
+            || self.poll.peek().is_some()
+            || self.reply.peek().manual
+            || *self.visibility_chosen.peek()
+            || self.allow_quotes.peek().is_some()
+            || self.restored_quote.peek().is_some()
     }
 
     pub(super) fn restore_publication(
         mut self,
-        input: crate::models::compose::CreateNote,
+        input: CreateNote,
         files: Vec<PendingFile>,
         reply: ReplyDraft,
         owner: String,
@@ -413,7 +456,7 @@ impl DraftState {
 
 #[cfg(test)]
 mod tests {
-    use super::{DraftValues, ReplyDraft};
+    use super::{CreateNote, DraftRecipients, DraftValues, ReplyDraft};
     use crate::models::note::Visibility;
 
     #[test]
@@ -499,26 +542,57 @@ mod tests {
         };
         for invalid in ["", "not!valid"] {
             draft.input = invalid.into();
-            assert_eq!(draft.manual_recipient_fields(Visibility::Specified), None);
+            assert_eq!(
+                draft.publication_recipients(Visibility::Specified, false),
+                None
+            );
         }
         assert_eq!(
-            draft.manual_recipient_fields(Visibility::Home),
-            Some((Vec::new(), Some(vec!["not!valid".into()]))),
+            draft.publication_recipients(Visibility::Home, false),
+            Some(DraftRecipients::ReplyOverride(vec!["not!valid".into()])),
         );
         draft.input = "@other@peer.example, not!valid".into();
         assert_eq!(
-            draft.manual_recipient_fields(Visibility::Specified),
-            Some((vec!["@other@peer.example".into(), "not!valid".into()], None)),
+            draft.publication_recipients(Visibility::Specified, false),
+            Some(DraftRecipients::Direct(vec![
+                "@other@peer.example".into(),
+                "not!valid".into()
+            ])),
         );
         draft.input.clear();
         assert_eq!(
-            draft.manual_recipient_fields(Visibility::Public),
-            Some((Vec::new(), Some(Vec::new()))),
+            draft.publication_recipients(Visibility::Public, false),
+            Some(DraftRecipients::ReplyOverride(Vec::new())),
         );
         draft.manual = false;
         assert_eq!(
-            draft.manual_recipient_fields(Visibility::Specified),
-            Some((Vec::new(), None)),
+            draft.publication_recipients(Visibility::Specified, false),
+            Some(DraftRecipients::Automatic),
+        );
+    }
+
+    #[test]
+    fn broadening_private_reply_omits_inherited_recipients_but_keeps_manual_ones() {
+        let mut draft = ReplyDraft::default();
+        let mut input = CreateNote::default();
+        draft
+            .publication_recipients(Visibility::Public, true)
+            .unwrap()
+            .apply(&mut input);
+        assert!(input.recipient_handles.is_empty());
+        assert_eq!(input.reply_recipient_handles, Some(Vec::new()));
+
+        draft.manual = true;
+        draft.input = "@explicit".into();
+        let mut input = CreateNote::default();
+        draft
+            .publication_recipients(Visibility::Public, true)
+            .unwrap()
+            .apply(&mut input);
+        assert!(input.recipient_handles.is_empty());
+        assert_eq!(
+            input.reply_recipient_handles,
+            Some(vec!["@explicit".into()])
         );
     }
 
@@ -534,8 +608,8 @@ mod tests {
         draft.toggle(&mut text, Visibility::Specified);
         assert_eq!(draft.input, "@me");
         assert_eq!(
-            draft.manual_recipient_fields(Visibility::Specified),
-            Some((vec!["@me".into()], None)),
+            draft.publication_recipients(Visibility::Specified, false),
+            Some(DraftRecipients::Direct(vec!["@me".into()])),
         );
     }
 }

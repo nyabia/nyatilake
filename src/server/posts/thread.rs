@@ -1,7 +1,7 @@
 use super::{hydration::hydrate, share};
 use crate::models::{
     feed::FeedPage,
-    note::{Note, NoteThread},
+    note::{Note, NoteThread, MAX_NOTE_LOOKUP_IDS},
     note_id::{note_db_id, note_path_id},
 };
 use crate::server::{
@@ -19,11 +19,13 @@ use diesel::{
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
+const MAX_NOTE_LOOKUP_ID_BYTES: usize = 64;
+
 pub async fn lookup_notes_as(
     ids: Vec<String>,
     viewer: Option<&str>,
 ) -> Result<Vec<Note>, ServerFnError> {
-    if ids.len() > 200 || ids.iter().any(|id| id.len() > 64) {
+    if ids.len() > MAX_NOTE_LOOKUP_IDS || ids.iter().any(|id| id.len() > MAX_NOTE_LOOKUP_ID_BYTES) {
         return Err(auth::error(400, "한 번에 조회할 글이 너무 많습니다."));
     }
     let mut conn = db::connection().await?;

@@ -17,7 +17,7 @@ use super::{
 use diesel::{
     dsl::{now, IntervalDsl},
     prelude::*,
-    sql_types::{BigInt, Text, Timestamptz},
+    sql_types::{BigInt, Interval, Text, Timestamptz},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -31,6 +31,9 @@ use uuid::Uuid;
 
 const MAX_OBJECTS: i64 = 128;
 const MAX_BYTES: i64 = 512 * 1024 * 1024;
+const EXPIRY_BATCH_SIZE: i64 = 50;
+const RECLAIM_GRACE_HOURS: i32 = 1;
+const REFRESH_HORIZON_DAYS: i32 = 7;
 const QUOTA_LOCK: i64 = 0x4e59_4341_4348_4501;
 
 static WAITERS: Semaphore = Semaphore::const_new(32);
@@ -226,13 +229,15 @@ pub(in crate::server) async fn cleanup() -> anyhow::Result<()> {
     diesel::sql_query(
         "WITH gone AS (
              DELETE FROM remote_cache
-             WHERE id IN (SELECT id FROM remote_cache WHERE now()>refresh_after ORDER BY refresh_after LIMIT 50)
+             WHERE id IN (SELECT id FROM remote_cache WHERE now()>refresh_after ORDER BY refresh_after LIMIT $1)
              RETURNING storage_key
          )
          INSERT INTO emoji_object_cleanup(storage_key, remove_after)
-         SELECT storage_key, now()+interval '1 hour' FROM gone
-         ON CONFLICT (storage_key) DO UPDATE SET remove_after=now()+interval '1 hour'",
+         SELECT storage_key, now()+$2 FROM gone
+         ON CONFLICT (storage_key) DO UPDATE SET remove_after=now()+$2",
     )
+    .bind::<BigInt, _>(EXPIRY_BATCH_SIZE)
+    .bind::<Interval, _>(RECLAIM_GRACE_HOURS.hours())
     .execute(&mut conn)
     .await?;
     Ok(())
@@ -303,7 +308,7 @@ async fn stage(key: &str) -> Result<(), StatusCode> {
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let due = now.into_sql::<Timestamptz>() + 1.hour();
+    let due = now.into_sql::<Timestamptz>() + RECLAIM_GRACE_HOURS.hours();
     diesel::insert_into(emoji_object_cleanup::table)
         .values((
             emoji_object_cleanup::storage_key.eq(key),
@@ -326,7 +331,7 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
     conn.transaction::<_, anyhow::Error, _>(async |conn| {
         db::advisory_lock(conn, QUOTA_LOCK).await?;
 
-        let due = now.into_sql::<Timestamptz>() + 1.hour();
+        let due = now.into_sql::<Timestamptz>() + RECLAIM_GRACE_HOURS.hours();
         remote_cache::table
             .find(id)
             .select((remote_cache::storage_key, due))
@@ -354,17 +359,18 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
                  ) RETURNING storage_key
              )
              INSERT INTO emoji_object_cleanup(storage_key, remove_after)
-             SELECT storage_key, now()+interval '1 hour' FROM gone
-             ON CONFLICT (storage_key) DO UPDATE SET remove_after=now()+interval '1 hour'",
+             SELECT storage_key, now()+$4 FROM gone
+             ON CONFLICT (storage_key) DO UPDATE SET remove_after=now()+$4",
         )
         .bind::<Text, _>(id)
         .bind::<BigInt, _>(MAX_OBJECTS)
         .bind::<BigInt, _>(MAX_BYTES - size)
+        .bind::<Interval, _>(RECLAIM_GRACE_HOURS.hours())
         .execute(conn)
         .await?;
 
         let stamp = now.into_sql::<Timestamptz>();
-        let fresh = stamp + 7.days();
+        let fresh = stamp + REFRESH_HORIZON_DAYS.days();
         let version = (
             remote_cache::storage_key.eq(key),
             remote_cache::mime.eq(mime),

@@ -2,6 +2,7 @@
 mod tests;
 
 use super::{addressed, audience, note_body, text_from_html, FederatedActor};
+use crate::models::compose::{MAX_NOTE_BODY_CHARS, MAX_NOTE_CW_CHARS};
 use crate::server::{
     note_row::NoteRow,
     posts::revisions,
@@ -123,7 +124,10 @@ pub(super) async fn update(
     let quote_changed = quoted != note.renote_of;
     let cw = object["summary"].as_str().map(text_from_html).transpose()?;
     ensure!(
-        body.chars().count() <= 5000 && cw.as_deref().is_none_or(|s| s.chars().count() <= 200),
+        body.chars().count() <= MAX_NOTE_BODY_CHARS
+            && cw
+                .as_deref()
+                .is_none_or(|s| s.chars().count() <= MAX_NOTE_CW_CHARS),
         "edited note too long"
     );
     if quote_changed

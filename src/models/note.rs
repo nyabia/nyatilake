@@ -13,6 +13,9 @@ mod reply_parent;
 pub(crate) use reply_parent::REPLY_EXCERPT_CHARS;
 pub use reply_parent::{ReplyParentBody, ReplyParentSummary};
 
+#[cfg(any(feature = "server", all(feature = "web", target_arch = "wasm32")))]
+pub(crate) const MAX_NOTE_LOOKUP_IDS: usize = 200;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Visibility {

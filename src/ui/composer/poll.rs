@@ -51,8 +51,7 @@ pub(super) fn PollEditor(
                 for (index, choice) in current.choices.iter().enumerate() {
                     label { class: "poll-editor-choice",
                         span { aria_hidden: "true", "{index + 1}" }
-                        input { value: choice.as_str(), maxlength: 50, required: true,
-                            aria_label: "선택지 {index + 1}", placeholder: "선택지 {index + 1}",
+                        input { value: choice.as_str(), maxlength: PollDraft::MAX_CHOICE_CHARS as i64, required: true,
                             oninput: move |event| {
                                 if let Some(draft) = poll.write().as_mut() {
                                     draft.choices[index] = event.value();
@@ -65,7 +64,7 @@ pub(super) fn PollEditor(
                 }
 
                 div { class: "poll-editor-actions",
-                    if current.choices.len() < 10 {
+                    if current.choices.len() < PollDraft::MAX_CHOICES {
                         button { class: "text-button", r#type: "button",
                             onclick: move |_| {
                                 if let Some(draft) = poll.write().as_mut() {
@@ -77,7 +76,7 @@ pub(super) fn PollEditor(
                             "선택지 추가"
                         }
                     }
-                    if current.choices.len() > 2 {
+                    if current.choices.len() > PollDraft::MIN_CHOICES {
                         button { class: "text-button", r#type: "button",
                             onclick: move |_| {
                                 if let Some(draft) = poll.write().as_mut() {

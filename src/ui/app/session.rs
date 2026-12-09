@@ -79,29 +79,35 @@ impl SessionView {
         Ok(Some(session))
     }
 }
+
+#[derive(Clone, Copy)]
+struct QuoteRefreshContext {
+    viewer_revision: u64,
+    composer_open: bool,
+}
+
 #[component]
 pub(in crate::ui) fn SessionConnection(recover_session: bool) -> Element {
     let state = use_context::<AppState>();
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     use_unread_notifications(state);
 
-    let mut quote_context = use_signal(|| None::<(String, bool, u64)>);
+    let mut quote_context = use_signal(|| None::<QuoteRefreshContext>);
     use_effect(move || {
-        let account = (state.account)().map(|account| account.id);
-        let open = (state.composer_open)();
-        let viewer = (state.viewer_revision)();
+        let signed_in = state.account.read().is_some();
+        let next = QuoteRefreshContext {
+            viewer_revision: (state.viewer_revision)(),
+            composer_open: (state.composer_open)(),
+        };
         if !(state.interactive)() {
             return;
         }
-        let next = account.map(|id| (id, open, viewer));
-        let should_load = next.as_ref().is_some_and(|(id, open, viewer)| {
-            quote_context.peek().as_ref().is_none_or(
-                |(previous_id, previous_open, previous_viewer)| {
-                    previous_id != id || previous_viewer != viewer || (*open && !previous_open)
-                },
-            )
-        });
-        quote_context.set(next);
+        let should_load = signed_in
+            && quote_context.peek().is_none_or(|previous| {
+                previous.viewer_revision != next.viewer_revision
+                    || (next.composer_open && !previous.composer_open)
+            });
+        quote_context.set(signed_in.then_some(next));
         if should_load {
             state.refresh_quote_settings();
         }
@@ -135,7 +141,11 @@ pub(in crate::ui) fn SessionConnection(recover_session: bool) -> Element {
     });
     #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
     let _ = recover_session;
-    rsx! { if let Some(account) = (state.account)() { LiveUpdates { key: "{account.id}", account_id: account.id } } }
+    rsx! {
+        if let Some(account) = state.account.read().as_ref() {
+            LiveUpdates { key: "{account.id}", account_id: account.id.clone() }
+        }
+    }
 }
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]

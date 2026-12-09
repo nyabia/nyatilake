@@ -3,14 +3,16 @@ use crate::server::auth::request::Admin;
 use crate::server::{auth, db};
 use chrono::{DateTime, Utc};
 use diesel::{
+    pg::data_types::PgInterval,
     sql_query,
-    sql_types::{BigInt, Integer, Nullable, Text, Timestamptz},
+    sql_types::{BigInt, Integer, Interval, Nullable, Text, Timestamptz},
     QueryableByName,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
 const PAGE_SIZE: usize = 30;
+const TRAFFIC_RETENTION_DAYS: i32 = 7;
 // Only canonical server identifiers may leave the catalog, never a harvested
 // display name or an address with credentials, path, query or fragment.
 const AUTHORITY: &str = r"^([a-z0-9._-]*[a-z0-9_-]|\[[0-9a-f:]+\])(:[0-9]{1,5})?$";
@@ -76,7 +78,7 @@ async fn load_page(
                 (SELECT DISTINCT authority FROM federation_peer_traffic
                  WHERE authority > $1 AND starts_with(authority, $2)
                    AND octet_length(authority) <= $4 AND authority ~ $5
-                   AND last_attempt_at >= now() - interval '7 days'
+                   AND last_attempt_at >= now() - $6
                  ORDER BY authority LIMIT $3)
             ) AS known
             GROUP BY authority
@@ -93,7 +95,7 @@ async fn load_page(
         FROM candidates AS candidate
         LEFT JOIN federation_peer_traffic AS traffic
           ON traffic.authority = candidate.authority
-         AND traffic.last_attempt_at >= now() - interval '7 days'
+         AND traffic.last_attempt_at >= now() - $6
         ORDER BY candidate.authority, traffic.direction
     "#)
     .bind::<Text, _>(after)
@@ -101,6 +103,7 @@ async fn load_page(
     .bind::<BigInt, _>(PAGE_SIZE as i64 + 1)
     .bind::<Integer, _>(crate::models::federation_peers::MAX_AUTHORITY_BYTES as i32)
     .bind::<Text, _>(AUTHORITY)
+    .bind::<Interval, _>(PgInterval::from_days(TRAFFIC_RETENTION_DAYS))
     .load::<Row>(conn)
     .await
     .map_err(db::internal)?;
