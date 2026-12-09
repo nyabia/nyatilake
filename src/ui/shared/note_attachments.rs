@@ -160,16 +160,8 @@ fn NoteImageAttachment(
                         } else {
                             img { src: "{source}", alt: "{attachment.alt}",
                                 width: attachment.width, height: attachment.height, loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
-                                onmounted: move |_event| {
-                                    #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                                    {
-                                        use web_sys::wasm_bindgen::JsCast;
-                                        if _event.data().downcast::<web_sys::Element>()
-                                            .and_then(|e| e.dyn_ref::<web_sys::HtmlImageElement>())
-                                            .is_some_and(|img| img.complete() && img.natural_width() == 0) {
-                                            mark_broken.call(());
-                                        }
-                                    }
+                                onmounted: move |event| {
+                                    if let Some(src) = super::failed_image_src(event) { broken.set(Some(src)); }
                                 },
                                 onerror: move |_| mark_broken.call(())
                             }

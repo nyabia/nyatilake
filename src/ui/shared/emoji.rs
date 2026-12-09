@@ -194,17 +194,17 @@ pub(in crate::ui) fn twemoji_src(emoji: &str) -> Option<String> {
 /// emoji readable as plain text.
 #[component]
 pub(crate) fn Twemoji(emoji: String, #[props(default)] no_title: bool) -> Element {
-    let mut failed = use_signal(|| false);
-    let Some(src) = twemoji_src(&emoji) else {
+    let mut failed = use_signal(|| None::<String>);
+    let Some(src) = twemoji_src(&emoji).filter(|src| failed.read().as_ref() != Some(src)) else {
         return rsx! { span { class: "unicode-emoji", "{emoji}" } };
     };
-    if failed() {
-        return rsx! { span { class: "unicode-emoji", "{emoji}" } };
-    }
     rsx! {
-        img { class: "unicode-emoji", src, alt: "{emoji}", title: (!no_title).then_some(emoji.as_str()),
+        img { class: "unicode-emoji", src: src.clone(), alt: "{emoji}", title: (!no_title).then_some(emoji.as_str()),
             loading: "lazy", decoding: "async", draggable: "false",
-            onerror: move |_| failed.set(true)
+            onmounted: move |event| {
+                if let Some(src) = super::failed_image_src(event) { failed.set(Some(src)); }
+            },
+            onerror: move |_| failed.set(Some(src.clone()))
         }
     }
 }

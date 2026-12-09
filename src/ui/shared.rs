@@ -594,6 +594,22 @@ pub fn Brand(
     }
 }
 
+// The browser can finish loading an SSR image before hydration attaches onerror.
+pub(crate) fn failed_image_src(_event: MountedEvent) -> Option<String> {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        use web_sys::wasm_bindgen::JsCast;
+        let data = _event.data();
+        let img = data
+            .downcast::<web_sys::Element>()?
+            .dyn_ref::<web_sys::HtmlImageElement>()?;
+        if img.complete() && img.natural_width() == 0 {
+            return img.get_attribute("src");
+        }
+    }
+    None
+}
+
 #[component]
 pub fn Avatar(account: Account, #[props(default)] large: bool) -> Element {
     let subject = AvatarSubject::new(
@@ -646,6 +662,9 @@ fn AvatarView(subject: AvatarSubject, size: AvatarSize) -> Element {
             span { class: "avatar-face",
                 if let Some(src) = avatar_url.filter(|url| broken.read().as_deref() != Some(url.as_str())) {
                     img { class: "profile-avatar-image", src: src.clone(), alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+                        onmounted: move |event| {
+                            if let Some(src) = failed_image_src(event) { broken.set(Some(src)); }
+                        },
                         onerror: move |_| broken.set(Some(src.clone())) }
                 } else {
                     "{initial}"

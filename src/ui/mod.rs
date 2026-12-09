@@ -21,7 +21,7 @@ mod note_navigation;
 mod pages;
 mod preview_url;
 pub(crate) use note_navigation::{local_domain, profile_link};
-pub(crate) use shared::{EmojiText, Twemoji};
+pub(crate) use shared::{failed_image_src, EmojiText, Twemoji};
 mod profile_header;
 mod profile_pins;
 pub(crate) use profile_header::profile_error_message;

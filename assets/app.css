@@ -4405,6 +4405,17 @@ html[data-theme="dark"] .mfm .mfm-mention-domain {
   border-radius:0.2em;
   object-fit:contain;
 }
+.mfm span:is(.mfm-mention-avatar,.mfm-mention-icon) {
+  color:var(--muted);
+}
+.mfm span.mfm-mention-avatar {
+  background:var(--surface-sunken);
+}
+.mfm :is(.mfm-mention-avatar,.mfm-mention-icon) > svg {
+  display:block;
+  width:100%;
+  height:100%;
+}
 
 .search-content {
   --search-gutter:clamp(.25rem,2vw,1rem);

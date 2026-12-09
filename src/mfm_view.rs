@@ -216,6 +216,7 @@ struct MentionPresentation {
 enum MentionIcon {
     Local,
     Cached(String),
+    Unavailable,
 }
 
 fn mention_presentation(
@@ -267,12 +268,12 @@ fn mention_presentation(
         if local {
             return Some(MentionIcon::Local);
         }
-        let media = media?;
         let host = host.to_ascii_lowercase();
-        media
-            .site_icons
-            .contains(&host)
-            .then(|| MentionIcon::Cached(format!("/site-icons/{host}/cached")))
+        if media.is_some_and(|media| media.site_icons.contains(&host)) {
+            Some(MentionIcon::Cached(format!("/site-icons/{host}/cached")))
+        } else {
+            handle.as_ref().map(|_| MentionIcon::Unavailable)
+        }
     });
     let avatar = account.and_then(|account| account.avatar_url.clone());
     (
@@ -420,8 +421,8 @@ fn mention_content(presentation: MentionPresentation, children: Element) -> Elem
     } = presentation;
     rsx! {
         if let Some((name, domain, suffix)) = parts {
-            if let Some(src) = avatar {
-                MentionImage { class: "mfm-mention-avatar", src }
+            if name.starts_with('@') {
+                MentionImage { kind: MentionImageKind::Avatar, src: avatar }
             }
             span { class: "mfm-mention-handle",
                 span { class: "mfm-mention-name", "{name}" }
@@ -431,7 +432,8 @@ fn mention_content(presentation: MentionPresentation, children: Element) -> Elem
             }
             match icon {
                 Some(MentionIcon::Local) => rsx! { MentionLocalIcon {} },
-                Some(MentionIcon::Cached(src)) => rsx! { MentionImage { class: "mfm-mention-icon", src } },
+                Some(MentionIcon::Cached(src)) => rsx! { MentionImage { kind: MentionImageKind::Site, src: Some(src) } },
+                Some(MentionIcon::Unavailable) => rsx! { MentionImage { kind: MentionImageKind::Site, src: None } },
                 None => rsx! {},
             }
             if let Some(suffix) = suffix {
@@ -447,24 +449,37 @@ fn mention_content(presentation: MentionPresentation, children: Element) -> Elem
 fn MentionLocalIcon() -> Element {
     let src = try_use_context::<Signal<Option<Result<SiteInfo, ServerFnError>>>>()
         .and_then(|site| site.read().as_ref()?.as_ref().ok()?.icon_url.clone());
-    rsx! {
-        if let Some(src) = src {
-            MentionImage { class: "mfm-mention-icon", src }
-        }
-    }
+    rsx! { MentionImage { kind: MentionImageKind::Site, src } }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MentionImageKind {
+    Avatar,
+    Site,
 }
 
 #[component]
-fn MentionImage(class: &'static str, src: String) -> Element {
+fn MentionImage(kind: MentionImageKind, src: Option<String>) -> Element {
     let mut failed = use_signal(|| None::<String>);
-    rsx! {
-        if failed.read().as_deref() != Some(src.as_str()) {
-            img { class, src: src.clone(), alt: "", aria_hidden: "true",
-                loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
-                onerror: move |_| failed.set(Some(src.clone()))
-            }
-        }
+    let class = match kind {
+        MentionImageKind::Avatar => "mfm-mention-avatar",
+        MentionImageKind::Site => "mfm-mention-icon",
+    };
+    if let Some(src) = src.filter(|url| failed.read().as_ref() != Some(url)) {
+        return rsx! { img { class, src: src.clone(), alt: "", aria_hidden: "true",
+            loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
+            onmounted: move |event| {
+                if let Some(src) = crate::ui::failed_image_src(event) { failed.set(Some(src)); }
+            },
+            onerror: move |_| failed.set(Some(src.clone()))
+        } };
     }
+    rsx! { span { class, aria_hidden: "true",
+        match kind {
+            MentionImageKind::Avatar => rsx! { lucide_dioxus::UserRound {} },
+            MentionImageKind::Site => rsx! { lucide_dioxus::Globe {} },
+        }
+    } }
 }
 
 #[component]
@@ -906,7 +921,10 @@ mod tests {
             badge.parts,
             Some(("@unknown".into(), Some("@uncached.test".into()), None))
         );
-        assert_eq!((badge.avatar, badge.icon), (None, None));
+        assert_eq!(
+            (badge.avatar, badge.icon),
+            (None, Some(MentionIcon::Unavailable))
+        );
 
         // Rich source children remain the fallback if the actor cannot be resolved.
         let (_, badge) = mention_presentation(None, None, Some(&media), String::new);
