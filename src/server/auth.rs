@@ -4,7 +4,7 @@ use super::{
     db,
     schema::{account_authenticators, accounts, sessions},
 };
-use crate::contracts::auth::CaptchaProof;
+use crate::contracts::auth::{CaptchaProof, EmailProof};
 use crate::models::account::Account;
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, SaltString},
@@ -30,6 +30,8 @@ mod authenticator;
 pub use authenticator::{
     authenticator_enabled, begin_authenticator, disable_authenticator, enable_authenticator,
 };
+
+pub(crate) mod email;
 
 pub(super) mod login_budget;
 use login_budget::{Key as LoginBudgetKey, Retry as LoginRetry, Stage as LoginStage};
@@ -478,7 +480,7 @@ pub fn valid_username(username: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-fn signup_username(username: &str, password: &str) -> Result<String, ServerFnError> {
+fn normalized_signup_username(username: &str) -> Result<String, ServerFnError> {
     let username = username.trim().to_ascii_lowercase();
     if !valid_username(&username) {
         return Err(error(
@@ -486,6 +488,11 @@ fn signup_username(username: &str, password: &str) -> Result<String, ServerFnErr
             "아이디는 영문 소문자·숫자·밑줄 1~32자여야 합니다.",
         ));
     }
+    Ok(username)
+}
+
+fn signup_username(username: &str, password: &str) -> Result<String, ServerFnError> {
+    let username = normalized_signup_username(username)?;
     validate_new_password(password)?;
     Ok(username)
 }
@@ -556,50 +563,66 @@ async fn claim_initial_setup(conn: &mut diesel_async::AsyncPgConnection) -> Quer
 
 const INVITATION_UNAVAILABLE: &str = "사용할 수 없는 초대 링크입니다.";
 
+fn signup_invitation_hash(invitation: Option<String>) -> Result<Option<String>, ServerFnError> {
+    invitation
+        .map(|token| {
+            super::membership::invitation_hash(&token)
+                .ok_or_else(|| error(403, INVITATION_UNAVAILABLE))
+        })
+        .transpose()
+}
+
+async fn signup_bootstrap(invitation_hash: Option<&str>) -> Result<bool, ServerFnError> {
+    use super::{membership, schema::site_settings as site};
+
+    let mut conn = db::connection().await?;
+    if let Some(hash) = invitation_hash {
+        if !membership::available(&mut conn, hash)
+            .await
+            .map_err(db::internal)?
+        {
+            return Err(error(403, INVITATION_UNAVAILABLE));
+        }
+        return Ok(false);
+    }
+    let (initial, open) = site::table
+        .find(true)
+        .select((
+            site::initial_setup,
+            site::registration_open.and(super::operations::operations_capacity_open()),
+        ))
+        .first::<(bool, bool)>(&mut conn)
+        .await
+        .map_err(db::internal)?;
+    if !initial && !open {
+        return Err(registration_closed());
+    }
+    Ok(initial)
+}
+
 pub(crate) async fn signup(
     _origin: request::SameOrigin,
     username: String,
     password: String,
     invitation: Option<String>,
     captcha: Option<CaptchaProof>,
+    email_proof: Option<EmailProof>,
 ) -> Result<Account, ServerFnError> {
-    use super::{membership, schema::site_settings as site};
-
-    let invitation = invitation
-        .map(|token| {
-            membership::invitation_hash(&token).ok_or_else(|| error(403, INVITATION_UNAVAILABLE))
-        })
-        .transpose()?;
-
-    let bootstrap = {
-        let mut conn = db::connection().await?;
-        if let Some(hash) = invitation.as_deref() {
-            if !membership::available(&mut conn, hash)
-                .await
-                .map_err(db::internal)?
-            {
-                return Err(error(403, INVITATION_UNAVAILABLE));
-            }
-            false
-        } else {
-            let (initial, open) = site::table
-                .find(true)
-                .select((
-                    site::initial_setup,
-                    site::registration_open.and(super::operations::operations_capacity_open()),
-                ))
-                .first::<(bool, bool)>(&mut conn)
-                .await
-                .map_err(db::internal)?;
-            if !initial && !open {
-                return Err(registration_closed());
-            }
-            initial
-        }
-    };
+    let invitation = signup_invitation_hash(invitation)?;
+    let bootstrap = signup_bootstrap(invitation.as_deref()).await?;
     let username = signup_username(&username, &password)?;
+    let mut verified_email = if !bootstrap && super::config().signup_email_required {
+        Some(email::signup_verification(&username, invitation.as_deref(), email_proof).await?)
+    } else {
+        None
+    };
     let admission = if bootstrap {
         Admission::Bootstrap
+    } else if let Some(admission) = verified_email
+        .as_mut()
+        .and_then(email::SignupVerification::captcha_admission)
+    {
+        admission
     } else {
         Admission::prepare(captcha).await?
     };
@@ -612,6 +635,7 @@ pub(crate) async fn signup(
         hash,
         invitation.as_deref(),
         admission,
+        verified_email,
         session_duration(),
     )
     .await
@@ -630,6 +654,7 @@ async fn register(
     password_hash: String,
     invitation_hash: Option<&str>,
     admission: Admission,
+    verified_email: Option<email::SignupVerification>,
     duration: Duration,
 ) -> Result<(UserRow, String), db::TransactionError> {
     use super::membership;
@@ -649,6 +674,9 @@ async fn register(
             admission.confirm(conn).await?;
         }
         let user = insert_account(conn, username, password_hash, is_admin).await?;
+        if let Some(verified) = verified_email {
+            verified.bind(conn, &user.id).await?;
+        }
         let token = issue_session(conn, &user.id, duration).await?;
         Ok((user, token))
     })
@@ -713,6 +741,7 @@ mod invitation_tests {
             "test-password-hash".into(),
             Some(&hash),
             Admission::Open("stale-policy".into()),
+            None,
             duration,
         )
         .await;
@@ -733,6 +762,7 @@ mod invitation_tests {
             "test-password-hash".into(),
             Some(&hash),
             admission,
+            None,
             duration,
         )
         .await;
@@ -754,6 +784,7 @@ mod invitation_tests {
                 "test-password-hash".into(),
                 Some(&hash),
                 first_admission,
+                None,
                 duration
             ),
             register(
@@ -762,6 +793,7 @@ mod invitation_tests {
                 "test-password-hash".into(),
                 Some(&hash),
                 second_admission,
+                None,
                 duration
             ),
         );
@@ -790,6 +822,7 @@ mod invitation_tests {
                 "test-password-hash".into(),
                 Some(&hash),
                 admission,
+                None,
                 duration
             )
             .await,

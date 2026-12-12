@@ -1,5 +1,11 @@
 use super::*;
 
+pub(in crate::ui) mod email;
+use crate::contracts::auth::{
+    EmailProof, EMAIL_ADDRESS_MAX_BYTES, SIGNUP_CAPTCHA_ERROR, SIGNUP_EMAIL_ERROR,
+};
+pub use email::PasswordRecovery;
+
 type SignupInvitationCheck = Option<Result<Option<String>, Message>>;
 
 fn use_signup_invitation(joining: bool) -> Signal<SignupInvitationCheck> {
@@ -218,7 +224,26 @@ pub(super) fn AccountCredentials(
     let mut busy = use_signal(|| false);
     let challenge = needs_code();
     let submitting = busy();
-    let captcha_blocked = captcha_pass.is_some_and(|pass| pass.read().is_none());
+    let captcha_ready = captcha_pass.is_none_or(|pass| pass.read().is_some());
+    let mut capabilities = use_server_future(api::auth::email_capabilities)?;
+    let email_capability = capabilities.read();
+    let available = email_capability
+        .as_ref()
+        .and_then(|result| result.as_ref().ok());
+    let email_required =
+        joining && !bootstrap && available.is_some_and(|config| config.signup_required);
+    let recovery_available = !joining && available.is_some_and(|config| config.enabled);
+    let email_unknown = joining && !bootstrap && available.is_none();
+    let mut mail_username = use_signal(String::new);
+    let mut email_address = use_signal(String::new);
+    let mut email_challenge = use_signal(|| None::<String>);
+    let mut emailing = use_signal(|| false);
+    let waiting_for_mail = emailing();
+    let has_email_code = email_challenge.read().is_some();
+    let used_external_captcha =
+        email_required && has_email_code && captcha_pass.is_some() && !quiz_verified;
+    let captcha_blocked = !(captcha_ready || used_external_captcha);
+    let invitation_for_email = token.clone();
     let submit_label = if challenge {
         Message::LoginOtpSubmit.text()
     } else {
@@ -242,10 +267,18 @@ pub(super) fn AccountCredentials(
             onsubmit: move |event| {
                 event.prevent_default();
                 let token = token.clone();
-                if busy() {
+                if busy() || emailing() || email_unknown {
                     return;
                 }
-                let captcha = if let Some(pass) = captcha_pass {
+                let email_proof = if email_required {
+                    let Some(challenge) = email_challenge() else { return; };
+                    Some(EmailProof { challenge, code: email::form_value(&event, "email-code") })
+                } else {
+                    None
+                };
+                let captcha = if used_external_captcha {
+                    None
+                } else if let Some(pass) = captcha_pass {
                     let Some(proof) = pass() else { return; };
                     Some(proof)
                 } else {
@@ -260,9 +293,9 @@ pub(super) fn AccountCredentials(
                 }
                 spawn(async move {
                     let result = if let Some(token) = token {
-                        api::auth::signup_with_invitation(name, pass, token, captcha).await
+                        api::auth::signup_with_invitation(name, pass, token, captcha, email_proof).await
                     } else if joining {
-                        api::auth::signup(name, pass, captcha).await
+                        api::auth::signup(name, pass, captcha, email_proof).await
                     } else {
                         api::auth::login(name, pass, otp).await
                     };
@@ -287,7 +320,10 @@ pub(super) fn AccountCredentials(
                             if let Some(field) = otp_field() {
                                 focus_account_field(field);
                             }
-                            if joining {
+                            if joining && !matches!(&err,
+                                ServerFnError::ServerError { details: Some(details), .. }
+                                if details.get(SIGNUP_EMAIL_ERROR).and_then(serde_json::Value::as_bool) == Some(true)
+                            ) {
                                 on_failure.call(err);
                             }
                             if bootstrap {
@@ -310,8 +346,14 @@ pub(super) fn AccountCredentials(
                     label { r#for: "username", {Message::LoginUsername.text()} }
                     div { class: "input-prefix", span { aria_hidden: "true", "@" } input {
                         id: "username", name: "username", autocomplete: "username", autofocus: true,
-                        readonly: submitting || challenge, required: !challenge,
+                        readonly: submitting || waiting_for_mail || challenge, required: !challenge,
                         tabindex: challenge.then_some("-1"),
+                        oninput: move |event| {
+                            if email_required {
+                                mail_username.set(event.value());
+                                email_challenge.set(None);
+                            }
+                        },
                         onmounted: move |event| {
                             let field = event.data();
                             if quiz_verified {
@@ -349,8 +391,67 @@ pub(super) fn AccountCredentials(
                     }
                 }
                 {children}
+                if email_required {
+                    div { class: "email-signup",
+                        p { id: "signup-email-hint", class: "section-description", {Message::SignupEmailHint.text()} }
+                        div { class: "login-field",
+                            label { r#for: "signup-email", {Message::EmailAddress.text()} }
+                            input { id: "signup-email", name: "email", r#type: "email", autocomplete: "email",
+                                aria_describedby: "signup-email-hint", maxlength: EMAIL_ADDRESS_MAX_BYTES as i64,
+                                required: true, readonly: submitting || waiting_for_mail, value: "{email_address}",
+                                oninput: move |event| {
+                                    email_address.set(event.value());
+                                    email_challenge.set(None);
+                                    error.set(None);
+                                },
+                            }
+                        }
+                        if has_email_code {
+                            p { class: "section-description", role: "status", {Message::EmailCodeSent.text()} }
+                            email::EmailCodeField { id: "signup-email-code", busy: submitting || waiting_for_mail }
+                        }
+                        button { r#type: "button", class: "button button-secondary",
+                            disabled: submitting || waiting_for_mail || !captcha_ready || mail_username.read().is_empty() || email_address.read().is_empty(),
+                            onclick: move |_| {
+                                if emailing() || busy() { return; }
+                                let username = mail_username().trim().trim_start_matches('@').to_owned();
+                                let address = email_address();
+                                let invitation = invitation_for_email.clone();
+                                let captcha = captcha_pass.and_then(|pass| pass());
+                                emailing.set(true);
+                                error.set(None);
+                                spawn(async move {
+                                    match api::auth::begin_signup_email(username, address, invitation, captcha).await {
+                                        Ok(id) => email_challenge.set(Some(id)),
+                                        Err(err) => {
+                                            error.set(Some(email::email_error(&err)));
+                                            let captcha_error = matches!(&err,
+                                                ServerFnError::ServerError { details: Some(details), .. }
+                                                if details.get(SIGNUP_CAPTCHA_ERROR).and_then(serde_json::Value::as_bool) == Some(true)
+                                            );
+                                            if captcha_error || (captcha_pass.is_some() && !quiz_verified &&
+                                                matches!(&err, ServerFnError::ServerError { code: 429 | 503, .. }))
+                                            {
+                                                on_failure.call(err);
+                                            }
+                                        }
+                                    }
+                                    emailing.set(false);
+                                });
+                            },
+                            {if waiting_for_mail { Message::EmailSending } else if has_email_code { Message::EmailResendCode } else { Message::EmailSendCode }.text()}
+                        }
+                    }
+                }
+                if email_unknown {
+                    ErrorNotice { message: Message::EmailUnavailable.text() }
+                    button { r#type: "button", class: "button button-secondary",
+                        onclick: move |_| capabilities.restart(), {Message::AuthenticatorRetry.text()}
+                    }
+                }
                 if let Some(message) = error() { ErrorNotice { message } }
-                button { r#type: "submit", class: "button button-primary login-submit", disabled: submitting || captcha_blocked,
+                button { r#type: "submit", class: "button button-primary login-submit",
+                    disabled: submitting || waiting_for_mail || captcha_blocked || email_unknown || (email_required && !has_email_code),
                     if submitting {
                         LoaderCircle { class: "loading-icon" }
                         {if joining { Message::SignupBusy } else { Message::LoginSubmitting }.text()}
@@ -366,6 +467,9 @@ pub(super) fn AccountCredentials(
                     Link { to: Route::Signup {}, class: "public-home-link",
                         {link.text()}
                     }
+                }
+                if recovery_available && !challenge {
+                    Link { to: Route::PasswordRecovery {}, class: "public-home-link", {Message::ForgotPassword.text()} }
                 }
                 if has_rules { SignupRulesLink {} }
         }

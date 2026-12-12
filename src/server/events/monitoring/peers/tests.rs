@@ -118,7 +118,9 @@ async fn peer_page_keeps_directions_together_and_excludes_expired_or_unsafe_meta
     )
     .await;
 
-    let first = load_page(&mut conn, "", &prefix).await.unwrap();
+    let first = load_page(&mut conn, None, &prefix, None, Some("address"))
+        .await
+        .unwrap();
     assert_eq!(
         first
             .items
@@ -127,7 +129,8 @@ async fn peer_page_keeps_directions_together_and_excludes_expired_or_unsafe_meta
             .collect::<Vec<_>>(),
         known.iter().collect::<Vec<_>>()
     );
-    assert_eq!(first.next_after.as_deref(), Some(boundary.as_str()));
+    let cursor: Cursor = serde_json::from_str(first.next_after.as_deref().unwrap()).unwrap();
+    assert_eq!(&cursor.authority, boundary);
     assert!(first.items[0].outbound.is_none() && first.items[0].inbound.is_none());
     let peer = first.items.last().unwrap();
     let outbound = peer.outbound.as_ref().unwrap();
@@ -151,9 +154,15 @@ async fn peer_page_keeps_directions_together_and_excludes_expired_or_unsafe_meta
     let body = serde_json::to_string(&first).unwrap();
     assert!(!body.contains("Untrusted site display label") && !body.contains("/private?"));
 
-    let second = load_page(&mut conn, first.next_after.as_deref().unwrap(), &prefix)
-        .await
-        .unwrap();
+    let second = load_page(
+        &mut conn,
+        first.next_after.as_deref(),
+        &prefix,
+        None,
+        Some("address"),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         second
             .items
@@ -170,4 +179,71 @@ async fn peer_page_keeps_directions_together_and_excludes_expired_or_unsafe_meta
     );
     assert!(second.items[0].next_outbound_retry_at.is_none());
     assert!(second.items[1].outbound.is_some() && second.items[1].next_outbound_retry_at.is_none());
+
+    let problems = load_page(&mut conn, None, &prefix, Some("problems"), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        problems
+            .items
+            .iter()
+            .map(|p| &p.authority)
+            .collect::<Vec<_>>(),
+        [boundary, &expired_retry]
+    );
+    let attempts = load_page(&mut conn, None, &prefix, None, Some("recent"))
+        .await
+        .unwrap();
+    assert_eq!(attempts.items[0].authority, *boundary);
+    assert_eq!(attempts.items[1].authority, inbound_only);
+    assert_eq!(attempts.items[2].authority, expired_retry);
+    let unobserved = load_page(&mut conn, None, &prefix, Some("unobserved"), None)
+        .await
+        .unwrap();
+    assert_eq!(unobserved.items.len(), PAGE_SIZE - 1);
+    assert!(unobserved
+        .items
+        .iter()
+        .all(|p| p.inbound.is_none() && p.outbound.is_none()));
+    let successful = load_page(&mut conn, None, &prefix, Some("successful"), None)
+        .await
+        .unwrap();
+    assert_eq!(successful.items[0].authority, inbound_only);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn peer_ranked_cursor_keeps_tied_failures_before_a_newer_success() {
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+
+    let prefix = format!("ranked-dashboard-{}", Uuid::new_v4().simple());
+    let first_problem = format!("{prefix}-a00.example");
+    let last_problem = format!("{prefix}-a{PAGE_SIZE:02}.example");
+    let successful = format!("{prefix}-b.example");
+    for n in 0..=PAGE_SIZE {
+        let host = format!("{prefix}-a{n:02}.example");
+        record(&mut conn, &host, "send", "temporary", 503, 2, None).await;
+    }
+    record(&mut conn, &successful, "receive", "success", 202, 0, None).await;
+
+    let first = load_page(&mut conn, None, &prefix, None, None)
+        .await
+        .unwrap();
+    assert_eq!(first.items[0].authority, first_problem);
+    assert_eq!(first.items.len(), PAGE_SIZE);
+    let second = load_page(&mut conn, first.next_after.as_deref(), &prefix, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        second
+            .items
+            .iter()
+            .map(|p| &p.authority)
+            .collect::<Vec<_>>(),
+        [&last_problem, &successful]
+    );
+    assert!(second.next_after.is_none());
 }

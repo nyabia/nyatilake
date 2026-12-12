@@ -8,7 +8,10 @@ use dioxus::prelude::*;
 use std::rc::Rc;
 
 mod surface;
+mod weather;
 use surface::{prepare_clock, text_row, use_surface};
+pub(super) use weather::use_widget_catalog;
+pub(crate) use weather::{WeatherBackdrop, WeatherScope};
 
 #[component]
 pub(super) fn WidgetView(widget: DeckWidget) -> Element {
@@ -32,6 +35,7 @@ fn ModuleView(module: Rc<WidgetModule>) -> Element {
                                 MonthGrid { today }
                             }
                         },
+                        WidgetValue::Weather {} => rsx! { weather::WeatherRow {} },
                         WidgetValue::Shortcut { label, destination } => {
                             let unread = *destination == WidgetDestination::Notifications && (state.unread_notifications)();
                             rsx! {

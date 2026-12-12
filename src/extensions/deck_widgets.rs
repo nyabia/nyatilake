@@ -54,6 +54,7 @@ pub(crate) enum WidgetValue {
         format: String,
     },
     MonthGrid {},
+    Weather {},
     Shortcut {
         label: String,
         destination: WidgetDestination,
@@ -101,6 +102,7 @@ impl WidgetModule {
             match &row.value {
                 WidgetValue::Text { text } => ensure!(widget_text(text), "invalid widget text"),
                 WidgetValue::MonthGrid {} => uses_local_date = true,
+                WidgetValue::Weather {} => {}
                 WidgetValue::Shortcut { label, .. } => {
                     ensure!(widget_text(label), "invalid shortcut label")
                 }

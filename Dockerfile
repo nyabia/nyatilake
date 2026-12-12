@@ -52,6 +52,8 @@ COPY plugins/registration-capacity/ ./plugins/registration-capacity/
 COPY plugins/recaptcha/ ./plugins/recaptcha/
 COPY plugins/hcaptcha/ ./plugins/hcaptcha/
 COPY plugins/pixiv-card/ ./plugins/pixiv-card/
+COPY plugins/weather/ ./plugins/weather/
+COPY plugins/avatar-decorations/ ./plugins/avatar-decorations/
 COPY plugins/signup-quiz/manifest.json ./plugins/signup-quiz/manifest.json
 COPY --from=quiz /package/ ./plugins/signup-quiz/admin/
 COPY --from=build /src/target/dx/nyatilake/release/web/server ./server

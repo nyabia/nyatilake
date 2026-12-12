@@ -199,12 +199,7 @@ async fn receive_inner(
                 .await
             {
                 Ok(fetched) => notes.push(fetched),
-                Err(error)
-                    if !missing.optional()
-                        || (kind == ReferenceKind::ReplyParent && is_retryable(&error)) =>
-                {
-                    return Err(error)
-                }
+                Err(error) if !missing.optional() => return Err(error),
                 Err(_) => {}
             }
         }

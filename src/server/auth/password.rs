@@ -69,16 +69,25 @@ async fn replace_password(
 ) -> Result<String, db::TransactionError> {
     conn.transaction(async |conn| {
         lock_authenticated_session(conn, user, session_hash).await?;
-        diesel::update(accounts::table.find(&user.id))
-            .set(accounts::password_hash.eq(new_hash))
-            .execute(conn)
-            .await?;
-        diesel::delete(sessions::table.filter(sessions::account_id.eq(&user.id)))
-            .execute(conn)
-            .await?;
+        write_password_and_revoke(conn, &user.id, new_hash).await?;
         Ok(issue_session(conn, &user.id, duration).await?)
     })
     .await
+}
+
+pub(super) async fn write_password_and_revoke(
+    conn: &mut AsyncPgConnection,
+    account: &str,
+    new_hash: String,
+) -> QueryResult<()> {
+    diesel::update(accounts::table.find(account))
+        .set(accounts::password_hash.eq(new_hash))
+        .execute(conn)
+        .await?;
+    diesel::delete(sessions::table.filter(sessions::account_id.eq(account)))
+        .execute(conn)
+        .await?;
+    super::email::invalidate_account(conn, account).await
 }
 
 #[cfg(test)]

@@ -11,7 +11,6 @@ use self::{
     sync::SyncNotice,
 };
 use crate::{
-    api,
     extensions::DeckWidget,
     models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
 };
@@ -80,43 +79,8 @@ impl Widgets {
     }
 }
 
-fn use_widgets(viewer: Viewer, shown: bool) -> (Widgets, Callback<()>) {
-    let extensions = viewer.state.extension_revision;
-    let interactive = viewer.state.interactive;
-    let mut retry = use_signal(|| 0_u64);
-    let mut started = use_signal(|| None);
-    let mut result = use_signal(|| None);
-
-    use_effect(use_reactive((&shown,), move |(shown,)| {
-        if !shown || !interactive() || !viewer.current() {
-            return;
-        }
-        let request = (extensions(), retry());
-        if *started.peek() == Some(request) {
-            return;
-        }
-        started.set(Some(request));
-        let viewer = viewer.clone();
-        spawn(async move {
-            let widgets = api::extensions::deck_widgets().await;
-            if viewer.current() && (*extensions.peek(), *retry.peek()) == request {
-                let widgets = match widgets {
-                    Ok(items) => Widgets::Ready {
-                        items: Rc::new(items),
-                    },
-                    Err(_) => Widgets::Failed,
-                };
-                result.set(Some((request, widgets)));
-            }
-        });
-    }));
-    let request = (extensions(), retry());
-    let widgets = result
-        .read()
-        .as_ref()
-        .filter(|(key, _)| *key == request)
-        .map_or(Widgets::Loading, |(_, widgets)| widgets.clone());
-    (widgets, use_callback(move |_| retry += 1))
+fn use_widgets(_viewer: Viewer, _shown: bool) -> (Widgets, Callback<()>) {
+    super::deck_widgets::use_widget_catalog()
 }
 
 fn kind_key(kind: &DeckKind) -> &'static str {

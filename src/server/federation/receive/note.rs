@@ -12,7 +12,7 @@ use crate::server::{
 use anyhow::{anyhow, ensure, Context};
 use diesel::{
     prelude::*,
-    sql_types::{Jsonb, Text},
+    sql_types::{Jsonb, Nullable, Text},
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::{json, Map, Value};
@@ -21,6 +21,9 @@ use uuid::Uuid;
 
 diesel::define_sql_function! {
     fn capture_remote_attachments(note_id: Text, object: Jsonb);
+}
+diesel::define_sql_function! {
+    fn federation_reply_uri(object: Jsonb) -> Nullable<Text>;
 }
 
 pub(super) fn text_from_html(value: &str) -> anyhow::Result<String> {
@@ -84,10 +87,7 @@ async fn existing_note(
                 .nullable()
                 .is_not_distinct_from(raw["type"].as_str())
                 .and(
-                    snapshot
-                        .retrieve_as_text("inReplyTo")
-                        .nullable()
-                        .is_not_distinct_from(raw["inReplyTo"].as_str()),
+                    federation_reply_uri(snapshot).is_not_distinct_from(reference::reply_uri(raw)),
                 ),
         ))
         .get_result(conn)
@@ -167,10 +167,12 @@ pub(in crate::server::federation) async fn create_note(
         .map(text_from_html)
         .transpose()?;
 
+    let parent_uri = reference::reply_uri(object);
+    ensure!(parent_uri != Some(uri.as_str()), "note replies to itself");
     let (parent, reply_author) = authority::reply_target(
         conn,
         actor,
-        note.get("inReplyTo").and_then(Value::as_str),
+        parent_uri,
         &authorized,
         existing.as_ref().map(|row| row.id.as_str()),
     )
@@ -206,14 +208,16 @@ pub(in crate::server::federation) async fn create_note(
         "note text too long"
     );
 
-    let pending = note
-        .get("inReplyTo")
-        .and_then(Value::as_str)
-        .filter(|v| parent.is_none() && *v != uri.as_str())
+    let pending = parent_uri
+        .filter(|_| parent.is_none())
         .and_then(|v| Missing::remote(v, ReferenceKind::ReplyParent).map(|missing| (v, missing)));
     if resolution.is_some_and(|resolution| resolution.discover(ReferenceKind::ReplyParent)) {
-        if let Some((_, missing)) = pending {
-            return Err(missing.into());
+        let input = &object["inReplyTo"];
+        // Inline context is only a URI hint; don't dereference an object declared restricted.
+        if input.is_string() || super::audience(input, None).is_ok_and(|scope| scope == "public") {
+            if let Some((_, missing)) = pending {
+                return Err(missing.into());
+            }
         }
     }
 
@@ -228,7 +232,15 @@ pub(in crate::server::federation) async fn create_note(
         .map(|v| v.with_timezone(&chrono::Utc))
         .unwrap_or_else(chrono::Utc::now);
     if promoted {
-        reference::mark_delivered(conn, &id, visibility, &text, quoted.as_deref()).await?;
+        reference::mark_delivered(
+            conn,
+            &id,
+            visibility,
+            &text,
+            quoted.as_deref(),
+            parent.as_deref(),
+        )
+        .await?;
     } else {
         diesel::insert_into(notes::table)
             .values((
@@ -262,8 +274,8 @@ pub(in crate::server::federation) async fn create_note(
     if let Some((parent_uri, _)) = pending {
         reference::waiting(conn, &id, parent_uri).await?;
     }
-    if !authorized.direct.is_empty() {
-        direct::store(conn, &id, &authorized.direct).await?;
+    if !authorized.recipients.is_empty() {
+        direct::store(conn, &id, &authorized.recipients).await?;
     }
     if !promoted {
         if object["type"] == "Question" {
@@ -353,10 +365,161 @@ mod tests {
         db,
         federation::identity,
         note_row::NoteRow,
-        schema::{accounts, blocks, federation_actors, follows, outbox, remote_attachments},
+        schema::{
+            accounts, blocks, federation_actors, federation_local_keys, follows, outbox,
+            remote_attachments,
+        },
     };
     use clap::Parser;
     use diesel_async::AsyncConnection;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn misskey_followers_create_requires_explicit_addressing_and_links_embedded_replies() {
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+
+        let sender_id = "mk_addressed_sender";
+        let replier_id = "mk_addressed_replier";
+        let sender = FederatedActor {
+            account_id: sender_id.into(),
+            uri: "https://writer.example/users/author".parse().unwrap(),
+            inbox: "https://writer.example/inbox".parse().unwrap(),
+            followers: Some(
+                "https://writer.example/users/author/followers"
+                    .parse()
+                    .unwrap(),
+            ),
+        };
+        let replier = FederatedActor {
+            account_id: replier_id.into(),
+            uri: "https://replier.example/users/author".parse().unwrap(),
+            inbox: "https://replier.example/inbox".parse().unwrap(),
+            followers: Some(
+                "https://replier.example/users/author/followers"
+                    .parse()
+                    .unwrap(),
+            ),
+        };
+        let bot = "mk_addressed_bot";
+        let stranger = "mk_addressed_stranger";
+        diesel::insert_into(accounts::table)
+            .values(
+                [
+                    (sender_id, Some("writer.example")),
+                    (replier_id, Some("replier.example")),
+                    (bot, None),
+                    (stranger, None),
+                ]
+                .map(|(id, host)| {
+                    (
+                        accounts::id.eq(id),
+                        accounts::username.eq(id),
+                        accounts::display_name.eq(id),
+                        accounts::password_hash.eq("!"),
+                        accounts::host.eq(host),
+                    )
+                }),
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(federation_local_keys::table)
+            .values((
+                federation_local_keys::account_id.eq(bot),
+                federation_local_keys::misskey_id.eq("legacy_bot"),
+                federation_local_keys::misskey_key_suffix.eq("#main-key"),
+                federation_local_keys::public_key.eq("unused"),
+                federation_local_keys::private_key.eq("unused"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(federation_actors::table)
+            .values((
+                federation_actors::account_id.eq(&replier.account_id),
+                federation_actors::actor_uri.eq(replier.uri.as_str()),
+                federation_actors::inbox_uri.eq(replier.inbox.as_str()),
+                federation_actors::raw_json.eq(json!({})),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        let bot_uri = identity::local_actor_uri(bot, Some("legacy_bot"));
+        let stranger_uri = identity::local_actor_uri(stranger, None);
+        let parent_uri = "https://writer.example/notes/followers";
+        let parent = json!({
+            "id":parent_uri, "type":"Note", "attributedTo":sender.uri, "content":"original",
+            "to":[sender.followers], "cc":[bot_uri,replier.uri],
+            "tag":[{"type":"Mention","href":bot_uri},{"type":"Mention","href":replier.uri},
+                {"type":"Mention","href":stranger_uri}]
+        });
+        let source = NoteSource::Delivery(Default::default());
+        let mut activity =
+            json!({"type":"Create","to":parent["to"],"cc":[replier.uri],"object":parent});
+        assert!(create_note(&mut conn, &sender, &activity, &parent, source)
+            .await
+            .is_err());
+        assert!(identity::resolve_note(&mut conn, parent_uri)
+            .await
+            .unwrap()
+            .is_none());
+
+        activity["cc"] = parent["cc"].clone();
+        create_note(&mut conn, &sender, &activity, &parent, source)
+            .await
+            .unwrap();
+        let parent_id = identity::resolve_note(&mut conn, parent_uri)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            note_access::can_view_note_with(&mut conn, Some(bot), &parent_id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !note_access::can_view_note_with(&mut conn, Some(stranger), &parent_id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !note_access::can_view_note_with(&mut conn, None, &parent_id)
+                .await
+                .unwrap()
+        );
+
+        let reply_uri = "https://replier.example/notes/reply";
+        let mut reply = json!({
+            "id":reply_uri,"type":"Note","attributedTo":replier.uri,"content":"reply",
+            "to":[replier.followers],"cc":[bot_uri],"tag":[{"type":"Mention","href":bot_uri}],
+            "inReplyTo":{"id":parent_uri,"type":"Note","attributedTo":"https://forged.example/actor","content":"forged"}
+        });
+        create_note(&mut conn, &replier, &reply, &reply, source)
+            .await
+            .unwrap();
+        let id = identity::resolve_note(&mut conn, reply_uri)
+            .await
+            .unwrap()
+            .unwrap();
+        let stored_parent = notes::table
+            .find(id)
+            .select(notes::reply_to)
+            .first::<Option<String>>(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(stored_parent.as_deref(), Some(parent_id.as_str()));
+
+        reply["id"] = json!("https://replier.example/notes/ineligible");
+        reply["to"] = json!(["https://www.w3.org/ns/activitystreams#Public"]);
+        assert!(create_note(&mut conn, &replier, &reply, &reply, source)
+            .await
+            .is_err());
+    }
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]

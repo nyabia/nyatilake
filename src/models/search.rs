@@ -14,6 +14,21 @@ pub enum SearchKind {
 
 pub(crate) const MAX_SEARCH_TERM_CHARS: usize = 100;
 pub(crate) const NOTE_SEARCH_URL_LIMIT: usize = 2048;
+pub(crate) fn note_search_url(term: &str) -> Option<url::Url> {
+    if term.len() > NOTE_SEARCH_URL_LIMIT
+        || term
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    url::Url::parse(term).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+    })
+}
 #[cfg(feature = "server")]
 pub(crate) const MENTION_SUGGESTION_LIMIT: usize = 8;
 

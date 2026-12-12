@@ -31,6 +31,7 @@ pub(crate) mod profile_pins;
 pub mod profiles;
 pub mod relationships;
 mod remote_cache;
+pub(crate) mod reports;
 pub mod schema;
 pub mod search;
 pub mod settings;
@@ -40,6 +41,7 @@ pub mod site;
 pub(crate) mod site_icon;
 pub(crate) mod sql;
 pub(crate) mod text_plugin;
+pub(crate) mod weather;
 
 use clap::Parser;
 use config::{Command, Config, Role};
@@ -51,6 +53,13 @@ pub fn config() -> &'static Config {
     CONFIG
         .get()
         .expect("server configuration initialized before serving")
+}
+
+fn spawn_workers() {
+    events::spawn_worker();
+    tokio::spawn(events::monitoring::collect_history());
+    federation::delivery::spawn_worker();
+    extensions::avatar_decorations::spawn_worker();
 }
 
 pub fn launch() {
@@ -90,8 +99,7 @@ pub fn launch() {
         events::initialize().await?;
         operations::spawn_reporter(config().role);
         if config().role == Role::All {
-            events::spawn_worker();
-            federation::delivery::spawn_worker();
+            spawn_workers();
         }
 
         let router = dioxus::server::router(crate::ui::App)
@@ -109,6 +117,10 @@ pub fn launch() {
             .route("/media/{id}/download", get(media::serve_download))
             .route("/media/{id}/preview", get(media::serve_preview))
             .route("/avatar/{account}", get(profile_images::avatar))
+            .route(
+                "/avatar-decoration/{account}/{version}",
+                get(extensions::avatar_decorations::image),
+            )
             .route("/identicon/{account}", get(profile_images::identicon))
             .route("/site-icon/{version}", get(site_icon::serve))
             .route("/site-icons/{host}", get(federation::site_profile::icon))
@@ -148,6 +160,10 @@ pub fn launch() {
         let router = if config().federation_enabled {
             router
                 .route("/emojis/{name}", get(emojis::object))
+                .route(
+                    "/api/users/show",
+                    post(extensions::avatar_decorations::users_show),
+                )
                 .route("/ap/media/{id}", get(federation::private_media::serve))
                 .route(
                     federation::instance::ACTOR_PATH,
@@ -403,8 +419,7 @@ async fn run_cli() -> anyhow::Result<()> {
             initialize().await?;
             events::initialize().await?;
             operations::spawn_reporter(config().role);
-            events::spawn_worker();
-            federation::delivery::spawn_worker();
+            spawn_workers();
             tokio::signal::ctrl_c().await?;
         }
     }

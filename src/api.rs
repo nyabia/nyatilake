@@ -1,4 +1,5 @@
 pub(crate) mod auth;
+pub(crate) mod avatar_decorations;
 pub(crate) mod bookmarks;
 pub(crate) mod emojis;
 pub(crate) mod extension_admin;
@@ -12,8 +13,10 @@ pub(crate) mod profile;
 pub(crate) mod profile_extensions;
 pub(crate) mod profile_fields;
 pub(crate) mod relationships;
+pub(crate) mod reports;
 pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod signup_captcha;
 pub(crate) mod site;
 pub(crate) mod timeline;
+pub(crate) mod weather;

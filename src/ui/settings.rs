@@ -1,4 +1,5 @@
 mod authenticator;
+mod email;
 mod profile;
 
 use super::{
@@ -139,6 +140,7 @@ pub(super) fn SettingsScreen(section: SettingsSection, mobile: bool) -> Element 
                                     {rsx! { authenticator::AuthenticatorSettings { key: "{account.id}" } }}
                                 }
                                 {rsx! { ChangePasswordForm { key: "{account.id}", username: account.username.clone() } }}
+                                {rsx! { email::RecoveryEmailSettings { key: "{account.id}", account_id: account.id.clone() } }}
                                 SessionSettings { account }
                             },
                         }

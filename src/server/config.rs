@@ -1,5 +1,9 @@
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod smtp;
+pub(super) use smtp::bare_address;
+use smtp::SmtpConfig;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Role {
     #[default]
@@ -85,6 +89,10 @@ pub struct Config {
     pub recaptcha_secret: Option<String>,
     #[arg(long, env = "NYATILAKE_HCAPTCHA_SECRET", hide_env_values = true)]
     pub hcaptcha_secret: Option<String>,
+    #[arg(long, env = "NYATILAKE_SIGNUP_EMAIL_REQUIRED", default_value_t = false)]
+    pub signup_email_required: bool,
+    #[command(flatten)]
+    pub(super) smtp: SmtpConfig,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -193,6 +201,7 @@ impl Config {
                 && public.password().is_none(),
             "PUBLIC_URL must have no path, query, fragment or credentials"
         );
+        self.smtp.validate(&public, self.signup_email_required)?;
         if let Some(widget) = &self.captcha_widget_origin {
             super::signup_captcha::validate_origin(&public, widget)?;
         }

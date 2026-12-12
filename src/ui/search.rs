@@ -1,7 +1,9 @@
 use super::{feed::NoteCard, route_query, shared::*, Route};
 use crate::{
     api,
-    models::search::{SearchKind, SearchResults, MAX_SEARCH_TERM_CHARS, NOTE_SEARCH_URL_LIMIT},
+    models::search::{
+        note_search_url, SearchKind, SearchResults, MAX_SEARCH_TERM_CHARS, NOTE_SEARCH_URL_LIMIT,
+    },
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronRight, Globe};
@@ -10,6 +12,15 @@ use lucide_dioxus::{ChevronRight, Globe};
 pub struct SearchQuery {
     kind: SearchKind,
     q: String,
+}
+
+impl SearchQuery {
+    pub(super) fn notes() -> Self {
+        Self {
+            kind: SearchKind::Notes,
+            q: String::new(),
+        }
+    }
 }
 
 fn search_input_limit(kind: SearchKind) -> usize {
@@ -98,7 +109,7 @@ pub fn Search(query: SearchQuery) -> Element {
     let placeholder = if kind == SearchKind::Accounts {
         "이름 또는 @사용자@서버"
     } else {
-        "글의 단어 또는 ActivityPub 주소"
+        "글의 단어, 글 주소 또는 ActivityPub 주소"
     };
     rsx! {
         section { class: "settings-content search-content",
@@ -115,9 +126,14 @@ pub fn Search(query: SearchQuery) -> Element {
             if let Some(message) = error() { ErrorNotice { message } }
             if loading { Loading { label: "검색 중"} }
             else if !search.is_empty() && error().is_none() && page.read().accounts.is_empty() && page.read().notes.is_empty() {
-                p { class: "search-empty", role: "status", "검색 결과가 없습니다." }
-                if kind == SearchKind::Notes {
-                    p { "NyatiLake에 저장되어 있고 볼 수 있는 글만 검색할 수 있습니다." }
+                if kind == SearchKind::Notes && note_search_url(search.trim()).is_some() {
+                    p { class: "search-empty", role: "status", "이 주소로 열 수 있는 글이 없습니다." }
+                    p { "이 서버에 저장되지 않았거나 내 계정으로 볼 수 없는 글일 수 있습니다. 다른 서버에서 받은 링크라면 원래 서버의 주소로도 검색해 보세요." }
+                } else {
+                    p { class: "search-empty", role: "status", "검색 결과가 없습니다." }
+                    if kind == SearchKind::Notes {
+                        p { "NyatiLake에 저장되어 있고 볼 수 있는 글만 검색할 수 있습니다." }
+                    }
                 }
             }
             if !page.read().accounts.is_empty() {

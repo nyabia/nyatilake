@@ -214,6 +214,11 @@ fn approved<'a>(
                 .collect())
         }
         Action::Install { .. } => {
+            if manifest.grants(crate::extensions::AVATAR_DECORATIONS) {
+                return Err(conflict(
+                    "avatar decorations require --approve avatar-decorations",
+                ));
+            }
             if manifest.admin_page.is_some() {
                 return Err(conflict("admin-page code can act as the signed-in administrator; explicitly approve admin-page for this digest"));
             }
@@ -229,6 +234,20 @@ fn approved<'a>(
             .collect()),
         Action::Update { approve_new, .. } => {
             let (row, previous) = existing.ok_or_else(|| missing(&manifest.id))?;
+            if !approve_new
+                && manifest.avatar_decorations.as_ref().is_some_and(|next| {
+                    next.peers.iter().any(|peer| {
+                        !previous
+                            .avatar_decorations
+                            .as_ref()
+                            .is_some_and(|old| old.peers.contains(peer))
+                    })
+                })
+            {
+                return Err(conflict(
+                    "new avatar decoration peer origins require --approve-new-capabilities",
+                ));
+            }
             let mut active = Vec::new();
             for group in requested {
                 if group.as_str() == ADMIN_PAGE {
@@ -324,7 +343,10 @@ async fn install(
             }
         }
         let approved = approved(manifest, row.as_ref().zip(previous.as_ref()), &action)?;
-        let enabled = row.as_ref().is_none_or(|row| row.enabled);
+        let enabled = row.as_ref().map_or_else(
+            || !manifest.grants(crate::extensions::AVATAR_DECORATIONS),
+            |row| row.enabled,
+        );
         pin_schema(conn, manifest).await?;
 
         for artifact in &bundle.artifacts {

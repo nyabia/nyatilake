@@ -85,7 +85,9 @@ pub(super) fn PublicLayout() -> Element {
     let route = use_route::<super::Route>();
     let class = match route {
         super::Route::Landing {} => "public-layout public-home",
-        super::Route::Login {} | super::Route::Signup {} => "public-layout public-login",
+        super::Route::Login {} | super::Route::Signup {} | super::Route::PasswordRecovery {} => {
+            "public-layout public-login"
+        }
         _ => "public-layout",
     };
     let parent = (state.composer_parent)();
@@ -97,7 +99,7 @@ pub(super) fn PublicLayout() -> Element {
         div { class, inert: (state.composer_open)().then_some(""),
             super::shared::PublicHeader { site: site.clone() }
             SuspenseBoundary { fallback: |_| rsx! { super::shared::Loading {} }, Outlet::<super::Route> {} }
-            if matches!(route, super::Route::Landing {} | super::Route::Login {} | super::Route::Signup {} | super::Route::Rules {} | super::Route::Privacy {} | super::Route::Terms {}) {
+            if matches!(route, super::Route::Landing {} | super::Route::Login {} | super::Route::Signup {} | super::Route::PasswordRecovery {} | super::Route::Rules {} | super::Route::Privacy {} | super::Route::Terms {}) {
                 super::shared::PublicFooter { site }
             }
         }
@@ -112,6 +114,7 @@ pub(super) fn PublicLayout() -> Element {
 enum PublicPage {
     Landing,
     Login,
+    PasswordRecovery,
     Signup,
     Rules,
     Terms,
@@ -138,6 +141,7 @@ fn render_public(page: PublicPage) -> Element {
     match page {
         PublicPage::Landing => rsx! { pages::public::Landing {} },
         PublicPage::Login => rsx! { pages::auth::AccountForm { joining: false } },
+        PublicPage::PasswordRecovery => rsx! { pages::auth::PasswordRecovery {} },
         PublicPage::Signup => rsx! { pages::auth::AccountForm { joining: true } },
         PublicPage::Rules => rsx! { legal::Rules {} },
         PublicPage::Terms => rsx! { legal::Terms {} },
@@ -366,6 +370,11 @@ pub fn Landing() -> Element {
 #[component]
 pub fn Login() -> Element {
     rsx! { PublicArea { page: PublicPage::Login } }
+}
+
+#[component]
+pub fn PasswordRecovery() -> Element {
+    rsx! { PublicArea { page: PublicPage::PasswordRecovery } }
 }
 #[component]
 pub fn Signup() -> Element {

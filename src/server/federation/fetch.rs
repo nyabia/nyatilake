@@ -89,7 +89,17 @@ impl FetchBudget {
         depth: usize,
         signer: &super::instance::InstanceActor,
     ) -> anyhow::Result<Value> {
-        self.canonical_within(client, url, depth, signer, MAX_FETCHES, MAX_DEPTH)
+        self.canonical_within(client, url, depth, Some(signer), MAX_FETCHES, MAX_DEPTH)
+            .await
+    }
+
+    pub(super) async fn anonymous(
+        &mut self,
+        client: &ClientWithMiddleware,
+        url: &Url,
+        depth: usize,
+    ) -> anyhow::Result<Value> {
+        self.canonical_within(client, url, depth, None, MAX_FETCHES, MAX_DEPTH)
             .await
     }
 
@@ -104,8 +114,15 @@ impl FetchBudget {
         if self.visited.len() >= MAX_FETCHES + 2 || self.consumed_bytes >= MAX_TOTAL_BYTES {
             return Err(Temporary.into());
         }
-        self.canonical_within(client, url, depth, signer, MAX_FETCHES + 2, MAX_DEPTH + 1)
-            .await
+        self.canonical_within(
+            client,
+            url,
+            depth,
+            Some(signer),
+            MAX_FETCHES + 2,
+            MAX_DEPTH + 1,
+        )
+        .await
     }
 
     async fn canonical_within(
@@ -113,7 +130,7 @@ impl FetchBudget {
         client: &ClientWithMiddleware,
         url: &Url,
         depth: usize,
-        signer: &super::instance::InstanceActor,
+        signer: Option<&super::instance::InstanceActor>,
         fetches: usize,
         depth_limit: usize,
     ) -> anyhow::Result<Value> {
@@ -131,7 +148,22 @@ impl FetchBudget {
             .checked_sub(self.started.elapsed())
             .ok_or(Temporary)?;
         let fetch = async {
-            let mut response = client.get(url.clone()).headers(signer.sign_get(url)?).header(ACCEPT, "application/activity+json, application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"").send().await.map_err(|error| if destination_denied(&error) { anyhow::anyhow!("federation destination rejected") } else { anyhow::Error::new(Temporary) })?;
+            let request = client.get(url.clone()).header(
+                ACCEPT,
+                "application/activity+json, application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"",
+            );
+            let request = if let Some(signer) = signer {
+                request.headers(signer.sign_get(url)?)
+            } else {
+                request
+            };
+            let mut response = request.send().await.map_err(|error| {
+                if destination_denied(&error) {
+                    anyhow::anyhow!("federation destination rejected")
+                } else {
+                    anyhow::Error::new(Temporary)
+                }
+            })?;
             if retryable_status(response.status()) {
                 return Err(anyhow::Error::new(Temporary));
             }
@@ -227,6 +259,64 @@ mod tests {
         ] {
             assert!(supported_content_type(mime), "{mime}");
         }
+    }
+
+    #[tokio::test]
+    async fn anonymous_parent_fetch_does_not_send_instance_authentication() {
+        use super::super::reference::{Missing, ReferenceKind};
+        use clap::Parser;
+        use dioxus::server::axum::http::HeaderMap;
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let url: Url = format!("{origin}/notes/private").parse().unwrap();
+        let document_id = url.clone();
+        let signed_requests = Arc::new(AtomicUsize::new(0));
+        let signed_hits = signed_requests.clone();
+        let app = Router::new().route(
+            "/notes/private",
+            get(move |headers: HeaderMap| {
+                let id = document_id.clone();
+                let signed_hits = signed_hits.clone();
+                async move {
+                    if !headers.contains_key("signature") && !headers.contains_key("authorization")
+                    {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    signed_hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(header::CONTENT_TYPE, "application/activity+json")],
+                        serde_json::json!({
+                            "@context":"https://www.w3.org/ns/activitystreams","id":id,"type":"Note"
+                        })
+                        .to_string(),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            dioxus::server::axum::serve(listener, app).await.unwrap();
+        });
+        let client =
+            super::super::network::transport_test_client(std::slice::from_ref(&origin)).unwrap();
+        let signer = super::super::instance::InstanceActor {
+            key_id: format!("{origin}/instance#main-key"),
+            keys: super::super::instance::KeyPair::generate().await.unwrap(),
+        };
+        let missing = Missing::remote(url.as_str(), ReferenceKind::ReplyParent).unwrap();
+        let sender = url.join("/users/writer").unwrap();
+        assert!(missing
+            .fetch(&client, &mut FetchBudget::default(), &signer, &sender, &[])
+            .await
+            .is_err());
+        assert_eq!(signed_requests.load(Ordering::SeqCst), 0);
+        assert!(FetchBudget::default()
+            .canonical(&client, &url, 1, &signer)
+            .await
+            .is_ok());
+        assert_eq!(signed_requests.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 
     #[tokio::test]

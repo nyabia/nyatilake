@@ -7,13 +7,13 @@ use super::{
 use crate::models::{
     account::{Account, AvatarSubject},
     search::{
-        MentionSuggestion, SearchKind, SearchResults, MAX_SEARCH_TERM_CHARS,
-        MENTION_SUGGESTION_LIMIT, NOTE_SEARCH_URL_LIMIT,
+        note_search_url, MentionSuggestion, SearchKind, SearchResults, MAX_SEARCH_TERM_CHARS,
+        MENTION_SUGGESTION_LIMIT,
     },
 };
 use diesel::{
     prelude::*,
-    sql_types::{Bool, Text},
+    sql_types::{Bool, Jsonb, Nullable, Text},
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
@@ -22,6 +22,10 @@ use url::Url;
 
 const MIN_SEARCH_TERM_CHARS: usize = 2;
 const MAX_SEARCH_WORDS: usize = 8;
+
+diesel::define_sql_function! {
+    fn federation_note_web_url(object: Jsonb) -> Nullable<Text>;
+}
 
 pub async fn find(
     viewer: &str,
@@ -54,7 +58,13 @@ pub async fn find(
 
     let mut conn = db::connection().await?;
     if kind == SearchKind::Notes {
-        let query = matching_notes(viewer, term, url);
+        let readable = searchable_notes(viewer);
+        let query = if let Some(url) = url {
+            let origin = Url::parse(&super::federation::origin()).map_err(db::internal)?;
+            note_url_matches(readable, url, &origin)
+        } else {
+            matching_notes(readable, viewer, term)
+        };
         let page = feeds::page(&mut conn, query, before, Some(viewer)).await?;
 
         return Ok(SearchResults {
@@ -108,30 +118,68 @@ pub async fn find(
     })
 }
 
-fn note_search_url(term: &str) -> Option<Url> {
-    if term.len() > NOTE_SEARCH_URL_LIMIT
-        || term
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-    {
-        return None;
+fn note_url_matches(
+    query: notes::BoxedQuery<'static, diesel::pg::Pg>,
+    url: Url,
+    local_origin: &Url,
+) -> notes::BoxedQuery<'static, diesel::pg::Pg> {
+    if url.origin() == local_origin.origin() {
+        if url.query().is_none() {
+            let id = |prefix| {
+                url.path().strip_prefix(prefix).filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 128
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                })
+            };
+            if let Some(id) = id("/notes/").or_else(|| id("/app/note/")) {
+                return query.filter(notes::id.eq_any(super::posts::thread::note_ids_for_path(id)));
+            }
+            if let Some(id) = id("/ap/notes/") {
+                return query
+                    .filter(notes::id.eq(id.to_owned()))
+                    .filter(
+                        notes::author_id.eq_any(
+                            accounts::table
+                                .filter(accounts::host.is_null())
+                                .select(accounts::id),
+                        ),
+                    )
+                    .filter(notes::misskey_id.is_null());
+            }
+        }
+        return query.filter(false.into_sql::<Bool>());
     }
-    Url::parse(term).ok().filter(|url| {
-        matches!(url.scheme(), "http" | "https")
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.fragment().is_none()
-    })
+
+    let origin_prefix = escaped_prefix(&format!("{}/", url.origin().ascii_serialization()));
+    let uri = String::from(url);
+    let canonical = || federation_objects::table.find(uri.clone());
+    let aliases = federation_objects::table
+        .filter(federation_note_web_url(federation_objects::raw_json).eq(uri.clone()))
+        .filter(federation_objects::object_uri.like(origin_prefix))
+        .select(federation_objects::note_id);
+
+    query.filter(
+        notes::id
+            .eq_any(canonical().select(federation_objects::note_id))
+            .or(diesel::dsl::not(diesel::dsl::exists(canonical())).and(notes::id.eq_any(aliases))),
+    )
 }
 
-fn matching_notes(
-    viewer: &str,
-    term: &str,
-    url: Option<Url>,
-) -> notes::BoxedQuery<'static, diesel::pg::Pg> {
+fn searchable_notes(viewer: &str) -> notes::BoxedQuery<'static, diesel::pg::Pg> {
     let muted = mutes::table
         .filter(mutes::muter_id.eq(viewer.to_owned()))
         .select(mutes::muted_id);
+    note_access::visible_notes(Some(viewer)).filter(notes::author_id.ne_all(muted))
+}
+
+fn matching_notes(
+    query: notes::BoxedQuery<'static, diesel::pg::Pg>,
+    viewer: &str,
+    term: &str,
+) -> notes::BoxedQuery<'static, diesel::pg::Pg> {
     let followed_authors = || {
         follows::table
             .filter(follows::follower_id.eq(viewer.to_owned()))
@@ -143,8 +191,7 @@ fn matching_notes(
             .or(notes::author_id.eq_any(followed_authors()))
     };
 
-    let query = note_access::visible_notes(Some(viewer))
-        .filter(notes::author_id.ne_all(muted))
+    let query = query
         .filter(notes::visibility.ne("home").or(eligible_author()))
         .filter(
             diesel::dsl::not(diesel::dsl::exists(
@@ -154,15 +201,6 @@ fn matching_notes(
             ))
             .or(eligible_author()),
         );
-
-    if let Some(url) = url {
-        let stored = federation_objects::table
-            .find(String::from(url))
-            .select(federation_objects::note_id);
-        return query
-            .filter(notes::id.eq_any(stored))
-            .filter(notes::pure_renote.eq(false));
-    }
 
     #[expect(clippy::disallowed_methods, reason = "match both indexed PostgreSQL tsvector expressions with bound search terms")]
     let matches_text = diesel::dsl::sql::<Bool>(
@@ -422,7 +460,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
-    async fn exact_note_url_search_respects_followers_and_mutes() {
+    async fn exact_note_urls_project_only_readable_local_and_canonical_aliases() {
         let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(database.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
@@ -433,6 +471,8 @@ mod tests {
         let stranger = "url_search_stranger";
         let note = "url_search_note";
         let url = "https://peer.example/objects/note";
+        let web_url = "https://peer.example/@author/note";
+        let local_origin = Url::parse("https://local.example/").unwrap();
         diesel::insert_into(accounts::table)
             .values(
                 [
@@ -471,6 +511,7 @@ mod tests {
                 notes::visibility.eq("followers"),
                 notes::request_id.eq(url),
                 notes::local_author.eq(false),
+                notes::misskey_id.eq("old_local_note"),
             ))
             .execute(&mut conn)
             .await
@@ -480,20 +521,42 @@ mod tests {
                 federation_objects::object_uri.eq(url),
                 federation_objects::note_id.eq(note),
                 federation_objects::actor_id.eq(author),
-                federation_objects::raw_json.eq(serde_json::json!({ "id": url })),
+                federation_objects::raw_json.eq(serde_json::json!({
+                    "id": url, "url": { "type": "Link", "href": web_url }
+                })),
             ))
             .execute(&mut conn)
             .await
             .unwrap();
 
         let find = |viewer: &str, url: &str| {
-            matching_notes(viewer, url, note_search_url(url)).select(notes::id)
+            note_url_matches(
+                searchable_notes(viewer),
+                note_search_url(url).unwrap(),
+                &local_origin,
+            )
+            .select(notes::id)
         };
-        assert_eq!(
-            find(follower, url).load::<String>(&mut conn).await.unwrap(),
-            [note]
-        );
-        assert!(find(stranger, url)
+        for address in [
+            url,
+            web_url,
+            "https://local.example/notes/old_local_note",
+            "https://local.example/app/note/old_local_note",
+        ] {
+            assert_eq!(
+                find(follower, address)
+                    .load::<String>(&mut conn)
+                    .await
+                    .unwrap(),
+                [note]
+            );
+            assert!(find(stranger, address)
+                .load::<String>(&mut conn)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+        assert!(find(follower, "https://peer.example/notes/old_local_note")
             .load::<String>(&mut conn)
             .await
             .unwrap()
@@ -515,5 +578,34 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+
+        let forged_url = "https://elsewhere.example/fake";
+        diesel::update(federation_objects::table.find(url))
+            .set(federation_objects::raw_json.eq(serde_json::json!({"url":forged_url})))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::update(notes::table.find(note))
+            .set(notes::visibility.eq("home"))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(find(stranger, forged_url)
+            .load::<String>(&mut conn)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            find(stranger, url).load::<String>(&mut conn).await.unwrap(),
+            [note]
+        );
+        assert!(
+            matching_notes(searchable_notes(stranger), stranger, "unrelated")
+                .select(notes::id)
+                .load::<String>(&mut conn)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

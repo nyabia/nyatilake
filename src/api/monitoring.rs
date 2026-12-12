@@ -1,6 +1,6 @@
 use crate::models::{
-    federation_peers::PeerPage,
-    monitoring::{QueueFailure, QueueFailurePage, QueueSnapshot},
+    federation_peers::{PeerHistory, PeerPage},
+    monitoring::{QueueFailure, QueueFailurePage, QueueHistory, QueueSnapshot},
 };
 #[cfg(feature = "server")]
 use crate::server::auth::request::{Admin, AdminMutation};
@@ -9,6 +9,11 @@ use dioxus::prelude::*;
 #[get("/api/admin/queues", admin: Admin)]
 pub async fn queue_snapshot() -> Result<QueueSnapshot, ServerFnError> {
     crate::server::events::monitoring::snapshot(admin).await
+}
+
+#[get("/api/admin/queues/history", admin: Admin)]
+pub(crate) async fn queue_history() -> Result<QueueHistory, ServerFnError> {
+    crate::server::events::monitoring::queue_history(admin).await
 }
 
 #[post("/api/admin/queues/retry", admin: AdminMutation)]
@@ -26,10 +31,24 @@ pub async fn queue_failure(sequence: i64) -> Result<QueueFailure, ServerFnError>
     crate::server::events::monitoring::failure(admin, sequence).await
 }
 
-#[get("/api/admin/monitoring/peers?after&q", admin: Admin)]
+#[get("/api/admin/monitoring/peers?after&q&filter&sort", admin: Admin)]
 pub(crate) async fn page(
     after: Option<String>,
     q: Option<String>,
+    filter: Option<String>,
+    sort: Option<String>,
 ) -> Result<PeerPage, ServerFnError> {
-    crate::server::events::monitoring::peer_page(admin, after.as_deref(), q.as_deref()).await
+    crate::server::events::monitoring::peer_page(
+        admin,
+        after.as_deref(),
+        q.as_deref(),
+        filter.as_deref(),
+        sort.as_deref(),
+    )
+    .await
+}
+
+#[get("/api/admin/monitoring/peer-history?authority", admin: Admin)]
+pub(crate) async fn peer_history(authority: Option<String>) -> Result<PeerHistory, ServerFnError> {
+    crate::server::events::monitoring::peer_history(admin, authority.as_deref()).await
 }

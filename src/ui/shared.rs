@@ -21,6 +21,7 @@ const SIDEBAR_STORAGE_KEY: &str = "nyatilake:sidebar-expanded";
 
 mod column_info;
 pub(super) use column_info::{ColumnInfo, ColumnInfoKind};
+mod avatar_decorations;
 mod disclosure;
 mod display_name;
 mod emoji;
@@ -670,6 +671,7 @@ fn AvatarView(subject: AvatarSubject, size: AvatarSize) -> Element {
                     "{initial}"
                 }
             }
+            avatar_decorations::AvatarDecoration { properties: extension_properties }
         }
     }
 }
@@ -850,16 +852,18 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                 }
             }
             main { class: if matches!(active.as_str(), "home" | "notifications" | "widgets") { "app-main timeline-main" } else { "app-main" }, aria_label: match active.as_str() { "settings" => "설정".to_owned(), "profile" => "프로필".to_owned(), "search" => "검색".to_owned(), "notifications" => "알림".to_owned(), "widgets" => Message::DeckWidget.text(), "bookmarks" => Message::Bookmarks.text(), _ => "타임라인".to_owned() },
+                super::deck_widgets::WeatherBackdrop {}
                 if let Some(message) = mode_error() { ErrorNotice { message } }
                 {children}
             }
         }
     };
-    if let Some(viewer) = viewer {
+    let content = if let Some(viewer) = viewer {
         rsx! { super::deck_order::DeckScope { key: "{revision}", viewer, desktop_visible, {shell} } }
     } else {
         shell
-    }
+    };
+    rsx! { super::deck_widgets::WeatherScope { key: "{revision}", {content} } }
 }
 
 #[component]

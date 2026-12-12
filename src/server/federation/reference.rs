@@ -16,6 +16,11 @@ use url::Url;
 
 const REFERENCE_URI_BYTE_LIMIT: usize = 2048;
 
+pub(super) fn reply_uri(object: &Value) -> Option<&str> {
+    let parent = object.get("inReplyTo")?;
+    parent.as_str().or_else(|| parent["id"].as_str())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReferenceKind {
     ReplyParent,
@@ -107,7 +112,11 @@ impl Missing {
         sender: &Url,
         prior: &[Fetched],
     ) -> anyhow::Result<Fetched> {
-        let object = budget.canonical(client, &self.uri, 1, signer).await?;
+        let object = if self.kind == ReferenceKind::ReplyParent {
+            budget.anonymous(client, &self.uri, 1).await?
+        } else {
+            budget.canonical(client, &self.uri, 1, signer).await?
+        };
         let owner = public_owner(&object, &self.uri, self.kind)?;
         ensure!(
             self.kind != ReferenceKind::QuoteInstrument || &owner == sender,
@@ -217,13 +226,10 @@ pub(super) async fn lock_objects(
     let object = &activity["object"];
     let mut uris = vec![
         object.as_str().or_else(|| object["id"].as_str()),
-        object["inReplyTo"].as_str(),
+        reply_uri(object),
     ];
     for fetched in resolution.notes {
-        uris.extend([
-            fetched.object["id"].as_str(),
-            fetched.object["inReplyTo"].as_str(),
-        ]);
+        uris.extend([fetched.object["id"].as_str(), reply_uri(&fetched.object)]);
     }
     let local = format!("{}/", origin());
     let uris = uris
@@ -253,18 +259,26 @@ pub(super) async fn mark_delivered(
     visibility: &str,
     text: &str,
     quoted: Option<&str>,
+    parent: Option<&str>,
 ) -> QueryResult<usize> {
     use crate::server::schema::notes;
-    diesel::update(notes::table.find(id))
+    let updated = diesel::update(notes::table.find(id))
         .set((
             notes::reference_only.eq(false),
             notes::visibility.eq(visibility),
             notes::text.eq(text),
             notes::renote_of.eq(quoted),
+            notes::reply_to.eq(parent),
             notes::version.eq(notes::version + 1),
         ))
         .execute(conn)
-        .await
+        .await?;
+    if parent.is_some() {
+        diesel::delete(federation_pending_replies::table.find(id))
+            .execute(conn)
+            .await?;
+    }
+    Ok(updated)
 }
 
 pub(super) async fn attach_waiting(
@@ -283,7 +297,7 @@ pub(super) async fn attach_waiting(
         #[expect(clippy::disallowed_methods, reason = "LATERAL calls a set-returning mutator per matched parent and inserts its exact returned child versions into outbox in one statement")]
         let _inserted = diesel::sql_query("INSERT INTO outbox(id,event_type,object_id,object_version,payload)
             SELECT uuidv7()::text,'note.updated',attached.id,attached.version,jsonb_build_object('note_id',attached.id)
-            FROM federation_objects o CROSS JOIN LATERAL attach_public_federation_replies(o.object_uri,o.note_id) attached
+            FROM federation_objects o CROSS JOIN LATERAL attach_federation_replies(o.object_uri,o.note_id) attached
             WHERE o.object_uri=ANY($1)")
             .bind::<Array<Text>,_>(parents).execute(conn).await?;
     }
@@ -355,7 +369,9 @@ mod database_tests {
     use super::{attach_waiting, mark_delivered, Fetched, Resolution};
     use crate::server::{
         db,
-        schema::{accounts, blocks, federation_pending_replies, notes, outbox},
+        schema::{
+            accounts, blocks, federation_pending_replies, misskey_note_recipients, notes, outbox,
+        },
     };
     use diesel::prelude::*;
     use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection};
@@ -363,14 +379,14 @@ mod database_tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
-    async fn late_public_parent_links_once_and_respects_restricted_threads() {
+    async fn late_federation_parent_links_only_authorized_children_once() {
         let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(database.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
         diesel::insert_into(accounts::table)
             .values(
-                ["writer", "responder", "blocked"]
+                ["writer", "responder", "blocked", "stranger"]
                     .iter()
                     .map(|name| {
                         (
@@ -401,6 +417,15 @@ mod database_tests {
                     ("two", "writer", "followers", "two"),
                     ("reply", "responder", "public", "reply"),
                     ("private-reply", "responder", "public", "private-reply"),
+                    ("follower-reply", "responder", "followers", "follower-reply"),
+                    (
+                        "unaddressed-reply",
+                        "stranger",
+                        "followers",
+                        "unaddressed-reply",
+                    ),
+                    ("direct-reply", "responder", "specified", "direct-reply"),
+                    ("outside-reply", "responder", "specified", "outside-reply"),
                     ("blocked-reply", "blocked", "public", "blocked-reply"),
                     ("ancestor", "responder", "public", "ancestor"),
                 ]
@@ -444,6 +469,23 @@ mod database_tests {
             .execute(&mut conn)
             .await
             .unwrap();
+        diesel::insert_into(misskey_note_recipients::table)
+            .values(
+                [
+                    ("two", "responder"),
+                    ("direct-reply", "writer"),
+                    ("outside-reply", "stranger"),
+                ]
+                .map(|(note, account)| {
+                    (
+                        misskey_note_recipients::note_id.eq(note),
+                        misskey_note_recipients::account_id.eq(account),
+                    )
+                }),
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
         // One row per fixture note; the object URI is derived from the note id.
         #[expect(clippy::disallowed_methods, reason = "one static fixture: derives object URIs from existing note rows")]
         conn
@@ -460,6 +502,10 @@ mod database_tests {
                     ("ancestor", "https://town.example/notes/one"),
                     ("blocked-reply", "https://town.example/notes/one"),
                     ("private-reply", "https://town.example/notes/two"),
+                    ("follower-reply", "https://town.example/notes/two"),
+                    ("unaddressed-reply", "https://town.example/notes/two"),
+                    ("direct-reply", "https://town.example/notes/two"),
+                    ("outside-reply", "https://town.example/notes/two"),
                 ]
                 .iter()
                 .map(|(note, parent)| {
@@ -473,7 +519,7 @@ mod database_tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        mark_delivered(&mut conn, "reply", "public", "", None)
+        mark_delivered(&mut conn, "reply", "public", "", None, None)
             .await
             .unwrap();
 
@@ -503,7 +549,7 @@ mod database_tests {
             .await
             .unwrap();
         assert_eq!(promoted, (false, Some("one".into())));
-        for parent in ["two", "one"] {
+        for parent in ["two", "one", "two"] {
             let activity = json!({"type":"Create","object":{"id":format!("https://town.example/notes/{parent}")}});
             attach_waiting(
                 &mut conn,
@@ -520,7 +566,7 @@ mod database_tests {
 
         let links = notes::table
             .filter(notes::reply_to.is_not_null())
-            .filter(notes::author_id.eq_any(["writer", "responder", "blocked"]))
+            .filter(notes::author_id.eq_any(["writer", "responder", "blocked", "stranger"]))
             .select((notes::id, notes::reply_to))
             .order(notes::id)
             .load::<(String, Option<String>)>(&mut conn)
@@ -529,6 +575,8 @@ mod database_tests {
         assert_eq!(
             links,
             [
+                ("direct-reply".into(), Some("two".into())),
+                ("follower-reply".into(), Some("two".into())),
                 ("one".into(), Some("ancestor".into())),
                 ("reply".into(), Some("one".into()))
             ]
@@ -541,11 +589,23 @@ mod database_tests {
                 "ancestor",
                 "blocked-reply",
                 "private-reply",
+                "follower-reply",
+                "unaddressed-reply",
+                "direct-reply",
+                "outside-reply",
             ]))
             .select((outbox::object_id, outbox::object_version))
+            .order(outbox::object_id)
             .load::<(String, i64)>(&mut conn)
             .await
             .unwrap();
-        assert_eq!(updates, [("reply".into(), 3)]);
+        assert_eq!(
+            updates,
+            [
+                ("direct-reply".into(), 2),
+                ("follower-reply".into(), 2),
+                ("reply".into(), 3)
+            ]
+        );
     }
 }

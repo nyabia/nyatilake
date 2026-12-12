@@ -535,6 +535,12 @@ pub(crate) async fn apply_remote_assets(
             }
         }
     }
+    super::super::extensions::avatar_decorations::project_remote(
+        conn,
+        viewer,
+        std::iter::once(account),
+    )
+    .await;
 }
 
 /// Sets the display avatar on already-visible remote accounts in one batched
@@ -549,7 +555,7 @@ pub(crate) async fn apply_remote_avatars<'a>(
     viewer: Option<&str>,
     accounts: impl IntoIterator<Item = &'a mut crate::models::account::Account>,
 ) {
-    let targets: Vec<&mut crate::models::account::Account> = accounts
+    let mut targets: Vec<&mut crate::models::account::Account> = accounts
         .into_iter()
         .filter(|account| account.host.is_some())
         .collect();
@@ -570,11 +576,12 @@ pub(crate) async fn apply_remote_avatars<'a>(
                 (row.account_id, avatar)
             })
             .collect();
-    for account in targets {
+    for account in &mut targets {
         if let Some(avatar) = resolved.get(&account.id) {
             account.avatar_url = avatar.clone();
         }
     }
+    super::super::extensions::avatar_decorations::project_remote(conn, viewer, targets).await;
 }
 
 pub(in crate::server) async fn cached_avatar_urls(

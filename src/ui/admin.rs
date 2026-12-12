@@ -2,6 +2,7 @@ mod emojis;
 mod extensions;
 mod membership;
 mod monitoring;
+mod reports;
 mod rules;
 mod site_icon;
 
@@ -28,6 +29,7 @@ pub enum AdminSection {
     Policies,
     Storage,
     Members,
+    Reports,
     Invitations,
     Emojis,
     Extensions,
@@ -35,11 +37,12 @@ pub enum AdminSection {
 }
 
 impl AdminSection {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::General,
         Self::Policies,
         Self::Storage,
         Self::Members,
+        Self::Reports,
         Self::Invitations,
         Self::Emojis,
         Self::Extensions,
@@ -61,6 +64,7 @@ impl AdminSection {
             Self::Policies => "policies",
             Self::Storage => "storage",
             Self::Members => "members",
+            Self::Reports => "reports",
             Self::Invitations => "invitations",
             Self::Emojis => "emojis",
             Self::Extensions => "extensions",
@@ -74,6 +78,7 @@ impl AdminSection {
             Self::Policies => Message::AdminPolicies,
             Self::Storage => Message::AdminStorage,
             Self::Members => Message::AdminMembers,
+            Self::Reports => Message::AdminReports,
             Self::Invitations => Message::AdminInvitations,
             Self::Emojis => Message::EmojiCatalog,
             Self::Extensions => Message::AdminExtensions,
@@ -88,6 +93,7 @@ impl AdminSection {
             Self::Policies => rsx! { ScrollText {} },
             Self::Storage => rsx! { Archive {} },
             Self::Members => rsx! { Users {} },
+            Self::Reports => rsx! { lucide_dioxus::Shield {} },
             Self::Invitations => rsx! { Ticket {} },
             Self::Emojis => rsx! { Sticker {} },
             Self::Extensions => rsx! { Package {} },
@@ -118,6 +124,7 @@ pub struct AdminQuery {
     pub(super) section: AdminSection,
     emoji: emojis::EmojiQuery,
     addin: String,
+    member: String,
 }
 
 impl From<&str> for AdminQuery {
@@ -126,6 +133,8 @@ impl From<&str> for AdminQuery {
         for (key, value) in route_query::pairs(query) {
             if key == "section" {
                 result.section = value.parse().unwrap_or_default();
+            } else if key == "member" {
+                result.member = value.into_owned();
             } else if key == "addin" {
                 result.addin = value.into_owned();
             } else {
@@ -133,6 +142,9 @@ impl From<&str> for AdminQuery {
             }
         }
 
+        if result.section != AdminSection::Members {
+            result.member.clear();
+        }
         if result.section != AdminSection::Extensions {
             result.addin.clear();
         }
@@ -153,6 +165,7 @@ impl std::fmt::Display for AdminQuery {
             [
                 ("section", self.section.slug()),
                 ("addin", self.addin.as_str()),
+                ("member", self.member.as_str()),
                 ("tab", tab),
                 ("q", q),
                 ("group", group),
@@ -180,6 +193,16 @@ pub fn Admin(section: AdminSection) -> Element {
                 }
             }
         }
+    }
+}
+
+pub(super) fn member_route(id: &str) -> Route {
+    Route::Admin {
+        query: AdminQuery {
+            section: AdminSection::Members,
+            member: id.to_owned(),
+            ..Default::default()
+        },
     }
 }
 
@@ -261,6 +284,7 @@ fn AdminWorkspace(section: AdminSection) -> Element {
                     SuspenseBoundary { fallback: |_| rsx! { Loading {} },
                         match section {
                             AdminSection::Members => rsx! { membership::Members {} },
+                            AdminSection::Reports => rsx! { reports::Reports {} },
                             AdminSection::Invitations => rsx! { membership::Invitations {} },
                             AdminSection::Monitoring => rsx! { monitoring::Monitoring {} },
                             AdminSection::Extensions => rsx! { extensions::Extensions { packages } },
@@ -303,6 +327,7 @@ fn SiteSettingsForm(section: AdminSection) -> Element {
             AdminSection::Emojis
             | AdminSection::Extensions
             | AdminSection::Members
+            | AdminSection::Reports
             | AdminSection::Invitations
             | AdminSection::Monitoring => rsx! {},
             AdminSection::Storage => rsx! {

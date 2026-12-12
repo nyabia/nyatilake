@@ -11,7 +11,7 @@ mod browser;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 pub(crate) use browser::invalidate;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
-pub(super) use browser::{use_ears, use_text, Session};
+pub(super) use browser::{use_avatar_decorations, use_ears, use_text, Session};
 
 type Properties = std::collections::BTreeMap<String, serde_json::Value>;
 
@@ -28,7 +28,7 @@ pub(super) async fn initial_avatar_catalog() -> Vec<WebDescriptor> {
             .await
             .unwrap_or_default()
             .into_iter()
-            .filter(|entry| entry.avatar_ears)
+            .filter(|entry| entry.avatar_ears || entry.avatar_decorations)
             .map(|mut entry| {
                 entry.module_url = None;
                 entry
@@ -37,6 +37,21 @@ pub(super) async fn initial_avatar_catalog() -> Vec<WebDescriptor> {
     }
     #[cfg(not(any(feature = "server", all(feature = "web", target_arch = "wasm32"))))]
     Vec::new()
+}
+
+fn initial_decorations() -> bool {
+    try_consume_context::<AvatarCatalog>().is_some_and(|catalog| {
+        catalog
+            .0
+            .read()
+            .as_ref()
+            .is_some_and(|entries| entries.iter().any(|entry| entry.avatar_decorations))
+    })
+}
+
+#[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+pub(super) fn use_avatar_decorations(eligible: bool) -> bool {
+    eligible && initial_decorations()
 }
 
 fn initial_ears(props: &Properties) -> bool {

@@ -16,5 +16,7 @@ pub(crate) mod notifications;
 pub(crate) mod preferences;
 pub(crate) mod profile_fields;
 pub(crate) mod relationships;
+pub(crate) mod reports;
 pub(crate) mod search;
 pub(crate) mod site;
+pub(crate) mod weather;

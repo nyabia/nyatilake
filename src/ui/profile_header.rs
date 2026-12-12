@@ -160,6 +160,11 @@ pub(super) fn ProfileHeader(
                         }
                     }
                 }
+                if (state.account)().is_some_and(|me| me.id != account.id) {
+                    crate::ui::shared::NativeDisclosure { class: "report-disclosure", label: rsx! { {super::i18n::Message::ReportAccount.text()} },
+                        crate::ui::reports::ReportForm { target_account_id: Some(account.id.clone()), note_id: None }
+                    }
+                }
                 if let Some(message) = error() { ErrorNotice { message } }
             }
         }

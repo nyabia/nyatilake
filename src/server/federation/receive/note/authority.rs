@@ -3,21 +3,29 @@ use crate::models::mentions::{MAX_DIRECT_RECIPIENTS, MAX_NOTE_MENTIONS};
 use crate::server::{
     direct,
     federation::{
-        identity, inbox, origin, policy,
+        identity, policy,
         receive::{addressed, audience},
     },
     note_access,
-    schema::{accounts, blocks, federation_local_keys, follows, notes},
+    schema::{accounts, blocks, follows, notes},
 };
 use anyhow::{anyhow, ensure};
-use diesel::{prelude::*, sql_types::Text};
+use diesel::{
+    prelude::*,
+    sql_types::{Array, Bool, Text},
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
+use std::collections::BTreeSet;
+
+diesel::define_sql_function! {
+    fn federation_reply_audience_allows(parent_id: Text, child_visibility: Text, recipients: Array<Text>) -> Bool;
+}
 
 pub(super) struct Audience {
     pub(super) visibility: &'static str,
     pub(super) followed: bool,
-    pub(super) direct: Vec<String>,
+    pub(super) recipients: Vec<String>,
     pub(super) mentions: Vec<String>,
 }
 
@@ -74,112 +82,77 @@ pub(super) async fn collect(
         "reference visibility restricted"
     );
     let followed = !reference && locally_followed(conn, actor).await?;
+    let tags = object
+        .get("tag")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    if reference || (tags.is_empty() && visibility != "specified") {
+        return Ok(Audience {
+            visibility,
+            followed,
+            recipients: Vec::new(),
+            mentions: Vec::new(),
+        });
+    }
+
     let object_addresses = [addressed(object, "to")?, addressed(object, "cc")?].concat();
     let activity_addresses = [addressed(activity, "to")?, addressed(activity, "cc")?].concat();
-    let direct = if visibility == "specified" {
-        let shared = object_addresses
-            .iter()
-            .filter(|a| activity_addresses.contains(a))
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
+    let activity_addresses: BTreeSet<_> = activity_addresses.iter().map(String::as_str).collect();
+    let shared: BTreeSet<_> = object_addresses
+        .iter()
+        .map(String::as_str)
+        .filter(|address| activity_addresses.contains(address))
+        .collect();
+
+    ensure!(tags.len() <= 256, "too many tags");
+    let mut tagged = BTreeSet::new();
+    for tag in tags {
+        if tag["type"] != "Mention" {
+            continue;
+        }
+        if let Some(href) = tag["href"].as_str().filter(|href| shared.contains(href)) {
+            tagged.insert(href);
+        }
+    }
+    ensure!(
+        tagged.len() <= MAX_NOTE_MENTIONS,
+        "too many addressed mentions"
+    );
+
+    let addressed = if visibility == "specified" {
         ensure!(
             shared.len() <= MAX_DIRECT_RECIPIENTS,
             "too many specified recipients"
         );
-        let accounts = direct::addressed_accounts(
-            conn,
-            &shared.into_iter().collect::<Vec<_>>(),
-            &actor.account_id,
-        )
-        .await?;
-        ensure!(
-            accounts.iter().any(|a| a.local),
-            "no addressed local account"
-        );
-        accounts.into_iter().map(|a| a.id).collect::<Vec<_>>()
+        shared
     } else {
-        vec![]
+        tagged
     };
-
-    let mut mention_ids = Vec::<String>::new();
-    let mut legacy_mentions = Vec::<String>::new();
-    if let Some(tags) = object.get("tag").and_then(Value::as_array) {
-        ensure!(tags.len() <= 256, "too many tags");
-        let base = origin();
-        for tag in tags {
-            if tag.get("type").and_then(Value::as_str) != Some("Mention") {
-                continue;
-            }
-            if let Some(href) = tag.get("href").and_then(Value::as_str) {
-                if object_addresses.iter().any(|v| v == href)
-                    && activity_addresses.iter().any(|v| v == href)
-                {
-                    if let Some(id) = identity::path_id(href, &base, "/ap/actors/") {
-                        mention_ids.push(id.to_owned());
-                    } else if let Some(id) = identity::path_id(href, &base, "/users/") {
-                        legacy_mentions.push(id.to_owned());
-                    }
-                }
-            }
-        }
-    }
-
-    mention_ids.sort();
-    mention_ids.dedup();
-    legacy_mentions.sort();
-    legacy_mentions.dedup();
+    let accounts = if addressed.is_empty() {
+        Vec::new()
+    } else {
+        let addressed = addressed.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        direct::addressed_accounts(conn, &addressed, &actor.account_id).await?
+    };
     ensure!(
-        mention_ids.len() + legacy_mentions.len() <= MAX_NOTE_MENTIONS,
-        "too many local mentions"
+        visibility != "specified" || accounts.iter().any(|account| account.local),
+        "no addressed local account"
     );
 
-    let mut mentions: Vec<String> = accounts::table
-        .left_join(
-            federation_local_keys::table.on(federation_local_keys::account_id.eq(accounts::id)),
-        )
-        .filter(
-            federation_local_keys::misskey_id
-                .is_null()
-                .and(accounts::id.eq_any(&mention_ids))
-                .or(federation_local_keys::misskey_id.eq_any(&legacy_mentions)),
-        )
-        .filter(accounts::host.is_null())
-        .filter(accounts::is_suspended.eq(false))
-        .filter(diesel::dsl::not(diesel::dsl::exists(
-            blocks::table.filter(
-                blocks::blocker_id
-                    .eq(accounts::id)
-                    .and(blocks::blocked_id.eq(&actor.account_id))
-                    .or(blocks::blocker_id
-                        .eq(&actor.account_id)
-                        .and(blocks::blocked_id.eq(accounts::id))),
-            ),
-        )))
-        .filter(
-            visibility
-                .into_sql::<Text>()
-                .ne("followers")
-                .or(diesel::dsl::exists(
-                    follows::table
-                        .filter(follows::follower_id.eq(accounts::id))
-                        .filter(follows::followee_id.eq(&actor.account_id)),
-                )),
-        )
-        .select(accounts::id)
-        .load::<String>(conn)
-        .await?;
-    if visibility == "specified" {
-        mentions.retain(|m| direct.contains(m));
-        for recipient in &direct {
-            if !mentions.iter().any(|m| m == recipient) {
-                mentions.push(recipient.clone());
-            }
+    let mut recipients = Vec::new();
+    let mut mentions = Vec::new();
+    for account in accounts {
+        if account.local {
+            mentions.push(account.id.clone());
+        }
+        if matches!(visibility, "followers" | "specified") {
+            recipients.push(account.id);
         }
     }
     Ok(Audience {
         visibility,
         followed,
-        direct,
+        recipients,
         mentions,
     })
 }
@@ -191,89 +164,62 @@ pub(super) async fn reply_target(
     audience: &Audience,
     existing_id: Option<&str>,
 ) -> anyhow::Result<(Option<String>, Option<String>)> {
-    let visibility = audience.visibility;
-    let direct = &audience.direct;
-    let parent = match parent_uri {
-        Some(parent) => identity::resolve_note(conn, parent).await?,
-        None => None,
+    let Some(uri) = parent_uri else {
+        return Ok((None, None));
     };
-    if let Some(id) = &parent {
-        let parent_visibility = notes::table
-            .find(id)
-            .select(notes::visibility)
-            .first::<String>(conn)
-            .await?;
-        ensure!(
-            existing_id != Some(id.as_str())
-                && note_access::can_view_note_with(conn, Some(&actor.account_id), id)
-                    .await
-                    .map_err(|_| anyhow!(inbox::Retryable))?,
-            "reply parent unavailable"
-        );
-        if parent_visibility == "specified" {
-            let members = direct::participants(conn, id).await?;
-            ensure!(
-                visibility == "specified"
-                    && members.contains(&actor.account_id)
-                    && direct.iter().all(|a| members.contains(a)),
-                "reply exceeds original audience"
-            );
-        }
-        ensure!(
-            parent_visibility != "followers" || visibility == "followers",
-            "unsupported reply audience"
-        );
-    }
+    let Some(parent) = identity::resolve_note(conn, uri).await? else {
+        return Ok((None, None));
+    };
+    ensure!(
+        existing_id != Some(parent.as_str()),
+        "reply parent unavailable"
+    );
+    let author = note_access::visible_notes(Some(&actor.account_id))
+        .filter(notes::id.eq(&parent))
+        .filter(notes::pure_renote.eq(false))
+        .filter(federation_reply_audience_allows(
+            &parent,
+            audience.visibility,
+            &audience.recipients,
+        ))
+        .select(notes::author_id)
+        .first::<String>(conn)
+        .await
+        .optional()?
+        .ok_or_else(|| anyhow!("reply parent unavailable"))?;
 
-    let mut reply_author = if let Some(parent_id) = &parent {
-        notes::table
-            .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
-            .filter(notes::id.eq(parent_id))
-            .filter(accounts::host.is_null())
-            .filter(accounts::is_suspended.eq(false))
-            .filter(notes::deleted_at.is_null())
-            .filter(
-                notes::visibility
-                    .ne("followers")
-                    .or(notes::author_id.eq(&actor.account_id))
-                    .or(notes::audience_id.eq(&actor.account_id))
-                    .or(diesel::dsl::exists(
-                        follows::table
-                            .filter(follows::follower_id.eq(&actor.account_id))
-                            .filter(follows::followee_id.eq(notes::audience_id)),
-                    )),
-            )
-            .filter(
-                visibility
-                    .into_sql::<Text>()
-                    .ne("followers")
-                    .or(diesel::dsl::exists(
+    let reply_author = accounts::table
+        .find(author)
+        .filter(accounts::host.is_null())
+        .filter(diesel::dsl::not(diesel::dsl::exists(
+            blocks::table.filter(
+                blocks::blocker_id
+                    .eq(accounts::id)
+                    .and(blocks::blocked_id.eq(&actor.account_id))
+                    .or(blocks::blocker_id
+                        .eq(&actor.account_id)
+                        .and(blocks::blocked_id.eq(accounts::id))),
+            ),
+        )))
+        .filter(
+            audience
+                .visibility
+                .into_sql::<Text>()
+                .eq_any(["public", "home"])
+                .or(accounts::id.eq_any(&audience.recipients))
+                .or(audience.visibility.into_sql::<Text>().eq("followers").and(
+                    diesel::dsl::exists(
                         follows::table
                             .filter(follows::follower_id.eq(accounts::id))
                             .filter(follows::followee_id.eq(&actor.account_id)),
-                    )),
-            )
-            .filter(diesel::dsl::not(diesel::dsl::exists(
-                blocks::table.filter(
-                    blocks::blocker_id
-                        .eq(accounts::id)
-                        .and(blocks::blocked_id.eq(&actor.account_id))
-                        .or(blocks::blocker_id
-                            .eq(&actor.account_id)
-                            .and(blocks::blocked_id.eq(accounts::id))),
-                ),
-            )))
-            .select(accounts::id)
-            .first::<String>(conn)
-            .await
-            .optional()?
-    } else {
-        None
-    };
-    if visibility == "specified" {
-        reply_author = reply_author.filter(|a| direct.contains(a));
-    }
-    Ok((parent, reply_author))
+                    ),
+                )),
+        )
+        .select(accounts::id)
+        .first::<String>(conn)
+        .await
+        .optional()?;
+    Ok((Some(parent), reply_author))
 }
 
 pub(super) async fn ensure_eligible(

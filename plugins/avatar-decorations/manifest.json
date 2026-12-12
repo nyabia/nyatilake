@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "id": "io.github.nyabia.avatar-decorations",
+  "name": "아바타 장식",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "capabilities": ["avatar-decorations"],
+  "avatar_decorations": {
+    "presets": ["gold-ring", "mint-ring"],
+    "peers": []
+  }
+}

@@ -39,6 +39,7 @@ hmac = { version = "0.13", optional = true }
 md-5 = { version = "0.11", optional = true }
 signature = { version = "3", optional = true }
 data-encoding = { version = "2", optional = true }
+lettre = { version = "=0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"], optional = true }
 cookie = { version = "0.18", optional = true }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
@@ -95,7 +96,7 @@ server = [
     "dep:data-encoding", "dep:diesel", "dep:diesel-async", "dep:diesel_migrations",
     "dep:dotenvy", "dep:ego-tree", "dep:hmac", "dep:html2text", "dep:http-range-header",
     "dep:http-signature-normalization", "dep:http-signature-normalization-http", "dep:image",
-    "dep:ipnet", "dep:md-5", "dep:negotiator", "dep:opendal", "dep:psl", "dep:reqwest",
+    "dep:ipnet", "dep:lettre", "dep:md-5", "dep:negotiator", "dep:opendal", "dep:psl", "dep:reqwest",
     "dep:reqwest-middleware", "dep:rsa", "dep:scraper", "dep:semver", "dep:sha2", "dep:signature",
     "dep:spdx", "dep:subtle", "dep:tokio", "dep:totp-rs", "dep:unicode-normalization", "dep:wasmtime",
 ]

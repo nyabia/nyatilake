@@ -84,12 +84,12 @@ pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
                 }, Menu {}
             }
             if account.is_some() {
-                MobilePrimary {}
-                MobileOtherColumns {}
                 Link { to: Route::Widgets {}, class: nav_class(active == "widgets"),
                     aria_current: (active == "widgets").then_some("page"),
                     LayoutGrid {} span { {Message::DeckWidget.text()} }
                 }
+                MobilePrimary {}
+                MobileOtherColumns {}
                 NotificationsLink { active: active == "notifications" }
                 ComposeLauncher {}
                 if state.live.read().as_str() == crate::ui::app::live::LIVE_RECONNECTING {

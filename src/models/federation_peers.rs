@@ -37,6 +37,21 @@ pub(crate) struct PeerPage {
     pub next_after: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PeerHistory {
+    pub from: DateTime<Utc>,
+    pub until: DateTime<Utc>,
+    pub samples: Vec<PeerHour>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PeerHour {
+    pub bucket: DateTime<Utc>,
+    pub outbound: Option<i64>,
+    pub outbound_errors: Option<i64>,
+    pub inbound: Option<i64>,
+    pub inbound_errors: Option<i64>,
+}
 pub(crate) fn valid_prefix(value: &str) -> bool {
     value.len() <= MAX_AUTHORITY_BYTES
         && value.bytes().all(|byte| {

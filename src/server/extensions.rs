@@ -1,3 +1,4 @@
+pub(crate) mod avatar_decorations;
 mod bundle;
 mod mutations;
 
@@ -351,7 +352,12 @@ pub(crate) async fn active_web_descriptors(
     lock_catalog(conn).await?;
     let rows = extension_packages::table
         .filter(extension_packages::enabled.eq(true))
-        .filter(extension_packages::approved.contains([PRESENTATION].as_slice()))
+        .filter(
+            extension_packages::approved
+                .contains([PRESENTATION].as_slice())
+                .or(extension_packages::approved
+                    .contains([crate::extensions::AVATAR_DECORATIONS].as_slice())),
+        )
         .order(extension_packages::id)
         .select((
             Installed::as_select(),
@@ -362,15 +368,23 @@ pub(crate) async fn active_web_descriptors(
         .map_err(db::internal)?;
     let mut out = Vec::new();
     for (row, text_digest) in rows {
-        let Some(web) = decode(row.manifest)?.webapp else {
-            continue;
-        };
-        if web.module.is_none() && !web.avatar_ears {
+        let manifest = decode(row.manifest)?;
+        let web = manifest
+            .webapp
+            .filter(|_| row.approved.iter().any(|group| group == PRESENTATION));
+        let avatar_ears = web.as_ref().is_some_and(|web| web.avatar_ears);
+        let avatar_decorations = manifest.avatar_decorations.is_some()
+            && row
+                .approved
+                .iter()
+                .any(|group| group == crate::extensions::AVATAR_DECORATIONS);
+        let module_url = web
+            .as_ref()
+            .and_then(|web| web.module.as_ref())
+            .map(|_| format!("/extensions/wasm/{}", row.digest));
+        if module_url.is_none() && !avatar_ears && !avatar_decorations {
             continue;
         }
-        let module_url = web
-            .module
-            .map(|_| format!("/extensions/wasm/{}", row.digest));
         let local_note_text = text_digest.as_deref() == Some(row.digest.as_str());
         out.push(WebDescriptor {
             id: row.id,
@@ -378,8 +392,9 @@ pub(crate) async fn active_web_descriptors(
             generation: row.generation,
             module_url,
             local_note_text,
-            when: web.when,
-            avatar_ears: web.avatar_ears,
+            when: web.and_then(|web| web.when),
+            avatar_ears,
+            avatar_decorations,
         });
     }
     Ok(out)

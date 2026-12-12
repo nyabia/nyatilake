@@ -220,6 +220,8 @@ pub struct NoteThread {
     pub share: Option<ShareMetadata>,
     #[serde(default)]
     pub ancestors: Vec<Note>,
+    #[serde(default)]
+    pub earlier_context_unavailable: bool,
     pub note: Note,
     pub replies: FeedPage,
 }

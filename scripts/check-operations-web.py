@@ -76,7 +76,7 @@ async def checks():
     assert c['limits'] is None and not c['nodes'] and c['ordinary_open'] and c['reason']=='metrics'
     await ap.locator('details:has(summary)').filter(has_text='DB 연결').first.locator('summary').click()
     await ap.get_by_role('heading',name='서버 노드 부하',exact=True).locator('..').screenshot(path=str(ROOT/'admin-node-load.png'))
-    load_card = ap.locator('section.settings-card').filter(has=ap.locator('p > code', has_text=NODE))
+    load_card = ap.locator('section.package-card').filter(has=ap.locator('h3', has_text='서버 노드 부하'))
     await load_card.get_by_role('button', name='비활성화', exact=True).click()
     await expect(load_card.get_by_role('button', name='활성화', exact=True)).to_be_visible()
     await expect(load_card.get_by_role('heading', name='서버 노드 부하', exact=True)).to_have_count(0)

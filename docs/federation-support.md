@@ -74,4 +74,6 @@ actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `
 - Misskey의 Pages·Play 제품은 이식 대상에서 제외했다. AS `Page` object type과 Misskey의 페이지 기능은 다른 것이며, 위 목록의 `Page` 미지원은 전자에 관한 것이다. [제외 기록](decisions/20261113-compacted.md)
 - 완전한 JSON-LD 처리·LD 서명·임의 컨텍스트 해석은 지원 범위가 아니다. [연합 안전 계약](architecture.md#federation-safety)
 
-아바타 위 프레임·소품은 프로필 배너와 다르며 아직 지원하지 않는다. [버터스콘의 구현](https://github.com/ZerglingGo/misskey/blob/bscone/packages/backend/src/core/RemoteAvatarDecorationService.ts)은 ActivityPub 본문 대신 홈 서버의 Misskey `POST /api/users/show`에서 `avatarDecorations`를 따로 읽고 이미지 URL과 위치·회전·반전·크기·투명도를 저장한다. NyatiLake에 도입한다면 꾸미기를 켠 서버만 선택적으로 조회하고, 조회 실패가 계정 조회를 막지 않는 표시 확장으로 분리한다.
+## 선택 설치: 아바타 장식
+
+[아바타 장식](../plugins/avatar-decorations/README.md)은 기본으로 꺼져 있다. 승인한 서버에서 회원이 공개한 장식만 연합용 `POST /api/users/show`에 제공한다. [버터스콘 방식](https://github.com/ZerglingGo/misskey/blob/bscone/packages/backend/src/core/RemoteAvatarDecorationService.ts)으로 관리자 허용 목록의 HTTPS 서버에만 조회하며, 워커가 검증한 정지 이미지를 이용한다. 프로필을 읽을 때 외부 요청을 하지 않는다. `avatarDecorations`는 ActivityPub 표준 속성이 아니다. 버터스콘 기본 구현은 소프트웨어 이름이 `misskey`·`cherrypick`·`sharkey`인 서버를 지원하므로 상대 서버가 NyatiLake를 허용해야 역방향으로도 읽을 수 있다.

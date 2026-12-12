@@ -37,6 +37,24 @@ PostgreSQL 연결 풀의 기본 상한은 앱 프로세스당 8개다. 시험용
 
 외부 S3/R2를 쓸 때는 하나의 `RIVER_S3_BUCKET`과 `RIVER_S3_REGION`(R2: `auto`), `RIVER_S3_ENDPOINT`, `RIVER_S3_ACCESS_KEY_ID`, `RIVER_S3_SECRET_ACCESS_KEY`를 설정한다. `RIVER_S3_ENDPOINT`는 앱의 읽기·쓰기용이다. 브라우저용 `RIVER_S3_PUBLIC_BASE_URL`은 서버의 `S3_PUBLIC_BASE_URL`에 전달된다.
 
+### 이메일 연동
+
+기본은 꺼져 있다. 메일을 쓰려면 `.env.river`에 아래 항목을 지정한 뒤 `dc up -d --wait`로 적용한다. 직접 실행할 때는 `RIVER_` 대신 `NYATILAKE_`를 사용한다.
+
+```dotenv
+RIVER_SMTP_HOST=smtp.example.org
+RIVER_SMTP_FROM=no-reply@example.org
+RIVER_SMTP_MODE=tls
+RIVER_SMTP_PORT=465
+RIVER_SIGNUP_EMAIL_REQUIRED=false
+```
+
+운영 주소는 HTTPS여야 한다. `tls`는 기본 465번, `starttls`는 587번을 쓴다. 인증이 필요하면 `RIVER_SMTP_USERNAME`과 `RIVER_SMTP_PASSWORD`를 함께 환경 변수로 전달한다. 발신 주소는 표시 이름 없이 지정한다. 부분 설정이나 SMTP 없이 가입 인증만 켠 구성은 시작하지 않는다. `loopback-test`는 공개 주소와 SMTP가 모두 루프백인 격리 시험에만 쓰며 인증 정보를 허용하지 않는다.
+
+`RIVER_SIGNUP_EMAIL_REQUIRED=true`면 일반 공개 가입·초대 가입에서 이메일 확인이 필요하다. 첫 관리자와 CLI로 만드는 계정은 예외다. 기존 회원은 계정 설정에서 본인의 이메일을 등록·변경·해제한다. 확인 코드는 15분 동안 한 번만 사용할 수 있다. 주소 하나는 한 계정에만 연결된다. 로그인 화면의 비밀번호 찾기는 등록 여부를 공개하지 않는다. 인증 앱이 있으면 재설정에도 OTP가 필요하고, 성공하면 모든 세션이 종료된다.
+
+### 첫 관리자
+
 첫 웹 가입자가 이 서버의 관리자가 된다. 처음에는 HTTPS 프록시 접근을 운영자에게만 열고, 설정한 도메인의 공개 홈에서 **첫 관리자 계정 만들기**를 선택한다. 가입을 마치면 초기 설정이 끝나고 일반 공개 가입은 닫혀 있다.
 
 CLI로 먼저 관리자를 만들 수도 있다. 아래 명령은 Bash 프롬프트에서 입력한 비밀번호를 CLI 프로세스에 전달한다. 비밀번호는 12자 이상이다.

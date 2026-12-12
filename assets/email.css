@@ -1,0 +1,49 @@
+.email-form,
+.email-signup {
+  display: grid;
+  min-inline-size: 0;
+  gap: .75rem;
+  align-content: start;
+}
+
+.email-signup {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: .875rem;
+}
+
+.email-signup > button {
+  justify-self: start;
+}
+
+.email-form input,
+.email-signup input {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
+.email-actions,
+.email-current {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.email-current {
+  overflow-wrap: anywhere;
+}
+
+.email-current > span {
+  color: var(--teal);
+  font-size: .8125rem;
+}
+
+#recovery-email {
+  display: grid;
+  min-inline-size: 0;
+  gap: .625rem;
+}
+
+#recovery-email > button {
+  justify-self: start;
+}

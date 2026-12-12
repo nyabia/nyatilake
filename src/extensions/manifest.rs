@@ -12,6 +12,7 @@ pub(crate) const DECK_WIDGET: &str = "deck-widget";
 pub(crate) const LINK_PREVIEW: &str = "link-preview";
 pub(crate) const SIGNUP_CAPTCHA: &str = "signup-captcha";
 pub(crate) const ADMIN_PAGE: &str = "admin-page";
+pub(crate) const AVATAR_DECORATIONS: &str = "avatar-decorations";
 const ATTACHMENT_POINT: &str = "composer.attachment/v1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,8 @@ pub(crate) struct Manifest {
     pub link_preview: Option<super::LinkPreviewProvider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_page: Option<AdminPage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_decorations: Option<super::avatar_decorations::Declaration>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,7 +180,8 @@ impl Manifest {
                 || !self.operations.is_empty()
                 || self.signup_captcha.is_some()
                 || self.link_preview.is_some()
-                || self.admin_page.is_some(),
+                || self.admin_page.is_some()
+                || self.avatar_decorations.is_some(),
             "expected a supported extension point"
         );
 
@@ -193,6 +197,7 @@ impl Manifest {
                         | LINK_PREVIEW
                         | SIGNUP_CAPTCHA
                         | ADMIN_PAGE
+                        | AVATAR_DECORATIONS
                 ) || super::OperationsPoint::ALL
                     .iter()
                     .any(|p| p.capability() == name),
@@ -208,6 +213,13 @@ impl Manifest {
             );
         }
         self.validate_admin_page()?;
+        ensure!(
+            self.grants(AVATAR_DECORATIONS) == self.avatar_decorations.is_some(),
+            "avatar-decorations requires an avatar_decorations declaration and capability"
+        );
+        if let Some(declaration) = &self.avatar_decorations {
+            declaration.validate()?;
+        }
         let mut points = HashSet::new();
         for point in &self.operations {
             ensure!(

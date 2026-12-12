@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "id": "io.github.nyabia.weather",
+  "name": "오늘의 날씨",
+  "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "capabilities": ["deck-widget"],
+  "webapp": {
+    "widgets": [
+      { "id": "today", "label": "오늘의 날씨", "module": "weather.json" }
+    ]
+  }
+}

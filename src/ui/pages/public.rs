@@ -156,7 +156,13 @@ pub(super) fn NoteDetail(id: String) -> Element {
                 Some(&thread.note)
             };
             let indexed = thread.share.is_some() && displayed.is_some();
-            let conversation = displayed.map(|note| (note.id.clone(), note.reply_count));
+            let conversation = displayed.map(|note| {
+                (
+                    note.id.clone(),
+                    note.reply_count,
+                    note.author.host.is_some(),
+                )
+            });
             rsx! {
                 if standalone && indexed {
                     if let Some(data) = thread.share { ShareHead { data } }
@@ -166,14 +172,17 @@ pub(super) fn NoteDetail(id: String) -> Element {
                     PublicBackLink {}
                 }
                 div { class: "thread-content",
+                    if thread.earlier_context_unavailable {
+                        p { class: "search-empty", {Message::NoteDetailEarlierContextUnavailable.text()} }
+                    }
                     for note in thread.ancestors {
                         PublicNoteCard { key: "{note.id}", note, thread_card: true }
                     }
                     div { class: "thread-note", aria_current: "location", PublicNoteCard { note: thread.note, expanded: true, thread_card: true } }
-                    if let Some((note_id, reply_count)) = conversation {
+                    if let Some((note_id, reply_count, remote)) = conversation {
                         section { class: "thread-replies", aria_labelledby: "replies-heading",
                             h2 { id: "replies-heading", class: "replies-heading detail-section-heading", "답글" }
-                            ThreadReplies { key: "{note_id}", note_id, reply_count, initial: thread.replies, verified_revision }
+                            ThreadReplies { key: "{note_id}", note_id, reply_count, remote, initial: thread.replies, verified_revision }
                         }
                     }
                 }
@@ -192,6 +201,7 @@ fn NoteUnavailable() -> Element {
             h2 { "{title}" }
             p { {Message::NoteDetailUnavailableHint.text()} }
             if signed_in {
+                Link { to: Route::SearchPage { query: crate::ui::search::SearchQuery::notes() }, class: "back-link", {Message::NoteDetailSearch.text()} }
                 Link { to: Route::Timeline {}, class: "back-link", ArrowLeft {} {Message::NoteDetailTimeline.text()} }
             } else {
                 p { {Message::NoteDetailLoginHint.text()} }
@@ -205,6 +215,7 @@ fn NoteUnavailable() -> Element {
 fn ThreadReplies(
     note_id: String,
     reply_count: i64,
+    remote: bool,
     initial: FeedPage,
     verified_revision: u64,
 ) -> Element {
@@ -242,6 +253,9 @@ fn ThreadReplies(
         }
         _ => initial,
     };
+    if remote && page.items.is_empty() {
+        return rsx! { p { class: "search-empty", {Message::NoteDetailRemoteRepliesEmpty.text()} } };
+    }
     rsx! { PublicNotes { initial: page, source: PublicSource::Replies(note_id), verified_revision } }
 }
 

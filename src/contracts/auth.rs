@@ -6,6 +6,29 @@ pub(crate) const LOGIN_OTP_REQUIRED: u16 = 428;
 pub(crate) const MAX_TOKEN_BYTES: usize = 8192;
 pub(crate) const SIGNUP_CAPTCHA_ERROR: &str = "signup_captcha";
 
+pub(crate) const SIGNUP_EMAIL_ERROR: &str = "signup_email";
+pub(crate) const EMAIL_CODE_LENGTH: usize = 12;
+pub(crate) const EMAIL_ADDRESS_MAX_BYTES: usize = 254;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EmailCapabilities {
+    pub enabled: bool,
+    pub signup_required: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EmailSettings {
+    pub enabled: bool,
+    pub address: Option<String>,
+    pub authenticator: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EmailProof {
+    pub challenge: String,
+    pub code: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum SignupCaptcha {
     Off,

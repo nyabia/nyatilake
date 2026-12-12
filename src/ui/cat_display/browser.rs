@@ -137,6 +137,21 @@ pub(crate) fn invalidate() {
     }
 }
 
+pub(in crate::ui) fn use_avatar_decorations(eligible: bool) -> bool {
+    let session = use_context::<AppState>().display;
+    session.demand(eligible);
+    eligible
+        && if (session.catalog_read)() {
+            session
+                .entries
+                .read()
+                .iter()
+                .any(|entry| entry.avatar_decorations)
+        } else {
+            super::initial_decorations()
+        }
+}
+
 pub(in crate::ui) fn use_ears(props: &Properties) -> bool {
     let session = use_context::<AppState>().display;
     let eligible = !props.is_empty();

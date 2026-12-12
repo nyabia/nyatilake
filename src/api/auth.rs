@@ -1,6 +1,9 @@
 #[cfg(feature = "server")]
-use crate::server::auth::request::{Member, MemberMutation, OptionalViewer, SameOrigin};
-use crate::{contracts::auth::CaptchaProof, models::account::Account};
+use crate::server::auth::request::{Member, MemberMutation, OptionalViewer, Public, SameOrigin};
+use crate::{
+    contracts::auth::{CaptchaProof, EmailCapabilities, EmailProof, EmailSettings},
+    models::account::Account,
+};
 use dioxus::prelude::*;
 
 #[get("/api/session", viewer: OptionalViewer)]
@@ -13,8 +16,9 @@ pub(crate) async fn signup(
     username: String,
     password: String,
     captcha: Option<CaptchaProof>,
+    email_proof: Option<EmailProof>,
 ) -> Result<Account, ServerFnError> {
-    crate::server::auth::signup(origin, username, password, None, captcha).await
+    crate::server::auth::signup(origin, username, password, None, captcha, email_proof).await
 }
 
 #[post("/api/signup/invitation", origin: SameOrigin)]
@@ -23,8 +27,93 @@ pub(crate) async fn signup_with_invitation(
     password: String,
     token: String,
     captcha: Option<CaptchaProof>,
+    email_proof: Option<EmailProof>,
 ) -> Result<Account, ServerFnError> {
-    crate::server::auth::signup(origin, username, password, Some(token), captcha).await
+    crate::server::auth::signup(
+        origin,
+        username,
+        password,
+        Some(token),
+        captcha,
+        email_proof,
+    )
+    .await
+}
+
+#[get("/api/auth/email", _public: Public)]
+pub(crate) async fn email_capabilities() -> Result<EmailCapabilities, ServerFnError> {
+    Ok(crate::server::auth::email::capabilities())
+}
+
+#[post("/api/signup/email", _origin: SameOrigin)]
+pub(crate) async fn begin_signup_email(
+    username: String,
+    address: String,
+    invitation: Option<String>,
+    captcha: Option<CaptchaProof>,
+) -> Result<String, ServerFnError> {
+    crate::server::auth::email::begin_signup_email(username, address, invitation, captcha).await
+}
+
+#[post("/api/auth/forgot-password", _origin: SameOrigin)]
+pub(crate) async fn forgot_password(address: String) -> Result<String, ServerFnError> {
+    Ok(crate::server::auth::email::forgot_password(address))
+}
+
+#[post("/api/auth/reset-password", _origin: SameOrigin)]
+pub(crate) async fn reset_password(
+    proof: EmailProof,
+    new_password: String,
+    code: Option<String>,
+) -> Result<(), ServerFnError> {
+    crate::server::auth::email::reset_password(proof, new_password, code).await
+}
+
+#[get("/api/settings/email", session: Member)]
+pub(crate) async fn email_settings() -> Result<EmailSettings, ServerFnError> {
+    crate::server::auth::email::settings(&session.user().id).await
+}
+
+#[post("/api/settings/email/begin", session: MemberMutation)]
+pub(crate) async fn begin_email_binding(
+    expected_account: String,
+    address: String,
+) -> Result<String, ServerFnError> {
+    crate::server::auth::email::begin_binding(session, expected_account, address).await
+}
+
+#[post("/api/settings/email/verify", session: MemberMutation)]
+pub(crate) async fn verify_email_binding(
+    expected_account: String,
+    proof: EmailProof,
+    current_password: String,
+    code: Option<String>,
+) -> Result<String, ServerFnError> {
+    crate::server::auth::email::finish_binding(
+        session,
+        expected_account,
+        proof,
+        current_password,
+        code,
+    )
+    .await
+}
+
+#[post("/api/settings/email/remove", session: MemberMutation)]
+pub(crate) async fn remove_email_binding(
+    expected_account: String,
+    expected_address: String,
+    current_password: String,
+    code: Option<String>,
+) -> Result<(), ServerFnError> {
+    crate::server::auth::email::remove_binding(
+        session,
+        expected_account,
+        expected_address,
+        current_password,
+        code,
+    )
+    .await
 }
 
 #[post("/api/login", origin: SameOrigin)]

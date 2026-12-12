@@ -1,3 +1,4 @@
+mod avatar_decorations;
 mod fields;
 
 use super::{AppState, ErrorNotice, Loading, Message, ProfileImageField, SaveSettings};
@@ -118,6 +119,14 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
             }
             SaveSettings { busy: busy(), saved: saved() }
         }
+        avatar_decorations::DecorationSettings { account_id: initial.account.id.clone(), updated: move |updated: crate::models::account::Account| {
+            if state.account.peek().as_ref().is_some_and(|a| a.id == updated.id) {
+                state.set_account(Some(updated.clone()));
+                let mut changed = state.changed_notes;
+                changed.write().clear();
+            }
+            base.set(updated);
+        } }
         fields::ProfileFieldsEditorCard { account_id: initial.account.id, initial: initial.profile_fields, reload }
         section { class: "settings-card",
             h3 { "프로필 이미지" }

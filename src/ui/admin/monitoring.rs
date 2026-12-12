@@ -1,231 +1,327 @@
+mod chart;
 mod diagnostics;
 mod failures;
 mod peers;
 
 use super::{api, commit_api_error, ErrorNotice, Loading, Message};
-use crate::models::monitoring::{ConsumerSnapshot, QueueSnapshot};
-use crate::ui::time::use_display_timezone;
-use diagnostics::{
-    bar_percent, metric_counts, metric_labels, problem_label, timestamp, trend_summary,
+use crate::models::monitoring::{
+    ConsumerSnapshot, NatsConnection, QueueHistory, QueueSnapshot, QUEUE_SAMPLE_MINUTES,
 };
+use crate::ui::{
+    shared::Disclosure,
+    time::{use_display_timezone, DetailTime},
+};
+use chart::{Chart, Plot, Point};
+use diagnostics::problem_label;
 use dioxus::prelude::*;
-use lucide_dioxus::{RefreshCw, TriangleAlert};
+use lucide_dioxus::RefreshCw;
 
-const METRICS: usize = 6;
-const TREND_SAMPLES: usize = 12;
-
-#[derive(Clone, Debug, PartialEq)]
-struct Sample {
-    observed_at: String,
-    counts: [i64; METRICS],
-}
-
-impl Sample {
-    fn from_snapshot(snapshot: &QueueSnapshot) -> Self {
-        Self {
-            observed_at: snapshot.observed_at.to_rfc3339(),
-            counts: metric_counts(snapshot),
-        }
-    }
-}
+const DELAY_SECONDS: i64 = 300;
 
 #[component]
 pub(super) fn Monitoring() -> Element {
     let mut show_peers = use_signal(|| false);
     let peers_selected = show_peers();
     rsx! {
-        h2 { {Message::AdminMonitoring.text()} }
-        div { class: "query-tabs monitoring-views", role: "group", aria_label: Message::MonitoringViews.text(),
-            button { class: "query-tab", r#type: "button", aria_pressed: !peers_selected,
-                onclick: move |_| show_peers.set(false), {Message::MonitoringQueues.text()}
+        div { class: "monitoring",
+            h2 { {Message::AdminMonitoring.text()} }
+            div { class: "query-tabs monitoring-views", role: "group", aria_label: Message::MonitoringViews.text(),
+                button { class: "query-tab", r#type: "button", aria_pressed: !peers_selected,
+                    onclick: move |_| show_peers.set(false), {Message::MonitoringQueues.text()}
+                }
+                button { class: "query-tab", r#type: "button", aria_pressed: peers_selected,
+                    onclick: move |_| show_peers.set(true), {Message::PeerTitle.text()}
+                }
             }
-            button { class: "query-tab", r#type: "button", aria_pressed: peers_selected,
-                onclick: move |_| show_peers.set(true), {Message::PeerTitle.text()}
-            }
-        }
-        div { hidden: peers_selected, QueueMonitoring {} }
-        if peers_selected {
-            peers::Peers {}
+            if peers_selected { peers::Peers {} } else { QueueMonitoring {} }
         }
     }
 }
 
 #[component]
 fn QueueMonitoring() -> Element {
-    let mut snapshot = use_server_future(api::monitoring::queue_snapshot)?;
-    let mut samples = use_signal(Vec::<Sample>::new);
+    let mut snapshot = use_resource(api::monitoring::queue_snapshot);
+    let mut history = use_resource(api::monitoring::queue_history);
     let timezone = use_display_timezone();
+    let updating = snapshot.pending() || history.pending();
 
-    use_effect(move || {
-        // Bind the resource value first: a `let Some(Ok(x)) = snapshot().as_ref()`
-        // borrows a temporary that dies before the rest of the effect.
-        let value = snapshot();
-        let Some(Ok(current)) = value.as_ref() else {
-            return;
-        };
-        let sample = Sample::from_snapshot(current);
-        let mut history = samples.write();
-        if history
-            .last()
-            .is_some_and(|last| last.observed_at == sample.observed_at)
-        {
-            return;
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    use_future(move || async move {
+        loop {
+            gloo_timers::future::TimeoutFuture::new((QUEUE_SAMPLE_MINUTES * 60_000) as u32).await;
+            if !snapshot.pending() {
+                snapshot.restart();
+            }
+            if !history.pending() {
+                history.restart();
+            }
         }
-        history.push(sample);
-        let excess = history.len().saturating_sub(TREND_SAMPLES);
-        history.drain(..excess);
     });
 
-    let history = samples();
-
     rsx! {
-        div { class: "queue-toolbar",
-            button { class: "button", r#type: "button", onclick: move |_| snapshot.restart(),
-                RefreshCw {} {Message::QueueRefresh.text()}
-            }
-        }
-        match snapshot() {
-            None => rsx! { Loading {} },
-            Some(Err(error)) => {
-                commit_api_error(&error);
-                rsx! {
-                    ErrorNotice { message: error.to_string() }
-                    button { class: "button button-small", r#type: "button", onclick: move |_| snapshot.restart(),
-                        {Message::QueueRefresh.text()}
-                    }
+        section { class: "monitor-section",
+            header { class: "monitor-header",
+                h3 { {Message::MonitoringQueueOverview.text()} }
+                button { class: "button", r#type: "button", disabled: updating,
+                    onclick: move |_| { snapshot.restart(); history.restart(); },
+                    span { aria_hidden: "true", RefreshCw {} } {Message::QueueRefresh.text()}
                 }
             }
-            Some(Ok(q)) => {
-                let counts = metric_counts(&q);
-                let max = counts.into_iter().max().unwrap_or_default();
-                let observed_at = q.observed_at.to_rfc3339();
-                let observed_label = timestamp(&observed_at, &timezone);
-                let rows = metric_labels()
-                    .into_iter()
-                    .zip(counts)
-                    .map(|(label, count)| (label.text(), count))
-                    .collect::<Vec<_>>();
-                rsx! {
-                    p { class: "section-description",
-                        time { datetime: "{observed_at}", "{observed_label}" }
-                    }
-                    h3 { {Message::QueueCompareTitle.text()} }
-                    CountBars { rows, max }
-                    p { class: "section-description", {Message::QueueCompareHint.text()} }
-                    if history.len() >= 2 {
-                        h3 { {Message::QueueTrendTitle.text()} }
-                        QueueTrend { history: history.clone() }
-                    }
-                    Stream {
-                        name: "NYATILAKE_JOBS / effects",
-                        value: q.effects.clone(),
-                        problem: q.effects_problem.clone(),
-                        on_refresh: move |_| snapshot.restart(),
-                    }
-                    Stream {
-                        name: "NYATILAKE_FEDERATION / deliveries",
-                        value: q.deliveries.clone(),
-                        problem: q.deliveries_problem.clone(),
-                        on_refresh: move |_| snapshot.restart(),
-                    }
-                    p { {Message::QueueRecovery.text()} }
-                    failures::QueueFailures {
-                        snapshot: q,
-                        diagnostics_timezone: timezone.clone(),
-                        on_refresh: move |_| snapshot.restart(),
-                    }
+            match snapshot.read().as_ref() {
+                None => rsx! { Loading {} },
+                Some(Err(error)) => {
+                    commit_api_error(error);
+                    rsx! { ErrorNotice { message: Message::MonitoringQueueUnavailable.text() } }
                 }
+                Some(Ok(q)) => rsx! {
+                    p { class: "monitor-muted monitor-stamp",
+                        {Message::QueueDiagnosticsObserved.text()} " · " DetailTime { value: q.observed_at.to_rfc3339() }
+                    }
+                    QueueOverview { snapshot: q.clone() }
+                },
             }
         }
-    }
-}
-
-/// One labelled bar per count. Each row carries its number once, visibly and
-/// as the row's accessible label; the bar itself is decorative.
-#[component]
-fn CountBars(rows: Vec<(String, i64)>, max: i64) -> Element {
-    rsx! {
-        div { class: "queue-compare",
-            for (label, count) in rows {
-                div { key: "{label}", class: "queue-compare-row", role: "group", aria_label: "{label}: {count}",
-                    span { class: "queue-compare-label", "{label}" }
-                    span { class: "queue-compare-track", aria_hidden: "true",
-                        span { class: "queue-compare-bar", style: "inline-size: {bar_percent(count, max)}%" }
-                    }
-                    span { class: "queue-compare-value", aria_hidden: "true", "{count}" }
+        section { class: "monitor-section",
+            h3 { {Message::MonitoringQueueHistory.text()} }
+            p { class: "monitor-muted", {Message::MonitoringQueueHistoryHint.text()} }
+            match history.read().as_ref() {
+                Some(Ok(history)) => queue_charts(history),
+                Some(Err(error)) => {
+                    commit_api_error(error);
+                    rsx! { ErrorNotice { message: Message::MonitoringHistoryError.text() } }
                 }
+                None => rsx! { Loading {} },
             }
         }
-    }
-}
-
-#[component]
-fn QueueTrend(history: Vec<Sample>) -> Element {
-    rsx! {
-        div { class: "queue-trend",
-            for (index, label) in metric_labels().into_iter().enumerate() {
-                {
-                    let values: Vec<i64> = history.iter().map(|sample| sample.counts[index]).collect();
-                    let peak = values.iter().copied().max().unwrap_or_default();
-                    let first = values.first().copied().unwrap_or_default();
-                    let last = values.last().copied().unwrap_or_default();
-                    let summary = trend_summary(&label.text(), first, last);
-                    rsx! {
-                        div { class: "queue-trend-row", role: "group", aria_label: "{summary}",
-                            span { class: "queue-trend-label", {label.text()} }
-                            span { class: "queue-trend-bars", aria_hidden: "true",
-                                for value in values.iter() {
-                                    span { class: "queue-trend-bar", style: "block-size: {bar_percent(*value, peak)}%" }
-                                }
-                            }
-                            span { class: "queue-trend-value", aria_hidden: "true", "{first} → {last}" }
+        if let Some(Ok(q)) = snapshot.read().as_ref() {
+            section { id: "monitor-connections", class: "monitor-section",
+                h3 { {Message::MonitoringConnection.text()} }
+                Disclosure { class: "monitor-card", label: Message::MonitoringConnectionDetails.text(),
+                    div { class: "monitor-connection-body",
+                        dl { class: "monitor-metrics", div {
+                            dt { "NATS" }
+                            dd { {nats_label(q.nats).text()} }
+                        } }
+                        div { class: "monitor-grid",
+                            Stream { name: "NYATILAKE_FEDERATION / deliveries", value: q.deliveries.clone(), problem: q.deliveries_problem.clone() }
+                            Stream { name: "NYATILAKE_JOBS / effects", value: q.effects.clone(), problem: q.effects_problem.clone() }
                         }
+                        p { class: "monitor-muted", {Message::MonitoringWaitersHint.text()} }
                     }
                 }
             }
         }
-        p { class: "section-description", {Message::QueueTrendHint.text()} }
+        failures::QueueFailures {
+            snapshot: snapshot.read().as_ref().and_then(|result| result.as_ref().ok()).cloned(),
+            diagnostics_timezone: timezone,
+            on_refresh: move |_| { snapshot.restart(); history.restart(); },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignalState {
+    Problem,
+    Healthy,
+    Unknown,
+}
+
+fn queue_state(
+    connection: NatsConnection,
+    consumer: Option<&ConsumerSnapshot>,
+    delayed_seconds: Option<i64>,
+    known_errors: bool,
+) -> (SignalState, Message) {
+    if known_errors {
+        (SignalState::Problem, Message::MonitoringCheckFailures)
+    } else if delayed_seconds.is_some_and(|age| age >= DELAY_SECONDS) {
+        (SignalState::Problem, Message::MonitoringCheckDelay)
+    } else if connection != NatsConnection::Connected || consumer.is_none() {
+        (SignalState::Unknown, Message::MonitoringCheckConnection)
+    } else if consumer.is_some_and(|consumer| {
+        consumer.pending > 0 && consumer.awaiting_ack == 0 && consumer.waiting == 0
+    }) {
+        (SignalState::Problem, Message::MonitoringCheckPull)
+    } else {
+        (SignalState::Healthy, Message::MonitoringNoAlert)
     }
 }
 
 #[component]
-fn Stream(
-    name: &'static str,
-    value: Option<ConsumerSnapshot>,
-    problem: Option<String>,
-    on_refresh: EventHandler<()>,
-) -> Element {
+fn QueueOverview(snapshot: QueueSnapshot) -> Element {
+    let (delivery, delivery_hint) = queue_state(
+        snapshot.nats,
+        snapshot.deliveries.as_ref(),
+        snapshot.oldest_due_seconds,
+        snapshot.retrying > 0 || snapshot.failed_last_hour > 0,
+    );
+    let (live, live_hint) = queue_state(
+        snapshot.nats,
+        snapshot.effects.as_ref(),
+        snapshot.oldest_outbox_seconds,
+        false,
+    );
     rsx! {
-        h3 { "{name}" }
-        match value {
-            Some(c) => {
-                let rows = [
-                    (Message::QueueRetained, c.messages as i64),
-                    (Message::QueueUndelivered, c.pending as i64),
-                    (Message::QueueUnconfirmed, c.awaiting_ack as i64),
-                    (Message::QueueRedelivered, c.redelivered as i64),
-                    (Message::QueueWaiting, c.waiting as i64),
-                ]
-                .into_iter()
-                .map(|(label, count)| (label.text(), count))
-                .collect::<Vec<_>>();
-                let max = rows.iter().map(|(_, count)| *count).max().unwrap_or_default();
-                rsx! { CountBars { rows, max } }
-            }
-            None => rsx! {
-                div { class: "queue-problem", role: "status",
-                    TriangleAlert {}
-                    div {
-                        p { {Message::QueueUnavailable.text()} }
-                        if let Some(code) = problem.as_deref() {
-                            p { class: "section-description", {problem_label(code).text()} }
-                        }
-                    }
-                    button { class: "button button-small", r#type: "button", onclick: move |_| on_refresh.call(()),
-                        {Message::QueueRecheck.text()}
+        div { class: "monitor-grid",
+            article { class: "monitor-card monitor-overview-card",
+                header { class: "monitor-header",
+                    h4 { {Message::MonitoringDeliveries.text()} }
+                    Health { state: delivery }
+                }
+                dl { class: "monitor-metrics",
+                    Metric { label: Message::QueuePending, value: snapshot.pending.to_string() }
+                    Metric { label: Message::QueueRetrying, value: snapshot.retrying.to_string() }
+                    Metric { label: Message::QueueLeased, value: snapshot.leased.to_string() }
+                    Metric { label: Message::QueueFailed, value: snapshot.failed_last_hour.to_string() }
+                    Metric { label: Message::QueueCancelled, value: snapshot.cancelled_last_hour.to_string() }
+                    if let Some(age) = snapshot.oldest_due_seconds {
+                        Metric { label: Message::MonitoringDueAge, value: age.max(0).to_string() }
                     }
                 }
-            },
+                p { class: "monitor-muted", {delivery_hint.text()} }
+                if delivery_hint == Message::MonitoringCheckFailures {
+                    a { href: "#monitor-delivery-failures", {Message::MonitoringFailuresAction.text()} }
+                } else if delivery != SignalState::Healthy {
+                    a { href: "#monitor-connections", {Message::MonitoringConnectionDetails.text()} }
+                }
+            }
+            article { class: "monitor-card monitor-overview-card",
+                header { class: "monitor-header",
+                    h4 { {Message::MonitoringLive.text()} }
+                    Health { state: live }
+                }
+                dl { class: "monitor-metrics",
+                    Metric { label: Message::QueueOutbox, value: snapshot.outbox.to_string() }
+                    if let Some(age) = snapshot.oldest_outbox_seconds {
+                        Metric { label: Message::MonitoringOutboxAge, value: age.max(0).to_string() }
+                    }
+                    if let Some(consumer) = snapshot.effects {
+                        Metric { label: Message::QueueUndelivered, value: consumer.pending.to_string() }
+                        Metric { label: Message::QueueUnconfirmed, value: consumer.awaiting_ack.to_string() }
+                    }
+                }
+                p { class: "monitor-muted", {live_hint.text()} }
+                if live != SignalState::Healthy {
+                    a { href: "#monitor-connections", {Message::MonitoringConnectionDetails.text()} }
+                }
+            }
         }
+    }
+}
+
+#[component]
+fn Health(state: SignalState) -> Element {
+    let (label, style) = match state {
+        SignalState::Problem => (Message::MonitoringCheck, "problem"),
+        SignalState::Healthy => (Message::MonitoringHealthy, "healthy"),
+        SignalState::Unknown => (Message::MonitoringUnknown, "unknown"),
+    };
+    rsx! { span { class: "monitor-badge monitor-badge-{style}", {label.text()} } }
+}
+
+#[component]
+fn Metric(label: Message, value: String) -> Element {
+    rsx! { div { dt { {label.text()} } dd { "{value}" } } }
+}
+
+fn queue_charts(history: &QueueHistory) -> Element {
+    let pg = history
+        .samples
+        .iter()
+        .map(|q| Point {
+            at: q.observed_at,
+            values: [
+                Some(q.pending),
+                Some(q.retrying),
+                Some(q.leased),
+                Some(q.failed_last_hour),
+            ],
+        })
+        .collect();
+    let broker = history
+        .samples
+        .iter()
+        .map(|q| Point {
+            at: q.observed_at,
+            values: [q.deliveries_pending, q.deliveries_acks, None, None],
+        })
+        .collect();
+    let outbox = history
+        .samples
+        .iter()
+        .map(|q| Point {
+            at: q.observed_at,
+            values: [Some(q.outbox), q.effects_pending, q.effects_acks, None],
+        })
+        .collect();
+    let plot = Plot::Lines {
+        gap_minutes: QUEUE_SAMPLE_MINUTES + 1,
+    };
+    rsx! {
+        div { class: "monitor-charts",
+            Chart { title: Message::MonitoringDeliveryHistory, from: history.from, until: history.until,
+                labels: &[Message::QueuePending, Message::QueueRetrying, Message::QueueLeased, Message::QueueFailed], points: pg, plot }
+            Chart { title: Message::MonitoringBrokerHistory, from: history.from, until: history.until,
+                labels: &[Message::QueueUndelivered, Message::QueueUnconfirmed], points: broker, plot }
+            Chart { title: Message::MonitoringLive, from: history.from, until: history.until,
+                labels: &[Message::QueueOutbox, Message::QueueUndelivered, Message::QueueUnconfirmed], points: outbox, plot }
+        }
+    }
+}
+
+#[component]
+fn Stream(name: &'static str, value: Option<ConsumerSnapshot>, problem: Option<String>) -> Element {
+    rsx! {
+        div { class: "monitor-stream",
+            h4 { "{name}" }
+            if let Some(c) = value {
+                dl { class: "monitor-metrics",
+                    Metric { label: Message::QueueRetained, value: c.messages.to_string() }
+                    Metric { label: Message::QueueUndelivered, value: c.pending.to_string() }
+                    Metric { label: Message::QueueUnconfirmed, value: c.awaiting_ack.to_string() }
+                    Metric { label: Message::QueueRedelivered, value: c.redelivered.to_string() }
+                    Metric { label: Message::QueueWaiting, value: c.waiting.to_string() }
+                }
+            } else {
+                p { class: "monitor-muted", {problem_label(problem.as_deref().unwrap_or_default()).text()} }
+            }
+        }
+    }
+}
+
+fn nats_label(connection: NatsConnection) -> Message {
+    match connection {
+        NatsConnection::Connected => Message::MonitoringConnected,
+        NatsConnection::Pending => Message::MonitoringConnecting,
+        NatsConnection::Disconnected => Message::MonitoringDisconnected,
+        NatsConnection::Unavailable => Message::QueueUnavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pulling_workers_are_not_jobs_and_missing_data_is_not_health() {
+        let idle = ConsumerSnapshot {
+            messages: 0,
+            pending: 0,
+            awaiting_ack: 0,
+            redelivered: 0,
+            waiting: 1,
+        };
+        assert_eq!(
+            queue_state(NatsConnection::Connected, Some(&idle), None, false).0,
+            SignalState::Healthy
+        );
+        assert_eq!(
+            queue_state(NatsConnection::Connected, None, None, false).0,
+            SignalState::Unknown
+        );
+        assert_eq!(
+            queue_state(NatsConnection::Disconnected, None, None, true).0,
+            SignalState::Problem
+        );
     }
 }

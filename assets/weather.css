@@ -1,0 +1,31 @@
+.weather-widget { display:flex; flex-direction:column; gap:.3rem; }
+.weather-widget a { font-size:.75rem; color:var(--muted); text-decoration:underline; }
+.app-main:has(> .weather-backdrop) { position:relative; isolation:isolate; }
+.app-main:has(> .weather-backdrop) > :not(.weather-backdrop) { position:relative; z-index:1; }
+.app-main:not(:has(.deck-mode:not([hidden]))) > .weather-backdrop { display:none; }
+.weather-backdrop {
+  position:absolute;
+  z-index:0;
+  inset:3rem 0 0;
+  overflow:hidden;
+  pointer-events:none;
+  opacity:.24;
+}
+.weather-backdrop::before {
+  content:"";
+  position:absolute;
+  inset:-200px 0 0;
+  animation:weather-fall 8s linear infinite;
+}
+.weather-rain::before {
+  background-image:repeating-linear-gradient(105deg, transparent 0 34px, var(--muted) 35px 36px, transparent 37px 70px);
+  background-size:120px 120px;
+  mask-image:repeating-linear-gradient(to bottom, #000 0 15px, transparent 16px 85px);
+}
+.weather-snow::before {
+  background-image:radial-gradient(circle, var(--muted) 0 2px, transparent 2.5px), radial-gradient(circle, var(--muted) 0 1.5px, transparent 2px);
+  background-size:83px 97px, 127px 139px;
+  background-position:0 0, 41px 55px;
+}
+@keyframes weather-fall { to { transform:translateY(200px); } }
+@media (prefers-reduced-motion: reduce) { .weather-backdrop { display:none; } }

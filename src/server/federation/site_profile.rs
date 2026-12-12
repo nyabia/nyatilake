@@ -121,14 +121,14 @@ async fn fill_response(
 }
 
 pub(in crate::server) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Response {
-    icon_response(host, headers, false).await
+    icon_response(host, headers).await
 }
 
 pub(in crate::server) async fn cached_icon(
     Path(host): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    icon_response(host, headers, true).await
+    icon_response(host, headers).await
 }
 
 fn peer_origin(host: &str) -> Option<Url> {
@@ -143,7 +143,7 @@ fn peer_origin(host: &str) -> Option<Url> {
     .then_some(url)
 }
 
-async fn icon_response(host: String, headers: HeaderMap, cache_only: bool) -> Response {
+async fn icon_response(host: String, headers: HeaderMap) -> Response {
     if !crate::server::config().federation_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -189,11 +189,8 @@ async fn icon_response(host: String, headers: HeaderMap, cache_only: bool) -> Re
         return StatusCode::NOT_FOUND.into_response();
     }
     match (source, row.1) {
-        (Some(url), _) if cache_only => {
-            remote_cache::respond_public_cached("site-icons", url.as_str(), &headers).await
-        }
         (Some(url), _) => {
-            fill_response("site-icons", url.as_str(), &headers, fill_icon(&url)).await
+            remote_cache::respond_public_cached("site-icons", url.as_str(), &headers).await
         }
         (None, Some(icon)) => {
             // Rows written before the icon cache keep serving from a lazy
@@ -239,6 +236,19 @@ async fn fetch_icon(client: &ClientWithMiddleware, url: Url) -> Result<media::Up
 fn peer_url(base: &Url, path: &str) -> Option<Url> {
     let mut url = base.join(path).ok()?;
     if url.origin() != base.origin() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url)
+}
+
+fn advertised_icon(base: &Url, path: &str) -> Option<Url> {
+    let mut url = base.join(path).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
     url.set_fragment(None);
@@ -376,10 +386,7 @@ fn homepage_links(page: &Url, bytes: &[u8]) -> Option<Homepage> {
         .filter_map(|element| attributes(element, "base"))
         .find_map(|attr| attr("href"))
         .and_then(|href| page.join(&href).ok());
-    let resource_url = |href: &str| {
-        let url = base.as_ref().unwrap_or(page).join(href).ok()?;
-        peer_url(page, url.as_str())
-    };
+    let resource_url = |href: &str| base.as_ref().unwrap_or(page).join(href).ok();
 
     let mut result = Homepage::default();
     for element in elements.iter() {
@@ -390,13 +397,19 @@ fn homepage_links(page: &Url, bytes: &[u8]) -> Option<Homepage> {
                     .any(|part| part.eq_ignore_ascii_case(value))
             };
             if result.manifest.is_none() && has_rel("manifest") {
-                result.manifest = attr("href").as_deref().and_then(resource_url);
+                result.manifest = attr("href")
+                    .as_deref()
+                    .and_then(resource_url)
+                    .and_then(|url| peer_url(page, url.as_str()));
             }
             if result.icon.is_none()
                 && has_rel("icon")
                 && attr("type").as_deref().is_none_or(image_type)
             {
-                result.icon = attr("href").as_deref().and_then(resource_url);
+                result.icon = attr("href")
+                    .as_deref()
+                    .and_then(resource_url)
+                    .and_then(|url| advertised_icon(page, url.as_str()));
             }
         }
         if result.title.is_none() {
@@ -447,7 +460,7 @@ async fn discover(
         .ok()
         .and_then(|bytes| homepage_links(base, &bytes))
         .unwrap_or_default();
-    let (manifest_title, manifest_icon) = match homepage.manifest {
+    let (manifest_title, mut candidates) = match homepage.manifest {
         Some(url) => {
             let manifest: Manifest = read(client, url.clone(), SiteResource::Json)
                 .await
@@ -463,17 +476,16 @@ async fn discover(
                 .icons
                 .iter()
                 .filter(|icon| icon.mime.as_deref().is_none_or(image_type))
-                .find_map(|icon| peer_url(&url, &icon.src));
-            (title, icon)
+                .find_map(|icon| advertised_icon(&url, &icon.src));
+            (title, icon.into_iter().collect::<Vec<_>>())
         }
-        None => (None, None),
+        None => (None, Vec::new()),
     };
 
     let title = match manifest_title.or(homepage.title) {
         Some(title) => Some(title),
         None => node_name(client, base).await,
     };
-    let mut candidates = manifest_icon.into_iter().collect::<Vec<_>>();
     if let Some(url) = homepage.icon.filter(|url| !candidates.contains(url)) {
         candidates.push(url);
     }
@@ -632,7 +644,7 @@ mod tests {
             }))
             .route("/branding/release-2.webmanifest", get(|| async {
                 ([(header::CONTENT_TYPE, "application/manifest+json")],
-                    r#"{"name":"자체 이름","icons":[{"src":"//never-fetch.example/logo.png"}]}"#)
+                    r#"{"name":"자체 이름","icons":[{"src":"//never-fetch.example/logo.png","sizes":"192x192","type":"image/png","purpose":"maskable"},{"src":"/static-assets/splash.png","sizes":"300x300","type":"image/png","purpose":"any"}]}"#)
             }))
             .route("/branding/badge.png", get(|| async { StatusCode::IM_A_TEAPOT }))
             .fallback(|| async { StatusCode::NOT_FOUND })
@@ -655,10 +667,15 @@ mod tests {
         server.abort();
 
         assert_eq!(title.as_deref(), Some("자체 이름"));
-        assert_eq!(candidates, [advertised]);
-        // Candidate discovery reads metadata only: the icon itself is filled
-        // into the managed cache by the worker or a later view, and the
-        // cross-origin manifest icon was dropped rather than fetched.
+        assert_eq!(
+            candidates,
+            [
+                Url::parse("http://never-fetch.example/logo.png").unwrap(),
+                advertised
+            ]
+        );
+        // Discovery only reads metadata. Icon fills use the vetted network
+        // client, independently checking each candidate destination.
         assert_eq!(
             *paths.lock().unwrap(),
             ["/", "/branding/release-2.webmanifest"]
@@ -722,6 +739,31 @@ mod tests {
             Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
         ));
         server.abort();
+    }
+
+    #[test]
+    fn accepts_public_cdn_icons_but_not_credentials_or_non_http_urls() {
+        let page = Url::parse("https://server.example/").unwrap();
+        let homepage = homepage_links(
+            &page,
+            br#"<head>
+            <link rel="icon" href="https://cdn.example/site.png#fragment">
+            <link rel="manifest" href="https://cdn.example/site.json">
+            </head>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            homepage.icon.unwrap().as_str(),
+            "https://cdn.example/site.png"
+        );
+        assert!(homepage.manifest.is_none());
+        for url in [
+            "https://user@cdn.example/icon.png",
+            "data:image/png,abc",
+            "file:///icon.png",
+        ] {
+            assert!(advertised_icon(&page, url).is_none(), "{url}");
+        }
     }
 
     #[test]

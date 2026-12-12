@@ -1,0 +1,17 @@
+.report-disclosure { margin-block: .6rem; min-width: 0; }
+.report-disclosure summary { cursor: pointer; padding: .45rem .65rem; }
+.report-form { display: grid; gap: .6rem; padding: .65rem; min-width: 0; }
+.report-form label { display: grid; gap: .35rem; }
+.report-form textarea { box-sizing: border-box; width: 100%; min-height: 6rem; resize: vertical; }
+.report-form p { margin: 0; }
+.note-more-popover .report-form { width: min(20rem, 75vw); }
+.reports-admin select { margin-inline-start: .5rem; }
+.report-list { list-style: none; margin: 1rem 0; padding: 0; }
+.report-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding-block: .4rem; }
+.report-list-summary { display: grid; gap: .2rem; min-width: 0; overflow-wrap: anywhere; }
+.report-list-summary span:last-child { white-space: pre-wrap; }
+.report-pages, .report-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.report-detail { margin-top: 1rem; border-top: 1px solid currentColor; padding-top: .75rem; overflow-wrap: anywhere; }
+.report-detail dt { font-weight: bold; margin-top: .6rem; }
+.report-detail dd { margin: .2rem 0; }
+.report-reason { white-space: pre-wrap; }

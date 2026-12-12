@@ -29,55 +29,8 @@ fn MembershipPages(
     }
 }
 
-#[component]
-pub(super) fn Members() -> Element {
-    let cursors = use_signal(Vec::<String>::new);
-    let mut page = use_resource(move || {
-        let after = cursors.read().last().cloned();
-        async move { api::membership::admin_members(after).await }
-    });
-    let loading = page.pending();
-    rsx! {
-        div { class: "settings-card membership-card",
-            h2 { {Message::AdminMembers.text()} }
-            match page() {
-                Some(Ok(page)) => rsx! {
-                    if page.members.is_empty() {
-                        p { class: "section-description", {Message::AdminMembersEmpty.text()} }
-                    } else {
-                        ul { class: "membership-list",
-                            for member in page.members {
-                                li { key: "{member.username}",
-                                    div { class: "membership-entry",
-                                        Link { to: Route::ProfilePage { username: member.username.clone() },
-                                            strong { "{member.display_name}" } " @{member.username}"
-                                        }
-                                        span { class: "section-description", {admin_member_joined(member.created_at.format("%Y-%m-%d").to_string())} }
-                                    }
-                                    div { class: "membership-entry",
-                                        if member.is_admin { span { {Message::AdminMemberAdmin.text()} } }
-                                        if member.is_bot { span { {Message::AdminMemberBot.text()} } }
-                                        if member.is_suspended { span { {Message::AdminMemberSuspended.text()} } }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    MembershipPages { cursors, next_cursor: page.next_cursor, disabled: loading }
-                },
-                Some(Err(error)) => {
-                    commit_api_error(&error);
-                    rsx! {
-                        ErrorNotice { message: error.to_string() }
-                        button { class: "button button-small", onclick: move |_| page.restart(), {Message::AdminMembershipRetry.text()} }
-                        MembershipPages { cursors, next_cursor: None, disabled: loading }
-                    }
-                },
-                None => rsx! { Loading {} },
-            }
-        }
-    }
-}
+mod directory;
+pub(super) use directory::Members;
 
 #[component]
 pub(super) fn Invitations() -> Element {

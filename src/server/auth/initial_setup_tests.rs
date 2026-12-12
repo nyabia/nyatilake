@@ -48,6 +48,7 @@ async fn first_web_signup_claims_admin_once() {
         "test-password-hash".into(),
         Some("missing"),
         Admission::Bootstrap,
+        None,
         duration,
     )
     .await;
@@ -67,6 +68,7 @@ async fn first_web_signup_claims_admin_once() {
             "hash".into(),
             None,
             Admission::Bootstrap,
+            None,
             duration
         ),
         register(
@@ -75,6 +77,7 @@ async fn first_web_signup_claims_admin_once() {
             "hash".into(),
             None,
             Admission::Bootstrap,
+            None,
             duration
         ),
     );
@@ -107,6 +110,7 @@ async fn first_web_signup_claims_admin_once() {
         "hash".into(),
         None,
         Admission::Open("stale-policy".into()),
+        None,
         duration,
     )
     .await;
@@ -125,6 +129,7 @@ async fn first_web_signup_claims_admin_once() {
         "hash".into(),
         None,
         admission,
+        None,
         duration,
     )
     .await

@@ -11,3 +11,15 @@
 }
 .avatar[data-cat]::before { left:7%; }
 .avatar[data-cat]::after { right:7%; transform:scaleX(-1); }
+
+.avatar:has(> .avatar-decoration-image) { position:relative; overflow:visible; }
+.avatar-decoration-image {
+  position:absolute;
+  inset-block-start:-50%;
+  inset-inline-start:-50%;
+  inline-size:200%;
+  block-size:200%;
+  max-inline-size:none;
+  object-fit:contain;
+  pointer-events:none;
+}

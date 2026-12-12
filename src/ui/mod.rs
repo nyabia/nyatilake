@@ -25,6 +25,7 @@ pub(crate) use shared::{failed_image_src, EmojiText, Twemoji};
 mod profile_header;
 mod profile_pins;
 pub(crate) use profile_header::profile_error_message;
+mod reports;
 mod revisions;
 use revisions::RevisionPage;
 mod public_note;
@@ -105,6 +106,7 @@ app_routes! {
     Landing {},
     Signup {},
     Login {},
+    PasswordRecovery {},
     Rules {},
     Terms {},
     Privacy {},
@@ -202,6 +204,8 @@ mod generated_routes {
         Signup {},
         #[route("/login")]
         Login {},
+        #[route("/forgot-password")]
+        PasswordRecovery {},
         #[layout(PolicyLayout)]
         #[route("/rules")]
         Rules {},
@@ -1174,6 +1178,10 @@ pub fn App() -> Element {
         site_icon::SiteHeadIcons {}
         document::Link { rel: "stylesheet", href: TAILWIND }
         document::Link { rel: "stylesheet", href: STYLES }
+        document::Link { rel: "stylesheet", href: asset!("/assets/email.css") }
+        document::Link { rel: "stylesheet", href: asset!("/assets/reports.css") }
+        document::Link { rel: "stylesheet", href: asset!("/assets/weather.css") }
+        document::Link { rel: "stylesheet", href: asset!("/assets/monitoring.css") }
         document::Link { rel: "stylesheet", href: EXTENSION_AVATAR }
         crate::mfm_view::MfmStyles {}
         span { id: shared::NOTIFICATION_UNREAD_DESCRIPTION, hidden: true, {i18n::Message::NotificationUnread.text()} }

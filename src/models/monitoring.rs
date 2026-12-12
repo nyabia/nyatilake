@@ -9,6 +9,9 @@ pub struct QueueSnapshot {
     pub failed_last_hour: i64,
     pub cancelled_last_hour: i64,
     pub outbox: i64,
+    pub oldest_due_seconds: Option<i64>,
+    pub oldest_outbox_seconds: Option<i64>,
+    pub nats: NatsConnection,
     pub effects: Option<ConsumerSnapshot>,
     pub deliveries: Option<ConsumerSnapshot>,
     /// Stable diagnostic code when the consumer view could not be read;
@@ -17,6 +20,38 @@ pub struct QueueSnapshot {
     pub effects_problem: Option<String>,
     #[serde(default)]
     pub deliveries_problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NatsConnection {
+    Connected,
+    Pending,
+    Disconnected,
+    Unavailable,
+}
+
+pub(crate) const QUEUE_SAMPLE_MINUTES: i64 = 2;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QueueHistory {
+    pub from: chrono::DateTime<chrono::Utc>,
+    pub until: chrono::DateTime<chrono::Utc>,
+    pub samples: Vec<QueueSample>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QueueSample {
+    pub observed_at: chrono::DateTime<chrono::Utc>,
+    pub pending: i64,
+    pub retrying: i64,
+    pub leased: i64,
+    pub failed_last_hour: i64,
+    pub outbox: i64,
+    pub effects_pending: Option<i64>,
+    pub effects_acks: Option<i64>,
+    pub deliveries_pending: Option<i64>,
+    pub deliveries_acks: Option<i64>,
 }
 
 /// One federation delivery shown to administrators. No payload, URI, actor ID,

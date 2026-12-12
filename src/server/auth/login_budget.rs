@@ -110,7 +110,7 @@ pub(in crate::server) async fn cleanup() -> Result<(), ServerFnError> {
         .get_result::<i32>(&mut conn)
         .await
         .map_err(db::internal)?;
-    Ok(())
+    super::email::cleanup(&mut conn).await.map_err(db::internal)
 }
 
 #[cfg(test)]

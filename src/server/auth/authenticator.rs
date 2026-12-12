@@ -143,7 +143,10 @@ pub async fn disable_authenticator(
     .map_err(|err| err.0)
 }
 
-async fn is_enabled(conn: &mut AsyncPgConnection, account_id: &str) -> QueryResult<bool> {
+pub(super) async fn is_enabled(
+    conn: &mut AsyncPgConnection,
+    account_id: &str,
+) -> QueryResult<bool> {
     diesel::select(exists(active::table.find(account_id)))
         .get_result(conn)
         .await
@@ -171,7 +174,7 @@ async fn finish_change(
     Ok(())
 }
 
-async fn record_attempt(account: &str) -> Result<(), ServerFnError> {
+pub(super) async fn record_attempt(account: &str) -> Result<(), ServerFnError> {
     use diesel::query_dsl::methods::FilterDsl;
 
     // Commit quota before verification so failed credentials do not roll the count back.
@@ -203,7 +206,7 @@ async fn record_attempt(account: &str) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-async fn verify_password(
+pub(super) async fn verify_password(
     password_hash: String,
     current_password: String,
 ) -> Result<(), ServerFnError> {

@@ -9,6 +9,7 @@ pub(crate) use link_preview::LinkPreviewProvider;
 mod operations;
 pub(crate) use operations::OperationsPoint;
 
+pub(crate) mod avatar_decorations;
 mod deck_widgets;
 pub use deck_widgets::DeckWidget;
 pub(crate) use deck_widgets::{WidgetDestination, WidgetModule, WidgetStyle, WidgetValue};
@@ -37,6 +38,8 @@ pub struct WebDescriptor {
     pub local_note_text: bool,
     pub when: Option<PropertyCondition>,
     pub avatar_ears: bool,
+    #[serde(default)]
+    pub avatar_decorations: bool,
 }
 
 impl WebDescriptor {
@@ -151,6 +154,6 @@ pub(crate) fn separate_site(app: &url::Url, editor: &url::Url) -> bool {
 mod manifest;
 #[cfg(feature = "server")]
 pub(crate) use manifest::{
-    Manifest, ADMIN_PAGE, COMPOSER, DECK_WIDGET, LINK_PREVIEW, PRESENTATION, PROFILE,
-    SIGNUP_CAPTCHA,
+    Manifest, ADMIN_PAGE, AVATAR_DECORATIONS, COMPOSER, DECK_WIDGET, LINK_PREVIEW, PRESENTATION,
+    PROFILE, SIGNUP_CAPTCHA,
 };

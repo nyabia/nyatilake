@@ -8,7 +8,9 @@ pub enum AccountMediaQuota {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(diesel::Queryable))]
 pub struct AdminMember {
+    pub id: String,
     pub username: String,
     pub display_name: String,
     pub is_admin: bool,
@@ -21,6 +23,38 @@ pub struct AdminMember {
 pub struct AdminMemberPage {
     pub members: Vec<AdminMember>,
     pub next_cursor: Option<String>,
+}
+
+pub const MEMBER_SEARCH_LIMIT: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MemberFilter {
+    Suspended,
+    Admins,
+    Bots,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MemberAction {
+    Suspend,
+    Restore,
+    SignOut,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberEvent {
+    pub actor: String,
+    pub action: MemberAction,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberDetail {
+    pub account: AdminMember,
+    pub sessions: i64,
+    pub history: Vec<MemberEvent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -69,7 +69,7 @@ pub(crate) fn valid_value(kind: PropertyKind, value: &Value) -> bool {
 /// This column is shared public storage, not raw actor JSON. The projection
 /// never sends nested payloads or core structural fields to the browser.
 pub(crate) fn public_projection(stored: &Value) -> BTreeMap<String, Value> {
-    stored
+    let mut projected: BTreeMap<String, Value> = stored
         .as_object()
         .into_iter()
         .flatten()
@@ -82,7 +82,14 @@ pub(crate) fn public_projection(stored: &Value) -> BTreeMap<String, Value> {
                     || (iri.as_str() != CAT_IRI && valid_value(PropertyKind::String, value)))
         })
         .map(|(iri, value)| (iri.clone(), value.clone()))
-        .collect()
+        .collect();
+    if let Some(path) = crate::server::extensions::avatar_decorations::project_local(stored) {
+        projected.insert(
+            crate::extensions::avatar_decorations::PRESENTATION_KEY.to_owned(),
+            Value::String(path),
+        );
+    }
+    projected
 }
 
 fn context_entries(context: &Value) -> &[Value] {

@@ -9,10 +9,31 @@ use dioxus::prelude::*;
 pub(super) fn CaptchaSettings(config: Resource<Result<AdminCaptcha, ServerFnError>>) -> Element {
     rsx! {
         section { class: "settings-card",
-            h3 { {Message::AdminCaptchaTitle.text()} }
-            p { class: "section-description", {Message::AdminCaptchaHint.text()} }
             match config() {
-                Some(Ok(policy)) => rsx! { CaptchaForm { key: "{policy.revision}", policy, reload: config } },
+                Some(Ok(policy)) => {
+                    let status = if policy.ready {
+                        Message::AdminCaptchaActive
+                    } else if policy.selection.is_some() {
+                        Message::AdminCaptchaBlocked
+                    } else {
+                        Message::AdminCaptchaOff
+                    };
+                    let current = policy.selection.as_ref().and_then(|selection| {
+                        policy.packages.iter().find(|item| item.id == selection.package_id)
+                    }).map(|item| item.provider.name());
+                    rsx! {
+                        crate::ui::shared::NativeDisclosure { key: "{policy.revision}", class: "package-captcha", label: rsx! {
+                            strong { {Message::AdminCaptchaTitle.text()} }
+                            span { class: if !policy.ready && policy.selection.is_some() { "admin-badge is-danger" } else { "admin-badge" },
+                                {status.text()}
+                                if let Some(name) = current { " · {name}" }
+                            }
+                        },
+                            p { class: "section-description", {Message::AdminCaptchaHint.text()} }
+                            CaptchaForm { policy, reload: config }
+                        }
+                    }
+                },
                 Some(Err(err)) => {
                     commit_api_error(&err);
                     rsx! { ErrorNotice { message: err.to_string() } }
@@ -60,24 +81,18 @@ fn CaptchaForm(
         .filter(|_| selectable)
         .map(|item| (item.id.clone(), item.digest.clone()));
     let saved = policy.selection.clone();
-    let status = if policy.ready {
-        Message::AdminCaptchaActive
-    } else if policy.selection.is_some() {
-        Message::AdminCaptchaBlocked
-    } else {
-        Message::AdminCaptchaOff
-    };
     let revision = policy.revision;
     let can_save = !busy() && (selected_id.is_empty() || selectable);
 
     rsx! {
-        p { role: "status", {status.text()} }
         if local_quiz {
             p { class: "section-description", {Message::AdminCaptchaQuizHint.text()} }
-        } else if let Some(origin) = &policy.widget_origin {
-            p { {Message::AdminCaptchaOrigin.text()} " " code { "{origin}" } }
-        } else {
-            p { class: "section-description", {Message::AdminCaptchaOriginMissing.text()} }
+        } else if selected.is_some() {
+            if let Some(origin) = &policy.widget_origin {
+                p { {Message::AdminCaptchaOrigin.text()} " " code { "{origin}" } }
+            } else {
+                p { class: "section-description", {Message::AdminCaptchaOriginMissing.text()} }
+            }
         }
         if policy.packages.is_empty() {
             p { class: "section-description", {Message::AdminCaptchaInstall.text()} }

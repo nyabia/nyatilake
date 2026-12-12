@@ -1,9 +1,13 @@
+mod management;
+pub(crate) use management::{detail, manage};
+
 use super::{
     auth, db,
     schema::{accounts, signup_invitations as invites},
 };
 use crate::models::membership::{
-    AdminMember, AdminMemberPage, CreatedSignupInvitation, SignupInvitation, SignupInvitationPage,
+    AdminMember, AdminMemberPage, CreatedSignupInvitation, MemberFilter, SignupInvitation,
+    SignupInvitationPage, MEMBER_SEARCH_LIMIT,
 };
 use crate::server::auth::request::{Admin, AdminMutation};
 use chrono::{DateTime, Utc};
@@ -17,14 +21,27 @@ const PAGE_SIZE: usize = 30;
 pub async fn members(
     _admin: Admin,
     after: Option<String>,
+    q: Option<String>,
+    filter: Option<MemberFilter>,
 ) -> Result<AdminMemberPage, ServerFnError> {
+    let term = q
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('@');
+    if term.chars().count() > MEMBER_SEARCH_LIMIT {
+        return Err(auth::error(400, "검색어가 너무 깁니다."));
+    }
     let mut conn = db::connection().await?;
-    members_page(&mut conn, after).await
+    members_page(&mut conn, after, term, filter, None).await
 }
 
 async fn members_page(
     conn: &mut AsyncPgConnection,
     after: Option<String>,
+    term: &str,
+    filter: Option<MemberFilter>,
+    id: Option<&str>,
 ) -> Result<AdminMemberPage, ServerFnError> {
     if after.as_deref().is_some_and(|name| {
         !(1..=128).contains(&name.len())
@@ -40,6 +57,7 @@ async fn members_page(
         .order(accounts::username.asc())
         .limit((PAGE_SIZE + 1) as i64)
         .select((
+            accounts::id,
             accounts::username,
             accounts::display_name,
             accounts::is_admin,
@@ -53,26 +71,30 @@ async fn members_page(
         query = query.filter(accounts::username.gt(after));
     }
 
-    let rows = query
-        .load::<(String, String, bool, bool, bool, DateTime<Utc>)>(conn)
+    if let Some(id) = id {
+        query = query.filter(accounts::id.eq(id));
+    }
+    if !term.is_empty() {
+        use super::sql::{lower, strpos};
+        query = query.filter(
+            strpos(lower(accounts::username), lower(term))
+                .gt(0)
+                .or(strpos(lower(accounts::display_name), lower(term)).gt(0)),
+        );
+    }
+    query = match filter {
+        None => query,
+        Some(MemberFilter::Admins) => query.filter(accounts::is_admin),
+        Some(MemberFilter::Bots) => query.filter(accounts::is_bot),
+        Some(MemberFilter::Suspended) => query.filter(accounts::is_suspended),
+    };
+
+    let mut members = query
+        .load::<AdminMember>(conn)
         .await
         .map_err(db::internal)?;
-
-    let has_more = rows.len() > PAGE_SIZE;
-    let members: Vec<_> = rows
-        .into_iter()
-        .take(PAGE_SIZE)
-        .map(
-            |(username, display_name, is_admin, is_bot, is_suspended, created_at)| AdminMember {
-                username,
-                display_name,
-                is_admin,
-                is_bot,
-                is_suspended,
-                created_at,
-            },
-        )
-        .collect();
+    let has_more = members.len() > PAGE_SIZE;
+    members.truncate(PAGE_SIZE);
 
     let next_cursor = members
         .last()
@@ -270,7 +292,9 @@ mod tests {
             .await
             .unwrap();
 
-        let first = members_page(&mut conn, Some(prefix)).await.unwrap();
+        let first = members_page(&mut conn, Some(prefix), "", None, None)
+            .await
+            .unwrap();
         assert_eq!(first.members.len(), PAGE_SIZE);
         assert_eq!(first.next_cursor.as_ref(), Some(&legacy));
         assert_eq!(
@@ -281,10 +305,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             members[..30]
         );
-        let second = members_page(&mut conn, first.next_cursor).await.unwrap();
+        let second = members_page(&mut conn, first.next_cursor, "", None, None)
+            .await
+            .unwrap();
         assert_eq!(
             second.members.as_slice().first().unwrap().username,
             after_legacy
         );
+        let exact = members_page(&mut conn, None, &legacy.to_uppercase(), None, None)
+            .await
+            .unwrap();
+        assert_eq!(exact.members.len(), 1);
+        assert_eq!(exact.members[0].username, legacy);
+        let literal = members_page(&mut conn, None, "%_", None, None)
+            .await
+            .unwrap();
+        assert!(literal.members.is_empty());
     }
 }
