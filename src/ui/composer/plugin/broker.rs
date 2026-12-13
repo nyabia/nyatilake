@@ -1,5 +1,5 @@
 use super::{
-    attachment_limit_error, AttachmentActions, EditorCommand, EditorControls, Invocation,
+    attachment_limit_error, Approval, AttachmentActions, EditorCommand, EditorControls, Invocation,
     Workbench, UNAVAILABLE,
 };
 use crate::{
@@ -21,6 +21,7 @@ const CHANNEL: &str = "nyatilake-attachment-editor";
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Connecting,
+    Authorizing,
     Loading,
     Drawing,
     Checking,
@@ -144,7 +145,40 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
     let mut commands = use_signal(|| None::<Commands>);
     let title = invocation.action.label.clone();
     let destination = invocation.action.url.clone();
-    let approved = invocation.revision.extensions == (state.extension_revision)();
+
+    let mut pending_start = use_signal(|| None::<(Rc<Broker>, &'static str)>);
+    let approval = use_memo({
+        let action = invocation.action.clone();
+        let viewer = invocation.revision.viewer;
+        move || {
+            let extensions = (state.extension_revision)();
+            actions
+                .catalog
+                .read()
+                .as_ref()
+                .map_or(Approval::Refreshing, |catalog| {
+                    catalog.approval(viewer, extensions, &action)
+                })
+        }
+    });
+    use_effect({
+        let invocation = invocation.clone();
+        move || {
+            if phase() != Phase::Authorizing
+                || approval() != Approval::Approved
+                || !actions.is_current(state, &invocation)
+            {
+                return;
+            }
+            if let Some((broker, start)) = pending_start.write().take() {
+                phase.set(if broker.send(start, None, None) {
+                    Phase::Loading
+                } else {
+                    Phase::Unavailable
+                });
+            }
+        }
+    });
     let session = invocation.session.simple().to_string();
     let frame_id = format!("attachment-editor-{session}");
     let endpoint = format!(
@@ -154,7 +188,7 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
     let send = use_callback({
         let invocation = invocation.clone();
         move |command: EditorCommand| {
-            if *phase.peek() != Phase::Drawing || !actions.is_current(state, &invocation) {
+            if *phase.peek() != Phase::Drawing || !actions.owns_draft(state, &invocation) {
                 return;
             }
             let commands = commands.peek();
@@ -162,7 +196,11 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                 return;
             };
             let kind = match command {
-                EditorCommand::Complete if commands.complete => "request-complete",
+                EditorCommand::Complete
+                    if commands.complete && actions.is_current(state, &invocation) =>
+                {
+                    "request-complete"
+                }
                 EditorCommand::Download if commands.download => "request-project-download",
                 EditorCommand::PngDownload if commands.png_download => "request-png-download",
                 EditorCommand::PngCopy if commands.png_copy => "request-png-copy",
@@ -197,13 +235,12 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
                     || owner
                         .as_ref()
                         .is_some_and(|id| id != &invocation.account_id)
-                    || !actions.is_current(state, &invocation)
-                    || !broker.send(start, None, None)
                 {
                     phase.set(Phase::Unavailable);
                     return;
                 }
-                phase.set(Phase::Loading);
+                pending_start.set(Some((broker, start)));
+                phase.set(Phase::Authorizing);
             }
             (Some("opened"), Phase::Loading) => {
                 commands.set(Some(Commands {
@@ -305,6 +342,7 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
             _ => {}
         }
     });
+
     use_drop(move || listener.set(None));
     let current = phase();
     let commands = commands.read();
@@ -315,14 +353,19 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
         .is_some_and(|commands| commands.png_download);
     let png_copy = commands.as_ref().is_some_and(|commands| commands.png_copy);
     let recovery = commands.as_ref().is_some_and(|commands| commands.recovery);
+
     let notice = notice.read();
+    let approval = approval();
+    let awaiting_approval = matches!(current, Phase::Drawing | Phase::Authorizing);
     let status = match current {
-        Phase::Connecting | Phase::Loading => "외부 그림 편집기를 여는 중…",
+        _ if awaiting_approval && approval == Approval::Refreshing => "그림 편집 확장을 다시 확인하고 있어요.",
+        _ if awaiting_approval && approval == Approval::Failed => "연결을 확인한 뒤 ‘다시 확인’을 눌러 주세요.",
+        _ if awaiting_approval && approval == Approval::Revoked => "그림 편집 확장이 변경되었거나 꺼져 있어 첨부할 수 없어요.",
+        Phase::Connecting | Phase::Authorizing | Phase::Loading => "외부 그림 편집기를 여는 중…",
         Phase::Checking if recovery => "그림을 업로드하고 첨부하는 중…",
         Phase::Checking => "그림 첨부를 확인하는 중…",
         Phase::Closing => "그림을 첨부했어요.",
         Phase::Unavailable => notice.as_deref().unwrap_or(UNAVAILABLE),
-        Phase::Drawing if !approved => UNAVAILABLE,
         Phase::Drawing => notice.as_deref().unwrap_or(match (recovery, complete) {
             (true, true) => "편집기의 저장 상태를 확인하세요. ‘완료’를 누르면 그림을 업로드해 첨부해요.",
             (true, false) => "편집기의 저장 상태를 확인하세요. 편집기 안의 ‘완료’를 누르면 그림을 업로드해 첨부해요.",
@@ -337,7 +380,9 @@ pub(super) fn Frame(actions: AttachmentActions, invocation: Invocation) -> Eleme
         png_copy,
         recovery,
         send: Some(send),
-        blocked: current != Phase::Drawing || !approved,
+        blocked: current != Phase::Drawing,
+        can_attach: current == Phase::Drawing && approval == Approval::Approved,
+        retry: awaiting_approval && matches!(approval, Approval::Failed | Approval::Revoked),
         attached: current == Phase::Closing,
     };
 

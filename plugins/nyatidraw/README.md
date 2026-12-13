@@ -105,6 +105,12 @@ preserves the last checkpoint. Without recovery, the image stays local until
 post submission; save the project before closing. Escape or a click outside
 the drawing does not discard it.
 
+Reconnecting to NyatiLake refreshes the approved actions without reloading the
+drawing. **완료** becomes available again when the same action is confirmed for
+the same account and draft. If the check fails, use **다시 확인**. A disabled or
+changed action cannot attach an image. You can still save the open drawing
+locally from **더 보기** while attachment is unavailable.
+
 ### Optional v1 editor capabilities
 
 The origin- and session-scoped handshake remains `ready` → host `init` →
