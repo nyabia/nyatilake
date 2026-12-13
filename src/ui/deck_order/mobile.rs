@@ -22,7 +22,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronUp, LayoutGrid};
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const PICKER_ID: &str = "mobile-column-picker";
 
@@ -35,6 +35,7 @@ pub(super) struct DeckSession {
     pub(super) picked: Signal<Option<String>>,
     pub(super) widget_names: Memo<BTreeMap<String, String>>,
     single: Signal<Column>,
+    secondary: Signal<Option<MobileColumn>>,
 }
 
 impl DeckSession {
@@ -136,8 +137,10 @@ pub(in crate::ui) fn DeckScope(
     };
     let (sync, retry, change) = use_deck_sync(viewer.clone(), access);
     use_context_provider(|| mobile);
+
     let picked = use_signal(|| None);
     let single = use_signal(|| Column::Home);
+    let secondary = use_signal(|| None);
     let widget_names = use_memo(move || {
         sync.saved
             .read()
@@ -146,6 +149,7 @@ pub(in crate::ui) fn DeckScope(
                 saved.layout.widget_names(&Message::DeckWidget.text())
             })
     });
+    let viewer_state = viewer.state;
     use_context_provider(|| DeckSession {
         sync,
         viewer,
@@ -154,6 +158,7 @@ pub(in crate::ui) fn DeckScope(
         picked,
         widget_names,
         single,
+        secondary,
     });
 
     use_effect(move || {
@@ -166,7 +171,9 @@ pub(in crate::ui) fn DeckScope(
             MobileColumn::Feed(_) => false,
         };
         if removed {
-            mobile.selected.set(MobileColumn::Feed(Column::Home));
+            mobile.selected.set(MobileColumn::Feed(Column::from(
+                *viewer_state.mobile_primary_feed.peek(),
+            )));
         }
     });
     children
@@ -174,13 +181,18 @@ pub(in crate::ui) fn DeckScope(
 
 fn use_select_column(mut mobile: MobileColumns, timeline: bool) -> Callback<MobileColumn> {
     let nav = navigator();
+    let DeckSession {
+        viewer,
+        mut secondary,
+        ..
+    } = use_context::<DeckSession>();
     use_callback(move |target: MobileColumn| {
         if timeline && *mobile.selected.peek() == target {
             #[cfg(all(feature = "web", target_arch = "wasm32"))]
             {
                 let selector = match target {
                     MobileColumn::Feed(_) => ".mobile-workspace .feed-slot:not([hidden]) .feed-slot-list:not([hidden]) .feed-scroll",
-                    MobileColumn::Widget(_) => ".mobile-workspace .mobile-widget-surface",
+                    MobileColumn::Widget(_) => ".mobile-workspace .mobile-widget-surface:not([hidden])",
                 };
                 let Some(doc) = web_sys::window().and_then(|window| window.document()) else {
                     return;
@@ -192,6 +204,11 @@ fn use_select_column(mut mobile: MobileColumns, timeline: bool) -> Callback<Mobi
             return;
         }
 
+        if target != MobileColumn::Feed(Column::from(*viewer.state.mobile_primary_feed.peek()))
+            && target != MobileColumn::Feed(Column::Notifications)
+        {
+            secondary.set(Some(target.clone()));
+        }
         mobile.selected.set(target);
         if !timeline {
             nav.push(Route::Timeline {});
@@ -233,12 +250,15 @@ fn MobileColumnPicker() -> Element {
     let DeckSession {
         viewer,
         widget_names,
+        sync,
+        secondary,
         ..
     } = use_context::<DeckSession>();
     let state = viewer.state;
     let route = use_route::<Route>();
     let shortcut = Column::from((state.mobile_primary_feed)());
     let timeline = matches!(route, Route::Timeline {});
+
     let selected = mobile.selected.read();
     let names = widget_names.read();
     let other = match (timeline, &*selected) {
@@ -248,6 +268,26 @@ fn MobileColumnPicker() -> Element {
         (true, MobileColumn::Widget(id)) => names.get(id).map(|name| (None, name.as_str())),
         _ => None,
     };
+    let is_other = other.is_some();
+    let select = use_select_column(mobile, timeline);
+
+    let destination = secondary
+        .read()
+        .as_ref()
+        .filter(|target| match target {
+            MobileColumn::Feed(column) => *column != shortcut,
+            MobileColumn::Widget(id) => sync
+                .saved
+                .read()
+                .as_ref()
+                .is_some_and(|saved| widget_ids(&saved.layout, id).is_some()),
+        })
+        .cloned()
+        .unwrap_or(MobileColumn::Feed(if shortcut == Column::Local {
+            Column::Home
+        } else {
+            Column::Local
+        }));
     let current = match route {
         Route::Notifications {} => Some(Column::Notifications),
         Route::Timeline {} if *selected == MobileColumn::Feed(shortcut) => Some(shortcut),
@@ -272,6 +312,16 @@ fn MobileColumnPicker() -> Element {
         button { id: "mobile-other-columns", class: if other.is_some() { "nav-item active" } else { "nav-item" }, r#type: "button",
             "data-has-selection": other.map(|_| ""), aria_current: other.map(|_| "page"), aria_label: label.clone(), title: label,
             aria_expanded: open(), aria_controls: PICKER_ID, "popovertarget": PICKER_ID,
+            onclick: move |event| {
+                if !is_other {
+                    event.prevent_default();
+                    select.call(destination.clone());
+                } else if *open.peek() {
+                    event.prevent_default();
+                    close_picker();
+                    select.call(mobile.selected.peek().clone());
+                }
+            },
             if let Some((column, name)) = other {
                 ChevronUp { class: "mobile-column-caret" }
                 if let Some(column) = column { ColumnIcon { column } } else { LayoutGrid {} }
@@ -397,32 +447,57 @@ pub(in crate::ui) fn MobileWorkspace(
         .as_ref()
         .and_then(|saved| selected_widget(&saved.layout, &selected));
 
+    let visited_feeds = use_hook(|| Rc::new(RefCell::new(Vec::<Column>::new())));
+    let visited_widgets = use_hook(|| Rc::new(RefCell::new(Vec::<String>::new())));
+
     let column = if detail {
         timeline_origin
     } else if notifications {
         Some(Column::Notifications)
     } else {
-        widget.is_none().then(|| mobile_feed(&selected))
+        match &*selected {
+            MobileColumn::Feed(column) => Some(*column),
+            MobileColumn::Widget(_) => None,
+        }
     };
     let show_feed = shown && !detail;
     let widget = widget.filter(|_| show_feed && !notifications);
+    if show_feed {
+        if let Some(column) = column {
+            let mut visited = visited_feeds.borrow_mut();
+            if !visited.contains(&column) {
+                visited.push(column);
+            }
+        }
+        if let Some((id, _)) = widget {
+            let mut visited = visited_widgets.borrow_mut();
+            if !visited.iter().any(|current| current == id) {
+                visited.push(id.to_owned());
+            }
+        }
+    }
+    if let Some(saved) = saved.as_ref() {
+        visited_widgets
+            .borrow_mut()
+            .retain(|id| widget_ids(&saved.layout, id).is_some());
+    }
+
+    let feeds = visited_feeds.borrow();
+    let widget_ids_seen = visited_widgets.borrow();
     let (widgets, retry_widgets) = use_widgets(
         viewer.clone(),
         widget.is_some_and(|(_, ids)| !ids.is_empty()),
     );
     let retry = matches!(&widgets, Widgets::Failed);
     let shortcuts = show_feed && (viewer.state.interactive)();
-    if !shown {
-        return VNode::empty();
-    }
 
     rsx! {
-        div { class: "workspace mobile-workspace",
+        div { class: "workspace mobile-workspace", hidden: !shown,
             div { class: "feed-columns", "data-timeline-shortcuts": shortcuts.then_some(""),
                 "data-shortcut-key": column.map(Column::key),
-                for column in column.iter().copied() {
-                    div { key: "{column.key()}", class: "feed-slot", "data-shortcut-key": column.key(), hidden: !show_feed,
-                        TimelineFeed { column, active: show_feed, shown: show_feed }
+                for feed in feeds.iter().copied() {
+                    div { key: "{feed.key()}", class: "feed-slot", "data-shortcut-key": feed.key(), hidden: !show_feed || column != Some(feed),
+                        TimelineFeed { column: feed, active: show_feed && column == Some(feed), shown: show_feed && column == Some(feed) }
                     }
                 }
                 if let Some(id) = note_id {
@@ -433,13 +508,17 @@ pub(in crate::ui) fn MobileWorkspace(
                         }
                     }
                 }
-                if let Some((id, ids)) = widget {
-                    div { key: "{id}", class: "mobile-widget-surface",
-                        TransferStatus { origin: PublicationOrigin::MobileWidget(id.into()) }
-                        WidgetContents { widgets, ids: ids.to_vec() }
-                        if retry && !ids.is_empty() {
-                            button { class: "button button-small mobile-widget-retry", r#type: "button",
-                                onclick: move |_| retry_widgets.call(()), {Message::DeckRetry.text()}
+                for id in widget_ids_seen.iter() {
+                    if let Some(ids) = saved.as_ref().and_then(|saved| widget_ids(&saved.layout, id)) {
+                        div { key: "{id}", class: "mobile-widget-surface", hidden: widget.is_none_or(|(selected, _)| selected != id.as_str()),
+                            if widget.is_some_and(|(selected, _)| selected == id.as_str()) {
+                                TransferStatus { origin: PublicationOrigin::MobileWidget(id.as_str().into()) }
+                            }
+                            WidgetContents { widgets: widgets.clone(), ids: ids.to_vec() }
+                            if retry && !ids.is_empty() {
+                                button { class: "button button-small mobile-widget-retry", r#type: "button",
+                                    onclick: move |_| retry_widgets.call(()), {Message::DeckRetry.text()}
+                                }
                             }
                         }
                     }

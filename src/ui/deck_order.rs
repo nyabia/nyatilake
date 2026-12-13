@@ -15,7 +15,7 @@ use crate::{
     models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
 };
 use dioxus::prelude::*;
-use lucide_dioxus::{LayoutGrid, Menu, Plus, SquareDashed};
+use lucide_dioxus::{LayoutGrid, Menu, Pencil, Plus, SquareDashed};
 pub(super) use mobile::{
     use_global_publication_origin, use_single_column, DeckScope, MobileOtherColumns, MobilePrimary,
     MobileWorkspace,
@@ -325,6 +325,12 @@ fn kind_icon(kind: &DeckKind) -> Element {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum WidgetEditMode {
+    Order,
+    Rename,
+}
+
 #[component]
 fn DeckCard(
     cell: DeckCell,
@@ -370,20 +376,28 @@ fn DeckCard(
     let focus_id = cell.id.clone();
 
     let is_widget = matches!(cell.kind, DeckKind::Widgets { .. });
-    let mut widget_editing = use_signal(|| false);
+    let mut widget_editing = use_signal(|| None);
     let mut widget_toggle = use_signal(|| None::<Rc<MountedData>>);
+    let mut widget_rename = use_signal(|| None::<Rc<MountedData>>);
+    let editing = widget_editing();
+    let renaming = editing == Some(WidgetEditMode::Rename);
     let body_id = format!("deck-cell-body-{}", cell.id);
     use_effect(use_reactive(
         (&shown, &is_widget),
         move |(shown, is_widget)| {
             if !shown || !is_widget {
-                widget_editing.set(false);
+                widget_editing.set(None);
             }
         },
     ));
     let finish_widget_edit = move |_| {
-        widget_editing.set(false);
-        if let Some(button) = widget_toggle.peek().clone() {
+        let trigger = match *widget_editing.peek() {
+            Some(WidgetEditMode::Rename) => widget_rename,
+            _ => widget_toggle,
+        };
+        let button = trigger.peek().clone();
+        widget_editing.set(None);
+        if let Some(button) = button {
             spawn(async move {
                 let _ = button.set_focus(true).await;
             });
@@ -399,6 +413,15 @@ fn DeckCard(
                     {kind_icon(&cell.kind)}
                 }
                 div { class: "deck-cell-heading-actions",
+                    if is_widget {
+                        button { class: "icon-button deck-widget-rename-toggle", r#type: "button", disabled: !editable,
+                            aria_label: Message::DeckWidgetRename.text(), title: Message::DeckWidgetRename.text(),
+                            aria_controls: &body_id, aria_expanded: renaming,
+                            onmounted: move |event| widget_rename.set(Some(event.data())),
+                            onclick: move |_| widget_editing.set((!renaming).then_some(WidgetEditMode::Rename)),
+                            Pencil {}
+                        }
+                    }
                     if shown {
                         ColumnInfo { key: "{rendering_key}", label: cell_label.clone(),
                             kind: match column {
@@ -411,9 +434,10 @@ fn DeckCard(
                     if is_widget {
                         button { class: "icon-button deck-widget-toggle", r#type: "button",
                             aria_label: Message::DeckWidgetOptions.text(), title: Message::DeckWidgetOptions.text(),
-                            aria_controls: &body_id, aria_expanded: widget_editing(),
+                            aria_controls: &body_id, aria_expanded: editing.is_some(),
                             onmounted: move |event| widget_toggle.set(Some(event.data())),
-                            onclick: move |_| widget_editing.toggle(), Menu {}
+                            onclick: move |_| widget_editing.set(editing.is_none().then_some(WidgetEditMode::Order)),
+                            Menu {}
                         }
                     }
                     Gear {
@@ -430,10 +454,10 @@ fn DeckCard(
                     }
                 } else if let DeckKind::Widgets { widgets: ids, .. } = &cell.kind {
                     if shown {
-                        if widget_editing() {
+                        if editing.is_some() {
                             WidgetEditor {
                                 id: cell.id.clone(), saved_name: label.to_string(), ids: ids.clone(), deck,
-                                widgets, editable, on_change, on_finish: finish_widget_edit, retry_widgets,
+                                widgets, editable, renaming, on_change, on_finish: finish_widget_edit, retry_widgets,
                             }
                         } else {
                             WidgetContents { widgets, ids: ids.clone() }

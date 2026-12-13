@@ -723,7 +723,7 @@ settings-font-size-large = 크게
 settings-font-size-very-large = 아주 크게
 settings-font-size-hint = 보통이 기본이며, 크게는 기존 106.25%와 같습니다. 글자 크기는 공개 화면과 앱 전체에 적용됩니다.
 settings-mobile-primary-feed = 모바일 타임라인 바로가기
-settings-mobile-primary-feed-hint = 모바일 하단에서 메뉴 바로 오른쪽의 버튼으로 열 타임라인을 고르세요. 가운데 칼럼 버튼에서는 나머지 타임라인과 위젯을 고를 수 있습니다. PC의 화면 구성은 바뀌지 않습니다.
+settings-mobile-primary-feed-hint = 모바일 하단의 타임라인 바로가기로 열 피드를 고르세요. 칼럼 선택을 누르면 이전 칼럼으로 돌아가고, 한 번 더 누르면 다른 타임라인과 위젯을 고를 수 있습니다. PC의 화면 구성은 바뀌지 않습니다.
 
 settings-default-visibility = 기본 공개 범위
 settings-default-visibility-last = 마지막 사용

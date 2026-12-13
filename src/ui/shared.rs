@@ -86,7 +86,7 @@ pub(super) fn NotificationNavIcon(unread: bool, children: Element) -> Element {
 
 #[component]
 fn SidebarMore(
-    notifications_active: bool,
+    #[props(default)] notifications_active: bool,
     #[props(default)] close_drawer: Option<EventHandler<()>>,
 ) -> Element {
     let (menu, trigger, guide_return) = if close_drawer.is_some() {
@@ -109,20 +109,19 @@ fn SidebarMore(
         }
     };
     let label = Message::NavigationMore.text();
-    let state = use_context::<AppState>();
-    let unread = close_drawer.is_none() && (state.unread_notifications)();
 
     rsx! {
         button { id: trigger, class: if notifications_active { "nav-item active" } else { "nav-item" },
             r#type: "button", aria_label: &label, title: &label, aria_controls: menu,
-            aria_describedby: unread.then_some(NOTIFICATION_UNREAD_DESCRIPTION),
             "popovertarget": menu, "data-shortcut-guide-return": "",
-            NotificationNavIcon { unread, Ellipsis {} } span { "{label}" }
+            Ellipsis {} span { "{label}" }
         }
         div { id: menu, class: "sidebar-menu", popover: "auto", role: "group", aria_label: label,
             mobile_navigation::AdminLink { on_navigate: leave }
             shortcut_guide::ShortcutGuideButton { return_to: guide_return, before_open: close_drawer }
-            mobile_navigation::NotificationsLink { active: notifications_active, on_navigate: leave }
+            if close_drawer.is_some() {
+                mobile_navigation::NotificationsLink { active: notifications_active, on_navigate: leave }
+            }
         }
     }
 }
@@ -835,10 +834,13 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
                 }
                 nav { class: "sidebar-nav", aria_label: "앱 메뉴",
                     mobile_navigation::TimelineLink { active: active == "home" }
+                    if account.is_some() {
+                        mobile_navigation::NotificationsLink { active: active == "notifications" }
+                    }
                     mobile_navigation::SidebarLinks { active: active.clone() }
                     mobile_navigation::SettingsLink { active: active == "settings" }
                     if account.is_some() {
-                        SidebarMore { notifications_active: active == "notifications" }
+                        SidebarMore {}
                     }
                     div { class: "sidebar-bottom",
                         if let Some(account) = account {

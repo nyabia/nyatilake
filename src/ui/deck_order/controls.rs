@@ -8,7 +8,7 @@ use crate::{
 use dioxus::prelude::*;
 use lucide_dioxus::{
     ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronsDownUp, Columns2, MoveHorizontal,
-    MoveVertical, Pencil, Plus, RefreshCw, Ruler, Settings, Trash, X,
+    MoveVertical, Plus, RefreshCw, Ruler, Settings, Trash, X,
 };
 
 #[derive(Clone, PartialEq)]
@@ -363,11 +363,12 @@ pub(super) fn WidgetEditor(
     deck: Signal<Option<SavedDeck>>,
     widgets: Widgets,
     editable: bool,
+    renaming: bool,
     on_change: EventHandler<DeckChange>,
     on_finish: EventHandler<()>,
     retry_widgets: EventHandler<()>,
 ) -> Element {
-    let draft = use_signal(|| WidgetDraft {
+    let mut draft = use_signal(|| WidgetDraft {
         name: saved_name.clone(),
         ids: ids.clone(),
     });
@@ -405,7 +406,27 @@ pub(super) fn WidgetEditor(
                 on_change.call(DeckChange::Edit { id: id.clone(), edit });
             },
             fieldset { class: "deck-widget-edit-fields", disabled: !editable,
-                WidgetSettings { draft, widgets, automatic_name, name_error: name_error.map(Message::text), retry_widgets }
+                if renaming {
+                    div { class: "deck-widget-rename",
+                        label { class: "deck-settings-field",
+                            span { {Message::DeckWidgetName.text()} }
+                            input {
+                                r#type: "text", value: form.name.as_str(), placeholder: automatic_name.as_str(),
+                                aria_invalid: name_error.is_some().to_string(),
+                                onmounted: focus_field, oninput: move |event| draft.write().name = event.value(),
+                            }
+                        }
+                        button { r#type: "button", class: "button button-small",
+                            onclick: move |_| draft.write().name.clear(),
+                            {Message::DeckWidgetResetName.text()}
+                        }
+                    }
+                    p { class: "deck-settings-hint", {Message::DeckWidgetNameHint.text()} }
+                }
+                if let Some(error) = name_error {
+                    p { role: "alert", class: "deck-settings-error", {error.text()} }
+                }
+                WidgetSettings { draft, widgets, retry_widgets }
             }
             div { class: "deck-widget-edit-actions",
                 button { class: "button button-small", r#type: "button", onclick: move |_| on_finish.call(()),
@@ -423,48 +444,16 @@ pub(super) fn WidgetEditor(
 fn WidgetSettings(
     draft: Signal<WidgetDraft>,
     widgets: Widgets,
-    automatic_name: String,
-    name_error: Option<String>,
     retry_widgets: EventHandler<()>,
 ) -> Element {
     let mut draft = draft;
-    let mut renaming = use_signal(|| false);
     let mut adding = use_signal(|| false);
     let form = draft.read();
-    let preview = form.display_name(&automatic_name);
     let count = form.ids.len();
     let full = count >= DeckLayout::MAX_WIDGETS;
 
     rsx! {
-        section { class: "deck-widget-settings",
-            div { class: "deck-widget-settings-heading",
-                div {
-                    span { {Message::DeckWidgetName.text()} }
-                    strong { "{preview}" }
-                }
-                button { r#type: "button", class: "button button-small", aria_expanded: renaming().to_string(),
-                    onclick: move |_| { renaming.set(true); }, disabled: renaming(),
-                    Pencil {} span { {Message::DeckWidgetRename.text()} }
-                }
-            }
-            if renaming() {
-                div { class: "deck-widget-rename",
-                    label { class: "deck-settings-field",
-                        span { {Message::DeckWidgetName.text()} }
-                        input {
-                            r#type: "text", value: form.name.as_str(), placeholder: automatic_name.as_str(),
-                            aria_invalid: name_error.is_some().to_string(),
-                            onmounted: focus_field, oninput: move |event| draft.write().name = event.value(),
-                        }
-                    }
-                    button { r#type: "button", class: "button button-small",
-                        onclick: move |_| draft.write().name.clear(),
-                        {Message::DeckWidgetResetName.text()}
-                    }
-                }
-                p { class: "deck-settings-hint", {Message::DeckWidgetNameHint.text()} }
-            }
-            if let Some(error) = name_error { p { role: "alert", class: "deck-settings-error", "{error}" } }
+        div { class: "deck-widget-settings",
             if count == 0 {
                 p { class: "deck-settings-hint", {Message::DeckWidgetEmpty.text()} }
             } else {

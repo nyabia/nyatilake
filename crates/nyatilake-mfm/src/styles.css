@@ -99,7 +99,20 @@
 .mfm .mfm-blur { filter:blur(.2em); }
 .mfm .mfm-blur:hover, .mfm .mfm-blur:focus { filter:none; }
 @media (prefers-reduced-motion:reduce) {
-    .mfm .mfm-effect { animation:none!important; }
+    .mfm .mfm-effect {
+        animation-duration:max(3s, calc(var(--mfm-speed) * 2));
+        animation-timing-function:ease-in-out;
+    }
+    .mfm .mfm-tada { animation-name:mfm-gentle-tada; }
+    .mfm .mfm-jelly { animation-name:mfm-gentle-jelly; }
+    .mfm .mfm-twitch { animation-name:mfm-gentle-twitch; }
+    .mfm .mfm-shake { animation-name:mfm-gentle-shake; }
+    .mfm .mfm-jump { animation-name:mfm-gentle-jump; }
+    .mfm .mfm-bounce { animation-name:mfm-gentle-bounce; }
+    .mfm :is(.mfm-spin,.mfm-spin-x,.mfm-spin-y,.mfm-rainbow) {
+        animation-duration:max(12s, calc(var(--mfm-speed) * 3));
+        animation-timing-function:linear;
+    }
     .mfm .mfm-sparkle-particles > span {
         left:var(--mfm-star-x1);
         top:var(--mfm-star-y1);
@@ -252,6 +265,31 @@
 @keyframes mfm-sparkle-fade {
     0%, 100% { opacity:0; }
     50% { opacity:.75; }
+}
+
+@keyframes mfm-gentle-tada {
+    35% { transform:scale(1.03) rotate(1deg); }
+    65% { transform:scale(1.03) rotate(-1deg); }
+}
+@keyframes mfm-gentle-jelly {
+    35% { transform:scale(1.04,.96); }
+    65% { transform:scale(.96,1.04); }
+}
+@keyframes mfm-gentle-twitch {
+    35% { transform:translate(1px,-1px); }
+    65% { transform:translate(-1px,1px); }
+}
+@keyframes mfm-gentle-shake {
+    25% { transform:rotate(-2deg); }
+    75% { transform:rotate(2deg); }
+}
+@keyframes mfm-gentle-jump {
+    40% { transform:translateY(-2px); }
+    80% { transform:translateY(-1px); }
+}
+@keyframes mfm-gentle-bounce {
+    35% { transform:translateY(-2px); }
+    70% { transform:scale(1.04,.96); }
 }
 
 .inline-custom-emoji {
