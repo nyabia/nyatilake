@@ -88,7 +88,7 @@ impl TryFrom<RemoteRow> for FederatedActor {
     }
 }
 
-async fn find_remote_with(
+pub(super) async fn find_remote_with(
     conn: &mut AsyncPgConnection,
     uri: &Url,
 ) -> anyhow::Result<Option<FederatedActor>> {

@@ -74,8 +74,10 @@ async fn edits_preserve_identity_and_reject_stale_or_narrower_copies() -> anyhow
     let mut message = json!({"type":"Update","to":[public],"object":old});
     message["object"]["updated"] = json!("2025-01-03T00:00:00Z");
     message["object"]["content"] = json!("second");
+    message["object"]["summary"] = json!("");
     message["object"]["attachment"] = json!([]);
     update(&mut conn, &actor, &message, Default::default()).await?;
+
     message["object"]["updated"] = json!("2025-01-02T00:00:00Z");
     message["object"]["content"] = json!("stale");
     update(&mut conn, &actor, &message, Default::default()).await?;
@@ -90,6 +92,14 @@ async fn edits_preserve_identity_and_reject_stale_or_narrower_copies() -> anyhow
         .first::<Value>(&mut conn)
         .await?;
     assert_eq!(snapshot["content"], "second");
+    assert_eq!(
+        notes::table
+            .find(id)
+            .select(notes::cw)
+            .first::<Option<String>>(&mut conn)
+            .await?,
+        None
+    );
     assert_eq!(snapshot["attachment"][0]["name"], "original");
     let history = note_revisions::table.filter(note_revisions::note_id.eq(id));
     assert_eq!(

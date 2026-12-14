@@ -18,7 +18,7 @@ use anyhow::{anyhow, ensure, Context};
 use diesel::{prelude::*, sql_types::Text};
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 pub(super) use note::{create_note, NoteSource};
-use note::{locally_followed, note_body, text_from_html};
+use note::{locally_followed, note_body};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use url::Url;

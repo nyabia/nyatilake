@@ -6,6 +6,117 @@ const SECURITY: &str = "https://w3id.org/security/v1";
 const PUBLIC: &str = "https://www.w3.org/ns/activitystreams#Public";
 const EXT: &str = "https://independent.example/vocab#";
 
+const LITEPUB: &str = "https://peer.example:8443/schemas/litepub-0.1.jsonld";
+
+fn litepub_profile() -> Value {
+    json!([
+        AS,
+        LITEPUB,
+        "https://purl.archive.org/socialweb/webfinger",
+        {
+            "@language": "und",
+            "htmlMfm": "https://w3id.org/fep/c16b#htmlMfm",
+            "nonAnonymous": "sm:nonAnonymous",
+            "sm": "http://smithereen.software/ns#",
+            "votersCount": "toot:votersCount"
+        }
+    ])
+}
+
+#[test]
+fn litepub_public_note_and_service_keep_their_wire_fields() {
+    let actor = "https://peer.example:8443/users/example";
+    let note = json!({
+        "@context": litepub_profile(),
+        "id": "https://peer.example:8443/objects/example",
+        "type": "Note", "actor": actor, "attributedTo": actor,
+        "to": [PUBLIC], "cc": ["https://peer.example:8443/users/example/followers"],
+        "content": "<p>Example</p>", "contentMap": {"en": "<p>Example</p>"},
+        "source": {"mediaType": "text/plain", "content": "Example"},
+        "replies": {"type": "Collection", "totalItems": 0}
+    });
+    let parsed = parse(&serde_json::to_vec(&note).unwrap()).unwrap();
+    assert_eq!(parsed, note);
+
+    let service = json!({
+        "@context": litepub_profile(), "type": "Service", "id": actor,
+        "preferredUsername": "example", "inbox": "https://peer.example:8443/inbox",
+        "endpoints": {"sharedInbox": "https://peer.example:8443/inbox"},
+        "publicKey": {"id": format!("{actor}#main-key"), "owner": actor, "publicKeyPem": "example"}
+    });
+    let parsed = parse(&serde_json::to_vec(&service).unwrap()).unwrap();
+    let person = serde_json::from_value::<super::super::actor::Person>(parsed).unwrap();
+    super::super::actor::verify_person(&person, &actor.parse().unwrap()).unwrap();
+}
+
+#[test]
+fn litepub_requires_the_exact_document_origin_and_schema_path() {
+    let mut document = json!({
+        "@context": [AS, LITEPUB], "type": "Note",
+        "id": "https://peer.example:8443/objects/example"
+    });
+    for uri in [
+        "http://peer.example:8443/schemas/litepub-0.1.jsonld",
+        "https://peer.example/schemas/litepub-0.1.jsonld",
+        "https://peer.example.other:8443/schemas/litepub-0.1.jsonld",
+        "https://user@peer.example:8443/schemas/litepub-0.1.jsonld",
+        "https://peer.example:8443/prefix/../schemas/litepub-0.1.jsonld",
+        "https://peer.example:8443/schemas/litepub-0.1.jsonld?alternate",
+        "https://peer.example:8443/schemas/litepub-0.1.jsonld#alternate",
+        "https://peer.example:8443/schemas/litepub-0.2.jsonld",
+    ] {
+        document["@context"][1] = json!(uri);
+        assert!(validate(&document).is_err(), "{uri}");
+    }
+
+    document["@context"][1] = json!(LITEPUB);
+    for id in [
+        Value::Null,
+        json!("http://peer.example:8443/object"),
+        json!("https://peer.example:8443@other.example/object"),
+        json!("https://other.example/object"),
+    ] {
+        document["id"] = id;
+        assert!(validate(&document).is_err());
+    }
+}
+
+#[test]
+fn litepub_cannot_rewrite_terms_or_enable_other_directives() {
+    assert!(validate(&json!({"@context": [AS, {"@language": "und"}]})).is_err());
+    assert!(validate(&json!({
+        "@context": [AS, LITEPUB, "https://other.example/schemas/litepub-0.1.jsonld"],
+        "id": "https://peer.example:8443/n"
+    }))
+    .is_err());
+    for definition in [
+        json!({"@language": "en"}),
+        json!({"@language": null}),
+        json!({"@vocab": EXT}),
+        json!({"@import": EXT}),
+        json!({"actor": EXT}),
+        json!({"publicKey": EXT}),
+        json!({"toot": EXT}),
+        json!({"alias": "https://www.w3.org/ns/activitystreams#attributedTo"}),
+    ] {
+        let mut profile = litepub_profile();
+        profile.as_array_mut().unwrap().push(definition);
+        let document = json!({"@context": profile, "id": "https://peer.example:8443/n"});
+        assert!(validate(&document).is_err());
+    }
+    for scope in [
+        litepub_profile(),
+        json!({"@language": "und"}),
+        json!({"owner": EXT}),
+    ] {
+        let document = json!({
+            "@context": litepub_profile(), "id": "https://peer.example:8443/a",
+            "publicKey": {"@context": scope, "id": "https://peer.example:8443/key"}
+        });
+        assert!(validate(&document).is_err());
+    }
+}
+
 fn observed_definitions() -> Value {
     json!({
         "toot": "http://joinmastodon.org/ns#",

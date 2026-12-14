@@ -111,9 +111,27 @@ pub fn parse(body: &[u8]) -> anyhow::Result<Value> {
     Ok(value)
 }
 
+// Only the document's own HTTPS origin can spell this fixed vocabulary.
+// Compare the literal URL so normalization cannot admit alternate paths.
+fn litepub_context<'a>(entries: &'a [Value], root: &Value) -> Option<&'a str> {
+    const PATH: &str = "/schemas/litepub-0.1.jsonld";
+    let uri = entries
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|uri| uri.ends_with(PATH))?;
+    let authority = uri.strip_prefix("https://")?.strip_suffix(PATH)?;
+    let id = root.get("id")?.as_str()?;
+    let url = url::Url::parse(id).ok()?;
+    (url.scheme() == "https"
+        && !authority.contains('@')
+        && authority == url.authority()
+        && id.strip_prefix("https://")?.split(['/', '?', '#']).next()? == authority)
+        .then_some(uri)
+}
+
 fn check_context(
     context: &Value,
-    require_activitystreams: bool,
+    root: Option<&Value>,
     uses_type: &dyn Fn(&str) -> bool,
     depth: usize,
 ) -> anyhow::Result<()> {
@@ -122,7 +140,7 @@ fn check_context(
         Value::Array(entries) => entries.as_slice(),
         entry => std::slice::from_ref(entry),
     };
-    if require_activitystreams {
+    if root.is_some() {
         ensure!(
             entries
                 .iter()
@@ -130,8 +148,9 @@ fn check_context(
             "missing ActivityStreams context"
         );
     }
+    let litepub = root.and_then(|root| litepub_context(entries, root));
     for entry in entries {
-        extensions::check_entry(entry, uses_type, depth)?;
+        extensions::check_entry(entry, litepub, uses_type, depth)?;
     }
     Ok(())
 }
@@ -176,7 +195,12 @@ fn inspect(value: &Value, depth: usize) -> anyhow::Result<()> {
                             collect_types(value, depth, &mut types);
                             types
                         });
-                        check_context(child, depth == 0, &|key| types.contains(key), depth)?;
+                        check_context(
+                            child,
+                            (depth == 0).then_some(value),
+                            &|key| types.contains(key),
+                            depth,
+                        )?;
                     }
                     key if key.starts_with('@') => bail!("unsupported JSON-LD directive"),
                     key if extensions::structured_term(key) => inspect(child, depth + 1)?,

@@ -111,6 +111,8 @@ pub enum Command {
     },
     /// Queue the current actor profile for this local account’s remote followers.
     RepublishProfile { username: String },
+    /// Recheck the target of one delivered public or home quote by its canonical URI.
+    RepairQuote { uri: String },
     /// Apply embedded PostgreSQL migrations.
     Migrate,
     /// Manage packages shared by all server replicas.

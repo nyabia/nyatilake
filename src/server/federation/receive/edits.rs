@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{addressed, audience, note_body, text_from_html, FederatedActor};
+use super::{addressed, audience, note::content_warning, note_body, FederatedActor};
 use crate::models::compose::{MAX_NOTE_BODY_CHARS, MAX_NOTE_CW_CHARS};
 use crate::server::{
     note_row::NoteRow,
@@ -14,12 +14,13 @@ use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
 
-const CONTENT_FIELDS: [&str; 6] = [
+const CONTENT_FIELDS: [&str; 7] = [
     "content",
     "mediaType",
     "source",
     "_misskey_content",
     "summary",
+    "sensitive",
     "tag",
 ];
 
@@ -107,7 +108,9 @@ pub(super) async fn update(
             }
         }
     }
-    let (mut body, is_mfm) = note_body(object.as_object().context("invalid note edit")?)?;
+
+    let fields = object.as_object().context("invalid note edit")?;
+    let (mut body, is_mfm) = note_body(fields)?;
     let quoted = if note.pure_renote {
         note.renote_of.clone()
     } else {
@@ -122,7 +125,7 @@ pub(super) async fn update(
         .await?
     };
     let quote_changed = quoted != note.renote_of;
-    let cw = object["summary"].as_str().map(text_from_html).transpose()?;
+    let cw = content_warning(fields)?;
     ensure!(
         body.chars().count() <= MAX_NOTE_BODY_CHARS
             && cw

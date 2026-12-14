@@ -42,6 +42,8 @@ SQL 변경은 [스키마](../src/server/schema.rs), [PostgreSQL 함수의 Diesel
 
 인용이 링크로만 보이면 [인용 수신](../src/server/federation/quotes.rs)의 `incoming`에서 원문 주소, `automatically_approves`에서 원문의 정책, `Proof::matches`에서 개별 허가의 대상 쌍을 확인한다. 원문이나 증표가 필요하면 트랜잭션 밖의 [inbox](../src/server/federation/inbox.rs)로 돌아간다. 저장 후 [글 조회](../src/server/posts/hydration.rs)의 `hydrate`는 열람 가능한 첫 단계 원문만 발췌한다. [공통 인용 카드](../src/ui/shared.rs)의 `SharedNote`는 이 `RenotePreview`를 그리며 다음 인용의 유무만 표시한다.
 
+기존 글은 `recover_cards`가 보관 중인 원문만 연결한다. 빠진 원문을 한 건 다시 가져오는 `repair-quote`는 [repair](../src/server/federation/quotes/repair.rs)에서 같은 `snapshots`와 `Snapshot::permitted` 검사를 사용한다.
+
 인용 기본값과 안내는 [글 API](../src/api/notes.rs)의 `quote_composer_settings`·`dismiss_quote_notice`에서 [게시 트랜잭션](../src/server/posts/publication.rs)으로 이어진다. 계정에 마지막으로 성공한 공개·홈 게시의 선택과 안내 닫기 상태를 따로 저장한다. 내 글의 정책 변경은 [글 수정](../src/server/posts/revisions.rs)의 `edit_locked`에서 처리하며 새 글 기본값을 바꾸지 않는다. 연합 요청·응답 분기는 [수신 처리](../src/server/federation/receive.rs), 요청·허가·철회는 [quote_handshake.rs](../src/server/federation/quote_handshake.rs)에서 확인한다.
 
 브라우저에서는 [실시간 구독](../src/ui/app/live.rs)의 `watch_live_updates`가 [stream_updates](../src/live.rs)로 SSE를 열고 홈·로컬 등 바뀐 영역을 표시한다. [FeedColumn](../src/ui/feed.rs)에서 [타임라인 API](../src/api/timeline.rs)의 `feed` 호출을 따라가면 [피드 조회](../src/server/feeds.rs)의 `feed_as`에 도착한다. 누락된 글을 조사할 때는 [홈 후보 조회](../src/server/feeds/home.rs), 현재 사용자의 가시성·뮤트 조건, 실시간 구독 순으로 범위를 좁힌다. 연결 복구와 페이지 경계는 각각 [실시간 복구 테스트](../src/server/events/recovery_tests.rs)와 [홈 조회 테스트](../src/server/feeds/home/tests.rs)에서 확인한다.

@@ -26,11 +26,21 @@ diesel::define_sql_function! {
     fn federation_reply_uri(object: Jsonb) -> Nullable<Text>;
 }
 
-pub(super) fn text_from_html(value: &str) -> anyhow::Result<String> {
+fn text_from_html(value: &str) -> anyhow::Result<String> {
     ensure!(value.len() <= NOTE_HTML_BYTE_LIMIT, "content too large");
     Ok(html2text::from_read(value.as_bytes(), NOTE_HTML_WIDTH)?
         .trim_end()
         .to_owned())
+}
+
+pub(super) fn content_warning(note: &Map<String, Value>) -> anyhow::Result<Option<String>> {
+    note.get("summary")
+        .and_then(Value::as_str)
+        .filter(|summary| {
+            !summary.trim().is_empty() || note.get("sensitive") == Some(&Value::Bool(true))
+        })
+        .map(text_from_html)
+        .transpose()
 }
 
 pub(super) fn note_body(note: &Map<String, Value>) -> anyhow::Result<(String, bool)> {
@@ -161,11 +171,7 @@ pub(in crate::server::federation) async fn create_note(
         .and_then(Value::as_object)
         .unwrap_or(note);
     let (mut text, is_mfm) = note_body(body)?;
-    let cw = body
-        .get("summary")
-        .and_then(Value::as_str)
-        .map(text_from_html)
-        .transpose()?;
+    let cw = content_warning(body)?;
 
     let parent_uri = reference::reply_uri(object);
     ensure!(parent_uri != Some(uri.as_str()), "note replies to itself");
@@ -372,6 +378,21 @@ mod tests {
     };
     use clap::Parser;
     use diesel_async::AsyncConnection;
+
+    #[test]
+    fn empty_summary_is_not_a_warning_unless_explicitly_sensitive() {
+        let warning = |object: Value| content_warning(object.as_object().unwrap()).unwrap();
+        assert_eq!(warning(json!({"summary": ""})), None);
+        assert_eq!(warning(json!({"summary": "  ", "sensitive": false})), None);
+        assert_eq!(
+            warning(json!({"summary": "", "sensitive": true})),
+            Some(String::new())
+        );
+        assert_eq!(
+            warning(json!({"summary": "<p>spoiler</p>"})).as_deref(),
+            Some("spoiler")
+        );
+    }
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
@@ -766,6 +787,7 @@ mod tests {
         let original_uri = "https://original.example/notes/target";
         let quote_uri = "https://quoter.example/notes/quote";
         let original = json!({"id":original_uri,"type":"Note","attributedTo":author.uri,"content":"target",
+            "summary":"", "sensitive":false, "source":{"mediaType":"text/plain","content":"target"},
             "to":[format!("{}/followers", author.uri)],"cc":[public]});
         // Misskey 2026.11.0 renderNote emits both legacy quote fields and Public in cc for HOME.
         let quote = json!({"id":quote_uri,"type":"Note","attributedTo":quoter.uri,"content":"comment",
@@ -804,6 +826,7 @@ mod tests {
 
         let retained_uri = "https://quoter.example/notes/already-delivered";
         let retained = json!({"id":retained_uri, "type":"Note", "attributedTo":quoter.uri, "content":"retained comment",
+            "source":{"mediaType":note_content::MFM_MEDIA_TYPE,"content":"retained comment"},
             "to":[format!("{}/followers", quoter.uri)],"cc":[public],"tag":[{"type":"Link","href":original_uri,
                 "rel":["https://misskey-hub.net/ns/#_misskey_quote"]}]});
         let without_target = NoteSource::Delivery(reference::Resolution {
@@ -850,6 +873,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(original_scope, ("home".into(), true));
+
         let old_row = old().first(&mut conn).await.unwrap();
         let restored = crate::server::posts::hydration::hydrate(
             &mut conn,
@@ -859,14 +883,17 @@ mod tests {
         .await
         .unwrap()
         .pop()
-        .unwrap()
-        .renote
         .unwrap();
+        assert_eq!(restored.text, "retained comment");
+        let restored = restored.renote.unwrap();
         assert_eq!(restored.id, original_id);
+        assert!(!restored.warning_only);
+        assert_eq!(restored.excerpt, "target");
         assert_eq!(
             old().first::<NoteRow>(&mut conn).await.unwrap().renote_of,
             None
         );
+
         let edge_block = blocks::table.filter(
             blocks::blocker_id
                 .eq(&author.account_id)

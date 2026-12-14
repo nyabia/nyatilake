@@ -21,6 +21,9 @@ use dioxus::server::axum::{
 use serde_json::{json, Value};
 use url::Url;
 
+mod repair;
+pub(in crate::server) use repair::repair;
+
 #[derive(QueryableByName)]
 pub(crate) struct Target {
     #[diesel(sql_type = Text)]
@@ -320,22 +323,76 @@ pub(crate) async fn recover_cards(
     if ids.is_empty() {
         return Ok(());
     }
-    #[derive(QueryableByName)]
-    struct Snapshot {
-        #[diesel(sql_type = Text)]
-        note_id: String,
-        #[diesel(sql_type = Text)]
-        quoter: String,
-        #[diesel(sql_type = Jsonb)]
-        object: Value,
+    let fixtures = &crate::server::config().federation_test_origins;
+    for snapshot in snapshots(conn, &ids).await? {
+        let Some(row) = rows.iter_mut().find(|row| row.id == snapshot.note_id) else {
+            continue;
+        };
+        let Some(uri) = reference(&snapshot.object, fixtures) else {
+            continue;
+        };
+        let Some(id) = identity::resolve_note(conn, uri).await? else {
+            continue;
+        };
+        if snapshot.permitted(conn, &row.author_id, &id).await? {
+            if let Some(source) = &snapshot.mfm_source {
+                remove_added_link(&mut row.text, source, uri);
+            }
+            row.renote_of = Some(id);
+        }
     }
+    Ok(())
+}
+
+fn remove_added_link(text: &mut String, source: &str, uri: &str) {
+    let separator = if source.is_empty() { "" } else { "\n\n" };
+    if text
+        .strip_prefix(source)
+        .and_then(|tail| tail.strip_prefix(separator))
+        == Some(uri)
+    {
+        text.truncate(source.len());
+    }
+}
+
+#[derive(QueryableByName)]
+struct Snapshot {
+    #[diesel(sql_type = Text)]
+    note_id: String,
+    #[diesel(sql_type = Text)]
+    quoter: String,
+    #[diesel(sql_type = Jsonb)]
+    object: Value,
+    #[diesel(sql_type = Nullable<Text>)]
+    mfm_source: Option<String>,
+}
+
+impl Snapshot {
+    async fn permitted(
+        &self,
+        conn: &mut AsyncPgConnection,
+        author: &str,
+        id: &str,
+    ) -> QueryResult<bool> {
+        Ok(id != self.note_id
+            && lookup_target(conn, id, author, TargetAccess::Display)
+                .await?
+                .is_some_and(|target| {
+                    target.permits_without_proof(author, &self.quoter, &self.object)
+                }))
+    }
+}
+
+async fn snapshots(conn: &mut AsyncPgConnection, ids: &[&str]) -> QueryResult<Vec<Snapshot>> {
     let keys: Vec<_> = reference_fields().collect();
     // A historical reference promotion retained fetched JSON instead of the
     // signed Create. A version-1 delivered row cannot be one of those.
     // A recorded content revision also establishes a later signed Update.
     #[expect(clippy::disallowed_methods, reason = "project only bounded-page quote terms from canonical author-owned snapshots")]
-    let snapshots = diesel::sql_query(
+    diesel::sql_query(
         "SELECT n.id AS note_id, ap.actor_uri AS quoter,
+             CASE WHEN n.is_mfm AND o.raw_json#>>'{source,mediaType}' = $3
+                  THEN o.raw_json#>>'{source,content}' END AS mfm_source,
              jsonb_build_object('id',o.object_uri) || metadata.object AS object
          FROM notes n JOIN federation_objects o ON o.note_id=n.id AND o.actor_id=n.author_id
          JOIN accounts a ON a.id=n.author_id AND a.host IS NOT NULL
@@ -354,31 +411,12 @@ pub(crate) async fn recover_cards(
              OR o.raw_json->'tag' @> '{\"type\":\"Link\"}'::jsonb
              OR o.raw_json->'tag' @> '[{\"type\":\"https://www.w3.org/ns/activitystreams#Link\"}]'::jsonb
              OR o.raw_json->'tag' @> '{\"type\":\"https://www.w3.org/ns/activitystreams#Link\"}'::jsonb)"
-    ).bind::<Array<Text>,_>(ids).bind::<Array<Text>,_>(keys).load::<Snapshot>(conn).await?;
-    let fixtures = &crate::server::config().federation_test_origins;
-    for snapshot in snapshots {
-        let Some(row) = rows.iter_mut().find(|row| row.id == snapshot.note_id) else {
-            continue;
-        };
-        let Some(uri) = reference(&snapshot.object, fixtures) else {
-            continue;
-        };
-        let Some(id) = identity::resolve_note(conn, uri).await? else {
-            continue;
-        };
-        if id == row.id {
-            continue;
-        }
-        if lookup_target(conn, &id, &row.author_id, TargetAccess::Display)
-            .await?
-            .is_some_and(|target| {
-                target.permits_without_proof(&row.author_id, &snapshot.quoter, &snapshot.object)
-            })
-        {
-            row.renote_of = Some(id);
-        }
-    }
-    Ok(())
+    )
+    .bind::<Array<Text>, _>(ids)
+    .bind::<Array<Text>, _>(keys)
+    .bind::<Text, _>(super::note_content::MFM_MEDIA_TYPE)
+    .load::<Snapshot>(conn)
+    .await
 }
 
 const PUBLIC: &str = "https://www.w3.org/ns/activitystreams#Public";
@@ -678,6 +716,18 @@ mod tests {
     const QUOTER: &str = "https://quoter.example/users/bob";
     const QUOTE_NOTE: &str = "https://quoter.example/notes/2";
     const STAMP: &str = "https://original.example/stamps/3";
+
+    #[test]
+    fn recovered_cards_keep_links_in_the_authors_source() {
+        let mut authored = format!("comment\n\n{ORIGINAL}");
+        remove_added_link(&mut authored, &format!("comment\n\n{ORIGINAL}"), ORIGINAL);
+        assert_eq!(authored, format!("comment\n\n{ORIGINAL}"));
+        remove_added_link(&mut authored, "comment", ORIGINAL);
+        assert_eq!(authored, "comment");
+        let mut link_only = ORIGINAL.to_owned();
+        remove_added_link(&mut link_only, "", ORIGINAL);
+        assert!(link_only.is_empty());
+    }
 
     #[test]
     fn discovers_only_explicit_quote_references() {

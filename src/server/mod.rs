@@ -376,6 +376,13 @@ async fn run_cli() -> anyhow::Result<()> {
             profile_images::republish(username).await?;
         }
 
+        Some(Command::RepairQuote { uri }) => {
+            anyhow::ensure!(config().federation_enabled, "Federation is disabled");
+            db::init_pool(&config().database_url, config().db_pool_size).await?;
+            federation::quotes::repair(uri).await?;
+            println!("Quote target available. Reload the note to view it.");
+        }
+
         Some(Command::RestoreMisskeyMedia { root, check_only }) => {
             db::init_pool(&config().database_url, config().db_pool_size).await?;
             if !check_only {

@@ -40,17 +40,25 @@ pub(super) fn structured_term(key: &str) -> bool {
 
 pub(super) fn check_entry(
     context: &Value,
+    litepub: Option<&str>,
     uses_type: &dyn Fn(&str) -> bool,
     depth: usize,
 ) -> anyhow::Result<()> {
     match context {
-        Value::String(uri) if TRUSTED_CONTEXTS.contains(&uri.as_str()) => Ok(()),
+        Value::String(uri)
+            if TRUSTED_CONTEXTS.contains(&uri.as_str()) || litepub == Some(uri.as_str()) =>
+        {
+            Ok(())
+        }
         Value::Object(map) => {
             for (key, value) in map {
+                if litepub.is_some() && key == "@language" && value == "und" {
+                    continue;
+                }
                 ensure!(plain_name(key), "{REJECTED}");
                 if let Some(scope) = value.get("@context") {
                     if uses_type(key) {
-                        super::check_context(scope, false, uses_type, depth + 1)?;
+                        super::check_context(scope, None, uses_type, depth + 1)?;
                     }
                     if TABLE.reserved.contains(key) && canonical_type_definition(key, value, map) {
                         continue;
