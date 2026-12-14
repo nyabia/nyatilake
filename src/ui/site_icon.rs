@@ -11,14 +11,31 @@ pub(super) fn configured(site: &Option<Result<SiteInfo, ServerFnError>>) -> Opti
 /// Decorative local identity. Navigation and brand marks retain their own glyph when unset.
 #[component]
 pub(crate) fn LocalSiteIcon(class: &'static str, fallback: Option<Element>) -> Element {
-    let site = try_use_context::<Signal<Option<Result<SiteInfo, ServerFnError>>>>();
-    if let Some(url) = site
-        .as_ref()
-        .and_then(|s| configured(&s.read()).map(str::to_owned))
-    {
-        return rsx! { img { class, src: url, alt: "", aria_hidden: "true" } };
+    let src = try_use_context::<Signal<Option<Result<SiteInfo, ServerFnError>>>>()
+        .and_then(|site| configured(&site.read()).map(str::to_owned));
+    let fallback = fallback
+        .unwrap_or_else(|| rsx! { img { class, src: BUILTIN, alt: "", aria_hidden: "true" } });
+    rsx! { SiteIconImage { class, src, fallback } }
+}
+
+#[component]
+pub(super) fn SiteIconImage(
+    class: &'static str,
+    src: Option<String>,
+    fallback: Element,
+) -> Element {
+    let mut failed = use_signal(|| None::<String>);
+    let Some(src) = src.filter(|url| failed.read().as_ref() != Some(url)) else {
+        return fallback;
+    };
+    rsx! {
+        img { class, src: src.clone(), alt: "", aria_hidden: "true", referrerpolicy: "no-referrer",
+            onmounted: move |event| {
+                if let Some(src) = super::failed_image_src(event) { failed.set(Some(src)); }
+            },
+            onerror: move |_| failed.set(Some(src.clone()))
+        }
     }
-    fallback.unwrap_or_else(|| rsx! { img { class, src: BUILTIN, alt: "", aria_hidden: "true" } })
 }
 
 fn head_icons(icon: Option<&str>) -> (String, String, &'static str) {

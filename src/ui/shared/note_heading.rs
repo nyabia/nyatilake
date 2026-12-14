@@ -93,10 +93,12 @@ pub(in crate::ui) fn NoteHeading(
     let site_label = rsx! {
         if !remote {
             crate::ui::site_icon::LocalSiteIcon { class: "note-site-icon" }
-        } else if site.as_ref().is_some_and(|site|site.has_icon) {
-            img { class: "note-site-icon", src: "/site-icons/{domain}", alt: "" }
         } else {
-            HostIcon { host: domain.to_string() }
+            crate::ui::site_icon::SiteIconImage {
+                class: "note-site-icon",
+                src: site.as_ref().is_some_and(|site| site.has_icon).then(|| format!("/site-icons/{domain}")),
+                fallback: rsx! { HostIcon { host: domain.to_string() } },
+            }
         }
         span { class: "note-site-name", "{site_name}" }
     };

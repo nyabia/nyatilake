@@ -17,7 +17,7 @@ use super::{
 use diesel::{
     dsl::{now, IntervalDsl},
     prelude::*,
-    sql_types::{BigInt, Interval, Text, Timestamptz},
+    sql_types::{BigInt, Bool, Interval, Text, Timestamptz},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -31,6 +31,11 @@ use uuid::Uuid;
 
 const MAX_OBJECTS: i64 = 128;
 const MAX_BYTES: i64 = 512 * 1024 * 1024;
+const MAX_SITE_ICONS: i64 = 64;
+const MAX_SITE_ICON_TOTAL_BYTES: i64 = MAX_SITE_ICONS * SITE_ICON_MAX_BYTES as i64;
+pub(in crate::server) const SITE_ICON_SCOPE: &str = "site-icons";
+pub(in crate::server) const SITE_ICON_MAX_BYTES: usize = 32768;
+const SITE_ICON_REFRESH_HOURS: i32 = 48;
 const EXPIRY_BATCH_SIZE: i64 = 50;
 const RECLAIM_GRACE_HOURS: i32 = 1;
 const REFRESH_HORIZON_DAYS: i32 = 7;
@@ -52,6 +57,7 @@ pub(in crate::server) enum Visibility {
 /// Public cohort of the remote prefix: a bucket read policy may expose
 /// exactly this subtree to anonymous requests.
 const PUBLIC_PREFIX: &str = "remote-cache/public/";
+const SITE_ICON_PREFIX: &str = "remote-cache/public/site-icons/";
 /// Restricted cohort; identical to the pre-cohort layout, so existing rows
 /// and objects stay readable without migration.
 const PRIVATE_PREFIX: &str = "remote-cache/";
@@ -106,7 +112,7 @@ pub(in crate::server) async fn respond_public_cached(
     headers: &HeaderMap,
 ) -> Response {
     let id = public_id(scope, source);
-    match load(&id).await {
+    match load(&id, 0).await {
         Ok(Some(entry)) if entry.fresh => {
             Cached::from(entry).respond(headers).await.into_response()
         }
@@ -123,12 +129,29 @@ pub(in crate::server) async fn fresh_ids(
     conn: &mut diesel_async::AsyncPgConnection,
     ids: &[&str],
 ) -> QueryResult<std::collections::HashSet<String>> {
+    fresh_ids_at(conn, ids, 0).await
+}
+
+pub(in crate::server) async fn current_site_icon_ids(
+    conn: &mut diesel_async::AsyncPgConnection,
+    ids: &[&str],
+) -> QueryResult<std::collections::HashSet<String>> {
+    fresh_ids_at(conn, ids, SITE_ICON_REFRESH_HOURS).await
+}
+
+async fn fresh_ids_at(
+    conn: &mut diesel_async::AsyncPgConnection,
+    ids: &[&str],
+    margin_hours: i32,
+) -> QueryResult<std::collections::HashSet<String>> {
     if ids.is_empty() {
         return Ok(std::collections::HashSet::new());
     }
     remote_cache::table
         .filter(remote_cache::id.eq_any(ids))
-        .filter(remote_cache::refresh_after.gt(now.into_sql::<Timestamptz>()))
+        .filter(
+            remote_cache::refresh_after.gt(now.into_sql::<Timestamptz>() + margin_hours.hours()),
+        )
         .select(remote_cache::id)
         .load(conn)
         .await
@@ -151,10 +174,34 @@ pub(in crate::server) async fn get_or_fill(
     visibility: Visibility,
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Result<Cached, StatusCode> {
+    get_or_fill_with_margin(scope, source, visibility, 0, fill).await
+}
+
+pub(in crate::server) async fn refresh_site_icon(
+    source: &str,
+    fill: impl Future<Output = Result<media::Upload, StatusCode>>,
+) -> Result<Cached, StatusCode> {
+    get_or_fill_with_margin(
+        SITE_ICON_SCOPE,
+        source,
+        Visibility::Public,
+        SITE_ICON_REFRESH_HOURS,
+        fill,
+    )
+    .await
+}
+
+async fn get_or_fill_with_margin(
+    scope: &str,
+    source: &str,
+    visibility: Visibility,
+    margin_hours: i32,
+    fill: impl Future<Output = Result<media::Upload, StatusCode>>,
+) -> Result<Cached, StatusCode> {
     let digest = identity(scope, source, visibility);
     let id = data_encoding::HEXLOWER.encode(&digest);
 
-    if let Some(entry) = load(&id).await? {
+    if let Some(entry) = load(&id, margin_hours).await? {
         if entry.fresh {
             return Ok(Cached::from(entry));
         }
@@ -169,7 +216,7 @@ pub(in crate::server) async fn get_or_fill(
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
 
     // A queued duplicate may have filled the entry while this request waited.
-    if let Some(entry) = load(&id).await? {
+    if let Some(entry) = load(&id, margin_hours).await? {
         if entry.fresh {
             return Ok(Cached::from(entry));
         }
@@ -190,7 +237,7 @@ pub(in crate::server) async fn get_or_fill(
         });
     }
 
-    let key = object_key(visibility, &id);
+    let key = object_key(visibility, scope, &id);
     let cache_control = match visibility {
         // Browser-side TTL independent of the row horizon below.
         Visibility::Public => "public, max-age=300",
@@ -256,8 +303,9 @@ fn identity(scope: &str, source: &str, visibility: Visibility) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn object_key(visibility: Visibility, id: &str) -> String {
+fn object_key(visibility: Visibility, scope: &str, id: &str) -> String {
     let prefix = match visibility {
+        Visibility::Public if scope == SITE_ICON_SCOPE => SITE_ICON_PREFIX,
         Visibility::Public => PUBLIC_PREFIX,
         Visibility::Restricted => PRIVATE_PREFIX,
     };
@@ -282,7 +330,7 @@ impl From<EntryRow> for Cached {
     }
 }
 
-async fn load(id: &str) -> Result<Option<EntryRow>, StatusCode> {
+async fn load(id: &str, margin_hours: i32) -> Result<Option<EntryRow>, StatusCode> {
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -292,9 +340,7 @@ async fn load(id: &str) -> Result<Option<EntryRow>, StatusCode> {
             remote_cache::storage_key,
             remote_cache::mime,
             remote_cache::size_bytes,
-            diesel::dsl::now
-                .into_sql::<diesel::sql_types::Timestamptz>()
-                .lt(remote_cache::refresh_after),
+            (now.into_sql::<Timestamptz>() + margin_hours.hours()).lt(remote_cache::refresh_after),
         ))
         .first::<EntryRow>(&mut conn)
         .await
@@ -343,6 +389,12 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
             .execute(conn)
             .await?;
 
+        let site_icon = key.starts_with(SITE_ICON_PREFIX);
+        let (max_objects, max_bytes) = if site_icon {
+            (MAX_SITE_ICONS, MAX_SITE_ICON_TOTAL_BYTES)
+        } else {
+            (MAX_OBJECTS, MAX_BYTES)
+        };
         #[expect(clippy::disallowed_methods, reason = "The ranked byte/count window and DELETE RETURNING feed one atomic reclaim statement")]
         diesel::sql_query(
             "WITH gone AS (
@@ -352,7 +404,7 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
                                 row_number() OVER w AS rank,
                                 sum(size_bytes) OVER w AS ahead
                          FROM remote_cache
-                         WHERE id<>$1
+                         WHERE id<>$1 AND starts_with(storage_key, $5)=$6
                          WINDOW w AS (ORDER BY CASE WHEN now()<refresh_after THEN 0 ELSE 1 END, stored_at DESC)
                      ) ranked
                      WHERE rank>=$2 OR ahead>$3
@@ -363,9 +415,11 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
              ON CONFLICT (storage_key) DO UPDATE SET remove_after=now()+$4",
         )
         .bind::<Text, _>(id)
-        .bind::<BigInt, _>(MAX_OBJECTS)
-        .bind::<BigInt, _>(MAX_BYTES - size)
+        .bind::<BigInt, _>(max_objects)
+        .bind::<BigInt, _>(max_bytes - size)
         .bind::<Interval, _>(RECLAIM_GRACE_HOURS.hours())
+        .bind::<Text, _>(SITE_ICON_PREFIX)
+        .bind::<Bool, _>(site_icon)
         .execute(conn)
         .await?;
 
@@ -434,15 +488,75 @@ mod tests {
             "https://secret.peer.example/private/path.png",
             Visibility::Public,
         ));
-        let public = object_key(Visibility::Public, &id);
+        let public = object_key(Visibility::Public, "profile/1", &id);
         assert!(public.starts_with(&format!("remote-cache/public/{id}/")));
-        assert_ne!(public, object_key(Visibility::Public, &id));
-        let restricted = object_key(Visibility::Restricted, &id);
+        assert_ne!(public, object_key(Visibility::Public, "profile/1", &id));
+        let restricted = object_key(Visibility::Restricted, "profile/1", &id);
         assert!(restricted.starts_with(&format!("remote-cache/{id}/")));
         assert!(!restricted.starts_with("remote-cache/public/"));
         for key in [public, restricted] {
             assert!(!key.contains("http") && !key.contains("peer.example"));
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
+    async fn site_icon_quota_does_not_evict_general_media_or_vice_versa() {
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        db::init_pool(&database, 2).await.unwrap();
+        let mut conn = db::connection().await.unwrap();
+
+        for (tag, prefix, max) in [
+            ("ordinary", PUBLIC_PREFIX, MAX_OBJECTS),
+            ("site", SITE_ICON_PREFIX, MAX_SITE_ICONS),
+        ] {
+            #[expect(clippy::disallowed_methods, reason = "Seed two at-capacity quota cohorts without writing object data")]
+            diesel::sql_query(
+                "INSERT INTO remote_cache (id, storage_key, mime, size_bytes, stored_at, refresh_after)
+                 SELECT $1 || n, $2 || $1 || n, 'image/webp', 1,
+                        now() - n * interval '1 minute', now() + interval '1 day'
+                 FROM generate_series(1::bigint, $3) AS n",
+            )
+            .bind::<Text, _>(tag)
+            .bind::<Text, _>(prefix)
+            .bind::<BigInt, _>(max)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        }
+        let ordinary_oldest = format!("ordinary{MAX_OBJECTS}");
+        let site_oldest = format!("site{MAX_SITE_ICONS}");
+        let site_survivor = format!("site{}", MAX_SITE_ICONS - 1);
+
+        commit(
+            "site-new",
+            &format!("{SITE_ICON_PREFIX}new"),
+            "image/webp",
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(present(&mut conn, &ordinary_oldest).await);
+        assert!(!present(&mut conn, &site_oldest).await);
+        assert!(present(&mut conn, &site_survivor).await);
+        commit(
+            "ordinary-new",
+            &format!("{PUBLIC_PREFIX}new"),
+            "image/webp",
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(!present(&mut conn, &ordinary_oldest).await);
+        assert!(present(&mut conn, &site_survivor).await);
+    }
+
+    async fn present(conn: &mut diesel_async::AsyncPgConnection, id: &str) -> bool {
+        diesel::select(exists(remote_cache::table.find(id)))
+            .get_result(conn)
+            .await
+            .unwrap()
     }
 
     async fn fill(png: Vec<u8>) -> Result<media::Upload, StatusCode> {

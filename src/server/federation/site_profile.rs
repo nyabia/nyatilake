@@ -1,20 +1,21 @@
 use super::{db, network, policy};
 use crate::models::note::NoteSite;
 use crate::server::{
-    media, remote_cache,
+    media,
+    remote_cache::{self, SITE_ICON_MAX_BYTES, SITE_ICON_SCOPE},
     schema::{federation_site_profiles, site_settings},
-    sql::coalesce_text,
+    sql::federation_contact_allowed,
 };
-use anyhow::{ensure, Context};
+use anyhow::ensure;
 use diesel::{
     dsl::{case_when, now, IntervalDsl},
     prelude::*,
-    sql_types::{Bool, Nullable, Text, Timestamptz},
+    sql_types::{BigInt, Bool, Nullable, Text, Timestamptz},
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
     extract::Path,
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 use reqwest_middleware::ClientWithMiddleware;
@@ -22,47 +23,82 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    future::Future,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use url::Url;
 
-pub(crate) async fn labels(
+const ACTIVE_SITES: i64 = 32;
+const ACTIVE_POLL: Duration = Duration::from_secs(60);
+const MAX_ICON_CANDIDATES: usize = 4;
+const MAX_HOMEPAGE_ICONS: usize = MAX_ICON_CANDIDATES - 1;
+const MAX_ICON_SOURCE_BYTES: usize = 2048;
+
+diesel::define_sql_function! {
+    fn federation_peer_uri_authority(uri: Nullable<Text>) -> Nullable<Text>;
+}
+
+#[derive(Queryable)]
+struct SiteRow {
+    host: String,
+    name: Option<String>,
+    source: Option<String>,
+    legacy: bool,
+    peer_allowed: bool,
+    source_allowed: bool,
+}
+
+async fn site_rows(
     conn: &mut AsyncPgConnection,
     hosts: &[&str],
-) -> QueryResult<HashMap<String, NoteSite>> {
+    include_local: bool,
+) -> QueryResult<Vec<SiteRow>> {
     use federation_site_profiles as site;
 
-    #[derive(Queryable)]
-    struct Label {
-        host: String,
-        name: String,
-        has_icon: bool,
-    }
-    let has_icon = site::icon.is_not_null().or(site::icon_source.is_not_null());
     let peers = site::table
         .filter(site::host.eq_any(hosts))
-        .filter(site::name.is_not_null().or(has_icon))
-        .select((site::host, coalesce_text(site::name, site::host), has_icon));
+        .filter(
+            site::name
+                .is_not_null()
+                .or(site::icon_source.is_not_null())
+                .or(site::icon.is_not_null()),
+        )
+        .select((
+            site::host,
+            site::name,
+            site::icon_source,
+            site::icon.is_not_null(),
+            federation_contact_allowed(site::host.nullable(), false),
+            federation_contact_allowed(federation_peer_uri_authority(site::icon_source), false),
+        ));
+    if !include_local {
+        return peers.load(conn).await;
+    }
     let local = site_settings::table
         .filter(site_settings::id)
         .filter(site_settings::name.ne(""))
         .select((
             "".into_sql::<Text>(),
-            site_settings::name,
+            site_settings::name.nullable(),
+            None::<&str>.into_sql::<Nullable<Text>>(),
+            false.into_sql::<Bool>(),
+            false.into_sql::<Bool>(),
             false.into_sql::<Bool>(),
         ));
-    let rows = peers.union_all(local).load::<Label>(conn).await?;
+    peers.union_all(local).load(conn).await
+}
+
+pub(crate) async fn labels(
+    conn: &mut AsyncPgConnection,
+    hosts: &[&str],
+) -> QueryResult<HashMap<String, NoteSite>> {
+    let rows = site_rows(conn, hosts, true).await?;
+    let icons = available_icons(conn, &rows, crate::server::config().federation_enabled).await?;
     Ok(rows
         .into_iter()
-        .map(|r| {
-            (
-                r.host,
-                NoteSite {
-                    name: r.name,
-                    has_icon: r.has_icon,
-                },
-            )
+        .zip(icons)
+        .filter_map(|(row, has_icon)| {
+            let name = row.name.or_else(|| has_icon.then(|| row.host.clone()))?;
+            Some((row.host, NoteSite { name, has_icon }))
         })
         .collect())
 }
@@ -71,64 +107,69 @@ pub(in crate::server) async fn cached_icon_hosts(
     conn: &mut AsyncPgConnection,
     hosts: &[&str],
 ) -> QueryResult<HashSet<String>> {
-    use federation_site_profiles as site;
-    let mut available = HashSet::new();
     if hosts.is_empty() || !crate::server::config().federation_enabled {
+        return Ok(HashSet::new());
+    }
+    let rows = site_rows(conn, hosts, false).await?;
+    Ok(available_icons(conn, &rows, true)
+        .await?
+        .into_iter()
+        .zip(rows)
+        .filter_map(|(available, row)| available.then_some(row.host))
+        .collect())
+}
+
+async fn available_icons(
+    conn: &mut AsyncPgConnection,
+    rows: &[SiteRow],
+    enabled: bool,
+) -> QueryResult<Vec<bool>> {
+    let mut available = vec![false; rows.len()];
+    let mut candidates = Vec::new();
+    if !enabled {
         return Ok(available);
     }
-    let has_legacy = site::icon.is_not_null();
-    let rows = site::table
-        .filter(site::host.eq_any(hosts))
-        .filter(site::icon_source.is_not_null().or(has_legacy))
-        .select((site::host, site::icon_source, has_legacy))
-        .load::<(String, Option<String>, bool)>(conn)
-        .await?;
-
-    let mut candidates = Vec::new();
-    for (host, source, legacy) in rows {
-        if let Some(source) = icon_source(source.as_deref()) {
-            candidates.push((host, remote_cache::public_id("site-icons", source.as_str())));
-        } else if legacy {
-            available.insert(host);
+    for (index, row) in rows.iter().enumerate().filter(|(_, row)| row.peer_allowed) {
+        if let Some(source) = icon_source(row.source.as_deref()) {
+            if !row.source_allowed {
+                continue;
+            }
+            if !row.legacy {
+                candidates.push((index, cache_id(&source)));
+            }
         }
+        available[index] = row.legacy;
     }
+
     let keys: Vec<_> = candidates.iter().map(|(_, key)| key.as_str()).collect();
     let fresh = remote_cache::fresh_ids(conn, &keys).await?;
-    available.extend(
-        candidates
-            .into_iter()
-            .filter_map(|(host, key)| fresh.contains(&key).then_some(host)),
-    );
+    for (index, key) in candidates {
+        available[index] = fresh.contains(&key);
+    }
     Ok(available)
 }
 
 fn icon_source(source: Option<&str>) -> Option<Url> {
-    source
-        .and_then(|source| Url::parse(source).ok())
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
+    source.and_then(|source| usable_icon_url(Url::parse(source).ok()?))
 }
 
-async fn fill_response(
-    scope: &str,
-    source: &str,
-    headers: &HeaderMap,
-    fill: impl Future<Output = Result<media::Upload, StatusCode>>,
-) -> Response {
-    match remote_cache::get_or_fill(scope, source, remote_cache::Visibility::Public, fill).await {
-        Ok(cached) => cached.respond(headers).await.into_response(),
-        Err(status) => status.into_response(),
-    }
+fn cache_id(source: &Url) -> String {
+    remote_cache::public_id(SITE_ICON_SCOPE, source.as_str())
 }
 
 pub(in crate::server) async fn icon(Path(host): Path<String>, headers: HeaderMap) -> Response {
-    icon_response(host, headers).await
+    let mut response = icon_response(host, headers).await;
+    if response.status() == StatusCode::NOT_FOUND {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+    response
 }
 
-pub(in crate::server) async fn cached_icon(
-    Path(host): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    icon_response(host, headers).await
+pub(in crate::server) async fn cached_icon(host: Path<String>, headers: HeaderMap) -> Response {
+    icon(host, headers).await
 }
 
 fn peer_origin(host: &str) -> Option<Url> {
@@ -172,49 +213,65 @@ async fn icon_response(host: String, headers: HeaderMap) -> Response {
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    // A cached copy can outlive a moderation change, so the peer source is
-    // vetted on cache hits as well as on fills.
     let source = icon_source(row.0.as_deref());
-    let mut vetted = policy::allowed(&mut conn, &origin, false)
+    if !icon_allowed(&mut conn, &origin, source.as_ref())
         .await
-        .unwrap_or(false);
-    if let Some(url) = &source {
-        vetted = vetted
-            && policy::allowed(&mut conn, url, false)
-                .await
-                .unwrap_or(false);
-    }
-    drop(conn);
-    if !vetted {
+        .unwrap_or(false)
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match (source, row.1) {
-        (Some(url), _) => {
-            remote_cache::respond_public_cached("site-icons", url.as_str(), &headers).await
+    drop(conn);
+
+    if let Some(url) = source {
+        let response =
+            remote_cache::respond_public_cached(SITE_ICON_SCOPE, url.as_str(), &headers).await;
+        if response.status() != StatusCode::NOT_FOUND || row.1.is_none() {
+            return response;
         }
-        (None, Some(icon)) => {
-            // Rows written before the icon cache keep serving from a lazy
-            // fill of their exact bytes, keyed per host by content digest so
-            // a replaced row gets a fresh entry.
-            let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(&icon));
-            fill_response(
-                &format!("site-icons/{host}"),
-                &digest,
-                &headers,
-                async move { Ok(media::Upload::webp(icon, None)) },
-            )
-            .await
-        }
-        (None, None) => StatusCode::NOT_FOUND.into_response(),
+    }
+    let Some(icon) = row.1 else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(&icon));
+    match remote_cache::get_or_fill(
+        &format!("site-icons/{host}"),
+        &digest,
+        remote_cache::Visibility::Public,
+        async move { Ok(media::Upload::webp(icon, None)) },
+    )
+    .await
+    {
+        Ok(cached) => cached.respond(&headers).await.into_response(),
+        Err(status) => status.into_response(),
     }
 }
 
-/// Download and sanitize one site icon, building the vetted federation
-/// client only once the cache proves a fill is needed.
-async fn fill_icon(url: &Url) -> Result<media::Upload, StatusCode> {
-    let client = network::client(&crate::server::config().federation_test_origins)
+async fn icon_allowed(
+    conn: &mut AsyncPgConnection,
+    peer: &Url,
+    source: Option<&Url>,
+) -> QueryResult<bool> {
+    diesel::select(federation_contact_allowed(peer.authority(), false).and(
+        federation_contact_allowed(source.unwrap_or(peer).authority(), false),
+    ))
+    .get_result(conn)
+    .await
+}
+
+async fn vetted_icon_upload(
+    client: &ClientWithMiddleware,
+    peer: &Url,
+    source: &Url,
+) -> Result<media::Upload, StatusCode> {
+    let upload = fetch_icon(client, source.clone()).await?;
+    let mut conn = db::connection()
+        .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    fetch_icon(&client, url.clone()).await
+    match icon_allowed(&mut conn, peer, Some(source)).await {
+        Ok(true) => Ok(upload),
+        Ok(false) => Err(StatusCode::NOT_FOUND),
+        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
 }
 
 async fn fetch_icon(client: &ClientWithMiddleware, url: Url) -> Result<media::Upload, StatusCode> {
@@ -225,7 +282,7 @@ async fn fetch_icon(client: &ClientWithMiddleware, url: Url) -> Result<media::Up
     // so an animated container that would pass through process_upload intact
     // is refused here.
     tokio::task::spawn_blocking(move || {
-        media::process_image(&bytes, 64, 32768)
+        media::process_image(&bytes, 64, SITE_ICON_MAX_BYTES)
             .map(|(bytes, w, h)| media::Upload::webp(bytes, Some((w, h))))
     })
     .await
@@ -243,7 +300,13 @@ fn peer_url(base: &Url, path: &str) -> Option<Url> {
 }
 
 fn advertised_icon(base: &Url, path: &str) -> Option<Url> {
-    let mut url = base.join(path).ok()?;
+    if path.trim().is_empty() {
+        return None;
+    }
+    usable_icon_url(base.join(path).ok()?)
+}
+
+fn usable_icon_url(mut url: Url) -> Option<Url> {
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
         || !url.username().is_empty()
@@ -251,8 +314,16 @@ fn advertised_icon(base: &Url, path: &str) -> Option<Url> {
     {
         return None;
     }
+    let filename = url.path_segments()?.next_back()?;
+    let (stem, _) = filename.rsplit_once('.').unwrap_or((filename, ""));
+    if stem
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part.eq_ignore_ascii_case("splash") || part.eq_ignore_ascii_case("placeholder"))
+    {
+        return None;
+    }
     url.set_fragment(None);
-    Some(url)
+    (url.as_str().len() <= MAX_ICON_SOURCE_BYTES).then_some(url)
 }
 
 #[derive(Clone, Copy)]
@@ -282,6 +353,13 @@ async fn read(
         .send()
         .await?;
     ensure!(res.status().is_success(), "site metadata request failed");
+    ensure!(
+        matches!(resource, SiteResource::Homepage)
+            || res
+                .content_length()
+                .is_none_or(|length| length <= limit as u64),
+        "site metadata too large"
+    );
 
     let kind = res
         .headers()
@@ -373,7 +451,7 @@ struct ManifestIcon {
 struct Homepage {
     title: Option<String>,
     manifest: Option<Url>,
-    icon: Option<Url>,
+    icons: Vec<Url>,
 }
 
 fn homepage_links(page: &Url, bytes: &[u8]) -> Option<Homepage> {
@@ -402,14 +480,20 @@ fn homepage_links(page: &Url, bytes: &[u8]) -> Option<Homepage> {
                     .and_then(resource_url)
                     .and_then(|url| peer_url(page, url.as_str()));
             }
-            if result.icon.is_none()
+            if result.icons.len() < MAX_HOMEPAGE_ICONS
                 && has_rel("icon")
                 && attr("type").as_deref().is_none_or(image_type)
             {
-                result.icon = attr("href")
+                if let Some(url) = attr("href")
                     .as_deref()
+                    .filter(|href| !href.trim().is_empty())
                     .and_then(resource_url)
-                    .and_then(|url| advertised_icon(page, url.as_str()));
+                    .and_then(|url| advertised_icon(page, url.as_str()))
+                {
+                    if !result.icons.contains(&url) {
+                        result.icons.push(url);
+                    }
+                }
             }
         }
         if result.title.is_none() {
@@ -451,56 +535,141 @@ fn attributes<'a>(
     })
 }
 
-async fn discover(
-    client: &ClientWithMiddleware,
-    base: &Url,
-) -> anyhow::Result<(Option<String>, Vec<Url>)> {
+async fn discover(client: &ClientWithMiddleware, base: &Url) -> (Option<String>, Vec<Url>) {
     let homepage = read(client, base.clone(), SiteResource::Homepage)
         .await
         .ok()
         .and_then(|bytes| homepage_links(base, &bytes))
         .unwrap_or_default();
-    let (manifest_title, mut candidates) = match homepage.manifest {
-        Some(url) => {
-            let manifest: Manifest = read(client, url.clone(), SiteResource::Json)
-                .await
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
-            let title = manifest
-                .name
-                .as_deref()
-                .and_then(name)
-                .or_else(|| manifest.short_name.as_deref().and_then(name));
-            let icon = manifest
-                .icons
-                .iter()
-                .filter(|icon| icon.mime.as_deref().is_none_or(image_type))
-                .find_map(|icon| advertised_icon(&url, &icon.src));
-            (title, icon.into_iter().collect::<Vec<_>>())
+    let mut candidates = homepage.icons;
+    let mut manifest_title = None;
+    if let Some(url) = homepage.manifest {
+        let manifest: Manifest = tokio::time::timeout(
+            Duration::from_secs(4),
+            read(client, url.clone(), SiteResource::Json),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+        manifest_title = manifest
+            .name
+            .as_deref()
+            .and_then(name)
+            .or_else(|| manifest.short_name.as_deref().and_then(name));
+        for icon in manifest.icons {
+            if candidates.len() == MAX_ICON_CANDIDATES {
+                break;
+            }
+            if icon.mime.as_deref().is_some_and(|mime| !image_type(mime)) {
+                continue;
+            }
+            if let Some(icon) = advertised_icon(&url, &icon.src) {
+                if !candidates.contains(&icon) {
+                    candidates.push(icon);
+                }
+            }
         }
-        None => (None, Vec::new()),
-    };
+    }
 
     let title = match manifest_title.or(homepage.title) {
         Some(title) => Some(title),
-        None => node_name(client, base).await,
+        None => tokio::time::timeout(Duration::from_secs(4), node_name(client, base))
+            .await
+            .ok()
+            .flatten(),
     };
-    if let Some(url) = homepage.icon.filter(|url| !candidates.contains(url)) {
-        candidates.push(url);
-    }
-    Ok((title, candidates))
+    (title, candidates)
 }
 
-async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
+#[derive(QueryableByName)]
+struct ActiveSite {
+    #[diesel(sql_type = Text)]
+    host: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    icon_source: Option<String>,
+}
+
+async fn schedule_active_sites(conn: &mut AsyncPgConnection) -> QueryResult<usize> {
     use federation_site_profiles as site;
 
-    diesel::define_sql_function! {
-        #[sql_name = "coalesce"]
-        fn keep_site_text(discovered: Nullable<Text>, previous: Nullable<Text>) -> Nullable<diesel::sql_types::Text>;
+    // Peer traffic is a bounded recent index scan, not a sweep of historical actors.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Limit indexed traffic before grouping distinct authorities and joining site profiles"
+    )]
+    let rows = diesel::sql_query(
+        "SELECT recent.authority AS host,
+                CASE WHEN federation_contact_allowed(federation_peer_uri_authority(s.icon_source), false)
+                     THEN s.icon_source END AS icon_source
+         FROM (
+             SELECT authority FROM (
+                 SELECT authority, last_attempt_at, last_success_at
+                 FROM federation_peer_traffic
+                 WHERE last_attempt_at > now() - interval '7 days'
+                 ORDER BY last_attempt_at DESC, authority, direction
+                 LIMIT $1
+             ) traffic
+             WHERE last_success_at > now() - interval '7 days'
+             GROUP BY authority
+             ORDER BY max(last_attempt_at) DESC, authority
+             LIMIT $2
+         ) recent
+         LEFT JOIN LATERAL (
+             SELECT host, icon_source, pending, next_attempt FROM federation_site_profiles
+             WHERE host = recent.authority LIMIT 1
+         ) s ON true
+         WHERE (s.host IS NULL OR (NOT s.pending
+           AND (s.next_attempt <= now() OR s.next_attempt > now() + interval '1 day')))
+           AND federation_contact_allowed(recent.authority, false)",
+    )
+    .bind::<BigInt, _>(2 * ACTIVE_SITES)
+    .bind::<BigInt, _>(ACTIVE_SITES)
+    .load::<ActiveSite>(conn)
+    .await?;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.host,
+                icon_source(row.icon_source.as_deref())
+                    .as_ref()
+                    .map(cache_id),
+            )
+        })
+        .collect();
+    let ids: Vec<_> = rows.iter().filter_map(|(_, id)| id.as_deref()).collect();
+    let current = remote_cache::current_site_icon_ids(conn, &ids).await?;
+    let hosts: Vec<_> = rows
+        .iter()
+        .filter(|(_, id)| id.as_ref().is_none_or(|id| !current.contains(id)))
+        .map(|(host, _)| site::host.eq(host))
+        .collect();
+    if hosts.is_empty() {
+        return Ok(0);
     }
+    let stamp = now.into_sql::<Timestamptz>();
+    let schedule = diesel::insert_into(site::table)
+        .values(hosts)
+        .on_conflict(site::host)
+        .do_update()
+        .set((site::pending.eq(true), site::next_attempt.eq(stamp)));
+    diesel::query_dsl::methods::FilterDsl::filter(
+        schedule,
+        site::pending.eq(false).and(
+            site::next_attempt
+                .le(now)
+                .or(site::next_attempt.gt(stamp + 1.days())),
+        ),
+    )
+    .execute(conn)
+    .await
+}
 
-    let mut conn = db::connection().await?;
+async fn claim_site(conn: &mut AsyncPgConnection) -> QueryResult<Option<(String, Option<String>)>> {
+    use federation_site_profiles as site;
+
     let candidate = diesel::alias!(site as site_candidate);
     let due = candidate
         .filter(candidate.field(site::pending))
@@ -510,56 +679,61 @@ async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
         .for_update()
         .skip_locked()
         .select(candidate.field(site::host));
-    let job = diesel::update(site::table.filter(site::host.eq_any(due)))
+    diesel::update(site::table.filter(site::host.eq_any(due)))
         .set((
             site::pending.eq(false),
             site::next_attempt.eq(now.into_sql::<Timestamptz>() + 1.days()),
         ))
-        .returning(site::host)
-        .get_result::<String>(&mut conn)
+        .returning((site::host, site::icon_source))
+        .get_result(conn)
         .await
-        .optional()?;
-    drop(conn);
+        .optional()
+}
 
-    let Some(host) = job else { return Ok(false) };
-    let fixtures = &crate::server::config().federation_test_origins;
-    let base = if fixtures.contains(&format!("http://{host}")) {
-        format!("http://{host}")
-    } else {
-        format!("https://{host}")
+async fn next_site(client: &ClientWithMiddleware, reschedule: bool) -> anyhow::Result<bool> {
+    use federation_site_profiles as site;
+
+    diesel::define_sql_function! {
+        #[sql_name = "coalesce"]
+        fn keep_site_text(discovered: Nullable<Text>, previous: Nullable<Text>) -> Nullable<Text>;
+    }
+
+    let mut conn = db::connection().await?;
+    if reschedule {
+        schedule_active_sites(&mut conn).await?;
+    }
+    let Some((host, previous)) = claim_site(&mut conn).await? else {
+        return Ok(false);
     };
-    let url = Url::parse(&base)?;
-    ensure!(
-        url.authority().eq_ignore_ascii_case(&host)
-            && url.host().is_some()
-            && url.username().is_empty()
-            && url.password().is_none(),
-        "invalid site host"
-    );
-    let (name, candidates) = tokio::time::timeout(Duration::from_secs(12), discover(client, &url))
-        .await
-        .context("site metadata timeout")??;
-    // Discovery primes the managed cache with the first advertised icon that
-    // fills, so the first view is a hit and a candidate that cannot fill or
-    // sanitize falls back to the next one.
-    let mut icon = None;
-    for candidate in candidates {
-        if candidate.as_str().len() > 2048 {
-            continue;
-        }
-        if remote_cache::get_or_fill(
-            "site-icons",
-            candidate.as_str(),
-            remote_cache::Visibility::Public,
-            fill_icon(&candidate),
-        )
-        .await
-        .is_ok()
-        {
-            icon = Some(String::from(candidate));
-            break;
+    let mut url = peer_origin(&host).ok_or_else(|| anyhow::anyhow!("invalid site host"))?;
+    let fixtures = &crate::server::config().federation_test_origins;
+    if !fixtures.is_empty() {
+        let fixture = format!("http://{host}");
+        if fixtures.contains(&fixture) {
+            url = Url::parse(&fixture)?;
         }
     }
+    if !policy::allowed(&mut conn, &url, false).await? {
+        return Ok(true);
+    }
+    if let Some(source) = icon_source(previous.as_deref()) {
+        let id = cache_id(&source);
+        if !remote_cache::current_site_icon_ids(&mut conn, &[&id])
+            .await?
+            .is_empty()
+            && policy::allowed(&mut conn, &source, false).await?
+        {
+            return Ok(true);
+        }
+    }
+    drop(conn);
+
+    let (name, candidates) = discover(client, &url).await;
+    let icon = tokio::time::timeout(Duration::from_secs(35), warm_icon(client, &url, candidates))
+        .await
+        .ok()
+        .transpose()?
+        .flatten();
     if name.is_some() || icon.is_some() {
         let mut conn = db::connection().await?;
         // Recording a fresh source retires any pre-cache bytes: the managed
@@ -570,7 +744,6 @@ async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
                 site::name.eq(keep_site_text(name, site::name)),
                 site::icon_source.eq(keep_site_text(icon, site::icon_source)),
                 site::icon.eq(case_when(keep_bytes, site::icon)),
-                site::next_attempt.eq(now.into_sql::<Timestamptz>() + 7.days()),
             ))
             .execute(&mut conn)
             .await?;
@@ -578,15 +751,48 @@ async fn next_site(client: &ClientWithMiddleware) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+async fn warm_icon(
+    client: &ClientWithMiddleware,
+    peer: &Url,
+    candidates: Vec<Url>,
+) -> anyhow::Result<Option<String>> {
+    for source in candidates {
+        let mut conn = db::connection().await?;
+        if !icon_allowed(&mut conn, peer, Some(&source)).await? {
+            continue;
+        }
+        drop(conn);
+        match remote_cache::refresh_site_icon(
+            source.as_str(),
+            vetted_icon_upload(client, peer, &source),
+        )
+        .await
+        {
+            Ok(_) => return Ok(Some(String::from(source))),
+            Err(StatusCode::SERVICE_UNAVAILABLE) => break,
+            Err(_) => continue,
+        }
+    }
+    Ok(None)
+}
+
 pub(super) async fn worker() {
     let Ok(client) = network::client(&crate::server::config().federation_test_origins) else {
         return;
     };
+    let mut next_poll = Instant::now();
     loop {
-        let seconds = if next_site(&client).await.unwrap_or(false) {
-            2
-        } else {
-            20
+        let reschedule = Instant::now() >= next_poll;
+        if reschedule {
+            next_poll = Instant::now() + ACTIVE_POLL;
+        }
+        let seconds = match next_site(&client, reschedule).await {
+            Ok(true) => 2,
+            Ok(false) => 20,
+            Err(error) => {
+                tracing::warn!(%error, "site profile worker pass failed");
+                20
+            }
         };
         tokio::time::sleep(Duration::from_secs(seconds)).await;
     }
@@ -595,7 +801,7 @@ pub(super) async fn worker() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dioxus::server::axum::{http::header, routing::get, Router};
+    use dioxus::server::axum::{routing::get, Router};
 
     #[test]
     fn site_icon_route_accepts_only_a_peer_authority() {
@@ -630,7 +836,7 @@ mod tests {
         assert!(name(&"나".repeat(101)).is_none());
     }
     #[tokio::test]
-    async fn discovers_site_metadata_from_advertised_paths() {
+    async fn prefers_advertised_favicon_to_manifest_artwork() {
         use dioxus::server::axum::response::Html;
         use std::sync::{Arc, Mutex};
 
@@ -644,7 +850,7 @@ mod tests {
             }))
             .route("/branding/release-2.webmanifest", get(|| async {
                 ([(header::CONTENT_TYPE, "application/manifest+json")],
-                    r#"{"name":"자체 이름","icons":[{"src":"//never-fetch.example/logo.png","sizes":"192x192","type":"image/png","purpose":"maskable"},{"src":"/static-assets/splash.png","sizes":"300x300","type":"image/png","purpose":"any"}]}"#)
+                    r#"{"name":"자체 이름","icons":[{"src":"/static-assets/splash.png","sizes":"300x300","type":"image/png","purpose":"any"},{"src":"//never-fetch.example/logo.png","sizes":"192x192","type":"image/png","purpose":"maskable"},{"src":"/icons/site-placeholder.webp","type":"image/webp"}]}"#)
             }))
             .route("/branding/badge.png", get(|| async { StatusCode::IM_A_TEAPOT }))
             .fallback(|| async { StatusCode::NOT_FOUND })
@@ -663,15 +869,15 @@ mod tests {
         let advertised = base.join("/branding/badge.png").unwrap();
         let client = network::transport_test_client(&[origin]).unwrap();
         let server = tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await });
-        let (title, candidates) = discover(&client, &base).await.unwrap();
+        let (title, candidates) = discover(&client, &base).await;
         server.abort();
 
         assert_eq!(title.as_deref(), Some("자체 이름"));
         assert_eq!(
             candidates,
             [
+                advertised,
                 Url::parse("http://never-fetch.example/logo.png").unwrap(),
-                advertised
             ]
         );
         // Discovery only reads metadata. Icon fills use the vetted network
@@ -741,6 +947,231 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL and isolated S3_*; run alone, with and without S3_PUBLIC_BASE_URL"]
+    async fn site_icon_worker_repairs_active_cache_without_a_read() {
+        use crate::server::schema::{federation_domain_rules, remote_cache as cache};
+        use clap::Parser;
+        use dioxus::server::axum::{body::to_bytes, response::Html};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(8, 8)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .unwrap();
+        let png = cursor.into_inner();
+        let (expected, _, _) = media::process_image(&png, 64, SITE_ICON_MAX_BYTES).unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let traffic = requests.clone();
+        let app = Router::new()
+            .route("/", get(|| async {
+                Html(r#"<head><meta property="og:site_name" content="Active"><link rel="icon" href="/missing.png"><link rel="icon" href="/new.png"></head>"#)
+            }))
+            .route("/new.png", get(move || {
+                let png = png.clone();
+                async move { ([(header::CONTENT_TYPE, "image/png")], png) }
+            }))
+            .fallback(|| async { StatusCode::NOT_FOUND })
+            .layer(dioxus::server::axum::middleware::from_fn(
+                move |request: dioxus::server::axum::extract::Request, next: dioxus::server::axum::middleware::Next| {
+                    traffic.fetch_add(1, Ordering::Relaxed);
+                    async move { next.run(request).await }
+                },
+            ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+
+        let host = listener.local_addr().unwrap().to_string();
+        let origin = format!("http://{host}");
+        let old_source = Url::parse(&format!("{origin}/old.png")).unwrap();
+        let new_source = Url::parse(&format!("{origin}/new.png")).unwrap();
+        let server = tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await });
+
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        let config = crate::server::config::Config::parse_from([
+            "test",
+            "--database-url",
+            &database,
+            "--federation-enabled",
+            "--federation-test-origins",
+            &origin,
+        ]);
+        let client = network::client(&config.federation_test_origins).unwrap();
+        assert!(crate::server::CONFIG.set(config).is_ok());
+        db::migrate(database.clone(), None).await.unwrap();
+        db::init_pool(&database, 4).await.unwrap();
+        media::initialize().await.unwrap();
+
+        use federation_site_profiles as site;
+
+        let cold = "inactive-site.example";
+        let legacy = "legacy-site.example";
+        let mut conn = db::connection().await.unwrap();
+        let stamp = now.into_sql::<Timestamptz>();
+        for (peer, name, source, bytes, due) in [
+            (host.as_str(), "Active", Some(old_source.as_str()), None, 4),
+            (cold, "Inactive", Some(old_source.as_str()), None, -8),
+            (legacy, "Legacy", None, Some(expected.as_slice()), -8),
+        ] {
+            diesel::insert_into(site::table)
+                .values((
+                    site::host.eq(peer),
+                    site::name.eq(name),
+                    site::icon_source.eq(source),
+                    site::icon.eq(bytes),
+                    site::pending.eq(false),
+                    site::next_attempt.eq(stamp + due.days()),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        diesel::insert_into(cache::table)
+            .values((
+                cache::id.eq(cache_id(&old_source)),
+                cache::storage_key.eq("remote-cache/public/expired-fixture"),
+                cache::mime.eq("image/webp"),
+                cache::size_bytes.eq(1_i64),
+                cache::refresh_after.eq(stamp - 1.days()),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        record_success(&mut conn, &host).await;
+
+        drop(conn);
+
+        assert!(next_site(&client, true).await.unwrap());
+        assert!(!next_site(&client, true).await.unwrap());
+        let mut conn = db::connection().await.unwrap();
+        let hosts = [host.as_str(), cold, legacy];
+        let labels_after = labels(&mut conn, &hosts).await.unwrap();
+        assert!(labels_after[host.as_str()].has_icon);
+        assert!(!labels_after[cold].has_icon);
+        assert!(labels_after[legacy].has_icon);
+
+        assert_eq!(
+            site::table
+                .find(&host)
+                .select(site::icon_source)
+                .first::<Option<String>>(&mut conn)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(new_source.as_str())
+        );
+        assert_eq!(
+            cached_icon_hosts(&mut conn, &hosts).await.unwrap(),
+            HashSet::from([host.clone(), legacy.to_owned()])
+        );
+        let request_count = || requests.as_ref().load(Ordering::Relaxed);
+        let warmed_requests = request_count();
+        assert_eq!(warmed_requests, 3);
+
+        let missed = cached_icon(Path(cold.to_owned()), HeaderMap::new()).await;
+        assert_eq!(missed.status(), StatusCode::NOT_FOUND);
+        assert_eq!(missed.headers()[header::CACHE_CONTROL], "private, no-store");
+        let direct = crate::server::config().uses_public_media();
+        for (site, managed) in [(host.as_str(), true), (legacy, false)] {
+            let response = icon(Path(site.to_owned()), HeaderMap::new()).await;
+            if direct {
+                assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+                let location = response.headers()[header::LOCATION].to_str().unwrap();
+                assert!(location.contains("/remote-cache/public/"));
+                assert_eq!(
+                    location.contains("/remote-cache/public/site-icons/"),
+                    managed
+                );
+                assert_eq!(
+                    reqwest::get(location)
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap()
+                        .bytes()
+                        .await
+                        .unwrap()
+                        .as_ref(),
+                    expected
+                );
+            } else {
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
+                assert_eq!(
+                    to_bytes(response.into_body(), SITE_ICON_MAX_BYTES)
+                        .await
+                        .unwrap()
+                        .as_ref(),
+                    expected
+                );
+            }
+        }
+        assert_eq!(request_count(), warmed_requests);
+
+        diesel::update(cache::table.find(cache_id(&new_source)))
+            .set(cache::refresh_after.eq(stamp + 12.hours()))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            icon_response(host.clone(), HeaderMap::new()).await.status(),
+            if direct {
+                StatusCode::TEMPORARY_REDIRECT
+            } else {
+                StatusCode::OK
+            }
+        );
+        assert!(
+            !next_site(&client, true).await.unwrap(),
+            "an unexpired retry cooldown must hold"
+        );
+        diesel::update(site::table.find(&host))
+            .set(site::next_attempt.eq(stamp - 1.hours()))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(next_site(&client, true).await.unwrap());
+        assert_eq!(request_count(), warmed_requests + 3);
+
+        diesel::insert_into(federation_domain_rules::table)
+            .values((
+                federation_domain_rules::host.eq(&host),
+                federation_domain_rules::rule.eq("blocked"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(!labels(&mut conn, &hosts).await.unwrap()[host.as_str()].has_icon);
+        assert_eq!(
+            icon_response(host, HeaderMap::new()).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(request_count(), warmed_requests + 3);
+
+        let unprofiled = "known-active-site.example";
+        record_success(&mut conn, unprofiled).await;
+        assert_eq!(schedule_active_sites(&mut conn).await.unwrap(), 1);
+        assert_eq!(
+            claim_site(&mut conn).await.unwrap(),
+            Some((unprofiled.to_owned(), None))
+        );
+        server.abort();
+    }
+
+    async fn record_success(conn: &mut AsyncPgConnection, host: &str) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Seed one already-observed peer without dispatching federation traffic"
+        )]
+        diesel::sql_query("SELECT federation_peer_sent($1, 'success', 200, 0)")
+            .bind::<Text, _>(host)
+            .execute(conn)
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn accepts_public_cdn_icons_but_not_credentials_or_non_http_urls() {
         let page = Url::parse("https://server.example/").unwrap();
@@ -752,10 +1183,7 @@ mod tests {
             </head>"#,
         )
         .unwrap();
-        assert_eq!(
-            homepage.icon.unwrap().as_str(),
-            "https://cdn.example/site.png"
-        );
+        assert_eq!(homepage.icons[0].as_str(), "https://cdn.example/site.png");
         assert!(homepage.manifest.is_none());
         for url in [
             "https://user@cdn.example/icon.png",
@@ -778,6 +1206,6 @@ mod tests {
             </head><body><link rel="manifest" href="https://server.example/body"></body>"#).unwrap();
         assert_eq!(homepage.title.as_deref(), Some("A & B"));
         assert!(homepage.manifest.is_none());
-        assert!(homepage.icon.is_none());
+        assert!(homepage.icons.is_empty());
     }
 }

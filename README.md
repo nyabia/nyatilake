@@ -46,6 +46,8 @@ NyatiLake는 다른 서버와 WebFinger와 ActivityPub으로 통신합니다. �
 
 연합을 켜면 다른 서버가 NodeInfo 2.1의 `software.repository`에서 [NyatiLake 소스 저장소](https://github.com/nyabia/nyatilake)를 찾을 수 있습니다. NodeInfo 2.0 응답은 그대로입니다.
 
+원격 서버 아이콘은 워커가 미리 받아 두며, 사본을 읽을 수 없으면 서버별 대체 아이콘을 표시합니다. 이미 받은 Misskey 인용이 링크로만 남았다면 운영자가 [해당 글 하나의 인용 원문을 다시 확인](docs/federation-support.md#인용-원문-다시-확인)할 수 있습니다.
+
 ## 로컬에서 실행하기
 
 Rust stable과 `wasm32-unknown-unknown` 타깃, Dioxus CLI `0.7.10`(`dx`), `just`, Docker Compose, PostgreSQL 클라이언트 라이브러리(`libpq`)가 필요합니다.
