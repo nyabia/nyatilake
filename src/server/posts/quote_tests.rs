@@ -528,12 +528,7 @@ async fn remote_quote_uses_retained_body_even_without_excerpt_shortcodes() {
     // The plain renderer includes image alt text and link footnotes; the safe
     // rich body drops this non-emoji image, exposing an emoji outside the plain prefix.
     let html = format!("<p><a href='/yaml/yamlscript'>リポジトリ</a></p><p><img src='/ignored' alt='{}'>日本語の段落 :quote_cat:<script>bad script</script></p>", "x".repeat(300));
-    let fallback = html2text::from_read(
-        html.as_bytes(),
-        crate::server::federation::receive::NOTE_HTML_WIDTH,
-    )
-    .unwrap();
-    let fallback = fallback.trim_end();
+    let fallback = crate::models::note_html::text::note(&html).unwrap();
     let prefix: String = fallback.chars().take(280).collect();
     assert!(!prefix.contains(':') && fallback.contains(":quote_cat:"));
     diesel::insert_into(notes::table)
@@ -541,7 +536,7 @@ async fn remote_quote_uses_retained_body_even_without_excerpt_shortcodes() {
             notes::id.eq(b),
             notes::author_id.eq(peer),
             notes::audience_id.eq(peer),
-            notes::text.eq(fallback),
+            notes::text.eq(&fallback),
             notes::visibility.eq("public"),
             notes::request_id.eq(b),
             notes::is_mfm.eq(false),

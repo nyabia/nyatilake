@@ -7,6 +7,7 @@ use crate::models::{
     emoji::{is_emoji_name, local_emoji_name},
     mentions::{reply_html_handles, reply_mfm_handles, MentionTargets},
     note::{Note, Reaction},
+    note_html::text::LEGACY_STRIKE,
     note_id::note_path_id,
 };
 use crate::server::{
@@ -396,7 +397,10 @@ async fn hydrate_with_context(
     let mut remote_body_sources: Vec<_> = rows
         .iter()
         .filter(|row| {
-            !row.is_mfm || row.text.contains('@') || body_emoji_names.contains_key(&row.id)
+            !row.is_mfm
+                || row.text.contains('@')
+                || body_emoji_names.contains_key(&row.id)
+                || row.cw.as_ref().is_some_and(|cw| cw.contains(LEGACY_STRIKE))
         })
         .map(|row| row.id.as_str())
         .chain(
@@ -552,7 +556,7 @@ async fn hydrate_with_context(
         .collect();
     let mut hydrated = rows
         .into_iter()
-        .map(|row| {
+        .map(|mut row| {
             let author = authors
                 .get(row.author_id.as_str())
                 .ok_or_else(|| auth::error(500, "작성자를 찾을 수 없습니다."))?;
@@ -577,6 +581,12 @@ async fn hydrate_with_context(
                 .collect();
             let (html, html_emojis, mfm_mention_urls, aliases) = remote_body
                 .map(|body| {
+                    if let Some(text) = body.restored_text {
+                        row.text = text;
+                    }
+                    if let Some(warning) = body.restored_warning {
+                        row.cw = Some(warning);
+                    }
                     (
                         body.body,
                         body.html_emojis,

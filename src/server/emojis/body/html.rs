@@ -1,7 +1,7 @@
 use crate::models::emoji::{is_emoji_name, local_emoji_name, EmojiOccurrence};
 use html2text::render::{PlainDecorator, TaggedLine, TextDecorator};
 
-use crate::server::federation::receive::{NOTE_HTML_BYTE_LIMIT, NOTE_HTML_WIDTH};
+use crate::models::note_html::text;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 enum Mark {
@@ -120,13 +120,10 @@ pub(super) fn projection(
     text: &str,
     allowed: impl Fn(&str) -> bool,
 ) -> (Vec<EmojiOccurrence>, Option<String>) {
-    if html.len() > NOTE_HTML_BYTE_LIMIT || !text.contains(':') {
+    if !text.contains(':') {
         return (Vec::new(), None);
     }
-    let cfg = html2text::config::with_decorator(Decorator(PlainDecorator::new()))
-        .do_decorate()
-        .link_footnotes(true);
-    let Ok(lines) = cfg.lines_from_read(html.as_bytes(), NOTE_HTML_WIDTH) else {
+    let Some(lines) = text::annotated(html, Decorator(PlainDecorator::new())) else {
         return (Vec::new(), None);
     };
     let mut output = String::new();
@@ -217,8 +214,8 @@ mod tests {
     fn preserves_code_and_only_annotates_exact_authorized_alt_text() {
         let html = r#"<p>한 :cat: <code>:cat:</code> :untagged: <img alt=":cat:" src="https://ignored.example/cat.png">
             <img alt="alt :cat:" src="https://ignored.example/other.png"></p><pre>:cat:</pre>"#;
-        let text = html2text::from_read(html.as_bytes(), NOTE_HTML_WIDTH).unwrap();
-        let text = text.trim_end();
+        let text = text::note(html).unwrap();
+        let text = text.as_str();
         let entries = occurrences(html, text, |name| name == "cat");
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].start, "한 ".len());
@@ -231,8 +228,8 @@ mod tests {
     #[test]
     fn recognizes_emoji_in_misskey_html_with_zero_width_separators() {
         let html = "Misskey \u{200b}:cat:\u{200b}";
-        let text = html2text::from_read(html.as_bytes(), NOTE_HTML_WIDTH).unwrap();
-        let text = text.trim_end();
+        let text = text::note(html).unwrap();
+        let text = text.as_str();
         let entries = occurrences(html, text, |name| name == "cat");
         assert_eq!(entries.len(), 1);
         assert_eq!(
@@ -242,10 +239,22 @@ mod tests {
     }
 
     #[test]
+    fn strike_does_not_shift_emoji_offsets_or_hide_a_quote_source() {
+        let html = "<p><del>이전 안내</del> :cat:</p>";
+        let plain = text::note(html).unwrap();
+        let text = format!("{plain}\n\nhttps://remote.example/notes/2");
+        let (matches, source) = projection(html, &text, |name| name == "cat");
+        assert_eq!(source.as_deref(), Some("https://remote.example/notes/2"));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].start, "이전 안내 ".len());
+        assert_eq!(&text[matches[0].start..][..5], ":cat:");
+    }
+
+    #[test]
     fn reports_only_an_appended_single_line_quote_source() {
         let html = "<p>hello</p>";
-        let plain = html2text::from_read(html.as_bytes(), NOTE_HTML_WIDTH).unwrap();
-        let plain = plain.trim_end();
+        let plain = text::note(html).unwrap();
+        let plain = plain.as_str();
         assert_eq!(projection(html, plain, |_| false).1, None);
         let quoted = format!("{plain}\n\nhttps://remote.example/notes/1");
         assert_eq!(
@@ -265,8 +274,8 @@ mod tests {
     #[test]
     fn keeps_emoji_matches_and_the_quote_source_together() {
         let html = "<p>hi :cat:</p>";
-        let plain = html2text::from_read(html.as_bytes(), NOTE_HTML_WIDTH).unwrap();
-        let text = format!("{}\n\nhttps://remote.example/notes/1", plain.trim_end());
+        let plain = text::note(html).unwrap();
+        let text = format!("{plain}\n\nhttps://remote.example/notes/1");
         let (matches, source) = projection(html, &text, |name| name == "cat");
         assert_eq!(matches.len(), 1);
         assert_eq!(source.as_deref(), Some("https://remote.example/notes/1"));

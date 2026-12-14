@@ -3,6 +3,7 @@ use crate::models::{
     account::Account,
     emoji::EmojiOccurrence,
     note::{ReplyParentBody, ReplyParentSummary, REPLY_EXCERPT_CHARS},
+    note_html::text::LEGACY_STRIKE,
     note_id::note_path_id,
 };
 use crate::server::{
@@ -118,7 +119,10 @@ impl Source {
         if let Some(emojis) = &self.mfm_emojis {
             !emojis.is_empty()
         } else {
-            matches!(&self.body, ReplyParentBody::Text(text) if text.contains(':'))
+            match &self.body {
+                ReplyParentBody::Text(text) => text.contains([':', LEGACY_STRIKE]),
+                ReplyParentBody::Warning(text) => text.contains(LEGACY_STRIKE),
+            }
         }
     }
 
@@ -128,11 +132,22 @@ impl Source {
         names: &HashSet<String>,
         remote: Option<&Resolved>,
     ) -> ReplyParentSummary {
+        let body = match (&self.body, remote) {
+            (ReplyParentBody::Warning(_), Some(source)) => source
+                .restored_warning
+                .as_deref()
+                .map(ReplyParentBody::warning),
+            (ReplyParentBody::Text(_), Some(source)) => {
+                source.restored_text.as_deref().map(ReplyParentBody::plain)
+            }
+            _ => None,
+        }
+        .unwrap_or(self.body);
         let excerpt_emojis = if let Some(mut emojis) = self.mfm_emojis {
             emojis.retain(|emoji| names.contains(&emoji.name));
             emojis
         } else {
-            remote.map_or_else(Vec::new, |body| self.body.plain_emojis(&body.html_emojis))
+            remote.map_or_else(Vec::new, |source| body.plain_emojis(&source.html_emojis))
         };
         ReplyParentSummary::new(
             self.public_id.unwrap_or_else(|| note_path_id(&self.id)),
@@ -140,7 +155,7 @@ impl Source {
             author,
             self.created_at.to_rfc3339(),
             parse_visibility(&self.visibility),
-            self.body,
+            body,
             excerpt_emojis,
         )
     }

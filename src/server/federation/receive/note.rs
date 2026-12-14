@@ -1,5 +1,5 @@
-use super::{live, same_origin, FederatedActor, NOTE_HTML_BYTE_LIMIT, NOTE_HTML_WIDTH};
-use crate::models::compose::MAX_NOTE_BODY_CHARS;
+use super::{live, same_origin, FederatedActor};
+use crate::models::{compose::MAX_NOTE_BODY_CHARS, note_html::text};
 use crate::server::{
     direct,
     federation::{
@@ -26,20 +26,13 @@ diesel::define_sql_function! {
     fn federation_reply_uri(object: Jsonb) -> Nullable<Text>;
 }
 
-fn text_from_html(value: &str) -> anyhow::Result<String> {
-    ensure!(value.len() <= NOTE_HTML_BYTE_LIMIT, "content too large");
-    Ok(html2text::from_read(value.as_bytes(), NOTE_HTML_WIDTH)?
-        .trim_end()
-        .to_owned())
-}
-
 pub(super) fn content_warning(note: &Map<String, Value>) -> anyhow::Result<Option<String>> {
     note.get("summary")
         .and_then(Value::as_str)
         .filter(|summary| {
             !summary.trim().is_empty() || note.get("sensitive") == Some(&Value::Bool(true))
         })
-        .map(text_from_html)
+        .map(text::note)
         .transpose()
 }
 
@@ -55,7 +48,7 @@ pub(super) fn note_body(note: &Map<String, Value>) -> anyhow::Result<(String, bo
     match mfm {
         Some(text) => Ok((text.to_owned(), true)),
         None => Ok((
-            text_from_html(note.get("content").and_then(Value::as_str).unwrap_or(""))?,
+            text::note(note.get("content").and_then(Value::as_str).unwrap_or(""))?,
             false,
         )),
     }
@@ -379,6 +372,24 @@ mod tests {
     };
     use clap::Parser;
     use diesel_async::AsyncConnection;
+
+    #[test]
+    fn note_and_warning_share_plain_html_projection_without_rewriting_mfm() {
+        let mut note = json!({"content": "<s>지난 소식</s>", "summary": "<del>지난 소식</del>"});
+        let fields = note.as_object().unwrap();
+        assert_eq!(note_body(fields).unwrap(), ("지난 소식".into(), false));
+        assert_eq!(
+            content_warning(fields).unwrap().as_deref(),
+            Some("지난 소식")
+        );
+
+        note["source"] =
+            json!({"mediaType": note_content::MFM_MEDIA_TYPE, "content": "~~지난 소식~~"});
+        assert_eq!(
+            note_body(note.as_object().unwrap()).unwrap(),
+            ("~~지난 소식~~".into(), true)
+        );
+    }
 
     #[test]
     fn empty_summary_is_not_a_warning_unless_explicitly_sensitive() {

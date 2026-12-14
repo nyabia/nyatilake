@@ -14,7 +14,7 @@ const MAX_METADATA_BYTES: usize = 8 * 1024;
 
 impl HtmlBody {
     /// Copy only the bounded, static prefix of an already projected remote body.
-    pub fn quote_excerpt(&self, limit: usize) -> Self {
+    pub fn static_excerpt(&self, limit: usize) -> Self {
         Self {
             blocks: Budget::new(limit).html_blocks(&self.blocks, 0),
         }

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     api,
-    mfm_view::Mfm,
+    mfm_view::{HtmlBodyView, Mfm},
     models::{account::Account, profile_fields::ProfileField, relationships::Relationship},
 };
 use dioxus::prelude::*;
@@ -72,6 +72,7 @@ pub(super) fn ProfileLookupError(
 #[component]
 pub(super) fn ProfileHeader(
     user: Account,
+    bio_html: Option<crate::models::note_html::HtmlBody>,
     relationship: Option<Relationship>,
     #[props(default)] mention_media: crate::models::mentions::MentionMedia,
     profile_fields: Vec<ProfileField>,
@@ -113,7 +114,17 @@ pub(super) fn ProfileHeader(
             div { class: "profile-details",
                 div { class: "profile-top", Avatar { account: account.clone(), large: true } }
                 h1 { DisplayName { account: account.clone() } } p { class: "profile-username", "@{account.handle()}" }
-                if !account.bio.is_empty() { div { class: "profile-bio", if account.host.is_some() { "{account.bio}" } else { Mfm { text: account.bio, mention_media } } } }
+                if !account.bio.is_empty() {
+                    div { class: "profile-bio",
+                        if account.host.is_none() {
+                            Mfm { text: account.bio, mention_media }
+                        } else if let Some(body) = bio_html {
+                            HtmlBodyView { body }
+                        } else {
+                            "{account.bio}"
+                        }
+                    }
+                }
                 if let Some(welcome) = account.extension_properties.get(crate::models::account::FOLLOW_WELCOME).and_then(crate::models::account::follow_welcome) {
                     div { class: "profile-welcome", strong { {crate::ui::i18n::Message::FollowWelcomeTitle.text()} } p { "{welcome}" } }
                 }

@@ -6,7 +6,7 @@ use crate::{
     api::profile_extensions,
     contracts::profile_extensions::{Change, Editor, Field},
     extensions::PropertyKind,
-    models::account::ProfileImage,
+    models::account::{ProfileImage, MAX_BIO_CHARS},
 };
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -77,7 +77,7 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
                 }
                 div { class: "settings-field",
                     label { r#for: "bio", "소개" }
-                    textarea { id: "bio", rows: "3", value: "{bio}", maxlength: "500", readonly: busy(),
+                    textarea { id: "bio", rows: "3", value: "{bio}", maxlength: "{MAX_BIO_CHARS}", readonly: busy(),
                         oninput: move |event| { bio.set(event.value()); saved.set(false); }
                     }
                 }

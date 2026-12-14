@@ -7,7 +7,7 @@ use super::super::{
 };
 use crate::models::{
     emoji::{is_emoji_name, EmojiOccurrence},
-    note_html::{mentions::MentionTags, HtmlBlock, HtmlBody},
+    note_html::{mentions::MentionTags, text, HtmlBlock, HtmlBody},
 };
 use diesel::{
     dsl::{case_when, not},
@@ -35,6 +35,8 @@ struct NoteTags {
     content_type: Option<String>,
     object_uri: Option<String>,
     tags: Option<Value>,
+    legacy_warning: Option<String>,
+    warning_html: Option<String>,
 }
 
 async fn load(
@@ -46,6 +48,8 @@ async fn load(
     use notes as n;
     let raw = o::raw_json;
     let tags = || raw.retrieve_as_object("tag").nullable();
+    let legacy_pattern = format!("%{}%", text::LEGACY_STRIKE);
+    let legacy_warning = || n::cw.assume_not_null().like(&legacy_pattern);
     let project_content = || {
         not(n::is_mfm).or((!include_text)
             .into_sql::<Bool>()
@@ -71,12 +75,21 @@ async fn load(
             ),
             case_when(not(n::is_mfm), o::object_uri),
             tags(),
+            case_when(legacy_warning(), n::cw.assume_not_null()),
+            case_when(legacy_warning(), raw.retrieve_as_text("summary")),
         ))
         .load(conn)
         .await
 }
 
 impl NoteTags {
+    fn restored_text(&self) -> Option<String> {
+        if self.is_mfm {
+            return None;
+        }
+        text::restore(&self.text, self.html.as_deref()?)
+    }
+
     fn icons(&self, local: &Url) -> BTreeMap<String, Option<Url>> {
         let Ok(actor) = Url::parse(&self.actor_uri) else {
             return BTreeMap::new();
@@ -139,6 +152,8 @@ fn note_emoji<'a>(tag: &'a Value, actor: &Url, local: &Url) -> Option<(&'a str, 
 }
 
 pub(in crate::server) struct Resolved {
+    pub restored_text: Option<String>,
+    pub restored_warning: Option<String>,
     pub names: HashSet<String>,
     pub html_emojis: Vec<EmojiOccurrence>,
     /// Typed remote HTML for a visible note body; `None` keeps the plain-text rendering.
@@ -232,16 +247,23 @@ pub(in crate::server) async fn by_note(
             } else {
                 BTreeMap::new()
             };
+            let restored_text = row.restored_text();
+            let fallback = restored_text.as_deref().unwrap_or(&row.text);
+            let restored_warning = row
+                .legacy_warning
+                .as_deref()
+                .zip(row.warning_html.as_deref())
+                .and_then(|(stored, html)| text::restore(stored, html));
             let (html_emojis, body) = match &row.html {
                 _ if row.is_mfm => (Vec::new(), None),
                 Some(source) if display_html && row.object_uri.is_some() => {
-                    let plausible_source = row.text.rsplit_once("\n\n").is_some_and(|(_, tail)| {
+                    let plausible_source = fallback.rsplit_once("\n\n").is_some_and(|(_, tail)| {
                         !tail.is_empty() && !tail.contains('\n') && nyatilake_mfm::is_safe_url(tail)
                     });
                     let (html_emojis, quote_source) = if names.is_empty() && !plausible_source {
                         (Vec::new(), None)
                     } else {
-                        html::projection(source, &row.text, |name| names.contains(name))
+                        html::projection(source, fallback, |name| names.contains(name))
                     };
 
                     let body = row
@@ -260,7 +282,7 @@ pub(in crate::server) async fn by_note(
                     (html_emojis, body)
                 }
                 Some(source) => (
-                    html::occurrences(source, &row.text, |name| names.contains(name)),
+                    html::occurrences(source, fallback, |name| names.contains(name)),
                     None,
                 ),
                 None => (Vec::new(), None),
@@ -269,6 +291,8 @@ pub(in crate::server) async fn by_note(
                 row.id,
                 Resolved {
                     names,
+                    restored_text,
+                    restored_warning,
                     html_emojis,
                     body,
                     mfm_mention_urls,
@@ -415,7 +439,9 @@ async fn gate(id: &str, name: &str, local: &Url) -> Result<Option<Url>, StatusCo
         nyatilake_mfm::custom_emoji_names(&nyatilake_mfm::parse(&note.text)).contains(name)
     } else {
         note.html.as_deref().is_some_and(|source| {
-            !html::occurrences(source, &note.text, |token| token == name).is_empty()
+            let restored = note.restored_text();
+            let fallback = restored.as_deref().unwrap_or(&note.text);
+            !html::occurrences(source, fallback, |token| token == name).is_empty()
         })
     };
     if !present {
@@ -613,6 +639,8 @@ mod tests {
             html: None,
             content_type: None,
             object_uri: None,
+            legacy_warning: None,
+            warning_html: None,
             tags: Some(json!([
                 good,
                 emoji(

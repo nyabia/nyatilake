@@ -4,7 +4,10 @@ use super::super::schema::{
 };
 use super::super::{config, remote_cache};
 use super::{db, identity, instance, network, policy, public_key};
-use crate::models::account::ProfileImage;
+use crate::models::{
+    account::{ProfileImage, MAX_BIO_CHARS},
+    note_html::{text, HtmlBody},
+};
 use crate::server::accounts::UserRow;
 use anyhow::{anyhow, ensure};
 use diesel::{
@@ -303,32 +306,9 @@ fn verified_profile(person: &Person) -> (String, String) {
         .summary
         .as_ref()
         .and_then(serde_json::Value::as_str)
-        .map(profile_bio)
-        .unwrap_or_default()
-        .chars()
-        .take(500)
-        .collect();
+        .map(|summary| text::summary(summary, MAX_BIO_CHARS))
+        .unwrap_or_default();
     (display, bio)
-}
-
-// Remote summaries are ActivityPub HTML, but profile text displays escaped,
-// so store the plain text the reader should see; never hand remote HTML to
-// MFM. Literal plain text stays verbatim; anything markup-shaped goes
-// through the shared note projector.
-fn profile_bio(summary: &str) -> String {
-    let trimmed = summary.trim();
-    if !trimmed.contains('<') && !trimmed.contains('&') {
-        return trimmed.to_owned();
-    }
-    if trimmed.len() > super::receive::NOTE_HTML_BYTE_LIMIT {
-        return String::new();
-    }
-    // plain_no_decorate, not config::plain: the latter still emits **bold**
-    // annotations and link footnotes.
-    html2text::config::plain_no_decorate()
-        .string_from_read(trimmed.as_bytes(), super::receive::NOTE_HTML_WIDTH)
-        .map(|text| text.trim().to_owned())
-        .unwrap_or_default()
 }
 
 const PROFILE_IMAGE_MIMES: [&str; 5] = [
@@ -449,9 +429,7 @@ struct AssetRow {
     summary: Option<String>,
 }
 
-// Batched display projection under the account visibility filter. Details
-// backfill profiles stored before bio hydration and are skipped on the
-// avatar hot path. Callers skip empty id sets.
+// Skip the banner and summary on the batched avatar path.
 async fn asset_rows(
     conn: &mut AsyncPgConnection,
     account_ids: &[&str],
@@ -470,9 +448,7 @@ async fn asset_rows(
             raw.retrieve_as_object("icon").nullable(),
             case_when(details, raw.retrieve_as_object("image")),
             case_when(
-                details
-                    .and(accounts::bio.eq(""))
-                    .and(jsonb_typeof(raw.retrieve_as_object("summary")).eq("string")),
+                details.and(jsonb_typeof(raw.retrieve_as_object("summary")).eq("string")),
                 raw.retrieve_as_text("summary"),
             ),
         ))
@@ -509,17 +485,14 @@ async fn profile_image_source(
     }))
 }
 
-/// Adds display avatar/banner, and for pre-hydration actors a projected plain
-/// summary, to an already-visible remote account model. One lookup; local
-/// accounts and actors without validated images keep their stored profile.
+/// Project the stored Person only after the caller has checked profile visibility.
 pub(crate) async fn apply_remote_assets(
     conn: &mut AsyncPgConnection,
     viewer: Option<&str>,
     account: &mut crate::models::account::Account,
-) {
-    if account.host.is_none() {
-        return;
-    }
+) -> Option<HtmlBody> {
+    account.host.as_ref()?;
+    let mut bio_html = None;
     if let Some(row) = asset_rows(conn, &[&account.id], viewer, true)
         .await
         .into_iter()
@@ -529,10 +502,11 @@ pub(crate) async fn apply_remote_assets(
         let (avatar, banner) = images.display_urls(&account.id);
         account.avatar_url = avatar;
         account.banner_url = banner;
-        if account.bio.is_empty() {
-            if let Some(summary) = row.summary {
-                account.bio = profile_bio(&summary).chars().take(500).collect();
+        if let Some(summary) = row.summary {
+            if account.bio.is_empty() || account.bio.contains(text::LEGACY_STRIKE) {
+                account.bio = text::summary(&summary, MAX_BIO_CHARS);
             }
+            bio_html = HtmlBody::summary(summary.trim(), MAX_BIO_CHARS);
         }
     }
     super::super::extensions::avatar_decorations::project_remote(
@@ -541,6 +515,7 @@ pub(crate) async fn apply_remote_assets(
         std::iter::once(account),
     )
     .await;
+    bio_html
 }
 
 /// Sets the display avatar on already-visible remote accounts in one batched
@@ -792,7 +767,7 @@ pub async fn resolve_remote_actor_as(
     .await
     .map_err(db::internal)?;
     let mut account = row.account(following);
-    apply_remote_assets(&mut conn, Some(&user.id), &mut account).await;
+    let _ = apply_remote_assets(&mut conn, Some(&user.id), &mut account).await;
     Ok(account)
 }
 

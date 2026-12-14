@@ -3,7 +3,7 @@ use crate::models::{
     account::{Account, AvatarSubject},
     emoji::EmojiOccurrence,
     note::RenotePreview,
-    note_html::HtmlBody,
+    note_html::{text::LEGACY_STRIKE, HtmlBody},
     note_id::note_path_id,
 };
 use crate::server::{
@@ -89,13 +89,14 @@ pub(super) async fn load(
 
 impl Source {
     pub fn needs_remote_body(&self) -> bool {
-        !self.cw
-            && (self.excerpt.contains(':')
-                || (self.quoted
-                    && self
-                        .mfm_source
-                        .as_ref()
-                        .is_none_or(|text| text.contains([':', '@']))))
+        self.excerpt.contains(LEGACY_STRIKE)
+            || !self.cw
+                && (self.excerpt.contains(':')
+                    || (self.quoted
+                        && self
+                            .mfm_source
+                            .as_ref()
+                            .is_none_or(|text| text.contains([':', '@']))))
     }
 
     pub fn project(
@@ -107,6 +108,16 @@ impl Source {
         local_domain: &str,
         content: Option<&Content>,
     ) -> Projected {
+        let excerpt = remote
+            .and_then(|source| {
+                if self.cw {
+                    source.restored_warning.as_deref()
+                } else {
+                    source.restored_text.as_deref()
+                }
+            })
+            .map(|text| text.chars().take(LIMIT as usize).collect())
+            .unwrap_or(self.excerpt);
         let remote = remote.filter(|_| !self.cw);
         let mut html = if !self.quoted || self.cw {
             None
@@ -123,7 +134,7 @@ impl Source {
         } else {
             remote
                 .and_then(|r| r.body.as_ref())
-                .map(|body| body.quote_excerpt(LIMIT as usize))
+                .map(|body| body.static_excerpt(LIMIT as usize))
         };
         let literal_leaves = html
             .as_mut()
@@ -144,13 +155,13 @@ impl Source {
                     .into_iter()
                     .flat_map(|r| &r.html_emojis)
                     .filter(|emoji| {
-                        self.excerpt
+                        excerpt
                             .get(emoji.start..)
                             .is_some_and(|tail| tail.starts_with(&emoji.token()))
                     })
                     .cloned()
                     .collect();
-                (self.excerpt, emojis)
+                (excerpt, emojis)
             });
         let content = content.filter(|_| !self.cw);
         Projected {

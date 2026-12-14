@@ -395,8 +395,6 @@ pub(super) fn audience(value: &Value, followers: Option<&Url>) -> anyhow::Result
     ensure!(!to.is_empty() || !cc.is_empty(), "missing audience");
     Ok("specified")
 }
-pub(in crate::server) const NOTE_HTML_BYTE_LIMIT: usize = 100_000;
-pub(in crate::server) const NOTE_HTML_WIDTH: usize = 10_000;
 
 async fn announce(
     conn: &mut AsyncPgConnection,

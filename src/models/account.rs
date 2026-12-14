@@ -5,6 +5,8 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub const MAX_BIO_CHARS: usize = 500;
+
 /// One `:shortcode:` a display name may render as an image, with the URL the
 /// client should load. Every browser projection is a same-origin route on this
 /// instance that rechecks visibility when it serves the bytes
@@ -110,6 +112,8 @@ pub struct ProfileView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<ShareMetadata>,
     pub user: Account,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio_html: Option<super::note_html::HtmlBody>,
     #[serde(default)]
     pub relationship: Option<Relationship>,
     pub notes: FeedPage,

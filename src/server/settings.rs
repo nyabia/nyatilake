@@ -7,7 +7,7 @@ use super::{
     schema::{account_appearance, accounts, media, site_settings},
 };
 use crate::models::{
-    account::Account,
+    account::{Account, MAX_BIO_CHARS},
     feed::FeedKind,
     membership::AccountMediaQuota,
     note::Visibility,
@@ -425,7 +425,7 @@ async fn update_fields(
     auth::ensure_local_actor(&user)?;
     let profile = profile.map(|(name, bio)| (name.trim(), bio));
     if profile.is_some_and(|(name, bio)| {
-        name.is_empty() || name.chars().count() > 50 || bio.chars().count() > 500
+        name.is_empty() || name.chars().count() > 50 || bio.chars().count() > MAX_BIO_CHARS
     }) {
         return Err(auth::error(
             400,

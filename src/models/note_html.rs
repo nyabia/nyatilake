@@ -1,4 +1,4 @@
-//! Typed projection of remote HTML note bodies.
+//! Typed projection of remote HTML notes and profile summaries.
 //!
 //! Remote notes keep their original ActivityPub `content` HTML. Display does not run that
 //! HTML through MFM and never injects it raw: the server parses it once with the html5ever
@@ -13,6 +13,8 @@ pub(crate) mod mentions;
 #[cfg(feature = "server")]
 mod quote_excerpt;
 mod quote_literals;
+#[cfg(feature = "server")]
+pub(crate) mod text;
 #[cfg(feature = "server")]
 use super::emoji::{is_emoji_name, local_emoji_name, visit_emoji_shortcodes};
 #[cfg(feature = "server")]
@@ -200,6 +202,25 @@ impl HtmlBody {
         verified: impl Fn(&str) -> bool,
         mentions: &MentionTags,
     ) -> Option<Self> {
+        Self::project(html, Some(base), verified, mentions)
+    }
+
+    /// Summaries keep formatting but have no verified links, mentions or emoji.
+    pub(crate) fn summary(html: &str, limit: usize) -> Option<Self> {
+        if !html.contains('<') {
+            return None;
+        }
+        let body = Self::project(html, None, |_| false, &MentionTags::default())?;
+        let excerpt = body.static_excerpt(limit);
+        (!excerpt.blocks.is_empty()).then_some(excerpt)
+    }
+
+    fn project(
+        html: &str,
+        base: Option<&url::Url>,
+        verified: impl Fn(&str) -> bool,
+        mentions: &MentionTags,
+    ) -> Option<Self> {
         if html.is_empty() || html.len() > MAX_HTML_BYTES {
             return None;
         }
@@ -238,7 +259,7 @@ use scraper::Node;
 
 #[cfg(feature = "server")]
 struct Projector<'a> {
-    base: &'a url::Url,
+    base: Option<&'a url::Url>,
     verified: &'a dyn Fn(&str) -> bool,
     mentions: &'a MentionTags,
     budget: usize,
@@ -348,7 +369,9 @@ impl Projector<'_> {
                     self.spend(1)?;
                     text.push_str(value);
                 }
-                Node::Element(_) => queue.extend(child.children().rev()),
+                Node::Element(el) if !DROPPED.contains(&el.name()) => {
+                    queue.extend(child.children().rev())
+                }
                 _ => {}
             }
         }
@@ -536,7 +559,7 @@ impl Projector<'_> {
         if href.trim().is_empty() || href.len() > MAX_LINK_BYTES {
             return None;
         }
-        let url = self.base.join(href).ok()?;
+        let url = self.base?.join(href).ok()?;
         nyatilake_mfm::is_safe_url(url.as_str()).then_some(url)
     }
 

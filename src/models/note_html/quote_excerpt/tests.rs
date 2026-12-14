@@ -44,7 +44,7 @@ fn renders_one_repository_link_followed_by_the_original_paragraph() {
     };
 
     // The retained HTML, not its reference-style plain-text conversion, is the source.
-    assert_eq!(remote.quote_excerpt(280), expected);
+    assert_eq!(remote.static_excerpt(280), expected);
     assert_eq!(
         mfm(&format!("[{repo}]({repo})\n\n{message}"), 280),
         expected
@@ -63,7 +63,7 @@ fn clips_multibyte_text_and_code_at_the_visible_character_boundary() {
             HtmlInline::Code("🐈".into()),
         ])],
     };
-    assert_eq!(remote.quote_excerpt(280), expected);
+    assert_eq!(remote.static_excerpt(280), expected);
     assert_eq!(
         mfm(&format!("**{prefix}**`🐈:cat:`\n\nnot reached"), 280),
         expected
@@ -85,7 +85,7 @@ fn retains_typed_html_structure_and_suppresses_unsafe_links() {
         HtmlBlock::Source { url: source.into() },
     ]);
     assert_eq!(
-        remote.quote_excerpt(280).blocks,
+        remote.static_excerpt(280).blocks,
         vec![
             HtmlBlock::List {
                 ordered: true,
@@ -120,7 +120,7 @@ fn empty_items_and_wrappers_cannot_make_a_large_excerpt() {
         },
     ];
     blocks.push(paragraph(vec![HtmlInline::Text("unvisited".into())]));
-    assert_eq!(HtmlBody { blocks }.quote_excerpt(280).blocks, vec![first]);
+    assert_eq!(HtmlBody { blocks }.static_excerpt(280).blocks, vec![first]);
 
     let mut wrappers = "start ".to_owned();
     for _ in 0..MAX_VISITED {
@@ -151,7 +151,7 @@ fn bounds_link_metadata_separately_from_short_labels() {
     let excerpt = HtmlBody {
         blocks: vec![paragraph(children)],
     }
-    .quote_excerpt(280);
+    .static_excerpt(280);
     let mut expected = vec![HtmlInline::Verbatim("go".into())];
     expected.extend(std::iter::repeat_n(link, count));
     expected.push(HtmlInline::Verbatim("go".into()));

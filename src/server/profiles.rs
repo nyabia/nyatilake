@@ -147,7 +147,8 @@ pub async fn profile_as(
     let mut profile_user = user.account(relationship.as_ref().is_some_and(|r| r.following));
     // Remote actors render avatar/banner straight from their stored Person;
     // one lookup here, never per feed author.
-    super::federation::actor::apply_remote_assets(&mut conn, viewer, &mut profile_user).await;
+    let bio_html =
+        super::federation::actor::apply_remote_assets(&mut conn, viewer, &mut profile_user).await;
     super::emojis::name::apply(&mut conn, std::iter::once(&mut profile_user))
         .await
         .map_err(db::internal)?;
@@ -169,6 +170,7 @@ pub async fn profile_as(
     Ok(ProfileView {
         share: share::profile(&profile_user, viewer),
         user: profile_user,
+        bio_html,
         relationship,
         notes,
         pinned_notes,

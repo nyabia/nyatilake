@@ -2,7 +2,7 @@ use crate::server::{db, emojis, note_access::visible_notes};
 use crate::{
     models::{
         emoji::is_emoji_name,
-        note_html::HtmlBlock,
+        note_html::{text::LEGACY_STRIKE, HtmlBlock},
         note_id::note_path_id,
         notifications::{NotificationBody, NotificationNote},
     },
@@ -82,7 +82,10 @@ pub(super) async fn batch(
     let remote_ids: Vec<_> = subjects
         .iter()
         .zip(&candidates)
-        .filter(|(subject, names)| subject.cw.is_none() && (!subject.is_mfm || !names.is_empty()))
+        .filter(|(subject, names)| match &subject.cw {
+            Some(cw) => cw.contains(LEGACY_STRIKE),
+            None => !subject.is_mfm || !names.is_empty(),
+        })
         .filter(|(subject, _)| !author_display[&subject.author_id].0)
         .map(|(subject, _)| subject.id.as_str())
         .collect();
@@ -123,7 +126,11 @@ impl Subject {
     ) -> (String, NotificationNote) {
         let public_id = self.misskey_id.unwrap_or_else(|| note_path_id(&self.id));
         let body = if let Some(title) = self.cw {
-            NotificationBody::Warning(title)
+            NotificationBody::Warning(
+                source
+                    .and_then(|body| body.restored_warning)
+                    .unwrap_or(title),
+            )
         } else if self.is_mfm {
             names.retain(|name| {
                 if local {
@@ -164,6 +171,9 @@ fn plain_or_html_body(
             body.blocks
                 .retain(|block| !matches!(block, HtmlBlock::Source { .. }));
             return NotificationBody::Html(body);
+        }
+        if let Some(restored) = source.restored_text {
+            text = restored;
         }
         if let Some((plain, _)) = text
             .rsplit_once("\n\n")
@@ -237,6 +247,8 @@ mod tests {
             }])],
         };
         let source = emojis::body::Resolved {
+            restored_text: None,
+            restored_warning: None,
             names: HashSet::from(["nyan".into()]),
             html_emojis: Vec::new(),
             body: Some(HtmlBody {
