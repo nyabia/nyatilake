@@ -73,15 +73,11 @@
     margin:0;
     background:var(--bg);
     color:var(--ink);
+    font-size:1rem;
     line-height:1.6;
   }
   button,input,textarea,select {
     font:inherit;
-  }
-  @media (width <= 47.5em) {
-    body { font-size:0.9375rem; }
-    /* Keep the original input size to avoid focus zoom in mobile Safari. */
-    input,textarea,select { font-size:1rem; }
   }
   button,a,input,textarea,select {
     -webkit-tap-highlight-color:transparent;
