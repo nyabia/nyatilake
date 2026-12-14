@@ -1,4 +1,4 @@
-use super::Message;
+use super::{note_attachments::DownloadLink, Message};
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronLeft, ChevronRight, ExternalLink, ZoomIn, ZoomOut, X};
 use std::rc::Rc;
@@ -344,7 +344,7 @@ pub(in crate::ui) fn ImageViewer(
                 }
                 button { r#type: "button", disabled: zoom() + 1 == ZOOM.len(), aria_label: Message::ImageZoomIn.text(), title: Message::ImageZoomIn.text(), onclick: move |_| resize.call(1), ZoomIn {} }
                 if let Some(download_url) = download_url {
-                    a { href: download_url, download: "", rel: "noopener noreferrer", {Message::ImageDownload.text()} }
+                    DownloadLink { key: "{index}", direct: download_url == url, href: download_url, {Message::ImageDownload.text()} }
                 }
                 a { href: url, target: "_blank", rel: "noopener noreferrer", aria_label: Message::ImageNewTab.text(), title: Message::ImageNewTab.text(), ExternalLink {} span { {Message::ImageNewTab.text()} } }
                 button { r#type: "button", autofocus: true, aria_label: Message::ImageClose.text(), title: Message::ImageClose.text(), onclick: move |_| close.call(()), X {} span { {Message::ImageClose.text()} } }

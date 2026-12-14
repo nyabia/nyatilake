@@ -69,8 +69,6 @@ pub struct Config {
     /// Timeline preview output cap for every note attachment.
     #[arg(long, env = "NOTE_ATTACHMENT_PREVIEW_MAX_BYTES", default_value_t = 512 * 1024)]
     pub note_attachment_preview_max_bytes: u64,
-    #[arg(long, env = "MISSKEY_EMOJI_PROXY_PATH")]
-    pub misskey_emoji_proxy_path: Option<String>,
     #[arg(long, env = "SESSION_DAYS", default_value_t = 30)]
     pub session_days: i64,
     #[arg(long = "default-quota-bytes", env = "MEDIA_QUOTA_BYTES", value_parser = clap::value_parser!(i64).range(0..), hide = true)]
@@ -250,11 +248,6 @@ impl Config {
             "S3_PREFIX must be a relative object prefix with plain path segments"
         );
         anyhow::ensure!(self.outbox_limit > 0, "OUTBOX_LIMIT must be positive");
-        if let Some(path) = &self.misskey_emoji_proxy_path {
-            anyhow::ensure!(path.starts_with('/') && path[1..].split('/').all(|part|
-                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'))),
-                "MISSKEY_EMOJI_PROXY_PATH must be an absolute path on this instance, such as /legacy-emoji-proxy");
-        }
         if self.federation_enabled && self.federation_test_origins.is_empty() {
             anyhow::ensure!(
                 public.scheme() == "https",

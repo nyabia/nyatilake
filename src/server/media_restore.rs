@@ -183,8 +183,8 @@ async fn activate(
             let width = original.dimensions.map(|(w, _)| w);
             let height = original.dimensions.map(|(_, h)| h);
             original.store(&key).await?;
-            // A restored original is not reprocessed; it doubles as the viewer
-            // and the timeline preview until a fresh upload creates both.
+            // Preserve the legacy object key even when the bytes are not WebP.
+            // The timeline uses the original; there is no separate preview.
             diesel::insert_into(schema::media::table)
                 .values((
                     schema::media::id.eq(&t.target_id),

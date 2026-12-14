@@ -536,14 +536,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    federation_media_grants (note_id, account_id) {
-        note_id -> Text,
-        account_id -> Text,
-        secret -> Bytea,
-    }
-}
-
-diesel::table! {
     federation_actors (account_id) {
         account_id -> Text,
         actor_uri -> Text,
@@ -792,14 +784,6 @@ diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, misskey_emoji
 diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, misskey_profile_assets);
 diesel::allow_tables_to_appear_in_same_query!(media, misskey_note_attachments);
 diesel::allow_tables_to_appear_in_same_query!(media, misskey_profile_assets);
-diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, accounts);
-diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, notes);
-diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, media);
-diesel::allow_tables_to_appear_in_same_query!(
-    federation_media_grants,
-    federation_object_recipients
-);
-diesel::allow_tables_to_appear_in_same_query!(federation_media_grants, federation_actors);
 
 diesel::table! {
     federation_quote_grants (quote_id) {

@@ -48,6 +48,8 @@ NyatiLake는 다른 서버와 WebFinger와 ActivityPub으로 통신합니다. �
 
 원격 서버 아이콘은 워커가 미리 받아 두며, 사본을 읽을 수 없으면 서버별 대체 아이콘을 표시합니다. 이미 받은 Misskey 인용이 링크로만 남았다면 운영자가 [해당 글 하나의 인용 원문을 다시 확인](docs/federation-support.md#인용-원문-다시-확인)할 수 있습니다.
 
+**첨부 링크를 공유하면 링크를 받은 사람도 파일을 열 수 있습니다.** 팔로워 한정·지정 공개 글과 게시 전 첨부도 마찬가지입니다. 글 자체는 공개 범위에 따라 보여 줍니다. 운영자는 파일을 [앱으로 전달하거나 공개 S3 주소로 제공](docs/trial-instance.md#미디어-전달-방식)할 수 있습니다.
+
 ## 로컬에서 실행하기
 
 Rust stable과 `wasm32-unknown-unknown` 타깃, Dioxus CLI `0.7.10`(`dx`), `just`, Docker Compose, PostgreSQL 클라이언트 라이브러리(`libpq`)가 필요합니다.

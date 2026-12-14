@@ -135,7 +135,7 @@ pub(super) async fn web_note(id: &str) -> Response {
 
 async fn render_note(conn: &mut AsyncPgConnection, n: &Note) -> Result<Value, StatusCode> {
     let id = &n.id;
-    let (attachments, sensitive) = super::outgoing::attachments(conn, id, &n.visibility)
+    let (attachments, sensitive) = super::outgoing::attachments(conn, id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let context = super::context::note_context(

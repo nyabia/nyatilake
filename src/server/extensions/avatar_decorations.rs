@@ -181,19 +181,14 @@ async fn image_response(
     {
         return Err(denied);
     }
-    let viewer = auth::current_user_from_headers(headers)
-        .await
-        .map_err(|_| internal)?
-        .map(|user| user.id);
     let mut conn = db::connection().await.map_err(|_| internal)?;
     let access = active(&mut conn).await.map_err(|_| internal)?;
     if access.peers.is_empty() {
         return Err(denied);
     }
-    let Some(origins) =
-        remote::visible_asset(&mut conn, &access, viewer.as_deref(), account, version)
-            .await
-            .map_err(|_| internal)?
+    let Some(origins) = remote::asset_origins(&mut conn, &access, account, version)
+        .await
+        .map_err(|_| internal)?
     else {
         return Err(denied);
     };

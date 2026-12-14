@@ -26,11 +26,16 @@ fn profile_image(user: &Account) -> String {
 }
 
 fn metadata(title: String, description: &str, image: String) -> ShareMetadata {
-    let origin = crate::server::config().public_url.trim_end_matches('/');
+    let image = if image.starts_with('/') {
+        let origin = crate::server::config().public_url.trim_end_matches('/');
+        format!("{origin}{image}")
+    } else {
+        image
+    };
     ShareMetadata {
         title: short(&title, 140),
         description: short(description, 160),
-        image: format!("{origin}{image}"),
+        image,
     }
 }
 
@@ -59,10 +64,7 @@ pub(super) fn note(note: &Note, viewer: Option<&str>) -> Option<ShareMetadata> {
                         "image/jpeg" | "image/png" | "image/webp"
                     )
             })
-            .find_map(|a| {
-                (a.preview_url.is_some() && crate::server::media::valid_media_id(&a.id))
-                    .then(|| format!("/media/{}/preview", a.id))
-            })
+            .find_map(|a| a.preview_url.clone())
     } else {
         None
     };

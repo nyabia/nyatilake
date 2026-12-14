@@ -263,6 +263,53 @@ pub(super) async fn verify_shared_audience(origin: &str) {
         .unwrap();
     assert!(!permitted(&personal).await.unwrap());
 
+    // Restricted deliveries remain contingent on the original recipient's
+    // current relationship and current personal inbox, independently of media.
+    use crate::server::schema::{federation_actors, misskey_note_recipients};
+    let direct = delivery_job(
+        &mut conn,
+        &identity::create_uri("fanout-direct", None),
+        &format!("{origin}/fanout/262"),
+    )
+    .await;
+    assert!(permitted(&direct).await.unwrap());
+    diesel::delete(
+        misskey_note_recipients::table
+            .filter(misskey_note_recipients::note_id.eq("fanout-direct"))
+            .filter(misskey_note_recipients::account_id.eq("peer-262")),
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert!(!permitted(&direct).await.unwrap());
+    fixtures::insert_misskey_recipients(&mut conn, "fanout-direct", &["peer-262"])
+        .await
+        .unwrap();
+    diesel::update(federation_actors::table.find("peer-262"))
+        .set(federation_actors::inbox_uri.eq(format!("{origin}/moved/262")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert!(!permitted(&direct).await.unwrap());
+    diesel::update(federation_actors::table.find("peer-262"))
+        .set(federation_actors::inbox_uri.eq(format!("{origin}/fanout/262")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert!(permitted(&direct).await.unwrap());
+
+    let followers = delivery_job(
+        &mut conn,
+        &identity::create_uri("fanout-followers", None),
+        &format!("{origin}/fanout/4"),
+    )
+    .await;
+    assert!(permitted(&followers).await.unwrap());
+    fixtures::delete_followers(&mut conn, "sender", &["peer-4"])
+        .await
+        .unwrap();
+    assert!(!permitted(&followers).await.unwrap());
+
     outgoing::enqueue_note_deleted(&mut conn, "fanout-grouped")
         .await
         .unwrap();

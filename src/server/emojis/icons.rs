@@ -1,7 +1,4 @@
-use super::{
-    storage::{archive, local_asset},
-    IconQuery,
-};
+use super::{storage::local_asset, IconQuery};
 use crate::{
     models::emoji::is_emoji_name,
     server::{
@@ -124,38 +121,6 @@ pub async fn legacy_icon(
     let badge = query.badge.is_some();
     let still = query.r#static.is_some();
 
-    if let Some(prefix) = config().misskey_emoji_proxy_path.as_deref() {
-        let mut conn = db::connection()
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if let Some(archive) = archive(&mut conn, name)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        {
-            let mut args = url::form_urlencoded::Serializer::new(String::new());
-            args.append_pair("url", &archive.icon_url);
-            if badge {
-                args.append_pair("badge", "1");
-            } else {
-                args.append_pair("emoji", "1");
-                if still {
-                    args.append_pair("static", "1");
-                }
-            }
-
-            let suffix = if badge { "emoji.png" } else { "emoji.webp" };
-            let location = format!("{prefix}/{suffix}?{}", args.finish());
-            return Ok((
-                StatusCode::MOVED_PERMANENTLY,
-                [
-                    (header::LOCATION, location),
-                    (header::CACHE_CONTROL, FIXED_ICON_CACHE.to_owned()),
-                ],
-            )
-                .into_response());
-        }
-    }
-
     let (mime, key) = local_asset(name).await?;
     if config().uses_public_media() {
         // These originals already match the legacy untransformed response.
@@ -165,15 +130,14 @@ pub async fn legacy_icon(
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE);
         }
         let scope = format!("legacy-emoji-v1/{}", legacy_rendition(still, badge));
-        let rendition =
-            remote_cache::get_or_fill(&scope, &key, remote_cache::Visibility::Public, async {
-                let rendition = load_legacy_image(&key, mime, still, badge).await?;
-                if local_asset(name).await?.1 != key {
-                    return Err(StatusCode::NOT_FOUND);
-                }
-                Ok(rendition)
-            })
-            .await?;
+        let rendition = remote_cache::get_or_fill(&scope, &key, async {
+            let rendition = load_legacy_image(&key, mime, still, badge).await?;
+            if local_asset(name).await?.1 != key {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            Ok(rendition)
+        })
+        .await?;
         if local_asset(name).await?.1 != key {
             return Err(StatusCode::NOT_FOUND);
         }
@@ -389,11 +353,9 @@ pub async fn remote_icon(
         return Err(StatusCode::NOT_FOUND);
     }
     drop(conn);
-    // Reaction icons back public posts: safe to publish anonymously.
     let cached = remote_cache::get_or_fill(
         &format!("reaction/{id}"),
         url.as_str(),
-        remote_cache::Visibility::Public,
         fetch_remote_icon(url.clone()),
     )
     .await?;

@@ -2,7 +2,7 @@ use super::super::note_access::profile_media_visible;
 use super::super::schema::{
     accounts, federation_actors, federation_local_keys, federation_site_profiles,
 };
-use super::super::{auth, config, remote_cache};
+use super::super::{config, remote_cache};
 use super::{db, identity, instance, network, policy, public_key};
 use crate::models::account::ProfileImage;
 use crate::server::accounts::UserRow;
@@ -439,33 +439,19 @@ impl RemoteProfileImages {
             show("banner", self.banner.as_ref()),
         )
     }
-
-    fn into_slot(self, slot: ProfileImage) -> Option<Url> {
-        match slot {
-            ProfileImage::Avatar => self.avatar,
-            ProfileImage::Banner => self.banner,
-        }
-    }
 }
 
 #[derive(Queryable)]
 struct AssetRow {
     account_id: String,
-    actor_uri: String,
     icon: Option<serde_json::Value>,
     image: Option<serde_json::Value>,
     summary: Option<String>,
 }
 
-// Remote actors only; mirrors the profile page rules for suspended accounts,
-// blocked domains, guest modes and mutual blocks. Shared by the profile
-// hydration hook, the proxy route and the timeline batch so all enforce the
-// same visibility over any set of account ids. Details backfill profiles
-// stored before bio hydration and are skipped on the avatar hot path.
-
-// One query for any set of account ids under the shared visibility filter.
-// Empty id sets must be skipped by the caller so local-only pages pay
-// nothing.
+// Batched display projection under the account visibility filter. Details
+// backfill profiles stored before bio hydration and are skipped on the
+// avatar hot path. Callers skip empty id sets.
 async fn asset_rows(
     conn: &mut AsyncPgConnection,
     account_ids: &[&str],
@@ -481,7 +467,6 @@ async fn asset_rows(
         .filter(profile_media_visible(viewer))
         .select((
             federation_actors::account_id,
-            federation_actors::actor_uri,
             raw.retrieve_as_object("icon").nullable(),
             case_when(details, raw.retrieve_as_object("image")),
             case_when(
@@ -496,22 +481,32 @@ async fn asset_rows(
         .unwrap_or_default()
 }
 
-async fn asset_row(
+async fn profile_image_source(
     conn: &mut AsyncPgConnection,
-    account_id: &str,
-    viewer: Option<&str>,
-) -> Option<(String, RemoteProfileImages, Option<String>)> {
-    asset_rows(conn, &[account_id], viewer, true)
+    account: &str,
+    slot: ProfileImage,
+) -> QueryResult<Option<(String, Url)>> {
+    let field = match slot {
+        ProfileImage::Avatar => "icon",
+        ProfileImage::Banner => "image",
+    };
+    let row = federation_actors::table
+        .inner_join(accounts::table)
+        .filter(federation_actors::account_id.eq(account))
+        .filter(accounts::host.is_not_null())
+        .select((
+            federation_actors::actor_uri,
+            federation_actors::raw_json
+                .retrieve_as_object(field)
+                .nullable(),
+        ))
+        .first::<(String, Option<serde_json::Value>)>(conn)
         .await
-        .into_iter()
-        .next()
-        .map(|row| {
-            (
-                row.actor_uri,
-                profile_images_from(row.icon.as_ref(), row.image.as_ref()),
-                row.summary,
-            )
-        })
+        .optional()?;
+    Ok(row.and_then(|(actor, value)| {
+        validated_image(value.as_ref(), &config().federation_test_origins)
+            .map(|source| (actor, source))
+    }))
 }
 
 /// Adds display avatar/banner, and for pre-hydration actors a projected plain
@@ -525,12 +520,17 @@ pub(crate) async fn apply_remote_assets(
     if account.host.is_none() {
         return;
     }
-    if let Some((_, images, summary)) = asset_row(conn, &account.id, viewer).await {
+    if let Some(row) = asset_rows(conn, &[&account.id], viewer, true)
+        .await
+        .into_iter()
+        .next()
+    {
+        let images = profile_images_from(row.icon.as_ref(), row.image.as_ref());
         let (avatar, banner) = images.display_urls(&account.id);
         account.avatar_url = avatar;
         account.banner_url = banner;
         if account.bio.is_empty() {
-            if let Some(summary) = summary {
+            if let Some(summary) = row.summary {
                 account.bio = profile_bio(&summary).chars().take(500).collect();
             }
         }
@@ -692,19 +692,13 @@ async fn profile_media_response(
     {
         return denied;
     }
-    let viewer = match auth::current_user_from_headers(&headers).await {
-        Ok(user) => user.map(|user| user.id),
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
     let Ok(mut conn) = db::connection().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Some((actor_uri, images, _)) = asset_row(&mut conn, &account, viewer.as_deref()).await
-    else {
-        return denied;
-    };
-    let Some(url) = images.into_slot(slot) else {
-        return denied;
+    let (actor_uri, url) = match profile_image_source(&mut conn, &account, slot).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return denied,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     if !policy::allowed(&mut conn, &url, false)
         .await
@@ -729,37 +723,27 @@ async fn profile_media_response(
         else {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         };
-        fetch_profile_image(&url, &actor_uri, "image/*", permit).await
+        let upload = fetch_profile_image(&url, &actor_uri, "image/*", permit).await?;
+        // Publishing a fill must not resurrect a replaced slot or a source
+        // the instance can no longer contact.
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        let mut conn = db::connection().await.map_err(|_| unavailable)?;
+        let current = profile_image_source(&mut conn, &account, slot)
+            .await
+            .map_err(|_| unavailable)?;
+        if !current.is_some_and(|(actor, source)| actor == actor_uri && source == url)
+            || !policy::allowed(&mut conn, &url, false)
+                .await
+                .map_err(|_| unavailable)?
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(upload)
     };
-    let cached = match super::super::remote_cache::get_or_fill(
-        &scope,
-        url.as_str(),
-        // Avatars and banners decorate public posts: safe to publish.
-        super::super::remote_cache::Visibility::Public,
-        fill,
-    )
-    .await
-    {
+    let cached = match remote_cache::get_or_fill(&scope, url.as_str(), fill).await {
         Ok(cached) => cached,
         Err(status) => return status.into_response(),
     };
-    // Deliver only while this exact slot still resolves to this URL for this
-    // viewer on an allowed host; a move, hide or block during the fill 404s.
-    let mut conn = match db::connection().await {
-        Ok(conn) => conn,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
-    let same = asset_row(&mut conn, &account, viewer.as_deref())
-        .await
-        .is_some_and(|(_, images, _)| images.into_slot(slot).as_ref() == Some(&url));
-    let deliverable = same
-        && policy::allowed(&mut conn, &url, false)
-            .await
-            .unwrap_or(false);
-    drop(conn);
-    if !deliverable {
-        return denied;
-    }
     cached
         .respond(&headers)
         .await
@@ -935,6 +919,95 @@ mod tests {
             RemoteProfileImages::default().display_urls("a"),
             (None, None)
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL and S3 test bucket via S3_*; run alone"]
+    async fn cached_avatar_read_does_not_expose_hidden_account_in_projections() {
+        use super::super::super::{config::Config, media, CONFIG};
+        use clap::Parser;
+        use dioxus::server::axum::body::to_bytes;
+
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        let config =
+            Config::parse_from(["test", "--database-url", &database, "--federation-enabled"]);
+        let public_base = config.s3_public_base_url.0.clone();
+        assert!(CONFIG.set(config).is_ok());
+        db::migrate(database.clone(), None).await.unwrap();
+        db::init_pool(&database, 2).await.unwrap();
+        media::initialize().await.unwrap();
+
+        let account = Uuid::now_v7().simple().to_string();
+        let source = "https://peer.example/avatar.png";
+        let mut conn = db::connection().await.unwrap();
+        diesel::insert_into(accounts::table)
+            .values((
+                accounts::id.eq(&account),
+                accounts::username.eq(&account),
+                accounts::display_name.eq(&account),
+                accounts::password_hash.eq("!"),
+                accounts::host.eq("peer.example"),
+                accounts::is_suspended.eq(true),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(federation_actors::table)
+            .values((
+                federation_actors::account_id.eq(&account),
+                federation_actors::actor_uri.eq(format!("https://peer.example/{account}")),
+                federation_actors::inbox_uri.eq("https://peer.example/inbox"),
+                federation_actors::raw_json.eq(json!({"icon": image(source)})),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        drop(conn);
+
+        assert_eq!(
+            cached_avatar(Path(account.clone()), HeaderMap::new())
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        let upload = media::process_upload(
+            include_bytes!("../../../assets/pwa/icon-192.png").to_vec(),
+            256,
+            1 << 20,
+        )
+        .unwrap();
+        let expected = upload.bytes.clone();
+        remote_cache::get_or_fill(&format!("profile/{account}"), source, async { Ok(upload) })
+            .await
+            .unwrap();
+
+        let response = cached_avatar(Path(account.clone()), HeaderMap::new()).await;
+        if let Some(base) = public_base {
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+            let location = response.headers()["location"].to_str().unwrap();
+            assert!(location.starts_with(base.as_str()));
+            assert!(!location.contains('?'));
+        } else {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                to_bytes(response.into_body(), 1 << 20)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                expected.as_slice()
+            );
+        }
+
+        let mut conn = db::connection().await.unwrap();
+        assert!(cached_avatar_urls(&mut conn, None, &[&account])
+            .await
+            .unwrap()
+            .is_empty());
+        diesel::delete(accounts::table.find(&account))
+            .execute(&mut conn)
+            .await
+            .unwrap();
     }
 
     #[test]

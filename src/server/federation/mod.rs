@@ -17,7 +17,6 @@ mod note_content;
 pub mod outgoing;
 pub(in crate::server) mod peer;
 pub(super) mod policy;
-pub(crate) mod private_media;
 mod profile_fields;
 pub(super) mod properties;
 pub mod public;

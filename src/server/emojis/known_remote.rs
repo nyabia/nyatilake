@@ -3,7 +3,7 @@
 //! `Emoji` tags, grouped by canonical `(host, name)` by a database trigger.
 //! Listing stays database-only. An explicit detail may look up the license
 //! at the source peer; previews use separate same-origin routes and the
-//! restricted managed cache.
+//! managed cache.
 
 mod attribution;
 
@@ -368,17 +368,12 @@ fn safe_image_url(raw: &str) -> Option<Url> {
         .then_some(url)
 }
 
-/// Lazy same-origin preview: administrators only, the stored source only, and
-/// the managed sanitized cache in front of any peer fetch.
+/// Lazy same-origin preview of the stored source via the managed sanitized cache.
 pub async fn preview(
     Path((host, name)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let admin = auth::current_user_from_headers(&headers)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .is_some_and(|user| user.is_admin);
-    if !admin || !is_emoji_name(&name) {
+    if !is_emoji_name(&name) {
         return Err(StatusCode::NOT_FOUND);
     }
     let Some(host) = clean_host(&host) else {
@@ -401,11 +396,9 @@ pub async fn preview(
         return Err(StatusCode::NOT_FOUND);
     }
     drop(conn);
-    // Admin-only viewing: restricted cohort, streamed through the app.
     let cached = super::super::remote_cache::get_or_fill(
         &format!("known-remote/{key}"),
         url.as_str(),
-        super::super::remote_cache::Visibility::Restricted,
         super::fetch_remote_icon(url.clone()),
     )
     .await?;

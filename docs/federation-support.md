@@ -33,7 +33,7 @@
 
 actor 조회([actor.rs `verify_person`](../src/server/federation/actor.rs))는 `Person`·`Service`·`Application`·`Group`·`Organization`을 같은 일반 계정으로 보관한다. `Group`·`Organization`에 포럼·중재 같은 별도 제품 의미를 붙이지는 않는다.
 
-원격 첨부는 글을 받을 때 파일까지 내려받지 않는다. 현재 [원격 첨부 GET](../src/server/federation/attachments.rs)은 글 열람 권한을 확인하고 필요한 사본을 원격에서 가져온다. 반대로 [비공개 글 발송](../src/server/federation/private_media.rs)은 로컬 첨부에 수신자별 증명을 붙이고 파일 GET에서 다시 확인한다. 원본 서버로 보내는 요청의 서명·목적지 검증이나 글의 배달 대상과 달리, 이 서버의 **파일 GET**은 [미디어 조회 원칙](../CORE_PRINCIPLES.md#미디어-조회)을 따라야 한다. 아직 두 모드 모두 원격 첨부에 글 권한 검사가 남고, 공개 S3 모드에서도 비공개 첨부 발송에 증명을 쓴다. [현재 경로별 응답](api.md)
+[원격 첨부](../src/server/federation/attachments.rs)는 글 수신 시점이 아니라 파일을 요청할 때 필요한 사본을 가져와 검증한다. 독자에게 원격 원본 주소를 노출하지 않는다. [글 발송](../src/server/federation/delivery/mod.rs) 시 배달 대상은 확인하지만 첨부 링크를 수신자별로 바꾸지 않는다. [미디어 조회 원칙](../CORE_PRINCIPLES.md#미디어-조회) · [경로별 응답](api.md)
 
 - Misskey의 `_misskey_followedMessage`는 프로필에서 읽을 수 있는 공개 문자열이다. NyatiLake는 팔로우가 성립하면 로컬 팔로워에게 그 문구를 알린다. [Misskey 팔로우 안내](https://misskey-hub.net/en/docs/for-users/features/follow/) · [Person 속성](../src/server/federation/properties.rs)
 - 프로필의 `attachment`에서 `schema:PropertyValue` 이름과 값을 읽는다. 로컬 추가 정보는 순서를 지켜 발행하고, 외부의 검증 배지를 복사하지 않는다. `featured`와 그 컬렉션의 `Add`·`Remove`는 고정글에만 사용한다. 고정 태그나 임의의 컬렉션 변경은 지원하지 않는다. [Mastodon의 ActivityPub 확장](https://docs.joinmastodon.org/spec/activitypub/) · [고정글 수신·발행](../src/server/federation/featured.rs)

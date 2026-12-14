@@ -158,17 +158,18 @@ async fn original_attachments(
     let files = rows
         .iter()
         .map(|row| {
-            let mut attachment = row.attachment();
+            let mut attachment = row.attachment()?;
             if row.owner_id != source.author_id || restricted.contains(&row.id) {
                 attachment.url.clear();
+                attachment.download_url = None;
                 attachment.preview_url = None;
                 attachment.blurhash = None;
                 attachment.alt.clear();
                 attachment.unavailable = true;
             }
-            attachment
+            Ok(attachment)
         })
-        .collect();
+        .collect::<Result<_, ServerFnError>>()?;
     let mut grouped = HashMap::from([(source.id.clone(), files)]);
     storage::append_imported(conn, vec![&source.id], &mut grouped).await?;
     Ok(grouped.remove(&source.id).unwrap_or_default())

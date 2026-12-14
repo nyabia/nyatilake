@@ -4,14 +4,14 @@ pub(crate) mod row;
 
 use super::{
     accounts::UserRow,
-    auth, db, note_access, outbox as event_outbox,
+    auth, db, outbox as event_outbox,
     schema::{
         accounts, media, misskey_media_files, misskey_note_attachments, note_redrafts, notes,
         outbox, remote_attachments, sessions,
     },
     sql::coalesce_text,
 };
-use crate::models::note::Attachment;
+use crate::models::note::{download_name, Attachment};
 use chrono::{Duration as ChronoDuration, Utc};
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -409,7 +409,7 @@ pub async fn upload(
             }
         }
     }
-    Ok(row.attachment())
+    row.attachment()
 }
 
 fn image_limits() -> image::Limits {
@@ -528,116 +528,53 @@ fn redirect_to_object(url: url::Url) -> Response {
         .into_response()
 }
 
-async fn public_note_media(note: &str) -> Result<bool, ServerFnError> {
-    let mut conn = db::connection().await?;
-    diesel::select(diesel::dsl::exists(
-        notes::table
-            .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
-            .filter(notes::id.eq(note))
-            .filter(notes::deleted_at.is_null())
-            .filter(accounts::host.is_null())
-            .filter(accounts::is_suspended.eq(false))
-            .filter(notes::visibility.eq_any(["public", "home"])),
-    ))
-    .get_result::<bool>(&mut conn)
-    .await
-    .map_err(db::internal)
-}
-
 pub(super) async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Response {
     serve_media(id, headers).await
 }
 
 pub(super) async fn serve_media(id: String, headers: HeaderMap) -> Response {
-    match response(id, headers).await {
-        Ok(response) => response,
-        Err(_) => (StatusCode::NOT_FOUND, "첨부를 찾을 수 없습니다.").into_response(),
-    }
+    respond(&id, &headers, Rendition::Viewer).await
 }
 
 pub async fn serve_download(Path(id): Path<String>, headers: HeaderMap) -> Response {
-    match load(id, &headers).await {
-        Ok((row, _, _)) => {
-            let name = download_name(&row.id, &row.mime_type);
-            match stream(&row, &headers).await {
-                Ok(mut response) => {
-                    set_disposition(&mut response, "attachment", &name);
-                    response
-                }
-                Err(_) => (StatusCode::NOT_FOUND, "첨부를 찾을 수 없습니다.").into_response(),
-            }
-        }
-        Err(_) => (StatusCode::NOT_FOUND, "첨부를 찾을 수 없습니다.").into_response(),
-    }
-}
-
-async fn load(id: String, headers: &HeaderMap) -> Result<(MediaRow, bool, bool), ServerFnError> {
-    if !valid_media_id(&id) {
-        return Err(auth::error(404, "첨부를 찾을 수 없습니다."));
-    }
-    let viewer = auth::current_user_from_headers(headers).await?;
-    let anonymous = viewer.is_none();
-    let row: MediaRow = {
-        let mut conn = db::connection().await?;
-        media::table
-            .find(id)
-            .select(MediaRow::as_select())
-            .first(&mut conn)
-            .await
-            .map_err(db::internal)?
-    };
-    let mut profile = false;
-    let viewer_id = viewer.as_ref().map(|user| user.id.as_str());
-    let allowed = match &row.note_id {
-        Some(note) => {
-            if note_access::can_view_note(viewer_id, note).await? {
-                true
-            } else if viewer_id == Some(row.owner_id.as_str()) {
-                let mut conn = db::connection().await?;
-                let held = diesel::select(diesel::dsl::exists(
-                    notes::table
-                        .find(note)
-                        .filter(notes::author_id.eq(&row.owner_id))
-                        .filter(notes::deleted_at.is_not_null())
-                        .filter(
-                            notes::id.eq_any(active_redrafts().select(note_redrafts::source_id)),
-                        ),
-                ))
-                .get_result::<bool>(&mut conn)
-                .await
-                .map_err(db::internal)?;
-                held
-            } else {
-                false
-            }
-        }
-        None => {
-            profile = super::profile_images::visible(&row.id, viewer_id).await?;
-            profile || viewer_id == Some(row.owner_id.as_str())
-        }
-    };
-    if !allowed {
-        return Err(auth::error(404, "첨부를 찾을 수 없습니다."));
-    }
-    Ok((row, profile, anonymous))
+    respond(&id, &headers, Rendition::Download).await
 }
 
 pub async fn serve_preview(Path(id): Path<String>, headers: HeaderMap) -> Response {
-    match preview_response(id, headers).await {
+    respond(&id, &headers, Rendition::Preview).await
+}
+
+#[derive(Clone, Copy)]
+enum Rendition {
+    Viewer,
+    Download,
+    Preview,
+}
+
+async fn respond(id: &str, headers: &HeaderMap, rendition: Rendition) -> Response {
+    match response(id, headers, rendition).await {
         Ok(response) => response,
-        Err(_) => (StatusCode::NOT_FOUND, "첨부 미리보기를 찾을 수 없습니다.").into_response(),
+        Err(_) => {
+            let message = match rendition {
+                Rendition::Preview => "첨부 미리보기를 찾을 수 없습니다.",
+                _ => "첨부를 찾을 수 없습니다.",
+            };
+            (StatusCode::NOT_FOUND, message).into_response()
+        }
     }
 }
 
-async fn preview_response(id: String, headers: HeaderMap) -> Result<Response, ServerFnError> {
-    let (row, profile, anonymous) = load(id, &headers).await?;
-    let (Some(key), Some(size)) = (&row.preview_storage_key, row.preview_size_bytes) else {
-        return Err(auth::error(404, "첨부 미리보기가 없습니다."));
-    };
-    if let Some(response) = public_redirect(&row, key, profile, anonymous).await? {
-        return Ok(response);
+async fn load(id: &str) -> Result<MediaRow, ServerFnError> {
+    if !valid_media_id(id) {
+        return Err(auth::error(404, "첨부를 찾을 수 없습니다."));
     }
-    revalidate::stored(key, "image/webp", size as u64, &headers).await
+    let mut conn = db::connection().await?;
+    media::table
+        .find(id)
+        .select(MediaRow::as_select())
+        .first(&mut conn)
+        .await
+        .map_err(db::internal)
 }
 
 pub(super) fn valid_media_id(id: &str) -> bool {
@@ -648,63 +585,43 @@ pub(super) fn valid_media_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-async fn public_redirect(
-    row: &MediaRow,
-    key: &str,
-    profile: bool,
-    anonymous: bool,
-) -> Result<Option<Response>, ServerFnError> {
-    if !super::config().uses_public_media() {
-        return Ok(None);
-    }
-    let publishable = match &row.note_id {
-        Some(note) => public_note_media(note).await?,
-        None if anonymous => profile,
-        None => profile && super::profile_images::visible(&row.id, None).await?,
+async fn response(
+    id: &str,
+    headers: &HeaderMap,
+    rendition: Rendition,
+) -> Result<Response, ServerFnError> {
+    let row = load(id).await?;
+    let (key, mime, size) = match rendition {
+        Rendition::Preview => {
+            let (key, size) = row
+                .preview()
+                .ok_or_else(|| auth::error(404, "첨부 미리보기가 없습니다."))?;
+            (key, "image/webp", size)
+        }
+        _ => (
+            row.storage_key.as_str(),
+            row.mime_type.as_str(),
+            row.size_bytes as u64,
+        ),
     };
-    if publishable {
-        direct_redirect(key).map_err(db::internal)
-    } else {
-        Ok(None)
-    }
-}
-
-async fn response(id: String, headers: HeaderMap) -> Result<Response, ServerFnError> {
-    let (row, profile, anonymous) = load(id, &headers).await?;
-    if let Some(response) = public_redirect(&row, &row.storage_key, profile, anonymous).await? {
+    if let Some(response) = direct_redirect(key).map_err(db::internal)? {
         return Ok(response);
     }
-    if profile {
-        return revalidate::stored(
-            &row.storage_key,
-            &row.mime_type,
-            row.size_bytes as u64,
-            &headers,
-        )
-        .await;
+    if !is_path_safe_key(key) {
+        return Err(auth::error(404, "첨부를 찾을 수 없습니다."));
     }
-    let mut response = stream(&row, &headers).await?;
-    let name = download_name(&row.id, &row.mime_type);
-    set_disposition(
-        &mut response,
-        if row.mime_type == "application/octet-stream" {
+
+    let mut response = revalidate::stored(key, mime, size, headers).await?;
+    if response.status().is_success() {
+        let kind = if matches!(rendition, Rendition::Download) || mime == "application/octet-stream"
+        {
             "attachment"
         } else {
             "inline"
-        },
-        &name,
-    );
+        };
+        set_disposition(&mut response, kind, &download_name(&row.id, mime));
+    }
     Ok(response)
-}
-
-pub(crate) async fn stream(row: &MediaRow, headers: &HeaderMap) -> Result<Response, ServerFnError> {
-    stream_body(
-        &row.storage_key,
-        &row.mime_type,
-        row.size_bytes as u64,
-        headers,
-    )
-    .await
 }
 
 pub(super) async fn stream_body(
@@ -713,10 +630,22 @@ pub(super) async fn stream_body(
     size: u64,
     headers: &HeaderMap,
 ) -> Result<Response, ServerFnError> {
+    stream_body_with_etag(key, mime, size, headers, None).await
+}
+
+async fn stream_body_with_etag(
+    key: &str,
+    mime: &str,
+    size: u64,
+    headers: &HeaderMap,
+    etag: Option<&str>,
+) -> Result<Response, ServerFnError> {
     let cache_control = "private, no-store";
-    let range = headers
-        .get(header::RANGE)
-        .filter(|_| !headers.contains_key(header::IF_RANGE));
+    let range = headers.get(header::RANGE).filter(|_| {
+        headers
+            .get(header::IF_RANGE)
+            .is_none_or(|value| etag.is_some_and(|tag| value.as_bytes() == tag.as_bytes()))
+    });
 
     let (start, end, status) = if let Some(value) = range {
         let parsed = value
@@ -742,17 +671,23 @@ pub(super) async fn stream_body(
         (0, size, StatusCode::OK)
     };
 
-    let body = Body::from_stream(
-        storage()
-            .reader(key)
-            .await
-            .map_err(db::internal)?
-            .into_bytes_stream(start..end)
-            .await
-            .map_err(db::internal)?,
-    );
+    let mut stream = storage()
+        .reader(key)
+        .await
+        .map_err(db::internal)?
+        .into_bytes_stream(start..end)
+        .await
+        .map_err(db::internal)?;
 
-    let mut response = (status, body).into_response();
+    // OpenDAL starts reading when the stream is polled, not when it is built.
+    let first = stream
+        .next()
+        .await
+        .transpose()
+        .map_err(db::internal)?
+        .ok_or_else(|| auth::error(404, "첨부를 찾을 수 없습니다."))?;
+    let stream = futures_util::stream::once(std::future::ready(Ok(first))).chain(stream);
+    let mut response = (status, Body::from_stream(stream)).into_response();
     let h = response.headers_mut();
     h.insert(header::CONTENT_TYPE, mime.parse().map_err(db::internal)?);
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
@@ -778,33 +713,6 @@ pub(super) async fn stream_body(
         );
     }
     Ok(response)
-}
-
-pub(super) fn download_name(id: &str, mime: &str) -> String {
-    let ext = match mime {
-        "image/webp" => "webp",
-        "image/png" | "image/apng" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "video/mp4" => "mp4",
-        "video/quicktime" => "mov",
-        "video/webm" => "webm",
-        "video/x-matroska" => "mkv",
-        "audio/ogg" => "ogg",
-        "audio/mpeg" => "mp3",
-        _ => "bin",
-    };
-    let safe_id: String = id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .take(128)
-        .collect();
-    let safe_id = if safe_id.is_empty() {
-        "attachment"
-    } else {
-        &safe_id
-    };
-    format!("{safe_id}.{ext}")
 }
 
 fn content_disposition(kind: &str, name: &str) -> String {
@@ -950,7 +858,7 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
     }
 
     let mut conn = db::connection().await?;
-    // A deleted note makes its attachments unavailable immediately; reclaim bytes through durable jobs.
+    // Retire collectible rows; reclaim their bytes through durable jobs.
 
     let removed: Vec<MediaRow> = media::table
         .filter(media::note_id.eq_any(collectible_note_media()))
@@ -1217,6 +1125,227 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires isolated NYATILAKE_TEST_DATABASE_URL and S3_*; run alone with and without S3_PUBLIC_BASE_URL"]
+    async fn local_media_urls_work_even_when_the_note_is_hidden() {
+        use crate::server::{config::Config, note_access, CONFIG};
+        use clap::Parser;
+        use dioxus::server::axum::body::to_bytes;
+
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        let cfg = CONFIG.get_or_init(|| Config::parse_from(["test", "--database-url", &database]));
+        db::migrate(database.clone(), None).await.unwrap();
+        db::init_pool(&database, 2).await.unwrap();
+        initialize().await.unwrap();
+        let mut conn = db::connection().await.unwrap();
+
+        let owner = Uuid::new_v4().simple().to_string();
+        let outsider = Uuid::new_v4().simple().to_string();
+        for id in [&owner, &outsider] {
+            diesel::insert_into(accounts::table)
+                .values((
+                    accounts::id.eq(id),
+                    accounts::username.eq(id),
+                    accounts::display_name.eq(id),
+                    accounts::password_hash.eq("!"),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        let token = format!("{owner}{outsider}");
+        diesel::insert_into(sessions::table)
+            .values((
+                sessions::token_hash.eq(auth::token_hash(&token)),
+                sessions::account_id.eq(&outsider),
+                sessions::expires_at.eq(Utc::now() + ChronoDuration::hours(1)),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let mut signed_in = HeaderMap::new();
+        signed_in.insert(
+            header::COOKIE,
+            format!("nyatilake_session={token}").parse().unwrap(),
+        );
+
+        let note = Uuid::now_v7().to_string();
+        diesel::insert_into(notes::table)
+            .values((
+                notes::id.eq(&note),
+                notes::author_id.eq(&owner),
+                notes::audience_id.eq(&owner),
+                notes::local_author.eq(true),
+                notes::visibility.eq("followers"),
+                notes::text.eq("Not for the public"),
+                notes::request_id.eq(&note),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        for viewer in [None, Some(outsider.as_str())] {
+            assert!(!note_access::can_view_note_with(&mut conn, viewer, &note)
+                .await
+                .unwrap());
+        }
+
+        let viewer_bytes = b"viewer";
+        let preview_bytes = b"thumb";
+        for (note_id, has_preview) in [
+            (None, true),
+            (Some(note.as_str()), true),
+            (Some(note.as_str()), false),
+        ] {
+            let id = Uuid::new_v4().to_string();
+            // The no-preview case uses the fixed key of a restored non-WebP original.
+            let mime = if has_preview {
+                "image/webp"
+            } else {
+                "image/jpeg"
+            };
+            let key = format!("attachments/{id}.webp");
+            let preview = format!("attachments/{id}-preview.webp");
+            storage()
+                .write(&key, viewer_bytes.as_slice())
+                .await
+                .unwrap();
+            if has_preview {
+                storage()
+                    .write(&preview, preview_bytes.as_slice())
+                    .await
+                    .unwrap();
+            }
+            diesel::insert_into(media::table)
+                .values((
+                    media::id.eq(&id),
+                    media::owner_id.eq(&owner),
+                    media::note_id.eq(note_id),
+                    media::storage_key.eq(&key),
+                    media::mime_type.eq(mime),
+                    media::size_bytes.eq(viewer_bytes.len() as i64),
+                    media::preview_storage_key.eq(has_preview.then_some(&preview)),
+                    media::preview_size_bytes.eq(has_preview.then_some(preview_bytes.len() as i64)),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            let attachment = load(&id).await.unwrap().attachment().unwrap();
+
+            for (rendition, object, bytes, path) in [
+                (
+                    Rendition::Viewer,
+                    &key,
+                    viewer_bytes.as_slice(),
+                    format!("/media/{id}"),
+                ),
+                (
+                    Rendition::Download,
+                    &key,
+                    viewer_bytes.as_slice(),
+                    format!("/media/{id}/download"),
+                ),
+                (
+                    Rendition::Preview,
+                    &preview,
+                    preview_bytes.as_slice(),
+                    format!("/media/{id}/preview"),
+                ),
+            ] {
+                let link = match rendition {
+                    Rendition::Viewer => Some(attachment.url.as_str()),
+                    Rendition::Download => attachment.download_url.as_deref(),
+                    Rendition::Preview => attachment.preview_url.as_deref(),
+                };
+                for headers in [&HeaderMap::new(), &signed_in] {
+                    let response = respond(&id, headers, rendition).await;
+                    if matches!(rendition, Rendition::Preview) && !has_preview {
+                        assert!(link.is_none());
+                        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                    } else if let Some(base) = &cfg.s3_public_base_url.0 {
+                        let prefix = if cfg.s3_prefix.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}/", cfg.s3_prefix)
+                        };
+                        let url =
+                            format!("{}/{prefix}{object}", base.as_str().trim_end_matches('/'));
+                        assert_eq!(link, Some(url.as_str()));
+                        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+                        assert_eq!(response.headers()[header::LOCATION], url.as_str());
+                    } else {
+                        assert_eq!(link, Some(path.as_str()));
+                        assert_eq!(response.status(), StatusCode::OK);
+                        assert!(!response.headers().contains_key(header::VARY));
+                        let etag = response.headers()[header::ETAG].clone();
+
+                        let mut range = headers.clone();
+                        range.insert(header::RANGE, "bytes=1-2".parse().unwrap());
+                        range.insert(header::IF_RANGE, etag.clone());
+                        let partial = respond(&id, &range, rendition).await;
+                        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+                        assert_eq!(
+                            partial.headers()[header::CONTENT_RANGE],
+                            format!("bytes 1-2/{}", bytes.len()).as_str()
+                        );
+                        assert_eq!(
+                            to_bytes(partial.into_body(), 8).await.unwrap().as_ref(),
+                            &bytes[1..3]
+                        );
+
+                        let mut conditional = headers.clone();
+                        conditional.insert(header::IF_NONE_MATCH, etag);
+                        let not_modified = respond(&id, &conditional, rendition).await;
+                        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+
+                        let disposition = response.headers()[header::CONTENT_DISPOSITION]
+                            .to_str()
+                            .unwrap();
+                        assert!(disposition.starts_with(
+                            if matches!(rendition, Rendition::Download) {
+                                "attachment; "
+                            } else {
+                                "inline; "
+                            }
+                        ));
+                        assert_eq!(
+                            to_bytes(response.into_body(), 8).await.unwrap().as_ref(),
+                            bytes
+                        );
+                    }
+                }
+            }
+
+            storage().delete(&key).await.unwrap();
+            if has_preview {
+                storage().delete(&preview).await.unwrap();
+            }
+            if !cfg.uses_public_media() {
+                let mut conditional = HeaderMap::new();
+                conditional.insert(header::IF_NONE_MATCH, "*".parse().unwrap());
+                for headers in [HeaderMap::new(), conditional] {
+                    assert_eq!(
+                        serve_media(id.clone(), headers).await.status(),
+                        StatusCode::NOT_FOUND
+                    );
+                }
+            }
+            diesel::delete(media::table.find(&id))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+
+        diesel::delete(notes::table.find(&note))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::delete(accounts::table.filter(accounts::id.eq_any([&owner, &outsider])))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "requires the local Compose Silo service and nyatilake bucket (just db-up)"]
     async fn s3_attachment_round_trip() {

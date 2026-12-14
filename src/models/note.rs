@@ -26,6 +26,33 @@ pub enum Visibility {
     Specified,
 }
 
+pub(crate) fn download_name(id: &str, mime: &str) -> String {
+    let ext = match mime {
+        "image/webp" => "webp",
+        "image/png" | "image/apng" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "audio/ogg" => "ogg",
+        "audio/mpeg" => "mp3",
+        _ => "bin",
+    };
+    let safe_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(128)
+        .collect();
+    let safe_id = if safe_id.is_empty() {
+        "attachment"
+    } else {
+        &safe_id
+    };
+    format!("{safe_id}.{ext}")
+}
+
 impl Visibility {
     pub fn supports_quotes(self) -> bool {
         matches!(self, Self::Public | Self::Home)
@@ -37,7 +64,7 @@ pub struct Attachment {
     pub id: String,
     /// Full viewer URL for the image (or the media file for audio/video).
     pub url: String,
-    /// Authorized same-origin download URL, independent of the viewer's storage URL.
+    /// The proxy download endpoint, or the viewer URL itself for direct storage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
     /// Smaller timeline image, when the server stored a separate preview.

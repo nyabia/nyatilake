@@ -1,7 +1,7 @@
 mod html;
 
 use super::super::{
-    auth, config, db, federation, note_access,
+    config, db, federation,
     schema::{accounts, federation_actors, federation_objects, notes},
     sql::coalesce_text,
 };
@@ -27,7 +27,6 @@ use url::Url;
 #[derive(Queryable)]
 struct NoteTags {
     id: String,
-    visibility: String,
     actor_uri: String,
     text: String,
     is_mfm: bool,
@@ -62,7 +61,6 @@ async fn load(
         .filter(accounts::host.is_not_null())
         .select((
             n::id,
-            n::visibility,
             federation_actors::actor_uri,
             case_when(include_text.into_sql::<Bool>().or(not(n::is_mfm)), n::text).otherwise(""),
             n::is_mfm,
@@ -398,32 +396,11 @@ pub async fn icon(Path((id, name)): Path<(String, String)>, headers: HeaderMap) 
         })
 }
 
-async fn viewer(headers: &HeaderMap) -> Result<Option<String>, StatusCode> {
-    Ok(auth::current_user_from_headers(headers)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map(|user| user.id))
-}
-
-// Everything a delivery of one note's emoji must satisfy for one viewer:
-// note viewable, the tag backs this exact occurrence, source host allowed;
-// yields the source URL and the note's visibility class. Used to gate the
-// fill and again to gate delivery, so a flip between the two 404s.
-async fn gate(
-    id: &str,
-    name: &str,
-    viewer: Option<&str>,
-    local: &Url,
-) -> Result<Option<(Url, bool)>, StatusCode> {
+// Resolve only an icon backed by this note's content and an allowed source.
+async fn gate(id: &str, name: &str, local: &Url) -> Result<Option<Url>, StatusCode> {
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    if !note_access::can_view_note_with(&mut conn, viewer, id)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    {
-        return Ok(None);
-    }
     let Some(note) = load(&mut conn, &[id], true)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -444,14 +421,13 @@ async fn gate(
     if !present {
         return Ok(None);
     }
-    let restricted = matches!(note.visibility.as_str(), "followers" | "specified");
     if !federation::policy::allowed(&mut conn, &url, false)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     {
         return Ok(None);
     }
-    Ok(Some((url, restricted)))
+    Ok(Some(url))
 }
 
 async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response, StatusCode> {
@@ -459,54 +435,18 @@ async fn load_icon(id: &str, name: &str, headers: &HeaderMap) -> Result<Response
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let initial = viewer(headers).await?;
     let local = Url::parse(&config().public_url).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let Some((url, restricted)) = gate(id, name, initial.as_deref(), &local).await? else {
+    let Some(url) = gate(id, name, &local).await? else {
         return Err(StatusCode::NOT_FOUND);
     };
-    // With the proxy off a restricted note's icon is unavailable.
-    if restricted && config().uses_public_media() {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    // Restricted copies are isolated per viewer, public ones shared.
-    let scope = if restricted {
-        format!("note/{id}/{}", initial.as_deref().unwrap_or("anon"))
-    } else {
-        format!("note/{id}")
-    };
-    let visibility = if restricted {
-        super::super::remote_cache::Visibility::Restricted
-    } else {
-        super::super::remote_cache::Visibility::Public
-    };
-    let (fill_id, fill_name, fill_local, fetch_url) =
-        (id.to_owned(), name.to_owned(), local.clone(), url.clone());
-    let fill_viewer = initial.clone();
-    let fill = async move {
-        let upload = super::fetch_remote_icon(fetch_url).await?;
-        // A public fill publishes: re-run the gate after the slow fetch so
-        // a note that turned restricted never lands in the public cohort.
-        if !restricted
-            && !matches!(
-                gate(&fill_id, &fill_name, fill_viewer.as_deref(), &fill_local).await?,
-                Some((_, false))
-            )
-        {
-            return Err(StatusCode::NOT_FOUND);
-        }
-        Ok(upload)
-    };
-    let cached =
-        super::super::remote_cache::get_or_fill(&scope, url.as_str(), visibility, fill).await?;
-    // Deliver only on an identical view: same viewer, same visibility
-    // class, same source URL.
-    let current = gate(id, name, initial.as_deref(), &local).await?;
-    let after = viewer(headers).await?;
-    let deliverable = after == initial
-        && matches!(&current,
-            Some((current_url, current_restricted))
-                if *current_restricted == restricted && current_url == &url);
-    if !deliverable {
+    let cached = super::super::remote_cache::get_or_fill(
+        &format!("note/{id}"),
+        url.as_str(),
+        super::fetch_remote_icon(url.clone()),
+    )
+    .await?;
+    // A changed tag or blocked source must not deliver the old copy.
+    if gate(id, name, &local).await?.as_ref() != Some(&url) {
         return Err(StatusCode::NOT_FOUND);
     }
     cached.respond(headers).await
@@ -580,7 +520,11 @@ mod tests {
                         "body fallback"
                     }),
                     notes::request_id.eq(id),
-                    notes::visibility.eq("public"),
+                    notes::visibility.eq(if id == "body_mfm" {
+                        "specified"
+                    } else {
+                        "followers"
+                    }),
                     notes::is_mfm.eq(id == "body_mfm"),
                 )
             }))
@@ -664,7 +608,6 @@ mod tests {
         let tags = NoteTags {
             actor_uri: actor.to_string(),
             id: String::new(),
-            visibility: "public".to_owned(),
             text: String::new(),
             is_mfm: true,
             html: None,

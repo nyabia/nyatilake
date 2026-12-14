@@ -133,7 +133,7 @@ pub(super) async fn compose(
                "object":identity::object_uri(conn,target).await.map_err(internal)?,
                "published":note.created_at.to_rfc3339(),"to":to,"cc":cc})
     } else {
-        let (attachments, sensitive) = attachments(conn, note_id, &note.visibility).await?;
+        let (attachments, sensitive) = attachments(conn, note_id).await?;
         let context = context::note_context(
             json!({"misskey":"https://misskey-hub.net/ns#","_misskey_content":"misskey:_misskey_content"}),
             &attachments,
@@ -216,7 +216,6 @@ pub(super) async fn compose(
 pub(in crate::server::federation) async fn attachments(
     conn: &mut AsyncPgConnection,
     note_id: &str,
-    visibility: &str,
 ) -> Result<(Vec<Value>, bool), ServerFnError> {
     let files = media::table
         .left_join(
@@ -250,17 +249,11 @@ pub(in crate::server::federation) async fn attachments(
         .await
         .map_err(internal)?;
     let mut sensitive = false;
-    // Restricted links keep the app route for the send-time per-recipient rewrite.
-    let open = matches!(visibility, "public" | "home");
     let mut attachments = Vec::with_capacity(files.len());
     for (id, mime, alt, file_sensitive, storage_key, blurhash) in files {
         sensitive |= file_sensitive;
-        let url = if open {
-            ap_media_url(&id, &storage_key)
-                .map_err(|_| auth::error(500, "첨부 주소를 만들 수 없습니다."))?
-        } else {
-            format!("{}/media/{id}", origin())
-        };
+        let url = ap_media_url(&id, &storage_key)
+            .map_err(|_| auth::error(500, "첨부 주소를 만들 수 없습니다."))?;
         let mut file = json!({"type":"Document","mediaType":mime,"url":url,"name":alt,"sensitive":file_sensitive});
         if let Some(hash) =
             blurhash.filter(|hash| mime.starts_with("image/") && valid_media_blurhash(hash))

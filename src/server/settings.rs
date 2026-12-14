@@ -549,6 +549,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn quota_counts_both_objects_but_attachment_size_is_the_download() {
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(url.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
@@ -583,7 +584,7 @@ mod tests {
                 .get_result::<MediaRow>(&mut conn)
                 .await
                 .unwrap();
-            assert_eq!(row.attachment().size_bytes, Some(size));
+            assert_eq!(row.attachment().unwrap().size_bytes, Some(size));
         }
         assert_eq!(used_bytes(&mut conn, owner).await.unwrap(), 171);
     }

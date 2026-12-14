@@ -1,7 +1,5 @@
-use super::super::{auth, config, db, media, note_access, remote_cache};
-use super::{
-    actor::local_signing_key, attachment_format, instance::InstanceActor, network, signature,
-};
+use super::super::{config, db, media, remote_cache};
+use super::{attachment_format, instance::InstanceActor, network};
 use crate::models::{media_blurhash::valid_media_blurhash, note::Attachment};
 use crate::server::schema::{federation_actors, notes as note_rows, remote_attachments};
 use diesel::{
@@ -13,11 +11,10 @@ use dioxus::{
     prelude::ServerFnError,
     server::axum::{
         extract::Path,
-        http::{HeaderMap, Method, StatusCode},
+        http::{HeaderMap, StatusCode},
         response::Response,
     },
 };
-use sha2::{digest::Digest as _, Sha256};
 use std::{
     collections::HashMap,
     net::IpAddr,
@@ -76,8 +73,6 @@ struct Preview {
     sensitive: bool,
     #[diesel(sql_type = Text)]
     declared_mime: String,
-    #[diesel(sql_type = Bool)]
-    restricted: bool,
     #[diesel(sql_type = Nullable<Text>)]
     blurhash: Option<String>,
 }
@@ -100,16 +95,20 @@ pub async fn append(
         .load::<Preview>(conn)
         .await
         .map_err(db::internal)?;
-    // Every mode projects only our own checked route; the peer address stays
-    // server-side. With the proxy off a restricted note's peer URL may carry
-    // recipient-bound proof and is never fetched at all, so its attachment
-    // renders as an inaccessible placeholder.
-    let unavailable_all = !config().federation_enabled;
-    let proxy = !config().uses_public_media();
+    // Project only our own route; the peer address stays server-side.
+    let cfg = config();
+    let unavailable = !cfg.federation_enabled;
+    let public_media = cfg.uses_public_media();
     for row in rows {
+        let url = format!("/remote-media/{}", row.id);
+        let download_url = if public_media {
+            url.clone()
+        } else {
+            format!("{url}/download")
+        };
         notes.entry(row.note_id).or_default().push(Attachment {
-            url: format!("/remote-media/{}", row.id),
-            download_url: Some(format!("/remote-media/{}/download", row.id)),
+            url,
+            download_url: Some(download_url),
             preview_url: None,
             id: row.id,
             mime_type: attachment_format::normalized(&row.declared_mime).to_owned(),
@@ -117,7 +116,7 @@ pub async fn append(
             size_bytes: None,
             width: None,
             height: None,
-            unavailable: unavailable_all || (row.restricted && !proxy),
+            unavailable,
             alt: row.alt,
             blurhash: row.blurhash.filter(|hash| valid_media_blurhash(hash)),
         });
@@ -125,20 +124,15 @@ pub async fn append(
     Ok(())
 }
 
-#[derive(Clone, Queryable)]
+#[derive(PartialEq, Eq, Queryable)]
 struct Source {
     note_id: String,
     source_url: String,
     actor_uri: String,
     declared_mime: String,
-    restricted: bool,
 }
 
-async fn readable(id: &str, headers: &HeaderMap) -> Result<(Source, Option<String>), StatusCode> {
-    let viewer = auth::current_user_from_headers(headers)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map(|user| user.id);
+async fn live_source(id: &str) -> Result<Source, StatusCode> {
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -157,20 +151,12 @@ async fn readable(id: &str, headers: &HeaderMap) -> Result<(Source, Option<Strin
             r::source_url.assume_not_null(),
             federation_actors::actor_uri,
             r::declared_mime,
-            note_rows::visibility.eq_any(["followers", "specified"]),
         ))
         .get_result::<Source>(&mut conn)
         .await
         .optional()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .ok_or(StatusCode::NOT_FOUND)?;
-
-    if !note_access::can_view_note_with(&mut conn, viewer.as_deref(), &source.note_id)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    {
-        return Err(StatusCode::NOT_FOUND);
-    }
 
     let destination = Url::parse(&source.source_url).map_err(|_| StatusCode::NOT_FOUND)?;
     if !super::policy::allowed(&mut conn, &destination, false)
@@ -179,42 +165,25 @@ async fn readable(id: &str, headers: &HeaderMap) -> Result<(Source, Option<Strin
     {
         return Err(StatusCode::NOT_FOUND);
     }
-    Ok((source, viewer))
+    Ok(source)
 }
 
-async fn signing_headers(
-    url: &Url,
-    actor: &Url,
-    restricted: bool,
-    viewer: Option<&str>,
-) -> Result<HeaderMap, StatusCode> {
+async fn require_current(id: &str, source: &Source) -> Result<(), StatusCode> {
+    if &live_source(id).await? != source {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(())
+}
+
+async fn signing_headers(url: &Url, actor: &Url) -> Result<HeaderMap, StatusCode> {
     if url.origin() != actor.origin() {
         return Ok(HeaderMap::new());
     }
-    let mut headers = if restricted {
-        let viewer = viewer.ok_or(StatusCode::NOT_FOUND)?;
-        let key = local_signing_key(viewer)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let uri = url.as_str().parse().map_err(|_| StatusCode::BAD_GATEWAY)?;
-        let mut headers = HeaderMap::new();
-        signature::sign(
-            &Method::GET,
-            &uri,
-            &mut headers,
-            &[],
-            &key.id,
-            &key.private_pem,
-        )
+    let mut headers = InstanceActor::get()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .sign_get(url)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        headers
-    } else {
-        InstanceActor::get()
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .sign_get(url)
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    };
 
     if let Some(signature) = headers.get_mut("signature") {
         signature.set_sensitive(true);
@@ -222,10 +191,10 @@ async fn signing_headers(
     Ok(headers)
 }
 
-async fn download(source: &Source, viewer: Option<&str>) -> Result<(Vec<u8>, String), StatusCode> {
+async fn download(source: &Source) -> Result<(Vec<u8>, String), StatusCode> {
     let url = Url::parse(&source.source_url).map_err(|_| StatusCode::BAD_GATEWAY)?;
     let actor = Url::parse(&source.actor_uri).map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let headers = signing_headers(&url, &actor, source.restricted, viewer).await?;
+    let headers = signing_headers(&url, &actor).await?;
 
     network::media::download(
         url,
@@ -238,15 +207,14 @@ async fn download(source: &Source, viewer: Option<&str>) -> Result<(Vec<u8>, Str
 
 /// Fetches the peer's bytes and puts them through the shared sanitizer, so
 /// only our own re-encode (or a structurally parsed AV container) reaches
-/// storage. A public note signs with the instance actor; a restricted note
-/// signs with the viewing account, which is why restricted fills re-run this
-/// on every request instead of trusting a stored copy.
-async fn fetch(source: Source, viewer: Option<&str>) -> Result<media::Upload, StatusCode> {
+/// storage. The stored URL can include a peer-issued credential, and only
+/// same-origin requests are signed, as the instance actor.
+async fn fetch(source: &Source) -> Result<media::Upload, StatusCode> {
     let permit = tokio::time::timeout(Duration::from_secs(12), FETCHES.clone().acquire_owned())
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let (input, http) = download(&source, viewer).await?;
+    let (input, http) = download(source).await?;
     let declared = source.declared_mime.clone();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -260,10 +228,6 @@ async fn fetch(source: Source, viewer: Option<&str>) -> Result<media::Upload, St
     })
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-}
-
-fn digest(bytes: &[u8]) -> String {
-    data_encoding::HEXLOWER.encode(Sha256::digest(bytes).as_slice())
 }
 
 pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Response, StatusCode> {
@@ -284,56 +248,16 @@ async fn response(id: String, headers: HeaderMap, download: bool) -> Result<Resp
     let _waiting = WAITERS
         .try_acquire()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let (source, viewer) = readable(&id, &headers).await?;
-    let proxy = !config().uses_public_media();
-    let source_url = source.source_url.clone();
-    let cached = if source.restricted {
-        // A direct URL cannot enforce recipient rights.
-        if !proxy {
-            return Err(StatusCode::NOT_FOUND);
-        }
-        // A cached private copy never substitutes for the signed upstream permission check.
-        let viewer = viewer.as_deref().ok_or(StatusCode::NOT_FOUND)?;
-        let upload = fetch(source.clone(), Some(viewer)).await?;
-        let scope = format!(
-            "restricted/{viewer}/attachments/{id}/{}",
-            digest(&upload.bytes)
-        );
-        remote_cache::get_or_fill(
-            &scope,
-            &source_url,
-            remote_cache::Visibility::Restricted,
-            async { Ok(upload) },
-        )
-        .await?
-    } else {
-        let fill = async {
-            let upload = fetch(source.clone(), None).await?;
-            let (current, _) = readable(&id, &headers).await?;
-            if current.restricted || current.source_url != source_url {
-                return Err(StatusCode::NOT_FOUND);
-            }
-            Ok(upload)
-        };
-        remote_cache::get_or_fill(
-            &format!("attachments/{id}"),
-            &source_url,
-            remote_cache::Visibility::Public,
-            fill,
-        )
-        .await?
+    let source = live_source(&id).await?;
+    let fill = async {
+        let upload = fetch(&source).await?;
+        require_current(&id, &source).await?;
+        Ok(upload)
     };
-    // Recheck before responding: a refresh during the fill may have moved the
-    // peer URL — the stored bytes are then about a different origin — or
-    // changed the note's visibility, or revoked this viewer's access.
-    let (current, current_viewer) = readable(&id, &headers).await?;
-    if current.source_url != source_url
-        || current.restricted != source.restricted
-        || current_viewer != viewer
-    {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    // Downloads keep their attachment disposition, independent of display delivery.
+    let cached =
+        remote_cache::get_or_fill(&format!("attachments/{id}"), &source.source_url, fill).await?;
+    // The note or its source may have changed while reading or filling the cache.
+    require_current(&id, &source).await?;
     if download {
         cached.download(&headers, &id).await
     } else {
@@ -466,27 +390,262 @@ mod tests {
             "http://peer.example/file",
         ] {
             let url = Url::parse(source).unwrap();
-            for restricted in [false, true] {
-                assert!(signing_headers(&url, &actor, restricted, Some("reader"))
-                    .await
-                    .unwrap()
-                    .is_empty());
-            }
+            assert!(signing_headers(&url, &actor).await.unwrap().is_empty());
         }
-        let protected = Url::parse("https://peer.example/file").unwrap();
-        assert_eq!(
-            signing_headers(&protected, &actor, true, None)
-                .await
-                .unwrap_err(),
-            StatusCode::NOT_FOUND
-        );
     }
 
-    #[test]
-    fn digests_pin_restricted_copies_to_their_exact_bytes() {
-        let base = digest(b"sanitized-bytes");
-        assert_eq!(base.len(), 64);
-        assert_eq!(base, digest(b"sanitized-bytes"));
-        assert_ne!(base, digest(b"sanitized-bytes!"));
+    #[tokio::test]
+    #[ignore = "requires isolated NYATILAKE_TEST_DATABASE_URL and S3_*; run alone with and without S3_PUBLIC_BASE_URL"]
+    async fn anonymous_remote_attachments_use_verified_storage_for_every_visibility() {
+        use crate::server::{
+            config::Config,
+            note_access,
+            schema::{accounts, federation_objects as objects},
+            CONFIG,
+        };
+        use clap::Parser;
+        use dioxus::server::axum::{
+            body::{to_bytes, Bytes},
+            http::{header, Uri},
+            routing::get,
+            Router,
+        };
+        use image::{DynamicImage, ImageFormat, RgbImage};
+        use serde_json::json;
+        use std::{
+            io::Cursor,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        use uuid::Uuid;
+
+        const PROOF: &str = "proof=fixture-peer-only-token";
+        const INSTANCE: &str = "https://attachments-local.example";
+
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = format!("http://{}", listener.local_addr().unwrap());
+        let cfg = Config::parse_from([
+            "test",
+            "--database-url",
+            &database,
+            "--public-url",
+            INSTANCE,
+            "--federation-enabled",
+            "--federation-test-origins",
+            &peer,
+        ]);
+        cfg.validate().unwrap();
+
+        let public = cfg.s3_public_base_url.0.clone();
+        assert!(CONFIG.set(cfg).is_ok(), "run this test alone");
+        db::migrate(database.clone(), None).await.unwrap();
+        db::init_pool(&database, 4).await.unwrap();
+        media::initialize().await.unwrap();
+
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(3, 2, image::Rgb([1, 2, 3])))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let png = Bytes::from(png.into_inner());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let origin_hits = Arc::clone(&hits);
+        let upstream = Router::new().route(
+            "/protected.png",
+            get(move |uri: Uri, headers: HeaderMap| {
+                let png = png.clone();
+                origin_hits.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    let instance = headers
+                        .get("signature")
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|value| {
+                            value.contains(&format!("{INSTANCE}/ap/instance#main-key"))
+                        });
+                    if uri.query() != Some(PROOF)
+                        || !instance
+                        || headers.contains_key(header::COOKIE)
+                        || headers.contains_key(header::AUTHORIZATION)
+                    {
+                        return Err(StatusCode::FORBIDDEN);
+                    }
+                    Ok(([(header::CONTENT_TYPE, "image/png")], png))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            dioxus::server::axum::serve(listener, upstream)
+                .await
+                .unwrap();
+        });
+
+        let source = format!("{peer}/protected.png?{PROOF}");
+        let author = Uuid::new_v4().simple().to_string();
+        let mut conn = db::connection().await.unwrap();
+        diesel::insert_into(accounts::table)
+            .values((
+                accounts::id.eq(&author),
+                accounts::username.eq(&author),
+                accounts::display_name.eq("Media peer"),
+                accounts::password_hash.eq("!"),
+                accounts::host.eq(peer.strip_prefix("http://").unwrap()),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(federation_actors::table)
+            .values((
+                federation_actors::account_id.eq(&author),
+                federation_actors::actor_uri.eq(format!("{peer}/actor")),
+                federation_actors::inbox_uri.eq(format!("{peer}/inbox")),
+                federation_actors::raw_json.eq(json!({})),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        for visibility in ["followers", "specified"] {
+            let note = Uuid::new_v4().simple().to_string();
+            let object_uri = format!("{peer}/notes/{note}");
+            diesel::insert_into(note_rows::table)
+                .values((
+                    note_rows::id.eq(&note),
+                    note_rows::author_id.eq(&author),
+                    note_rows::audience_id.eq(&author),
+                    note_rows::text.eq("restricted"),
+                    note_rows::visibility.eq(visibility),
+                    note_rows::request_id.eq(&note),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            diesel::insert_into(objects::table)
+                .values((
+                    objects::object_uri.eq(&object_uri),
+                    objects::actor_id.eq(&author),
+                    objects::note_id.eq(&note),
+                    objects::raw_json.eq(json!({})),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            diesel::insert_into(remote_attachments::table)
+                .values((
+                    remote_attachments::note_id.eq(&note),
+                    remote_attachments::position.eq(1_i16),
+                    remote_attachments::source_url.eq(&source),
+                    remote_attachments::alt.eq(""),
+                    remote_attachments::declared_mime.eq("image/png"),
+                ))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+
+            assert!(!note_access::can_view_note_with(&mut conn, None, &note)
+                .await
+                .unwrap());
+            let mut projected = HashMap::new();
+            append(&mut conn, vec![&note], &mut projected)
+                .await
+                .unwrap();
+            let [file] = projected[&note].as_slice() else {
+                panic!("missing attachment for {visibility} note");
+            };
+            assert!(!file.unavailable);
+            assert_eq!(file.url, format!("/remote-media/{}", file.id));
+            let download_url = if public.is_some() {
+                file.url.clone()
+            } else {
+                format!("{}/download", file.url)
+            };
+            assert_eq!(file.download_url.as_deref(), Some(download_url.as_str()));
+
+            let mut headers = HeaderMap::new();
+            headers.insert(header::COOKIE, "fixture=not-a-session".parse().unwrap());
+            headers.insert(
+                header::AUTHORIZATION,
+                "Bearer browser-only".parse().unwrap(),
+            );
+            let first = serve(Path(file.id.clone()), headers).await.unwrap();
+            let cached = serve(Path(file.id.clone()), HeaderMap::new())
+                .await
+                .unwrap();
+            let bytes = if let Some(base) = &public {
+                assert_eq!(first.status(), StatusCode::TEMPORARY_REDIRECT);
+                assert_eq!(cached.status(), StatusCode::TEMPORARY_REDIRECT);
+                assert_eq!(
+                    cached.headers()[header::LOCATION],
+                    first.headers()[header::LOCATION]
+                );
+                let location = first.headers()[header::LOCATION].to_str().unwrap();
+                let url = Url::parse(location).unwrap();
+                assert!(location.starts_with(&format!("{}/", base.as_str().trim_end_matches('/'))));
+                assert!(url.query().is_none());
+                assert!(!location.contains(&peer) && !location.contains("fixture-peer-only-token"));
+
+                let download = serve_download(Path(file.id.clone()), HeaderMap::new())
+                    .await
+                    .unwrap();
+                assert_eq!(download.status(), StatusCode::TEMPORARY_REDIRECT);
+                assert_eq!(download.headers()[header::LOCATION], location);
+
+                let object = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap()
+                    .get(url)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(object.status(), StatusCode::OK);
+                assert_eq!(object.headers()[header::CONTENT_TYPE], "image/webp");
+                object.bytes().await.unwrap()
+            } else {
+                for response in [&first, &cached] {
+                    assert_eq!(response.status(), StatusCode::OK);
+                    assert!(!response.headers().contains_key(header::LOCATION));
+                    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
+                }
+                let downloaded = serve_download(Path(file.id.clone()), HeaderMap::new())
+                    .await
+                    .unwrap();
+                assert_eq!(downloaded.status(), StatusCode::OK);
+                assert!(downloaded.headers()[header::CONTENT_DISPOSITION]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("attachment;"));
+                let bytes = to_bytes(cached.into_body(), 4096).await.unwrap();
+                assert_eq!(bytes, to_bytes(first.into_body(), 4096).await.unwrap());
+                assert_eq!(bytes, to_bytes(downloaded.into_body(), 4096).await.unwrap());
+                bytes
+            };
+            let decoded = image::load_from_memory_with_format(&bytes, ImageFormat::WebP).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (3, 2));
+
+            if visibility == "followers" {
+                diesel::update(remote_attachments::table.find(&file.id))
+                    .set(remote_attachments::source_url.eq(format!("{peer}/removed.png")))
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+            } else {
+                diesel::update(note_rows::table.find(&note))
+                    .set(note_rows::deleted_at.eq(chrono::Utc::now()))
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                serve(Path(file.id.clone()), HeaderMap::new())
+                    .await
+                    .unwrap_err(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            AtomicUsize::load(&hits, Ordering::Relaxed),
+            2,
+            "cached reads refetched the peer"
+        );
+        server.abort();
     }
 }

@@ -152,6 +152,7 @@ messages! {
     ImageReadingWidth => "image-reading-width",
     ImageNewTab => "image-new-tab",
     ImageDownload => "image-download",
+    AttachmentDownloadFailed => "attachment-download-failed",
     ImageClose => "image-close",
     ImageLoadFailed => "image-load-failed",
     AdminHeading => "admin-heading",

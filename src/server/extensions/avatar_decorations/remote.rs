@@ -238,13 +238,7 @@ async fn refresh(job: &Job) -> Result<Option<(String, Vec<String>)>, StatusCode>
         }
         Ok(upload)
     };
-    remote_cache::get_or_fill(
-        &scope(&job.account),
-        &version,
-        remote_cache::Visibility::Public,
-        fill,
-    )
-    .await?;
+    remote_cache::get_or_fill(&scope(&job.account), &version, fill).await?;
     Ok(Some((version, origins.into_iter().collect())))
 }
 
@@ -446,10 +440,9 @@ pub(super) async fn versions(
         .collect())
 }
 
-pub(super) async fn visible_asset(
+pub(super) async fn asset_origins(
     conn: &mut AsyncPgConnection,
     access: &Access,
-    viewer: Option<&str>,
     account: &str,
     version: &str,
 ) -> QueryResult<Option<Vec<String>>> {
@@ -463,7 +456,6 @@ pub(super) async fn visible_asset(
                 .retrieve_as_text("preferredUsername")
                 .nullable()),
         )
-        .filter(profile_media_visible(viewer))
         .select((federation_actors::actor_uri, refresh::asset_origins))
         .first::<(String, Vec<String>)>(conn)
         .await

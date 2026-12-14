@@ -1,5 +1,9 @@
-use crate::server::schema::media;
+use crate::{
+    models::note::Attachment,
+    server::{db, schema::media},
+};
 use diesel::{Queryable, Selectable};
+use dioxus::prelude::ServerFnError;
 
 #[derive(Clone, Debug, Queryable, Selectable)]
 #[diesel(table_name = media)]
@@ -23,15 +27,36 @@ pub struct MediaRow {
 }
 
 impl MediaRow {
-    pub fn attachment(&self) -> crate::models::note::Attachment {
-        crate::models::note::Attachment {
+    pub(super) fn preview(&self) -> Option<(&str, u64)> {
+        self.preview_storage_key
+            .as_deref()
+            .zip(self.preview_size_bytes.filter(|&size| size > 0))
+            .map(|(key, size)| (key, size as u64))
+    }
+
+    pub fn attachment(&self) -> Result<Attachment, ServerFnError> {
+        let (url, download_url) =
+            match super::direct_object_url(&self.storage_key).map_err(db::internal)? {
+                Some(url) => (url.to_string(), url.into()),
+                None => (
+                    format!("/media/{}", self.id),
+                    format!("/media/{}/download", self.id),
+                ),
+            };
+        let preview_url = if let Some((key, _)) = self.preview() {
+            Some(match super::direct_object_url(key).map_err(db::internal)? {
+                Some(url) => url.into(),
+                None => format!("/media/{}/preview", self.id),
+            })
+        } else {
+            None
+        };
+
+        Ok(Attachment {
             id: self.id.clone(),
-            url: format!("/media/{}", self.id),
-            download_url: Some(format!("/media/{}/download", self.id)),
-            preview_url: self
-                .preview_storage_key
-                .as_ref()
-                .map(|_| format!("/media/{}/preview", self.id)),
+            url,
+            download_url: Some(download_url),
+            preview_url,
             mime_type: self.mime_type.clone(),
             width: self.width,
             height: self.height,
@@ -40,6 +65,6 @@ impl MediaRow {
             unavailable: false,
             alt: self.alt.clone(),
             blurhash: self.blurhash.clone(),
-        }
+        })
     }
 }

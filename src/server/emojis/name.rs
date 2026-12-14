@@ -6,8 +6,8 @@
 //! mirror.
 
 use super::super::{
-    auth, config, db, federation,
-    schema::{accounts, blocks, federation_actors, site_settings},
+    config, db, federation,
+    schema::{accounts, federation_actors},
     sql::federation_has_rule,
 };
 use super::body::accepted_icons;
@@ -15,11 +15,7 @@ use crate::models::{
     account::{Account, NameEmoji},
     emoji::{is_emoji_name, visit_emoji_shortcodes},
 };
-use diesel::{
-    dsl::{exists, not},
-    prelude::*,
-    sql_types::{Nullable, Text},
-};
+use diesel::{dsl::not, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
     extract::Path,
@@ -43,12 +39,7 @@ struct NameRow {
     tags: Option<Value>,
 }
 
-// One pass for the authors a page already showed, so the viewer may already see
-// these accounts: neither a mutual block nor a guest policy restriction can
-// reach this query, which keeps proxy-off mirror redirects from pointing a
-// browser at a profile it should not have loaded. Suspended accounts and blocked
-// hosts still never load an icon.
-
+/// Projection is limited to accounts the page has already made visible.
 /// Name emoji the given accounts may render, keyed by account. A name without
 /// any `:shortcode:` costs no lookup, so a plain page issues no query.
 pub(in crate::server) async fn for_accounts(
@@ -181,33 +172,13 @@ struct IconRow {
     tags: Option<Value>,
 }
 
-// Same remote-profile visibility as the avatar proxy: live, on an allowed
-// host, and visible to this viewer under the guest content policy.
-async fn icon_row(
-    conn: &mut AsyncPgConnection,
-    account: &str,
-    viewer: Option<&str>,
-) -> QueryResult<IconRow> {
-    let viewer = viewer.into_sql::<Nullable<Text>>();
-    let guest_denied =
-        site_settings::table.filter(site_settings::guest_content.eq_any(["none", "local"]));
-    let blocked = blocks::table.filter(
-        blocks::blocker_id
-            .nullable()
-            .eq(viewer)
-            .and(blocks::blocked_id.eq(accounts::id))
-            .or(blocks::blocker_id
-                .eq(accounts::id)
-                .and(blocks::blocked_id.nullable().eq(viewer))),
-    );
+async fn icon_row(conn: &mut AsyncPgConnection, account: &str) -> QueryResult<IconRow> {
     federation_actors::table
         .inner_join(accounts::table)
         .filter(federation_actors::account_id.eq(account))
         .filter(accounts::host.is_not_null())
         .filter(not(accounts::is_suspended))
         .filter(not(federation_has_rule(accounts::host, "blocked")))
-        .filter(viewer.is_not_null().or(not(exists(guest_denied))))
-        .filter(viewer.is_null().or(not(exists(blocked))))
         .select((
             federation_actors::actor_uri,
             accounts::display_name,
@@ -227,27 +198,15 @@ pub async fn icon(Path((account, name)): Path<(String, String)>, headers: Header
     {
         return denied;
     }
-    let viewer = match auth::current_user_from_headers(&headers).await {
-        Ok(user) => user.map(|user| user.id),
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
     let Ok(local) = Url::parse(&config().public_url) else {
         return denied;
     };
-    // Resolves the icon an accepted tag actually backs for this account
-    // under live visibility rules; runs once to gate the fill and again
-    // before delivery so an account hidden or a host blocked mid-fetch
-    // cannot answer this request.
-    async fn verified(
-        account: &str,
-        name: &str,
-        viewer: Option<&str>,
-        local: &Url,
-    ) -> Result<Option<Url>, StatusCode> {
+    // Resolve the accepted tag before fetching and again before delivery.
+    async fn verified(account: &str, name: &str, local: &Url) -> Result<Option<Url>, StatusCode> {
         let mut conn = db::connection()
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let Ok(row) = icon_row(&mut conn, account, viewer).await else {
+        let Ok(row) = icon_row(&mut conn, account).await else {
             return Ok(None);
         };
         // The tag has to back a `:shortcode:` this account actually shows, and the
@@ -272,7 +231,7 @@ pub async fn icon(Path((account, name)): Path<(String, String)>, headers: Header
         }
         Ok(Some(icon))
     }
-    let icon = match verified(&account, &name, viewer.as_deref(), &local).await {
+    let icon = match verified(&account, &name, &local).await {
         Ok(Some(icon)) => icon,
         Ok(None) => return denied,
         Err(status) => return status.into_response(),
@@ -280,8 +239,6 @@ pub async fn icon(Path((account, name)): Path<(String, String)>, headers: Header
     let cached = match super::super::remote_cache::get_or_fill(
         &format!("name/{account}"),
         icon.as_str(),
-        // Name tags decorate public profiles: safe to publish anonymously.
-        super::super::remote_cache::Visibility::Public,
         super::fetch_remote_icon(icon.clone()),
     )
     .await
@@ -291,7 +248,7 @@ pub async fn icon(Path((account, name)): Path<(String, String)>, headers: Header
         // missing tag; the route never hands out the peer address instead.
         Err(_) => return denied,
     };
-    match verified(&account, &name, viewer.as_deref(), &local).await {
+    match verified(&account, &name, &local).await {
         // Deliver only while this account's tag still resolves to the exact
         // icon that was filled; a change during the fill 404s.
         Ok(Some(current)) if current == icon => {}
@@ -312,8 +269,10 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
-    async fn name_routes_keep_guest_blocks_suspensions_and_allowed_hosts() {
-        use crate::server::schema::{custom_emojis, federation_domain_rules};
+    async fn name_file_routes_ignore_guest_and_block_rules_but_validate_sources() {
+        use crate::server::schema::{
+            blocks, custom_emojis, federation_domain_rules, site_settings,
+        };
         use clap::Parser;
         crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
@@ -362,11 +321,8 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        assert_eq!(
-            icon_row(&mut conn, peer, None).await.unwrap().tags,
-            Some(tags)
-        );
-        assert!(icon_row(&mut conn, viewer, Some(viewer))
+        assert_eq!(icon_row(&mut conn, peer).await.unwrap().tags, Some(tags));
+        assert!(icon_row(&mut conn, viewer)
             .await
             .optional()
             .unwrap()
@@ -381,12 +337,7 @@ mod tests {
                 .execute(&mut conn)
                 .await
                 .unwrap();
-            assert!(icon_row(&mut conn, peer, None)
-                .await
-                .optional()
-                .unwrap()
-                .is_none());
-            assert!(icon_row(&mut conn, peer, Some(viewer)).await.is_ok());
+            assert!(icon_row(&mut conn, peer).await.is_ok());
         }
         for (blocker, blocked) in [(viewer, peer), (peer, viewer)] {
             diesel::insert_into(blocks::table)
@@ -397,11 +348,7 @@ mod tests {
                 .execute(&mut conn)
                 .await
                 .unwrap();
-            assert!(icon_row(&mut conn, peer, Some(viewer))
-                .await
-                .optional()
-                .unwrap()
-                .is_none());
+            assert!(icon_row(&mut conn, peer).await.is_ok());
             diesel::delete(blocks::table.find((blocker, blocked)))
                 .execute(&mut conn)
                 .await
@@ -412,7 +359,7 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        assert!(icon_row(&mut conn, peer, Some(viewer))
+        assert!(icon_row(&mut conn, peer)
             .await
             .optional()
             .unwrap()
@@ -434,7 +381,7 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        assert!(icon_row(&mut conn, peer, Some(viewer))
+        assert!(icon_row(&mut conn, peer)
             .await
             .optional()
             .unwrap()

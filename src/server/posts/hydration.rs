@@ -293,7 +293,7 @@ async fn hydrate_with_context(
         .await
         .map_err(db::internal)?;
 
-    let mut attachment_map = batches::local_attachments(conn, &ids, &rows, &user_map).await?;
+    let mut attachment_map = batches::local_attachments(conn, &ids).await?;
     let remote_ids: Vec<_> = rows
         .iter()
         .filter(|row| {

@@ -1,19 +1,13 @@
 //! Managed read-through cache for sanitized remote imagery.
 //!
-//! Rows are keyed by a length-delimited SHA-256 of `(visibility, scope,
-//! source)`, so the peer URL and private scope text stay out of the
-//! database and object keys, and public and restricted copies of one pair
-//! never share a row or object. Public objects nest under
-//! [`PUBLIC_PREFIX`] so a bucket read policy can cover only that cohort and
-//! get a permanent unsigned link; every object is staged in
-//! `emoji_object_cleanup` around its publish transaction, so a crash leaves
-//! a due cleanup marker rather than an orphan, and the existing drain does
-//! the rest.
+//! Hash the scope and source rather than storing peer URLs. Stage each
+//! new object for cleanup until the row pointing to it commits.
 
 use super::{
     db, media,
     schema::{emoji_object_cleanup, remote_cache},
 };
+use crate::models::note::download_name;
 use diesel::{
     dsl::{now, IntervalDsl},
     prelude::*,
@@ -45,22 +39,8 @@ static WAITERS: Semaphore = Semaphore::const_new(32);
 static FETCHES: Semaphore = Semaphore::const_new(2);
 static IN_FLIGHT: [Mutex<()>; 64] = [const { Mutex::const_new(()) }; 64];
 
-/// Which audience a cache entry may be published to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::server) enum Visibility {
-    /// Object written under the public cohort, linkable to browsers.
-    Public,
-    /// Object streamed through the app only.
-    Restricted,
-}
-
-/// Public cohort of the remote prefix: a bucket read policy may expose
-/// exactly this subtree to anonymous requests.
 const PUBLIC_PREFIX: &str = "remote-cache/public/";
 const SITE_ICON_PREFIX: &str = "remote-cache/public/site-icons/";
-/// Restricted cohort; identical to the pre-cohort layout, so existing rows
-/// and objects stay readable without migration.
-const PRIVATE_PREFIX: &str = "remote-cache/";
 
 /// One readable cache entry, as of the call that returned it.
 pub(in crate::server) struct Cached {
@@ -70,22 +50,19 @@ pub(in crate::server) struct Cached {
 }
 
 impl Cached {
-    /// Public display follows the instance setting; restricted objects never redirect.
     pub(in crate::server) async fn respond(
         &self,
         headers: &HeaderMap,
     ) -> Result<Response, StatusCode> {
-        if self.key.starts_with(PUBLIC_PREFIX) {
-            if let Some(response) =
-                media::direct_redirect(&self.key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            {
-                return Ok(response);
-            }
-            if self.mime.starts_with("image/") {
-                return media::revalidate::stored(&self.key, &self.mime, self.size, headers)
-                    .await
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
-            }
+        if let Some(response) =
+            media::direct_redirect(&self.key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        {
+            return Ok(response);
+        }
+        if self.mime.starts_with("image/") {
+            return media::revalidate::stored(&self.key, &self.mime, self.size, headers)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
         }
         media::stream_body(&self.key, &self.mime, self.size, headers)
             .await
@@ -97,11 +74,11 @@ impl Cached {
         headers: &HeaderMap,
         id: &str,
     ) -> Result<Response, StatusCode> {
-        let mut response = media::stream_body(&self.key, &self.mime, self.size, headers)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let name = media::download_name(id, &self.mime);
-        media::set_disposition(&mut response, "attachment", &name);
+        let mut response = self.respond(headers).await?;
+        if response.status().is_success() {
+            let name = download_name(id, &self.mime);
+            media::set_disposition(&mut response, "attachment", &name);
+        }
         Ok(response)
     }
 }
@@ -122,7 +99,7 @@ pub(in crate::server) async fn respond_public_cached(
 }
 
 pub(in crate::server) fn public_id(scope: &str, source: &str) -> String {
-    data_encoding::HEXLOWER.encode(&identity(scope, source, Visibility::Public))
+    data_encoding::HEXLOWER.encode(&identity(scope, source))
 }
 
 pub(in crate::server) async fn fresh_ids(
@@ -158,47 +135,30 @@ async fn fresh_ids_at(
         .map(|rows: Vec<String>| rows.into_iter().collect())
 }
 
-/// Read-through access to the one sanitized copy of `source` under `scope`
-/// for `visibility`.
-///
-/// `fill` runs only on a miss or a past-horizon refresh; its `Upload` must
-/// already be sanitized and the stored content type is `Upload::mime`. A
-/// [`Visibility::Public`] fill is an anonymous publication: the caller must
-/// have decided — and, if the fill itself is slow, re-decided before the
-/// `Upload` is returned — that the bytes may be world-readable. Any fill
-/// error or store failure propagates as-is, so a 401/403/404 origin never
-/// yields an out-of-date body.
+/// On a miss or expiry, `fill` must recheck the source and sanitize the
+/// bytes before publishing them. A failed refresh never serves stale bytes.
 pub(in crate::server) async fn get_or_fill(
     scope: &str,
     source: &str,
-    visibility: Visibility,
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Result<Cached, StatusCode> {
-    get_or_fill_with_margin(scope, source, visibility, 0, fill).await
+    get_or_fill_with_margin(scope, source, 0, fill).await
 }
 
 pub(in crate::server) async fn refresh_site_icon(
     source: &str,
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Result<Cached, StatusCode> {
-    get_or_fill_with_margin(
-        SITE_ICON_SCOPE,
-        source,
-        Visibility::Public,
-        SITE_ICON_REFRESH_HOURS,
-        fill,
-    )
-    .await
+    get_or_fill_with_margin(SITE_ICON_SCOPE, source, SITE_ICON_REFRESH_HOURS, fill).await
 }
 
 async fn get_or_fill_with_margin(
     scope: &str,
     source: &str,
-    visibility: Visibility,
     margin_hours: i32,
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Result<Cached, StatusCode> {
-    let digest = identity(scope, source, visibility);
+    let digest = identity(scope, source);
     let id = data_encoding::HEXLOWER.encode(&digest);
 
     if let Some(entry) = load(&id, margin_hours).await? {
@@ -237,19 +197,14 @@ async fn get_or_fill_with_margin(
         });
     }
 
-    let key = object_key(visibility, scope, &id);
-    let cache_control = match visibility {
-        // Browser-side TTL independent of the row horizon below.
-        Visibility::Public => "public, max-age=300",
-        Visibility::Restricted => "private, no-store",
-    };
+    let key = object_key(scope, &id, &mime);
     stage(&key).await?;
     let written = tokio::time::timeout(
         Duration::from_secs(30),
         media::storage()
             .write_with(&key, upload.bytes)
             .content_type(&mime)
-            .cache_control(cache_control),
+            .cache_control("public, max-age=300"),
     )
     .await;
     if !matches!(written, Ok(Ok(_))) {
@@ -290,12 +245,10 @@ pub(in crate::server) async fn cleanup() -> anyhow::Result<()> {
     Ok(())
 }
 
-// Untagged identities keep existing restricted entries readable after upgrade.
-fn identity(scope: &str, source: &str, visibility: Visibility) -> [u8; 32] {
+fn identity(scope: &str, source: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    if visibility == Visibility::Public {
-        hasher.update(b"public\0");
-    }
+    // Preserve existing cache IDs, including those used by cache-only readers.
+    hasher.update(b"public\0");
     hasher.update((scope.len() as u64).to_be_bytes());
     hasher.update(scope.as_bytes());
     hasher.update((source.len() as u64).to_be_bytes());
@@ -303,13 +256,14 @@ fn identity(scope: &str, source: &str, visibility: Visibility) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn object_key(visibility: Visibility, scope: &str, id: &str) -> String {
-    let prefix = match visibility {
-        Visibility::Public if scope == SITE_ICON_SCOPE => SITE_ICON_PREFIX,
-        Visibility::Public => PUBLIC_PREFIX,
-        Visibility::Restricted => PRIVATE_PREFIX,
+fn object_key(scope: &str, id: &str, mime: &str) -> String {
+    let prefix = if scope == SITE_ICON_SCOPE {
+        SITE_ICON_PREFIX
+    } else {
+        PUBLIC_PREFIX
     };
-    format!("{prefix}{id}/{}", Uuid::new_v4().simple())
+    let name = download_name(&Uuid::new_v4().simple().to_string(), mime);
+    format!("{prefix}{id}/{name}")
 }
 
 #[derive(Queryable)]
@@ -455,48 +409,23 @@ mod tests {
     use dioxus::server::axum::http::header;
 
     #[test]
-    fn identity_binds_visibility_scope_and_source() {
+    fn identity_binds_scope_and_source() {
         let source = "https://peer.example/a.png";
-        let id = identity("profile/1", source, Visibility::Public);
-        assert_ne!(identity("note/1", source, Visibility::Public), id);
-        assert_ne!(
-            identity(
-                "profile/1",
-                "https://peer.example/b.png",
-                Visibility::Public
-            ),
-            id
-        );
-        // Public and restricted never share a row, object or URL.
-        assert_ne!(identity("profile/1", source, Visibility::Restricted), id);
-        // Byte lengths are hashed in, so a delimiter inside either text
-        // cannot shift the boundary onto an unrelated scope/source pair.
-        assert_ne!(
-            identity("ab", "c", Visibility::Public),
-            identity("a", "bc", Visibility::Public)
-        );
-        assert_ne!(
-            identity("a|bc", "d", Visibility::Public),
-            identity("a", "bc|d", Visibility::Public)
-        );
+        let id = identity("profile/1", source);
+        assert_ne!(identity("note/1", source), id);
+        assert_ne!(identity("profile/1", "https://peer.example/b.png"), id);
+        assert_ne!(identity("ab", "c"), identity("a", "bc"));
+        assert_ne!(identity("a|bc", "d"), identity("a", "bc|d"));
     }
 
     #[test]
     fn object_keys_are_immutable_and_leak_nothing() {
-        let id = data_encoding::HEXLOWER.encode(&identity(
-            "profile/1",
-            "https://secret.peer.example/private/path.png",
-            Visibility::Public,
-        ));
-        let public = object_key(Visibility::Public, "profile/1", &id);
-        assert!(public.starts_with(&format!("remote-cache/public/{id}/")));
-        assert_ne!(public, object_key(Visibility::Public, "profile/1", &id));
-        let restricted = object_key(Visibility::Restricted, "profile/1", &id);
-        assert!(restricted.starts_with(&format!("remote-cache/{id}/")));
-        assert!(!restricted.starts_with("remote-cache/public/"));
-        for key in [public, restricted] {
-            assert!(!key.contains("http") && !key.contains("peer.example"));
-        }
+        let id = public_id("profile/1", "https://secret.peer.example/private/path.png");
+        let key = object_key("profile/1", &id, "image/webp");
+        assert!(key.starts_with(&format!("remote-cache/public/{id}/")));
+        assert!(key.ends_with(".webp"));
+        assert_ne!(key, object_key("profile/1", &id, "image/webp"));
+        assert!(!key.contains("http") && !key.contains("peer.example"));
     }
 
     #[tokio::test]
@@ -579,7 +508,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires isolated NYATILAKE_TEST_DATABASE_URL and a live Silo via S3_*; run with and without S3_PUBLIC_BASE_URL"]
-    async fn cohorts_serve_publish_and_expire_through_one_operator() {
+    async fn cached_media_serves_downloads_and_expires_through_one_operator() {
         use super::super::config::Config;
         use clap::Parser;
 
@@ -612,9 +541,7 @@ mod tests {
             .bytes;
         let source = format!("https://origin.example/{}.png", Uuid::new_v4());
 
-        let entry = get_or_fill("profile/1", &source, Visibility::Public, fill(png.clone()))
-            .await
-            .unwrap();
+        let entry = get_or_fill("profile/1", &source, fill(png)).await.unwrap();
         assert!(entry.key.starts_with("remote-cache/public/"));
         assert_eq!(
             media::storage().read(&entry.key).await.unwrap().to_vec(),
@@ -622,7 +549,13 @@ mod tests {
         );
 
         let response = respond_public_cached("profile/1", &source, &HeaderMap::new()).await;
+        let download = entry.download(&HeaderMap::new(), "file").await.unwrap();
+        assert_eq!(download.status(), response.status());
         if public_base.is_empty() {
+            assert!(download.headers()[header::CONTENT_DISPOSITION]
+                .to_str()
+                .unwrap()
+                .contains("file.webp"));
             assert_eq!(response.status(), StatusCode::OK);
             assert!(response.headers().get(header::LOCATION).is_none());
             assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
@@ -634,6 +567,7 @@ mod tests {
                 response.headers()[header::CACHE_CONTROL],
                 "private, no-cache"
             );
+
             let mut conditional = HeaderMap::new();
             conditional.insert(
                 header::IF_NONE_MATCH,
@@ -648,10 +582,12 @@ mod tests {
             assert!(!location.contains('?'), "{location}");
             assert!(location.starts_with(public_base.trim_end_matches('/')));
             assert_eq!(canonical.headers()[header::LOCATION], location);
+            assert_eq!(download.headers()[header::LOCATION], location);
             assert_eq!(
                 response.headers()[header::CACHE_CONTROL],
                 "private, no-store"
             );
+
             let fetched = reqwest::get(location)
                 .await
                 .unwrap()
@@ -665,87 +601,41 @@ mod tests {
             assert_eq!(fetched.bytes().await.unwrap().as_ref(), expected);
         }
 
-        let restricted = get_or_fill(
-            "profile/1",
-            &source,
-            Visibility::Restricted,
-            fill(png.clone()),
-        )
-        .await
-        .unwrap();
-        assert!(restricted.key.starts_with("remote-cache/"));
-        assert!(!restricted.key.starts_with("remote-cache/public/"));
-        assert_ne!(restricted.key, entry.key);
-        let guarded = restricted.respond(&HeaderMap::new()).await.unwrap();
-        assert_eq!(guarded.status(), StatusCode::OK);
-        assert!(guarded.headers().get(header::LOCATION).is_none());
-        assert_eq!(
-            guarded.headers()[header::CACHE_CONTROL],
-            "private, no-store"
-        );
-
-        let ids = [
-            data_encoding::HEXLOWER.encode(&identity("profile/1", &source, Visibility::Public)),
-            data_encoding::HEXLOWER.encode(&identity("profile/1", &source, Visibility::Restricted)),
-        ];
+        let id = public_id("profile/1", &source);
         let mut conn = db::connection().await.unwrap();
-
-        // Three days old, still inside the seven-day horizon: the stored
-        // object is reused and a fill is not even attempted.
-        for id in ids {
-            diesel::update(remote_cache::table.find(id))
-                .set((
-                    remote_cache::stored_at.eq(now.into_sql::<Timestamptz>() - 3.days()),
-                    remote_cache::refresh_after.eq(remote_cache::refresh_after - 3.days()),
-                ))
-                .execute(&mut conn)
-                .await
-                .unwrap();
-        }
-        let reused = get_or_fill("profile/1", &source, Visibility::Public, poisoned())
+        diesel::update(remote_cache::table.find(&id))
+            .set((
+                remote_cache::stored_at.eq(now.into_sql::<Timestamptz>() - 3.days()),
+                remote_cache::refresh_after.eq(remote_cache::refresh_after - 3.days()),
+            ))
+            .execute(&mut conn)
             .await
             .unwrap();
+        let reused = get_or_fill("profile/1", &source, poisoned()).await.unwrap();
         assert_eq!(reused.key, entry.key);
 
-        // Past the horizon: both cohorts retire to the outbox and the drain
-        // deletes their objects, leaving the local key alone.
-        for key in [&entry.key, &restricted.key] {
-            diesel::update(remote_cache::table.filter(remote_cache::storage_key.eq(key)))
-                .set((
-                    remote_cache::stored_at.eq(remote_cache::stored_at - 5.days()),
-                    remote_cache::refresh_after.eq(remote_cache::refresh_after - 5.days()),
-                ))
-                .execute(&mut conn)
-                .await
-                .unwrap();
-        }
+        diesel::update(remote_cache::table.find(&id))
+            .set((
+                remote_cache::stored_at.eq(remote_cache::stored_at - 5.days()),
+                remote_cache::refresh_after.eq(remote_cache::refresh_after - 5.days()),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let expired = respond_public_cached("profile/1", &source, &HeaderMap::new()).await;
         assert_eq!(expired.status(), StatusCode::NOT_FOUND);
 
         cleanup().await.unwrap();
-        for key in [&entry.key, &restricted.key] {
-            assert!(outboxed(&mut conn, key).await, "{key}");
-            diesel::update(emoji_object_cleanup::table.find(key))
-                .set(
-                    emoji_object_cleanup::remove_after
-                        .eq(now.into_sql::<Timestamptz>() - 1.minute()),
-                )
-                .execute(&mut conn)
-                .await
-                .unwrap();
-            let still_there = diesel::select(exists(
-                remote_cache::table.filter(remote_cache::storage_key.eq(key)),
-            ))
-            .get_result::<bool>(&mut conn)
+        assert!(!present(&mut conn, &id).await);
+        assert!(outboxed(&mut conn, &entry.key).await);
+        assert!(!outboxed(&mut conn, &keep).await);
+        diesel::update(emoji_object_cleanup::table.find(&entry.key))
+            .set(emoji_object_cleanup::remove_after.eq(now.into_sql::<Timestamptz>() - 1.minute()))
+            .execute(&mut conn)
             .await
             .unwrap();
-            assert!(!still_there, "{key} row survived expiry");
-        }
-        assert!(!outboxed(&mut conn, &keep).await);
         super::super::emojis::cleanup_objects().await.unwrap();
-        for key in [&entry.key, &restricted.key] {
-            assert!(!media::storage().exists(key).await.unwrap(), "{key} leaked");
-        }
+        assert!(!media::storage().exists(&entry.key).await.unwrap());
         assert!(media::storage().exists(&keep).await.unwrap());
         media::storage().delete(&keep).await.unwrap();
     }

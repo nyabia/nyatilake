@@ -117,11 +117,6 @@ pub(super) fn visible_notes(viewer_id: Option<&str>) -> notes::BoxedQuery<'stati
     notes::table.filter(visible_to(viewer_id)).into_boxed()
 }
 
-pub async fn can_view_note(viewer_id: Option<&str>, id: &str) -> Result<bool, ServerFnError> {
-    let mut conn = db::connection().await?;
-    can_view_note_with(&mut conn, viewer_id, id).await
-}
-
 pub(super) async fn can_view_note_with(
     conn: &mut AsyncPgConnection,
     viewer: Option<&str>,

@@ -1,7 +1,6 @@
 use super::ContextNotes;
 use crate::models::note::Attachment;
 use crate::server::{
-    accounts::AccountRow,
     db,
     media::row::MediaRow,
     note_row::NoteRow,
@@ -60,8 +59,6 @@ pub(super) async fn append_renote_targets(
 pub(super) async fn local_attachments(
     conn: &mut AsyncPgConnection,
     ids: &[&str],
-    rows: &[NoteRow],
-    authors: &HashMap<String, AccountRow>,
 ) -> Result<HashMap<String, Vec<Attachment>>, ServerFnError> {
     let attachments = media::table
         .filter(media::note_id.eq_any(ids))
@@ -75,34 +72,10 @@ pub(super) async fn local_attachments(
         .load::<MediaRow>(conn)
         .await
         .map_err(db::internal)?;
-    let public: HashSet<_> =
-        if !attachments.is_empty() && crate::server::config().uses_public_media() {
-            rows.iter()
-                .filter(|r| matches!(r.visibility.as_str(), "public" | "home"))
-                .filter(|r| authors.get(&r.author_id).is_some_and(|a| a.host.is_none()))
-                .map(|r| r.id.as_str())
-                .collect()
-        } else {
-            HashSet::new()
-        };
-
     let mut by_note = HashMap::<String, Vec<Attachment>>::new();
-    for row in attachments {
-        let mut attachment = row.attachment();
-        if let Some(id) = row.note_id {
-            if public.contains(id.as_str()) {
-                attachment.url = crate::server::media::public_object_url(&row.storage_key)
-                    .map_err(db::internal)?
-                    .into();
-                if let Some(key) = &row.preview_storage_key {
-                    attachment.preview_url = Some(
-                        crate::server::media::public_object_url(key)
-                            .map_err(db::internal)?
-                            .into(),
-                    );
-                }
-            }
-            by_note.entry(id).or_default().push(attachment);
+    for mut row in attachments {
+        if let Some(id) = row.note_id.take() {
+            by_note.entry(id).or_default().push(row.attachment()?);
         }
     }
     Ok(by_note)

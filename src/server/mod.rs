@@ -114,6 +114,7 @@ pub fn launch() {
                 get(attachment_editor::frame),
             )
             .route("/media/{id}", get(media::serve))
+            .route("/ap/media/{id}", get(media::serve))
             .route("/media/{id}/download", get(media::serve_download))
             .route("/media/{id}/preview", get(media::serve_preview))
             .route("/avatar/{account}", get(profile_images::avatar))
@@ -164,7 +165,6 @@ pub fn launch() {
                     "/api/users/show",
                     post(extensions::avatar_decorations::users_show),
                 )
-                .route("/ap/media/{id}", get(federation::private_media::serve))
                 .route(
                     federation::instance::ACTOR_PATH,
                     get(federation::instance::actor),

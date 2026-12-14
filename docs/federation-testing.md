@@ -71,6 +71,8 @@ cargo build --locked --no-default-features --features server,reqwest/rustls-tls-
 - **Misskey**는 `.config/default.yml`에 `url: http://localhost:18783`, `port: 18783`, 전용 DB·Redis·Redis prefix와 `allowedPrivateNetworks`에 루프백만 설정한다. 이미지 기본 명령이 마이그레이션과 서버·워커를 실행한다. `NODE_EXTRA_CA_CERTS`로 NyatiLake의 실험실 CA를 신뢰하게 한다. 새 DB의 최초 관리자 계정을 만들고 관리 API로 연합을 활성화한다.
 - TLS 페어의 NyatiLake 앞에도 nginx를 두고 `https://127.0.0.1`에서 같은 방식으로 요청을 전달한다. 공개 actor GET에서 제시하는 인스턴스 키와 개인의 게시·팔로우 전달 키를 별도로 검증한다. [인스턴스 actor](../src/server/federation/instance.rs) · [서명](../src/server/federation/signature.rs)
 
+아래 세 문단은 수신자별 파일 증명을 사용하던 이전 버전의 검증 결과다. 현재 [파일 조회 원칙](../CORE_PRINCIPLES.md#미디어-조회)에서는 익명 파일 요청을 허용한다.
+
 실제 Misskey의 원격 프로필 캐시에 아바타 교체·배너 설정·제거가 반영됐다. 별도 합성 수신함에서 오프라인 복원 후 프로필 재발행도 확인했다. 실제 Misskey에서 팔로워 전용 글과 지정 수신자 글의 첨부 바이트와 범위 응답을 확인했다. 익명 웹 읽기와 차단·팔로우 해제·삭제 후의 수신자 링크 요청은 404였다. Misskey가 원격 파일을 자체 저장하도록 설정한 경우 차단 후에도 그 서버의 사본은 남았다.
 
 Misskey에서 민감한 PNG를 첨부해 지정 수신자에게 보냈다. 수신자의 Firefox에서 이미지가 기본으로 접혔고, 펼치면 NyatiLake의 같은 출처에서 이미지를 읽었다. 익명·다른 계정과 원문 삭제 후의 요청은 404였다.

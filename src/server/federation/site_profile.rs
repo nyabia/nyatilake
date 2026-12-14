@@ -233,12 +233,9 @@ async fn icon_response(host: String, headers: HeaderMap) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(&icon));
-    match remote_cache::get_or_fill(
-        &format!("site-icons/{host}"),
-        &digest,
-        remote_cache::Visibility::Public,
-        async move { Ok(media::Upload::webp(icon, None)) },
-    )
+    match remote_cache::get_or_fill(&format!("site-icons/{host}"), &digest, async move {
+        Ok(media::Upload::webp(icon, None))
+    })
     .await
     {
         Ok(cached) => cached.respond(&headers).await.into_response(),

@@ -50,10 +50,11 @@ fn rejects_svg_corrupt_png_and_oversized_raster() {
 }
 
 #[tokio::test]
-#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL and S3 test bucket via S3_*"]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL and S3 test bucket via S3_*; run alone"]
 async fn concurrent_publications_retire_superseded_objects_and_reset_cleans_up() {
     use crate::server::config::Config;
     use clap::Parser;
+    use dioxus::server::axum::body::to_bytes;
 
     let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
     let mut fixture = AsyncPgConnection::establish(&database).await.unwrap();
@@ -78,23 +79,38 @@ async fn concurrent_publications_retire_superseded_objects_and_reset_cleans_up()
     let mut concurrent = AsyncPgConnection::establish(database.as_str())
         .await
         .unwrap();
-    let mut config = Config::parse_from(["test"]);
-    let storage = media::attachment_store(&config).unwrap();
+    let mut config = Config::parse_from(["test", "--database-url", database.as_str()]);
+
+    let bucket = config
+        .s3_bucket
+        .replace(format!("absent-site-icon-{}", Uuid::new_v4().simple()));
+    let unavailable = media::attachment_store(&config).unwrap();
+    config.s3_bucket = bucket;
+    let public_base = config.s3_public_base_url.0.clone();
+    let prefix = config.s3_prefix.clone();
+    assert!(crate::server::CONFIG.set(config).is_ok());
+    db::init_pool(database.as_str(), 2).await.unwrap();
+    media::initialize().await.unwrap();
+    let storage = media::storage();
+
+    diesel::update(settings::table.find(true))
+        .set(settings::guest_content.eq("none"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(site::info_on(&mut conn).await.unwrap().icon_url, None);
 
     let left = normalize(&png(RgbaImage::from_pixel(2, 2, Rgba([25, 60, 89, 255])))).unwrap();
     let right = normalize(&png(RgbaImage::from_pixel(2, 2, Rgba([32, 66, 64, 255])))).unwrap();
     let (left_info, right_info) = tokio::join!(
-        install(&mut conn, &storage, left.clone()),
-        install(&mut concurrent, &storage, right.clone())
+        install(&mut conn, storage, left.clone()),
+        install(&mut concurrent, storage, right.clone())
     );
     let left_url = left_info.unwrap().icon_url.unwrap();
     let right_url = right_info.unwrap().icon_url.unwrap();
     assert_ne!(left_url, right_url);
 
     let active = site::info_on(&mut conn).await.unwrap().icon_url.unwrap();
-    config.s3_bucket = Some(format!("absent-site-icon-{}", Uuid::new_v4().simple()));
-    let unavailable = media::attachment_store(&config).unwrap();
     let replacement = normalize(&png(RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255])))).unwrap();
     assert!(install(&mut conn, &unavailable, replacement).await.is_err());
     assert_eq!(
@@ -102,22 +118,51 @@ async fn concurrent_publications_retire_superseded_objects_and_reset_cleans_up()
         Some(active.as_str())
     );
 
-    cleanup_on(&mut conn, &storage).await.unwrap();
-    for (url, expected) in [(left_url, left), (right_url, right)] {
-        let key = storage_key(url.strip_prefix("/site-icon/").unwrap());
-        if url == active {
-            assert_eq!(storage.read(&key).await.unwrap().to_vec(), expected);
+    for (url, expected) in [(&left_url, &left), (&right_url, &right)] {
+        let version = url.strip_prefix("/site-icon/").unwrap();
+        let response = serve(Path(version.to_owned())).await.unwrap();
+        if let Some(base) = &public_base {
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+            let base = base.as_str().trim_end_matches('/');
+            let key = storage_key(version);
+            let location = if prefix.is_empty() {
+                format!("{base}/{key}")
+            } else {
+                format!("{base}/{prefix}/{key}")
+            };
+            assert_eq!(response.headers()[header::LOCATION], location.as_str());
         } else {
-            assert!(!storage.exists(&key).await.unwrap());
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], MIME);
+            assert_eq!(
+                to_bytes(response.into_body(), 256 * 1024)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                expected.as_slice()
+            );
         }
     }
+
+    cleanup_on(&mut conn, storage).await.unwrap();
+    let retired = if left_url == active {
+        right_url
+    } else {
+        left_url
+    };
+    let retired = retired.strip_prefix("/site-icon/").unwrap();
+    assert!(!storage.exists(&storage_key(retired)).await.unwrap());
+    assert_eq!(
+        serve(Path(retired.to_owned())).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 
     let reset = conn
         .transaction::<_, db::TransactionError, _>(async |conn| publish(conn, None).await)
         .await
         .unwrap();
     assert_eq!(reset.icon_url, None);
-    cleanup_on(&mut conn, &storage).await.unwrap();
+    cleanup_on(&mut conn, storage).await.unwrap();
     assert!(!storage
         .exists(&storage_key(active.strip_prefix("/site-icon/").unwrap()))
         .await

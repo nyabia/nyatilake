@@ -207,7 +207,11 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
                 (
                     media::id.eq(id),
                     media::owner_id.eq("edit_sender"),
-                    media::storage_key.eq(id),
+                    media::storage_key.eq(if id == "image_z" {
+                        "objects/nested/image_z"
+                    } else {
+                        id
+                    }),
                     media::mime_type.eq("image/webp"),
                     media::size_bytes.eq(1_i64),
                     media::alt.eq(id),
@@ -337,6 +341,8 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
         update["object"]["attachment"],
         activity["object"]["attachment"]
     );
+    let expected_url = super::super::ap_media_url("image_z", "objects/nested/image_z").unwrap();
+    assert_eq!(activity["object"]["attachment"][0]["url"], expected_url);
     let tags = activity["object"]["tag"].as_array().unwrap();
     for account in ["https://peer.example/new", "https://peer.example/stays"] {
         assert!(tags
@@ -410,6 +416,18 @@ async fn edits_keep_prior_routes_and_deletes_keep_original_inboxes() {
         .as_array()
         .unwrap()
         .contains(&json!("https://peer.example/new")));
+
+    let mut variant = note;
+    for visibility in ["public", "home", "followers", "specified"] {
+        variant.visibility = visibility.to_owned();
+        for change in [NoteChange::Create, NoteChange::Edit(edited_at)] {
+            let (_, payload) =
+                super::activity::compose(&mut conn, "explicit_mention", &variant, &targets, change)
+                    .await
+                    .unwrap();
+            assert_eq!(payload["object"]["attachment"][0]["url"], expected_url);
+        }
+    }
 
     diesel::update(notes::table.find("explicit_mention"))
         .set(notes::reply_recipient_ids.eq(Some(Vec::<String>::new())))

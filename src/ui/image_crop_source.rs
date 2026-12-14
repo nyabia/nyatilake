@@ -1,9 +1,19 @@
 use dioxus::html::FileData;
 
-/// Only canonical originals from the authenticated media route are eligible.
-/// A preview, remote proxy, imported placeholder, or arbitrary URL is not.
 pub(super) fn stored_image_id(url: &str) -> Option<&str> {
-    let id = url.strip_prefix("/media/")?;
+    let id = if let Some(id) = url.strip_prefix("/media/") {
+        id
+    } else {
+        let path = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))?;
+        let (_, key) = path.rsplit_once("/attachments/")?;
+        let (id, extension) = key.rsplit_once('.')?;
+        if !matches!(extension, "png" | "jpg" | "webp" | "gif" | "apng") {
+            return None;
+        }
+        id
+    };
     uuid::Uuid::try_parse(id).ok()?;
     Some(id)
 }
@@ -16,27 +26,11 @@ pub(super) fn same_file(left: &FileData, right: &FileData) -> bool {
 pub(super) async fn load_owned_image(_url: &str, _max_bytes: u64) -> Option<FileData> {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     {
-        use web_sys::{
-            js_sys::{futures::JsFuture, Array},
-            wasm_bindgen::JsCast,
-            File, FilePropertyBag, FileReader, RequestCache, RequestInit, RequestMode,
-            RequestRedirect, Response,
-        };
+        use web_sys::{js_sys::Array, File, FilePropertyBag, FileReader};
 
+        // Follow only the instance's own storage redirect, never an input host.
         let id = stored_image_id(_url)?;
-        let options = RequestInit::new();
-        options.set_mode(RequestMode::SameOrigin);
-        options.set_redirect(RequestRedirect::Error);
-        options.set_cache(RequestCache::NoStore);
-        let response = JsFuture::from(web_sys::window()?.fetch_with_str_and_init(_url, &options))
-            .await
-            .ok()?
-            .dyn_into::<Response>()
-            .ok()?;
-
-        if response.status() != 200 {
-            return None;
-        }
+        let response = super::shared::fetch_media(&format!("/media/{id}")).await?;
         let headers = response.headers();
         let mime = headers.get("content-type").ok()??;
         let extension = match mime.as_str() {
@@ -101,5 +95,27 @@ async fn read_image_parts(
         };
         remaining = next;
         parts.push(&chunk);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stored_image_id;
+
+    #[test]
+    fn only_originals_identify_a_crop_source() {
+        let id = "87bbc460-5d3d-4104-b7c3-5c5ab5c9e11f";
+        let base = "https://objects.example/bucket/prefix/attachments";
+        assert_eq!(stored_image_id(&format!("/media/{id}")), Some(id));
+        assert_eq!(stored_image_id(&format!("{base}/{id}.webp")), Some(id));
+        for url in [
+            format!("/remote-media/{id}"),
+            format!("/media/{id}/preview"),
+            format!("{base}/{id}-preview.webp"),
+            format!("{base}/{id}.mp4"),
+            format!("{base}/{id}.webp?other"),
+        ] {
+            assert_eq!(stored_image_id(&url), None);
+        }
     }
 }

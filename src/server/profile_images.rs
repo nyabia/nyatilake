@@ -1,14 +1,14 @@
 use super::{
     accounts::{AccountRow, UserRow},
     auth, db, media, outbox,
-    schema::{accounts, blocks, media as files, misskey_profile_assets, site_settings},
+    schema::{accounts, media as files, misskey_profile_assets},
 };
 use crate::models::account::{Account, ProfileImage};
 use diesel::{
     dsl::{exists, not},
     pg::Pg,
     prelude::*,
-    sql_types::{Bool, Nullable, Text},
+    sql_types::Bool,
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::{
@@ -30,51 +30,6 @@ pub(super) fn unclaimed() -> Box<dyn BoxableExpression<files::table, Pg, SqlType
                 .or(accounts::banner_media_id.eq(files::id.nullable())),
         ),
     )))
-}
-
-pub(super) async fn visible(id: &str, viewer: Option<&str>) -> Result<bool, ServerFnError> {
-    let mut conn = db::connection().await?;
-    let allowed = if let Some(viewer) = viewer {
-        diesel::select(diesel::dsl::exists(
-            accounts::table
-                .filter(
-                    accounts::avatar_media_id
-                        .eq(id)
-                        .or(accounts::banner_media_id.eq(id)),
-                )
-                .filter(accounts::host.is_null())
-                .filter(accounts::is_suspended.eq(false))
-                .filter(diesel::dsl::not(diesel::dsl::exists(
-                    blocks::table.filter(
-                        blocks::blocker_id
-                            .eq(accounts::id)
-                            .and(blocks::blocked_id.eq(viewer))
-                            .or(blocks::blocker_id
-                                .eq(viewer)
-                                .and(blocks::blocked_id.eq(accounts::id))),
-                    ),
-                ))),
-        ))
-        .get_result::<bool>(&mut conn)
-        .await
-    } else {
-        diesel::select(diesel::dsl::exists(
-            accounts::table
-                .filter(
-                    accounts::avatar_media_id
-                        .eq(id)
-                        .or(accounts::banner_media_id.eq(id)),
-                )
-                .filter(accounts::host.is_null())
-                .filter(accounts::is_suspended.eq(false))
-                .filter(diesel::dsl::not(diesel::dsl::exists(
-                    site_settings::table.filter(site_settings::guest_content.eq("none")),
-                ))),
-        ))
-        .get_result::<bool>(&mut conn)
-        .await
-    };
-    allowed.map_err(db::internal)
 }
 
 pub(super) async fn assign(
@@ -254,7 +209,8 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
     let (username, host) = acct
         .split_once('@')
         .map_or((acct, None), |(u, h)| (u, Some(h)));
-    let path = identicon_path(&username.to_ascii_lowercase());
+    let username = username.to_ascii_lowercase();
+    let path = identicon_path(&username);
 
     if username.is_empty()
         || username.len() > 128
@@ -269,10 +225,6 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
     {
         return StatusCode::NOT_FOUND.into_response();
     }
-
-    let Ok(viewer) = auth::current_user_from_headers(&headers).await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
 
     let Ok(mut conn) = db::connection().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -289,30 +241,9 @@ async fn avatar_for(acct: &str, headers: HeaderMap, identicon: bool) -> Response
         .filter(misskey_profile_assets::kind.eq("avatar"))
         .filter(not(misskey_profile_assets::replaced))
         .select(misskey_profile_assets::account_id);
-    let guest_denied = site_settings::table
-        .filter(site_settings::guest_content.eq("none"))
-        .select(site_settings::id);
-    let viewer = viewer
-        .as_ref()
-        .map(|user| user.id.as_str())
-        .into_sql::<Nullable<Text>>();
-    let blocked = blocks::table
-        .filter(
-            blocks::blocker_id
-                .eq(accounts::id)
-                .and(blocks::blocked_id.nullable().eq(viewer))
-                .or(blocks::blocker_id
-                    .nullable()
-                    .eq(viewer)
-                    .and(blocks::blocked_id.eq(accounts::id))),
-        )
-        .select(blocks::blocker_id);
     let result = accounts::table
         .filter(accounts::host.is_null())
-        .filter(not(accounts::is_suspended))
-        .filter(accounts::username.eq(username.to_ascii_lowercase()))
-        .filter(viewer.is_not_null().or(not(exists(guest_denied))))
-        .filter(not(exists(blocked)))
+        .filter(accounts::username.eq(&username))
         .select((accounts::avatar_media_id, exists(pending)))
         .get_result::<Avatar>(&mut conn)
         .await

@@ -705,9 +705,13 @@ mod tests {
                 ("fourth", None, false)
             ],
         );
-        assert!(files
-            .iter()
-            .all(|file| file.url == format!("/remote-media/{}", file.id)));
+        for file in files {
+            assert_eq!(file.url, format!("/remote-media/{}", file.id));
+            assert_eq!(
+                uuid::Uuid::parse_str(&file.id).unwrap().get_version_num(),
+                4
+            );
+        }
         let [sibling] = projected[&sibling_id].as_slice() else {
             unreachable!()
         };

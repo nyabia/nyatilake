@@ -109,11 +109,86 @@ fn NoteAttachment(
                     audio { src: "{attachment.url}", controls: true, preload: "none", aria_label: "첨부 오디오" }
                 }
                 if let Some(download_url) = &attachment.download_url {
-                    a { href: "{download_url}", download: "", rel: "noopener noreferrer", class: "text-button", if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" } }
+                    DownloadLink { href: download_url.clone(), direct: download_url == &attachment.url, class: "text-button",
+                        if attachment.alt.is_empty() { "첨부 다운로드" } else { "{attachment.alt} 다운로드" }
+                    }
                 }
             }
         }
     }
+}
+
+#[component]
+pub(super) fn DownloadLink(
+    href: String,
+    direct: bool,
+    #[props(default)] class: Option<String>,
+    children: Element,
+) -> Element {
+    let mut pending = use_signal(|| false);
+    let mut failed = use_signal(|| false);
+    rsx! {
+        a { href: "{href}", download: "", rel: "noopener noreferrer", class,
+            aria_busy: pending(),
+            onclick: move |event| {
+                if !direct || !event.modifiers().is_empty() {
+                    return;
+                }
+                event.prevent_default();
+                if *pending.peek() {
+                    return;
+                }
+                pending.set(true);
+                failed.set(false);
+                let href = href.clone();
+                spawn(async move {
+                    failed.set(download_object(&href).await.is_none());
+                    pending.set(false);
+                });
+            },
+            {children}
+        }
+        if failed() { span { role: "alert", {Message::AttachmentDownloadFailed.text()} } }
+    }
+}
+
+// Browsers ignore the download attribute on cross-origin responses, including redirects.
+async fn download_object(_href: &str) -> Option<()> {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    {
+        use crate::{models::note::download_name, ui::preview_url::PreviewUrl};
+        use web_sys::{js_sys::futures::JsFuture, wasm_bindgen::JsCast, Blob, HtmlAnchorElement};
+
+        let response = super::fetch_media(_href).await?;
+        let url = response.url();
+        let file = url.rsplit('/').next()?;
+        let id = file.split('.').next()?;
+        let blob = JsFuture::from(response.blob().ok()?)
+            .await
+            .ok()?
+            .dyn_into::<Blob>()
+            .ok()?;
+
+        let link = web_sys::window()?
+            .document()?
+            .create_element("a")
+            .ok()?
+            .dyn_into::<HtmlAnchorElement>()
+            .ok()?;
+        let object = PreviewUrl(web_sys::Url::create_object_url_with_blob(&blob).ok()?);
+        link.set_href(&object.0);
+        link.set_download(&download_name(id, &blob.type_()));
+        link.click();
+
+        // Keep the object alive until the browser has started the download.
+        dioxus::core::spawn_forever(async move {
+            gloo_timers::future::TimeoutFuture::new(1000).await;
+            drop(object);
+        });
+        Some(())
+    }
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    None
 }
 
 #[component]

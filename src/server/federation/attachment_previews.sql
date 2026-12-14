@@ -3,13 +3,13 @@ WITH files AS MATERIALIZED (
     FROM remote_attachments
     WHERE note_id = ANY($1) AND source_url IS NOT NULL
 ), snapshots AS MATERIALIZED (
-    SELECT n.id, n.visibility IN ('followers', 'specified') AS restricted,
+    SELECT n.id,
         COALESCE(o.raw_json->'sensitive' <> 'false'::jsonb, false) AS sensitive,
         o.raw_json->'attachment' AS attachments
     FROM notes n JOIN federation_objects o ON o.note_id = n.id
     WHERE n.id IN (SELECT note_id FROM files) AND n.deleted_at IS NULL
 )
-SELECT f.id, f.note_id, f.alt, f.declared_mime, n.restricted,
+SELECT f.id, f.note_id, f.alt, f.declared_mime,
     (n.sensitive OR COALESCE(a.item->'sensitive' <> 'false'::jsonb, false) OR f.imported_sensitive IS TRUE) AS sensitive,
     CASE WHEN f.imported_sensitive IS NULL AND f.declared_mime LIKE 'image/%'
             AND (jsonb_typeof(n.attachments) = 'array' OR f.position = 1)

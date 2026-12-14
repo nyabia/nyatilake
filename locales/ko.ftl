@@ -878,6 +878,7 @@ image-fit = 화면에 맞추기
 image-reading-width = 읽기 너비
 image-new-tab = 새 탭에서 열기
 image-download = 이미지 다운로드
+attachment-download-failed = 파일을 내려받지 못했어요.
 image-close = 닫기
 image-load-failed = 원본 이미지를 불러오지 못했어요.
 composer-image-preview = 이미지 크게 보기 · { $name }

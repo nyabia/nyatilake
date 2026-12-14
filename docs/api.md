@@ -2,7 +2,7 @@
 
 웹은 같은 origin의 Dioxus server function과 세션 쿠키를 사용한다. 아래 경로는 자체 웹의 현재 인터페이스다. 외부 서버는 [ActivityPub 경로](../README.md#연합-경계)를 사용한다. 전체 파라미터는 [기능별 서버 함수](../src/api), 응답의 필드와 직렬화 형식은 [기능별 모델](../src/models)과 [인증·운영·확장 계약](../src/contracts)에서 확인한다.
 
-**미디어 파일을 읽는 기준**은 [미디어 조회 원칙](../CORE_PRINCIPLES.md#미디어-조회)에 있다. `S3_PUBLIC_BASE_URL`이 비면 앱이 모든 파일을 전달하고 로컬 사용자 소유 파일에만 열람 권한을 확인한다. 설정하면 모든 파일을 공개 S3 주소로 제공하며 리다이렉트 전에도 열람 권한을 확인하지 않는다. 아래 표는 **현재 HTTP 동작**이다. 제한 글·미게시 첨부, 원격 이미지, 다운로드와 연합 첨부 등에는 아직 원칙과 다른 처리가 남아 있다.
+[미디어 파일](../CORE_PRINCIPLES.md#미디어-조회)은 주소를 알면 로그인 없이 읽는다. `S3_PUBLIC_BASE_URL`이 비면 앱이 전달하고 설정하면 서명 없는 객체 URL을 제공한다. 아래 앱 경로는 직접 제공 시 해당 객체로 이동한다. 글·목록·관리 API의 권한은 파일 GET에 적용하지 않는다.
 
 | 동작 | 경로 | 권한과 결과 |
 |---|---|---|
@@ -76,9 +76,9 @@
 | 원격 이모지 정보·가져오기 | `POST /api/admin/emojis/remote-detail`, `POST /api/admin/emojis/import` | 같은 origin의 관리자 전용. `remote-detail`은 HTTPS 서버 `origin`과 `name`으로 Misskey의 [`GET /api/emoji`](https://github.com/misskey-dev/misskey/blob/5163caea120c901017eb52da17332939d527b8f2/packages/backend/src/server/api/endpoints/emoji.ts)를 인증 없이 조회한다. 아직 저장하지 않는다. `import`는 확인한 `EmojiImport`의 이미지·분류·별칭·라이선스·민감 여부·로컬 한정·원본 역할 ID를 저장한다. 원본 서버의 역할 ID는 로컬 권한이 아니다. 같은 이름의 로컬 이모지가 이미 있으면 덮어쓰지 않고 409로 거절한다. |
 | 서버가 아는 원격 이모지 | `GET /api/admin/emojis/known-remote?q=…&before=…`, `GET /api/admin/emojis/known-remote/detail?host=…&name=…`, `POST /api/admin/emojis/known-remote/import` | 관리자 전용. 정규 `(host, name)`별 목록을 40개씩 반환한다. 검색 순서는 코드 정확 일치 → 코드 접두 → 코드 부분 일치 → 별칭 → 호스트이며 동점과 검색 없는 목록은 `page_key`순이다. 다음 페이지는 같은 `q`와 응답의 `next_cursor`를 `before`로 보낸다. 목록은 DB만 읽고 `preview_url`은 같은 origin 경로이거나 없음이다. `detail`은 저장된 원본 주소와 편집 가능한 분류·별칭·라이선스·민감·로컬 한정·역할 ID를 반환한다. `import`는 고정된 `(host, name)`의 저장된 원본 이미지를 받아 `EmojiImport.name`을 목적지 코드로 쓴다. 로컬 이모지와 충돌하면 409다. 원본 글·계정이 삭제되거나 정지되면 보존 행을 철회하며, 원본 글의 비공개 여부는 공개 이모지의 목록 등재와 무관하다. |
 | 원격 이모지 이용 조건 | 위 `known-remote/detail`·`import` | 상세는 `(host, name, 원본 이미지 URL)`에 맞는 AP `_misskey_license.freeText`를 확인한다. 보관한 정보에 없으면 원격 서버의 같은 origin `/api/emoji`에서 코드와 이미지가 모두 일치하는 이용 조건만 쓴다. 가져오기 전 편집할 수 있고, 명시적인 빈 문자열은 이용 조건을 지운다. |
-| 원격 이모지 미리보기 | `GET /known-remote-emoji-icons/{host}/{name}` | 현재 이미지 GET에도 관리자 권한이 필요하다. 저장된 원본 주소가 유효하면 제한 캐시에서 앱이 전달하며, 캐시가 필요할 때만 원본을 가져온다. 목록 조회·가져오기 API의 관리자 권한과 이미지 GET의 제한은 별개다. |
+| 원격 이모지 미리보기 | `GET /known-remote-emoji-icons/{host}/{name}` | 저장된 원본 주소의 사본을 제공한다. 목록·상세 조회와 가져오기는 관리자 전용이다. |
 | 이모지 메타데이터 조회·편집 | `GET`, `POST /api/admin/emojis/{name}/metadata` | 관리자가 이름으로 정확히 한 항목을 조회한다. 같은 origin의 POST는 이미지를 다시 올리지 않고 메타데이터를 교체한다. |
-| 원격 글의 본문 이모지 | `GET /remote-note-emoji-icons/{note_id}/{name}` | 발신자의 Emoji 태그가 MFM 또는 HTML 본문의 이모지와 일치해야 한다. HTML 코드와 일반 이미지 설명은 텍스트로 남긴다. 현재 이미지 GET도 글 열람 권한을 확인한다. 제한 글의 이모지는 프록시 모드에서 앱이 전달하지만 공개 S3 모드에서는 404다. |
+| 원격 글의 본문 이모지 | `GET /remote-note-emoji-icons/{note_id}/{name}` | 발신자의 Emoji 태그가 MFM 또는 HTML 본문의 이모지와 일치해야 한다. HTML 코드와 일반 이미지 설명은 텍스트로 남긴다. 글 공개 범위와 관계없이 같은 방식으로 이미지를 제공한다. |
 | 관계 | `POST /api/follow`, `GET /api/relationships/{user_id}`, `POST /api/relationships` | 로그인한 계정이 팔로우·차단·뮤트를 바꾼다. 승인 대기는 `follow_pending`으로 반환한다. 대기 중 `following: false`를 전송하면 요청을 취소한다. |
 | 프로필 고정글 | `POST /api/profile/pins` | 소유자가 `{note_id,pinned}`로 공개·홈 글을 고정하거나 내린다. 최대 다섯 개이며 프로필 첫 페이지의 `pinned_notes`로 읽는다. ActivityPub actor의 `featured` 컬렉션에서는 원래 글 ID를 읽는다. |
 | 팔로우 승인 | `POST /api/settings/follow-approval`, `GET /api/follow-requests?before=…`, `POST /api/follow-requests/respond` | 설정은 `locked`를 받는다. 받은 요청은 커서로 이어 읽으며, 당사자가 `request_id`와 `approve`로 응답한다. |
@@ -100,17 +100,17 @@
 | 상대 서버별 송수신 기록 | `GET /api/admin/monitoring/peers?q&after&filter&sort` | 관리자 전용이다. `q`는 서버 이름 접두사, `after`는 직전 응답의 `next_after`를 그대로 사용한다. `filter`는 `all`·`problems`·`successful`·`unobserved`, `sort`는 `problems`·`recent`·`address`다. 최대 30개의 `items`에 `authority`, 방향별 `outbound`·`inbound` 및 `next_outbound_retry_at`을 반환한다. `null`은 관측 없음이지 성공 0건이나 다운 판정이 아니다. 다음 가능 시각은 실제 배달을 보장하지 않는다. 응답은 `private, no-store`다. |
 | 첨부 화질 | `POST /api/media/upload`의 `high_quality` | 그림마다 기본 `false`. 표준은 긴 변 `MEDIA_MAX_DIMENSION`, 고화질은 긴 변 `NOTE_ATTACHMENT_HQ_MAX_EDGE`·3,200만 px·`NOTE_ATTACHMENT_HQ_MAX_BYTES` 이내 뷰어다. 두 경우 모두 EXIF 방향을 적용하고 원본 메타데이터를 버리며 확대하지 않는다. 타임라인 미리보기는 모드와 무관하게 `NOTE_ATTACHMENT_PREVIEW_EDGE`·`NOTE_ATTACHMENT_PREVIEW_MAX_BYTES` 이내다. 동영상·오디오·원격 미디어·이모지 정책은 그대로다. |
 | 글 첨부 거부 | `POST /api/media/upload` | `413`은 한 파일이 처리 한도를 넘은 경우(`file_too_large`)와 계정 저장 공간 부족(`quota_full`)을 구분한다. 지원하지 않는 형식은 `unsupported_media`다. 클라이언트는 Dioxus 오류의 `ServerError.details`에 있는 알려진 값만 표시하며, 사유가 없는 413을 계정 용량 부족으로 단정하지 않는다. |
-| 로컬 글 첨부 | `POST /api/media/upload`, `GET /media/{id}`, `GET /media/{id}/preview` | 업로드에는 세션이 필요하다. 응답의 `url`은 뷰어, 선택적 `preview_url`은 따로 저장한 미리보기의 앱 경로다. 현재 두 GET 모두 권한을 먼저 확인한다. 게시 전 글 첨부는 소유자만 읽으며, 공개 S3 모드에서도 공개·홈 글 첨부만 저장소로 이동시키고 제한 글과 미게시 첨부는 앱이 전달한다. 새 글의 `attachment_alts`, `sensitive_attachment_ids`로 대체 텍스트와 민감 표시를 지정한다. |
-| 첨부 다운로드 | `Attachment.download_url`, `GET /media/{id}/download`, `GET /remote-media/{id}/download` | 현재 `download_url`은 선택적인 앱 경로다. 두 GET 모두 원 첨부와 같은 열람 검사를 거치며, 성공하면 공개 S3 모드에서도 리다이렉트하지 않고 앱이 `Content-Disposition: attachment`로 전달한다. 이름은 식별자와 실제 저장 형식으로 만들고, 업로드 당시 파일 이름은 보관하지 않는다. |
+| 로컬 글 첨부 | `POST /api/media/upload`, `GET /media/{id}`, `GET /media/{id}/preview` | 업로드에는 세션이 필요하다. `url`은 뷰어, 선택적 `preview_url`은 따로 저장한 미리보기다. 게시 전에도 주소로 파일을 읽을 수 있다. 새 글의 `attachment_alts`, `sensitive_attachment_ids`로 대체 텍스트와 민감 표시를 지정한다. |
+| 첨부 다운로드 | `Attachment.download_url`, `GET /media/{id}/download`, `GET /remote-media/{id}/download` | 프록시에서는 `Content-Disposition: attachment`로 전달한다. 직접 제공에서는 객체 URL을 사용하며 응답 헤더는 저장소나 CDN이 정한다. 업로드 당시 파일 이름은 보관하지 않는다. |
 | 첨부 크기 | `Attachment.size_bytes` | `url`로 받는 뷰어 파일의 바이트 수다. 계정 저장 용량은 여기에 별도로 저장한 미리보기의 바이트 수도 더한다. 크기를 모르는 원격 첨부에는 값이 없을 수 있다. |
 | 민감 첨부의 색 미리보기 | `Attachment.blurhash` | 선택적 BlurHash 문자열이다. `sensitive`가 참이면 사용자가 열기 전까지 `url`·`preview_url`을 요청하지 않고 이 값으로만 그린다. 해시가 없거나 유효하지 않으면 중립색을 쓴다. |
-| 수신한 원격 첨부 | `GET /remote-media/{id}` | 현재 두 모드 모두 글 열람 권한을 확인한다. 공개·홈 첨부는 최대 40 MiB까지 가져와 검증·캐시하고, 프록시 모드에서는 앱이 전달하며 공개 S3 모드에서는 객체 URL로 이동시킨다. 팔로워·지정 수신자 첨부는 프록시 모드에서 원본을 다시 요청하고, 공개 S3 모드에서는 `unavailable: true`로 표시하며 GET은 404다. |
-| 연합으로 발송한 로컬 비공개 첨부 | `GET /ap/media/{id}` | 현재 개인별 배달 주소에 넣은 `recipient`와 `proof`가 필요하다. 범위 요청을 포함해 GET마다 수신자의 현재 열람 권한을 확인하고 권한이 없으면 404다. 공개 S3 모드에서도 이 검사가 남아 있다. |
+| 수신한 원격 첨부 | `GET /remote-media/{id}` | 원본을 최대 40 MiB까지 가져와 검증한 사본을 제공한다. 팔로워 한정·지정 공개 첨부도 같은 캐시를 사용한다. |
+| 기존 연합 첨부 주소 | `GET /ap/media/{id}` | `/media/{id}`와 같은 응답이다. 예전 `recipient`와 `proof`는 읽지 않는다. |
 | 프로필 사진·배너 | `POST /api/settings/profile-media`, `GET /avatar/@사용자` | 로그인한 사용자가 자신의 업로드 ID를 `slot`(avatar 또는 banner)과 `media_id`로 지정한다. null로 제거한다. 아바타는 로컬 전체 핸들로도 조회할 수 있다. 기본 아바타 계정은 `/identicon/계정@호스트`에서 PNG를 제공한다. |
 | 새 글의 기본 공개 범위 | `GET /api/settings`, `POST /api/settings/default-visibility` | 로그인한 로컬 계정의 개인 설정이다. `default_visibility`는 `public`, `home`, `followers`, `specified` 중 하나이며 `null`로 보내면 마지막 사용 모드로 되돌린다. 읽을 때 필드가 없어도 마지막 사용으로 해석한다. 이 값은 새 작성창의 기본 선택이지 다른 클라이언트가 보내는 글의 공개 범위를 덮어쓰는 서버 정책이 아니다. |
-| 원격 프로필 사진·배너 | `GET /profile-media/{계정ID}/{slot}` | `slot`은 `avatar` 또는 `banner`다. 원격 프로필 이미지·커스텀 이모지는 최대 12 MiB까지 받는다. 현재 프로필 이미지 GET은 공개 S3로 이동시키기 전에도 정지·차단·게스트 조건을 확인한다. 프록시 모드의 공개 이미지 사본은 `ETag`와 `private, no-cache`로 불필요한 재전송을 줄인다. |
+| 원격 프로필 사진·배너 | `GET /profile-media/{계정ID}/{slot}` | `slot`은 `avatar` 또는 `banner`다. 원격 프로필 이미지·커스텀 이모지는 최대 12 MiB까지 받는다. `avatar/cached`는 유효한 사본만 제공하며 원본을 요청하지 않는다. |
 | 표시 이름 이모지 | `Account.name_emojis`, `GET /remote-name-emoji-icons/{계정ID}/{이름}` | 등록된 로컬 이모지나 계정 문서의 Emoji 태그에 일치하는 `:이름:`만 `{name,url}`로 제공한다. 원격 이름에는 계정별 로컬 경로를 쓰며 프로필·피드·검색·알림에서 같은 컴포넌트로 표시한다. 짝이 없으면 원래 텍스트를 유지한다. |
-| 이모지 외부 주소 | `GET /emoji-icons/{name}`, `GET /emojis/{name}`, `GET /emoji/{name}.webp` | `/emoji-icons/`는 실제 형식의 원본 이미지를 제공한다. 연합을 활성화하면 공개 로컬 이모지의 ActivityPub 객체도 제공한다. 기존 웹 이미지 경로는 `{name}.webp`·`{name}@..webp`·`{name}@.webp`를 받는다. `?static`과 `?badge`는 이미지 형태를 고르며 전달 모드를 고르지 않는다. 현재 이관 이모지에 별도 Misskey 프록시 경로를 설정한 경우에는 그 경로로 이동한다. |
+| 이모지 외부 주소 | `GET /emoji-icons/{name}`, `GET /emojis/{name}`, `GET /emoji/{name}.webp` | `/emoji-icons/`는 실제 형식의 원본 이미지를 제공한다. 연합을 활성화하면 공개 로컬 이모지의 ActivityPub 객체도 제공한다. 기존 웹 이미지 경로는 `{name}.webp`·`{name}@..webp`·`{name}@.webp`를 받는다. `?static`과 `?badge`는 이미지 형태를 고르며 전달 모드를 고르지 않는다. |
 | 첨부 한도 | `POST /api/admin/site`, `POST /api/settings/media-quota` | 관리자만 서버 기본값과 로컬 계정별 한도를 설정한다. 관리 화면의 단위 선택은 바이트로 환산한다. 서버 기본값 `null`은 무제한이고 사용자별 값은 상속·무제한·지정 바이트를 구분한다. |
 
 개발 서버에서 비로그인 조회를 실행할 수 있다.

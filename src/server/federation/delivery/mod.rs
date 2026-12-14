@@ -538,9 +538,7 @@ async fn deliver(
         "destination is local"
     );
     let uri: Uri = inbox.as_str().parse()?;
-    let mut activity = job.activity.clone();
-    super::private_media::address(&mut activity, &job.actor_id, &job.inbox_uri).await?;
-    let bytes = serde_json::to_vec(&activity)?;
+    let bytes = serde_json::to_vec(&job.activity)?;
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, "application/activity+json".parse()?);
     signature::sign(

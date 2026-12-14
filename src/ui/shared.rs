@@ -59,6 +59,25 @@ pub(super) use note_heading::{
 };
 pub(super) use shortcut_guide::ShortcutGuide;
 
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+pub(super) async fn fetch_media(url: &str) -> Option<web_sys::Response> {
+    use web_sys::{
+        js_sys::futures::JsFuture, wasm_bindgen::JsCast, RequestCache, RequestCredentials,
+        RequestInit, RequestMode, Response,
+    };
+
+    let options = RequestInit::new();
+    options.set_mode(RequestMode::Cors);
+    options.set_credentials(RequestCredentials::Omit);
+    options.set_cache(RequestCache::NoStore);
+    let response = JsFuture::from(web_sys::window()?.fetch_with_str_and_init(url, &options))
+        .await
+        .ok()?
+        .dyn_into::<Response>()
+        .ok()?;
+    (response.status() == 200).then_some(response)
+}
+
 fn hide_popover(id: &str) {
     let eval = document::eval(
         r#"const popup = document.getElementById(await dioxus.recv());

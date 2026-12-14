@@ -418,6 +418,12 @@ async fn poll_update(
         .filter(
             accounts::is_suspended
                 .or(not(federation_contact_allowed(accounts::host, true)))
+                .or(not(exists(
+                    federation_actors::table
+                        .filter(federation_actors::account_id.eq(accounts::id))
+                        .filter(federation_actors::inbox_uri.eq(&job.inbox_uri))
+                        .select(federation_actors::account_id),
+                )))
                 .or(blocked!(job.actor_id.as_str(), accounts::id))
                 .or(not(eligible)),
         )
@@ -490,6 +496,13 @@ async fn direct_note(
         .inner_join(accounts::table.on(accounts::id.eq(recipients::account_id)))
         .filter(
             accounts::is_suspended
+                .or(not(federation_contact_allowed(accounts::host, true)))
+                .or(not(exists(
+                    federation_actors::table
+                        .filter(federation_actors::account_id.eq(accounts::id))
+                        .filter(federation_actors::inbox_uri.eq(&job.inbox_uri))
+                        .select(federation_actors::account_id),
+                )))
                 .or(blocked!(job.actor_id.as_str(), accounts::id))
                 .or(requires_follow.and(not(follower)))
                 .or(notes::visibility.eq("specified").and(not(specified))),

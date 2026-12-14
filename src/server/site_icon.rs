@@ -135,25 +135,25 @@ async fn publish(
 }
 
 pub(super) async fn serve(Path(version): Path<String>) -> Result<Response, StatusCode> {
-    if version.len() != 32 || !version.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if version.len() != 32
+        || !version
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+    {
         return Err(StatusCode::NOT_FOUND);
     }
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let installed = settings::table
-        .find(true)
-        .filter(settings::icon_version.eq(&version))
-        .select(settings::id)
-        .first::<bool>(&mut conn)
+    let registered = diesel::select(diesel::dsl::exists(objects::table.find(&version)))
+        .get_result::<bool>(&mut conn)
         .await
-        .optional()
         .map_err(|error| {
             db::internal(error);
             StatusCode::SERVICE_UNAVAILABLE
         })?;
     drop(conn);
-    if installed.is_none() {
+    if !registered {
         return Ok((StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response());
     }
 
@@ -163,10 +163,18 @@ pub(super) async fn serve(Path(version): Path<String>) -> Result<Response, Statu
     {
         return Ok(response);
     }
-    let bytes = media::storage().read(&key).await.map_err(|error| {
-        db::internal(error);
-        StatusCode::SERVICE_UNAVAILABLE
-    })?;
+    let bytes = match media::storage().read(&key).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == opendal::ErrorKind::NotFound => {
+            return Ok(
+                (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response(),
+            );
+        }
+        Err(error) => {
+            db::internal(error);
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
     Ok((
         [
             (header::CONTENT_TYPE, MIME),
