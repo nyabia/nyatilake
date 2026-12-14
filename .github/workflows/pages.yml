@@ -24,9 +24,31 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Embed responsive timeline previews in the published page
+        run: |
+          python3 - <<'PY'
+          from base64 import b64encode
+          from pathlib import Path
+          from shutil import copytree
+
+          # Pages has served empty WebP responses even with intact archive entries.
+          output = Path("_site")
+          copytree("site", output)
+          page = output / "index.html"
+          html = page.read_text(encoding="utf-8")
+          for image in output.glob("timeline-*.webp"):
+              data = image.read_bytes()
+              if data[:4] != b"RIFF" or data[8:12] != b"WEBP" or image.name not in html:
+                  raise ValueError(f"Invalid or unused timeline preview: {image.name}")
+              html = html.replace(image.name, "data:image/webp;base64," + b64encode(data).decode("ascii"))
+              image.unlink()
+          if html.count("data:image/webp;base64,") != 2:
+              raise ValueError("Expected both mobile and desktop previews")
+          page.write_text(html, encoding="utf-8")
+          PY
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
-          path: site
+          path: _site
 
   deploy:
     if: github.repository == 'nyabia/nyatilake' && github.ref == 'refs/heads/main'
