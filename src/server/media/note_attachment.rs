@@ -4,13 +4,11 @@
 //! metadata dropped), never upscale, and share the timeline preview spec.
 //! Video, audio, remote media and emoji keep their own pipelines.
 
-mod animated_webp;
+pub(in crate::server) mod animated_webp;
 
 use super::super::auth;
 use dioxus::prelude::ServerFnError;
-use image::{
-    AnimationDecoder, DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
-};
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader};
 use std::io::Cursor;
 
 /// Absolute input decode bound: larger still images are rejected before the
@@ -103,8 +101,8 @@ pub(in crate::server) fn process_note_attachment(
     let preview_edge = config.note_attachment_preview_edge.min(limits.edge);
     let preview_bytes = config.note_attachment_preview_max_bytes as usize;
 
-    if animation_format(&bytes, format)? {
-        return animation(&bytes, format, &limits, preview_edge, preview_bytes);
+    if let Some(frame) = animated_webp::first_frame(&bytes, format)? {
+        return animation(&bytes, format, &frame, &limits, preview_edge, preview_bytes);
     }
     still(&bytes, format, &limits, preview_edge, preview_bytes)
 }
@@ -156,23 +154,6 @@ fn check_bounds(width: u32, height: u32) -> Result<(), ServerFnError> {
         return Err(too_large());
     }
     Ok(())
-}
-
-fn animation_format(bytes: &[u8], format: ImageFormat) -> Result<bool, ServerFnError> {
-    let cursor = Cursor::new(bytes);
-    match format {
-        ImageFormat::Gif => Ok(true),
-        ImageFormat::Png => {
-            let png = image::codecs::png::PngDecoder::with_limits(cursor, decode_limits())
-                .map_err(|_| invalid())?;
-            png.is_apng().map_err(|_| invalid())
-        }
-        ImageFormat::WebP => {
-            let webp = image::codecs::webp::WebPDecoder::new(cursor).map_err(|_| invalid())?;
-            Ok(webp.has_animation())
-        }
-        _ => Ok(false),
-    }
 }
 
 fn still(
@@ -238,76 +219,28 @@ fn still(
 fn animation(
     bytes: &[u8],
     format: ImageFormat,
+    frame: &DynamicImage,
     limits: &ViewerLimits,
     preview_edge: u32,
     preview_bytes: usize,
 ) -> Result<ProcessedNoteAttachment, ServerFnError> {
-    // Keep the first frame for the blurhash and bounded still fallback.
-    let frame = first_frame(bytes, format)?;
-
-    // Re-encode animation without metadata, retrying within the byte budget.
-    let upload = if format == ImageFormat::WebP {
-        animated_webp::sanitize(bytes, limits)?
-    } else {
-        let mime = format.to_mime_type();
-        let mut edge = limits.edge;
-        let mut upload = None;
-        for _ in 0..ANIMATION_ATTEMPTS {
-            match crate::server::federation::attachment_format::sanitize_image(
-                bytes.to_vec(),
-                mime,
-                mime,
-                edge,
-                limits.bytes,
-            ) {
-                Ok(rendered) => {
-                    upload = Some(rendered);
-                    break;
-                }
-                Err(status)
-                    if status == dioxus::server::axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
-                }
-                Err(_) => break,
-            }
-            let next = (edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
-            if next == edge {
-                break;
-            }
-            edge = next;
-        }
-        upload.ok_or_else(|| {
-            auth::error(
-                400,
-                "애니메이션 이미지를 처리하지 못했습니다(형식 또는 크기 한도).",
-            )
-        })?
-    };
-
-    // NyatiDraw uploads animated WebP. If its sanitized viewer already fits
-    // the timeline budget, use it directly instead of storing a still copy.
-    let preview = if format == ImageFormat::WebP
-        && upload.bytes.len() <= preview_bytes
+    let upload = animated_webp::sanitize(bytes, format, limits)?;
+    let preview = if upload.bytes.len() <= preview_bytes
         && upload
             .dimensions
             .is_some_and(|(w, h)| w.max(h) <= preview_edge)
     {
         None
     } else {
-        let animated = if format == ImageFormat::WebP {
-            let (w, h) = upload.dimensions.ok_or_else(invalid)?;
-            let preview_limits = ViewerLimits {
-                edge: preview_edge.min(w.max(h)),
-                pixels: limits.pixels,
-                bytes: preview_bytes,
-                lossy_quality: None,
-            };
-            // Only the sanitized viewer is decoded here. Keep a usable viewer
-            // even if the animation cannot fit the bounded preview budget.
-            animated_webp::sanitize(&upload.bytes, &preview_limits).ok()
-        } else {
-            None
+        let (w, h) = upload.dimensions.ok_or_else(invalid)?;
+        let preview_limits = ViewerLimits {
+            edge: preview_edge.min(w.max(h)),
+            pixels: limits.pixels,
+            bytes: preview_bytes,
+            lossy_quality: None,
         };
-        Some(if let Some(rendered) = animated {
+        let animated = animated_webp::sanitize(&upload.bytes, ImageFormat::WebP, &preview_limits);
+        Some(if let Ok(rendered) = animated {
             AttachmentRendition {
                 bytes: rendered.bytes,
                 mime: rendered.mime,
@@ -315,7 +248,7 @@ fn animation(
             }
         } else {
             let (bytes, w, h) = encode_capped(
-                &frame,
+                frame,
                 preview_edge,
                 u64::MAX,
                 preview_bytes,
@@ -335,34 +268,8 @@ fn animation(
             dimensions: upload.dimensions,
         },
         preview,
-        blurhash: encode_blurhash(&frame),
+        blurhash: encode_blurhash(frame),
     })
-}
-
-fn first_frame(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, ServerFnError> {
-    let cursor = Cursor::new(bytes);
-    let frame = match format {
-        ImageFormat::Gif => {
-            let mut gif = image::codecs::gif::GifDecoder::new(cursor).map_err(|_| invalid())?;
-            gif.set_limits(decode_limits()).map_err(|_| invalid())?;
-            check_bounds(gif.dimensions().0, gif.dimensions().1)?;
-            gif.into_frames().next()
-        }
-        ImageFormat::Png => {
-            let png = image::codecs::png::PngDecoder::with_limits(cursor, decode_limits())
-                .map_err(|_| invalid())?;
-            check_bounds(png.dimensions().0, png.dimensions().1)?;
-            png.apng().map_err(|_| invalid())?.into_frames().next()
-        }
-        ImageFormat::WebP => {
-            let webp = image::codecs::webp::WebPDecoder::new(cursor).map_err(|_| invalid())?;
-            check_bounds(webp.dimensions().0, webp.dimensions().1)?;
-            webp.into_frames().next()
-        }
-        _ => return Err(invalid()),
-    };
-    let frame = frame.ok_or_else(invalid)?.map_err(|_| invalid())?;
-    Ok(DynamicImage::ImageRgba8(frame.into_buffer()))
 }
 
 fn encode_blurhash(image: &DynamicImage) -> Option<String> {
@@ -628,7 +535,8 @@ mod tests {
     }
 
     #[test]
-    fn animated_gif_keeps_animation_and_gets_static_preview() {
+    fn small_gif_uses_the_same_animated_webp_for_viewer_and_preview() {
+        use image::AnimationDecoder;
         config();
         let mut gif = Vec::new();
         {
@@ -652,10 +560,22 @@ mod tests {
             }
         }
         let processed = process_note_attachment(gif, NoteAttachmentQuality::Standard).unwrap();
-        assert_eq!(processed.viewer.mime, "image/gif");
-        let preview = processed.preview.expect("animation keeps a static preview");
-        assert_eq!(preview.mime, "image/webp");
-        assert_eq!(preview.dimensions, Some((100, 60)));
+        assert_eq!(processed.viewer.mime, "image/webp");
+        assert_eq!(processed.viewer.dimensions, Some((100, 60)));
+        assert!(processed.preview.is_none());
+        let decoder =
+            image::codecs::webp::WebPDecoder::new(Cursor::new(&processed.viewer.bytes)).unwrap();
+        assert!(matches!(
+            decoder.loop_count(),
+            image::metadata::LoopCount::Infinite
+        ));
+        let frames = decoder.into_frames().collect_frames().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].buffer().get_pixel(0, 0).0, [0, 40, 80, 255]);
+        assert_eq!(frames[1].buffer().get_pixel(0, 0).0, [140, 40, 80, 255]);
+        assert!(frames
+            .iter()
+            .all(|frame| frame.delay().numer_denom_ms() == (100, 1)));
         let pixels = blurhash::decode(&processed.blurhash.unwrap(), 32, 16, 1.0).unwrap();
         let center = (8 * 32 + 16) * 4;
         assert!(pixels[center] < pixels[center + 2]);

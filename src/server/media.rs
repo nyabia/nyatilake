@@ -938,8 +938,7 @@ pub(super) struct Upload {
 }
 
 impl Upload {
-    /// Wraps bytes that are already a sanitized still WebP, such as site
-    /// icon cache seeds, where no fresh processing takes place.
+    /// Wraps a sanitized still or animated WebP without re-encoding it.
     pub(super) fn webp(bytes: Vec<u8>, dimensions: Option<(u32, u32)>) -> Self {
         Self {
             bytes,

@@ -1,7 +1,5 @@
 use crate::server::{media, original_media};
 use dioxus::server::axum::http::StatusCode;
-use image::{AnimationDecoder, ImageDecoder, ImageFormat};
-use std::io::{self, Cursor};
 
 pub(super) fn normalized(mime: &str) -> &str {
     match mime {
@@ -174,17 +172,11 @@ fn decoder_limits() -> image::Limits {
 }
 
 const MAX_ANIMATION_SIDE: u32 = 16_384;
-const MAX_IMAGE_PIXELS: u64 = 32_000_000;
-const MAX_ANIMATION_FRAMES: usize = 600;
-const MAX_ANIMATION_TOTAL_PIXELS: u64 = 64_000_000;
 
 /// Sanitizes remote bytes for storage as this instance's own copy.
 ///
-/// Images are always decoded and re-encoded — stills through the shared
-/// WebP encoder, any animation (GIF, APNG, animated WebP) through a fresh
-/// animated GIF — so a peer's metadata never reaches a browser from our
-/// bucket. Audio and video keep the peer's bytes but only after a
-/// structural container parse; a header alone never passes.
+/// Stills and animations are re-encoded as WebP without peer metadata.
+/// Audio and video keep the peer's bytes only after a structural container parse.
 pub(super) fn sanitize(
     bytes: Vec<u8>,
     declared: &str,
@@ -212,8 +204,7 @@ pub(super) fn sanitize(
 
 /// Image half of [`sanitize`], shared with the profile-image and emoji
 /// workers. Non-images, including AV headers, are rejected; the served type
-/// is the returned `Upload.mime` (`image/webp` or `image/gif`), never the
-/// peer's claim.
+/// is the returned `Upload.mime`, never the peer's claim.
 pub(in crate::server) fn sanitize_image(
     bytes: Vec<u8>,
     declared: &str,
@@ -230,7 +221,15 @@ pub(in crate::server) fn sanitize_image(
     if !declared_matches(declared, http, format.to_mime_type()) {
         return Err(invalid);
     }
-    if let Some(upload) = reencode_animation(&bytes, format, max_dimension, limit)? {
+    if let Some(upload) = media::note_attachment::animated_webp::encode(
+        &bytes,
+        format,
+        decoder_limits(),
+        max_dimension,
+        limit,
+    )
+    .map_err(|_| invalid)?
+    {
         return Ok(upload);
     }
     if declared == "image/apng" {
@@ -241,146 +240,11 @@ pub(in crate::server) fn sanitize_image(
     Ok(media::Upload::webp(bytes, Some((width, height))))
 }
 
-/// Re-encodes an animated image into a fresh infinite-loop GIF so nothing
-/// but pixels and delays cross over. `None` marks a still container. A
-/// single-frame GIF is kept as a one-frame GIF rather than re-decoded
-/// through the still path: one decode is the point.
-fn reencode_animation(
-    bytes: &[u8],
-    format: ImageFormat,
-    max_dimension: u32,
-    limit: usize,
-) -> Result<Option<media::Upload>, StatusCode> {
-    let invalid = StatusCode::UNSUPPORTED_MEDIA_TYPE;
-    let cursor = Cursor::new(bytes);
-    let (source_width, source_height, frames) = match format {
-        ImageFormat::Gif => {
-            let mut decoder = image::codecs::gif::GifDecoder::new(cursor).map_err(|_| invalid)?;
-            decoder.set_limits(decoder_limits()).map_err(|_| invalid)?;
-            let (width, height) = decoder.dimensions();
-            (width, height, decoder.into_frames())
-        }
-        ImageFormat::Png => {
-            let decoder = image::codecs::png::PngDecoder::with_limits(cursor, decoder_limits())
-                .map_err(|_| invalid)?;
-            if !decoder.is_apng().map_err(|_| invalid)? {
-                return Ok(None);
-            }
-            let (width, height) = decoder.dimensions();
-            let apng = decoder.apng().map_err(|_| invalid)?;
-            (width, height, apng.into_frames())
-        }
-        ImageFormat::WebP => {
-            let mut decoder = image::codecs::webp::WebPDecoder::new(cursor).map_err(|_| invalid)?;
-            decoder.set_limits(decoder_limits()).map_err(|_| invalid)?;
-            if !decoder.has_animation() {
-                return Ok(None);
-            }
-            let (width, height) = decoder.dimensions();
-            (width, height, decoder.into_frames())
-        }
-        _ => return Ok(None),
-    };
-    let pixels = u64::from(source_width) * u64::from(source_height);
-    if pixels == 0
-        || pixels > MAX_IMAGE_PIXELS
-        || source_width > MAX_ANIMATION_SIDE
-        || source_height > MAX_ANIMATION_SIDE
-    {
-        return Err(invalid);
-    }
-    let (width, height) = if source_width > max_dimension || source_height > max_dimension {
-        let scale = f64::from(max_dimension) / f64::from(source_width.max(source_height));
-        (
-            ((f64::from(source_width) * scale) as u32).max(1),
-            ((f64::from(source_height) * scale) as u32).max(1),
-        )
-    } else {
-        (source_width, source_height)
-    };
-    let scaled = width != source_width || height != source_height;
-
-    let mut output = Capped::new(limit);
-    let mut encoder = image::codecs::gif::GifEncoder::new(&mut output);
-    encoder
-        .set_repeat(image::codecs::gif::Repeat::Infinite)
-        .map_err(|_| invalid)?;
-    let mut count = 0usize;
-    let mut seen = 0u64;
-    for frame in frames {
-        let frame = frame.map_err(|_| invalid)?;
-        count += 1;
-        seen += pixels;
-        if count > MAX_ANIMATION_FRAMES || seen > MAX_ANIMATION_TOTAL_PIXELS {
-            return Err(invalid);
-        }
-        let delay = frame.delay();
-        let buffer = if scaled {
-            image::imageops::resize(
-                &frame.into_buffer(),
-                width,
-                height,
-                image::imageops::FilterType::Triangle,
-            )
-        } else {
-            frame.into_buffer()
-        };
-        encoder
-            .encode_frame(image::Frame::from_parts(buffer, 0, 0, delay))
-            .map_err(|_| invalid)?;
-    }
-    // The trailer is written when the encoder drops.
-    drop(encoder);
-    if count == 0 {
-        return Err(invalid);
-    }
-    Ok(Some(media::Upload {
-        bytes: output.into_bytes(),
-        mime: "image/gif",
-        dimensions: Some((width, height)),
-    }))
-}
-
-/// A `Write` sink that refuses the first write reaching past the cap.
-struct Capped {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-
-impl Capped {
-    fn new(limit: usize) -> Self {
-        Capped {
-            bytes: Vec::new(),
-            limit,
-        }
-    }
-
-    fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-}
-
-impl io::Write for Capped {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.bytes.len() + buf.len() > self.limit {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "sanitized image exceeded the size limit",
-            ));
-        }
-        self.bytes.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::DynamicImage;
+    use image::{AnimationDecoder, DynamicImage, ImageFormat};
+    use std::io::Cursor;
 
     fn animated_gif(frames: usize) -> Vec<u8> {
         let mut gif = Vec::new();
@@ -433,13 +297,13 @@ mod tests {
         );
         assert!(gif.windows(6).any(|w| w == b"spied!"));
         let upload = sanitize(gif, "image/gif", "image/gif", 256, 1 << 20).unwrap();
-        assert_eq!(upload.mime, "image/gif");
+        assert_eq!(upload.mime, "image/webp");
         assert_eq!(upload.dimensions, Some((8, 2)));
         assert!(
             !upload.bytes.windows(6).any(|w| w == b"spied!"),
             "the peer's comment chunk survived the re-encode"
         );
-        let decoded = image::codecs::gif::GifDecoder::new(Cursor::new(&upload.bytes))
+        let decoded = image::codecs::webp::WebPDecoder::new(Cursor::new(&upload.bytes))
             .unwrap()
             .into_frames()
             .count();
@@ -466,10 +330,40 @@ mod tests {
             sanitize(png.into_inner(), "image/apng", "", 256, 1 << 20).err(),
             Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
         );
-        // A real animation passes the apng rule and is served as a gif
-        // regardless of the declaration.
-        let upload = sanitize(animated_gif(2), "image/gif", "", 256, 1 << 20).unwrap();
-        assert_eq!(upload.mime, "image/gif");
+    }
+
+    #[test]
+    fn apng_preserves_moving_opacity_and_fractional_frame_timing() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        // Two pixels swapping opacity at 24 fps, three frames, three plays.
+        let png = STANDARD
+            .decode(concat!(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACGFjVEwAAAADAAAAA1fk63oA",
+                "AAAaZmNUTAAAAAAAAAACAAAAAQAAAAAAAAAAAAEAGAAA5ovBZwAAABFJREFUeJxjqH7O/7/6",
+                "Ob8vABSTBC8KqnbqAAAAGmZjVEwAAAABAAAAAgAAAAEAAAAAAAAAAAABABgAAH34K7MAAAAV",
+                "ZmRBVAAAAAJ4nGOofs7vW/2c/z8AEcsEL+Pv8n0AAAAaZmNUTAAAAAMAAAACAAAAAQAAAAAA",
+                "AAAAAAEAGAAAkG74WgAAABVmZEFUAAAABHicY6h+zv+/+jm/LwAUkwQv6QxbwQAAAABJRU5ErkJggg=="
+            ))
+            .unwrap();
+        let upload = sanitize(png, "image/apng", "image/png", 256, 4096).unwrap();
+        assert_eq!(upload.mime, "image/webp");
+        let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(upload.bytes)).unwrap();
+        assert!(
+            matches!(decoder.loop_count(), image::metadata::LoopCount::Finite(n) if n.get() == 3)
+        );
+        let frames = decoder.into_frames().collect_frames().unwrap();
+        assert_eq!(frames.len(), 3);
+        for (frame, (alpha, ms)) in
+            frames
+                .iter()
+                .zip([([255, 77], 42), ([77, 255], 41), ([255, 77], 42)])
+        {
+            assert_eq!(frame.delay().numer_denom_ms(), (ms, 1));
+            for (pixel, expected) in frame.buffer().pixels().zip(alpha) {
+                assert_eq!(pixel.0, [123, 231, 15, expected]);
+            }
+        }
     }
 
     #[test]

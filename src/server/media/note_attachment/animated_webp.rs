@@ -1,41 +1,125 @@
 use super::{decode_limits, fit, ViewerLimits, ANIMATION_ATTEMPTS, SHRINK_DEN, SHRINK_NUM};
 use crate::server::media::Upload;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat};
-use std::io::Cursor;
+use std::{io::Cursor, time::Duration};
 
 const MAX_FRAMES: usize = 600;
 const MAX_FRAME_PIXELS: u64 = 32_000_000;
 const MAX_TOTAL_PIXELS: u64 = 64_000_000;
 
 #[derive(Debug)]
-enum Error {
+pub(in crate::server) enum Error {
     Invalid,
     Bounds,
     Output,
+}
+
+struct Animation<'a> {
+    dimensions: (u32, u32),
+    loops: u16,
+    frames: image::Frames<'a>,
+}
+
+fn decode(
+    bytes: &[u8],
+    format: ImageFormat,
+    limits: image::Limits,
+) -> Result<Option<Animation<'_>>, Error> {
+    let cursor = Cursor::new(bytes);
+    let (dimensions, loops, frames) = match format {
+        ImageFormat::Gif => {
+            let mut decoder =
+                image::codecs::gif::GifDecoder::new(cursor).map_err(|_| Error::Invalid)?;
+            decoder.set_limits(limits).map_err(|_| Error::Bounds)?;
+            (
+                decoder.dimensions(),
+                decoder.loop_count(),
+                decoder.into_frames(),
+            )
+        }
+        ImageFormat::Png => {
+            let decoder = image::codecs::png::PngDecoder::with_limits(cursor, limits)
+                .map_err(|_| Error::Invalid)?;
+            if !decoder.is_apng().map_err(|_| Error::Invalid)? {
+                return Ok(None);
+            }
+            let dimensions = decoder.dimensions();
+            let apng = decoder.apng().map_err(|_| Error::Invalid)?;
+            (dimensions, apng.loop_count(), apng.into_frames())
+        }
+        ImageFormat::WebP => {
+            let mut decoder =
+                image::codecs::webp::WebPDecoder::new(cursor).map_err(|_| Error::Invalid)?;
+            decoder.set_limits(limits).map_err(|_| Error::Bounds)?;
+            if !decoder.has_animation() {
+                return Ok(None);
+            }
+            (
+                decoder.dimensions(),
+                decoder.loop_count(),
+                decoder.into_frames(),
+            )
+        }
+        _ => return Ok(None),
+    };
+
+    let pixels = u64::from(dimensions.0) * u64::from(dimensions.1);
+    if pixels == 0 || pixels > MAX_FRAME_PIXELS {
+        return Err(Error::Bounds);
+    }
+    let loops = match loops {
+        image::metadata::LoopCount::Infinite => 0,
+        image::metadata::LoopCount::Finite(count) => {
+            u16::try_from(count.get()).map_err(|_| Error::Invalid)?
+        }
+    };
+    Ok(Some(Animation {
+        dimensions,
+        loops,
+        frames,
+    }))
+}
+
+pub(super) fn first_frame(
+    bytes: &[u8],
+    format: ImageFormat,
+) -> Result<Option<DynamicImage>, dioxus::prelude::ServerFnError> {
+    let Some(mut animation) = decode(bytes, format, decode_limits()).map_err(|err| match err {
+        Error::Bounds => super::too_large(),
+        _ => super::invalid(),
+    })?
+    else {
+        return Ok(None);
+    };
+    let frame = animation
+        .frames
+        .next()
+        .ok_or_else(super::invalid)?
+        .map_err(|_| super::invalid())?;
+    Ok(Some(DynamicImage::ImageRgba8(frame.into_buffer())))
 }
 
 fn u24(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes()[..3]);
 }
 
-fn encode(bytes: &[u8], edge: u32, limits: &ViewerLimits) -> Result<Upload, Error> {
-    let mut decoder =
-        image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|_| Error::Invalid)?;
-    decoder
-        .set_limits(decode_limits())
-        .map_err(|_| Error::Bounds)?;
-    let (source_w, source_h) = decoder.dimensions();
-    let pixels = u64::from(source_w) * u64::from(source_h);
-    if pixels == 0 || pixels > MAX_FRAME_PIXELS {
-        return Err(Error::Bounds);
-    }
-    let loops = match decoder.loop_count() {
-        image::metadata::LoopCount::Infinite => 0,
-        image::metadata::LoopCount::Finite(count) => {
-            u16::try_from(count.get()).map_err(|_| Error::Invalid)?
-        }
+pub(in crate::server) fn encode(
+    bytes: &[u8],
+    format: ImageFormat,
+    bounds: image::Limits,
+    edge: u32,
+    byte_cap: usize,
+) -> Result<Option<Upload>, Error> {
+    let Some(Animation {
+        dimensions: (source_w, source_h),
+        loops,
+        frames,
+    }) = decode(bytes, format, bounds)?
+    else {
+        return Ok(None);
     };
-    let (width, height) = fit(source_w, source_h, edge, limits.pixels);
+    let pixels = u64::from(source_w) * u64::from(source_h);
+    let (width, height) = fit(source_w, source_h, edge, MAX_FRAME_PIXELS);
     let mut output = Vec::new();
     output.extend_from_slice(b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x12\0\0\0");
     u24(&mut output, width - 1);
@@ -43,17 +127,19 @@ fn encode(bytes: &[u8], edge: u32, limits: &ViewerLimits) -> Result<Upload, Erro
     output.extend_from_slice(b"ANIM\x06\0\0\0\0\0\0\0");
     output.extend_from_slice(&loops.to_le_bytes());
     let mut count = 0usize;
-    for frame in decoder.into_frames() {
+    let mut elapsed = Duration::ZERO;
+    let mut written_ms = 0;
+    for frame in frames {
         count += 1;
         if count > MAX_FRAMES || pixels * count as u64 > MAX_TOTAL_PIXELS {
             return Err(Error::Bounds);
         }
         let frame = frame.map_err(|_| Error::Invalid)?;
-        let (numerator, denominator) = frame.delay().numer_denom_ms();
-        if denominator == 0 || numerator % denominator != 0 {
-            return Err(Error::Invalid);
-        }
-        let duration = numerator / denominator;
+        // Round frame boundaries, not each APNG delay (e.g. 24 fps).
+        elapsed += Duration::from(frame.delay());
+        let end_ms = (elapsed.as_micros() + 500) / 1000;
+        let duration = end_ms - written_ms;
+        written_ms = end_ms;
         if duration > 0x00ff_ffff {
             return Err(Error::Invalid);
         }
@@ -81,7 +167,7 @@ fn encode(bytes: &[u8], edge: u32, limits: &ViewerLimits) -> Result<Upload, Erro
         if output
             .len()
             .checked_add(8 + frame_size)
-            .is_none_or(|n| n > limits.bytes || n > u32::MAX as usize)
+            .is_none_or(|n| n > byte_cap || n > u32::MAX as usize)
         {
             return Err(Error::Output);
         }
@@ -90,8 +176,8 @@ fn encode(bytes: &[u8], edge: u32, limits: &ViewerLimits) -> Result<Upload, Erro
         output.extend_from_slice(&[0; 6]);
         u24(&mut output, width - 1);
         u24(&mut output, height - 1);
-        u24(&mut output, duration);
-        output.push(2);
+        u24(&mut output, duration as u32);
+        output.push(2); // Replace the canvas: the decoder already composited the frame.
         output.extend_from_slice(chunks);
     }
     if count == 0 {
@@ -99,22 +185,19 @@ fn encode(bytes: &[u8], edge: u32, limits: &ViewerLimits) -> Result<Upload, Erro
     }
     let size = u32::try_from(output.len() - 8).map_err(|_| Error::Output)?;
     output[4..8].copy_from_slice(&size.to_le_bytes());
-    Ok(Upload {
-        bytes: output,
-        mime: "image/webp",
-        dimensions: Some((width, height)),
-    })
+    Ok(Some(Upload::webp(output, Some((width, height)))))
 }
 
 pub(super) fn sanitize(
     bytes: &[u8],
+    format: ImageFormat,
     limits: &ViewerLimits,
 ) -> Result<Upload, dioxus::prelude::ServerFnError> {
     let mut edge = limits.edge;
     for _ in 0..ANIMATION_ATTEMPTS {
-        match encode(bytes, edge, limits) {
-            Ok(upload) => return Ok(upload),
-            Err(Error::Invalid) => return Err(super::invalid()),
+        match encode(bytes, format, decode_limits(), edge, limits.bytes) {
+            Ok(Some(upload)) => return Ok(upload),
+            Ok(None) | Err(Error::Invalid) => return Err(super::invalid()),
             Err(Error::Bounds) => return Err(super::too_large()),
             Err(Error::Output) => {}
         }
@@ -169,10 +252,13 @@ mod tests {
             // A small, already sanitized animation is its own timeline preview.
             assert!(result.preview.is_none());
             // Force the separate preview path without a large input fixture.
-            let frame = super::super::first_frame(&result.viewer.bytes, ImageFormat::WebP).unwrap();
+            let frame = first_frame(&result.viewer.bytes, ImageFormat::WebP)
+                .unwrap()
+                .unwrap();
             let limited = super::super::animation(
                 &result.viewer.bytes,
                 ImageFormat::WebP,
+                &frame,
                 &super::super::viewer_limits(NoteAttachmentQuality::Standard, 1024 * 1024),
                 1,
                 4096,

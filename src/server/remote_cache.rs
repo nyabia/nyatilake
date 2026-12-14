@@ -126,6 +126,7 @@ async fn fresh_ids_at(
     }
     remote_cache::table
         .filter(remote_cache::id.eq_any(ids))
+        .filter(remote_cache::mime.ne("image/gif"))
         .filter(
             remote_cache::refresh_after.gt(now.into_sql::<Timestamptz>() + margin_hours.hours()),
         )
@@ -290,6 +291,8 @@ async fn load(id: &str, margin_hours: i32) -> Result<Option<EntryRow>, StatusCod
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     remote_cache::table
         .find(id)
+        // Legacy GIF copies lost partial alpha. Only the peer source can restore it.
+        .filter(remote_cache::mime.ne("image/gif"))
         .select((
             remote_cache::storage_key,
             remote_cache::mime,
@@ -541,7 +544,25 @@ mod tests {
             .bytes;
         let source = format!("https://origin.example/{}.png", Uuid::new_v4());
 
+        let id = public_id("profile/1", &source);
+        let legacy = object_key("profile/1", &id, "image/gif");
+        commit(&id, &legacy, "image/gif", 1).await.unwrap();
+        let mut conn = db::connection().await.unwrap();
+        assert!(fresh_ids(&mut conn, &[&id]).await.unwrap().is_empty());
+        drop(conn);
+        assert_eq!(
+            respond_public_cached("profile/1", &source, &HeaderMap::new())
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
         let entry = get_or_fill("profile/1", &source, fill(png)).await.unwrap();
+        assert_eq!(entry.mime, "image/webp");
+        let mut conn = db::connection().await.unwrap();
+        assert!(outboxed(&mut conn, &legacy).await);
+        assert!(fresh_ids(&mut conn, &[&id]).await.unwrap().contains(&id));
+        drop(conn);
         assert!(entry.key.starts_with("remote-cache/public/"));
         assert_eq!(
             media::storage().read(&entry.key).await.unwrap().to_vec(),
@@ -601,7 +622,6 @@ mod tests {
             assert_eq!(fetched.bytes().await.unwrap().as_ref(), expected);
         }
 
-        let id = public_id("profile/1", &source);
         let mut conn = db::connection().await.unwrap();
         diesel::update(remote_cache::table.find(&id))
             .set((
