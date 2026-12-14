@@ -14,7 +14,10 @@ use dioxus::prelude::Link;
 use dioxus::prelude::*;
 use lucide_dioxus::*;
 
-pub(super) const OTP_INPUT_PATTERN: &str = "[0-9]{6}";
+mod credentials;
+pub(super) use credentials::{
+    authenticator_code, form_value, AuthenticatorField, CurrentPasswordField,
+};
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 const SIDEBAR_STORAGE_KEY: &str = "nyatilake:sidebar-expanded";

@@ -4,7 +4,9 @@ use super::{
 };
 use crate::{
     contracts::auth::EmailProof,
-    server::auth::{authenticator, lock_authenticated_session, require_expected_account},
+    server::auth::{
+        lock_authenticated_session, password::reauthenticate, require_expected_account,
+    },
 };
 use chrono::Utc;
 use diesel::prelude::*;
@@ -59,8 +61,7 @@ pub(crate) async fn finish_binding(
         .address
         .as_deref()
         .ok_or_else(proofs::invalid_proof)?;
-    authenticator::record_attempt(&user.id).await?;
-    authenticator::verify_password(user.password_hash.clone(), password).await?;
+    reauthenticate(user, password).await?;
 
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
@@ -91,8 +92,7 @@ pub(crate) async fn remove_binding(
 ) -> Result<(), ServerFnError> {
     let user = session.user();
     require_expected_account(&user.id, Some(&expected_account))?;
-    authenticator::record_attempt(&user.id).await?;
-    authenticator::verify_password(user.password_hash.clone(), password).await?;
+    reauthenticate(user, password).await?;
 
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {

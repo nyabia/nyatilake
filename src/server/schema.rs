@@ -22,6 +22,7 @@ diesel::table! {
         profile_fields_revision -> BigInt,
         last_allow_quotes -> Bool,
         quote_notice_dismissed -> Bool,
+        withdrawn_at -> Nullable<Timestamptz>,
     }
 }
 diesel::table! {
@@ -30,6 +31,16 @@ diesel::table! {
         account_id -> Text,
         expires_at -> Timestamptz,
         created_at -> Timestamptz,
+    }
+}
+diesel::table! {
+    api_tokens (id) {
+        id -> Text,
+        token_hash -> Text,
+        account_id -> Text,
+        scopes -> Text,
+        created_at -> Timestamptz,
+        revoked_at -> Nullable<Timestamptz>,
     }
 }
 diesel::table! {

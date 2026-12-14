@@ -101,6 +101,7 @@ SQL 변경은 [스키마](../src/server/schema.rs), [PostgreSQL 함수의 Diesel
 | 다른 사람이 내 글을 리노트하면 어디에서 알림이 생기나? | [로컬 `renote_local`](../src/server/posts/renotes.rs)과 [수신 `announce`](../src/server/federation/receive.rs)가 [알림 쓰기](../src/server/notifications/write.rs)의 `notify`에 원글 ID를 넘긴다. 취소는 `retract_share_notice`가 같은 사람의 남은 공유를 확인한다. `NotificationsColumn`에서 원글을 연다. |
 | 초대 링크 발급과 소비는 어디서 확인하는가? | [회원·초대 관리](../src/server/membership.rs)와 [가입 트랜잭션](../src/server/auth.rs)을 함께 읽는다. |
 | 회원 정지와 세션 폐기는? | [회원 관리](../src/ui/admin/membership/directory.rs)의 `ManagementPanel`에서 [회원 조치](../src/server/membership/management.rs)의 `apply`로 이어진다. |
+| 회원이 직접 탈퇴하면? | [계정 설정](../src/ui/settings/withdraw.rs)의 `WithdrawForm`에서 [회원 탈퇴](../src/server/auth/withdrawal.rs)의 `withdraw`·`finalize`로 이어진다. [인증 입력](../src/ui/shared/credentials.rs)의 `AuthenticatorField`·`authenticator_code`는 로그인·계정 관리·복구 화면이 함께 쓴다. |
 | 신고가 원문을 노출하는가? | [신고 폼](../src/ui/reports.rs)의 `ReportForm`에서 [신고 처리](../src/server/reports.rs)의 `submit`·`detail`·`handle`과 [관리 화면](../src/ui/admin/reports.rs)의 `Reports`까지 확인한다. |
 | 가입 메일과 비밀번호 찾기는? | [메일 인증](../src/server/auth/email.rs)의 `begin_signup_email`과 [확인 코드](../src/server/auth/email/proofs.rs)의 `issue`·`verify`, [재설정](../src/server/auth/email/recovery.rs)의 `reset_password`를 본다. [SMTP 설정](../src/server/config/smtp.rs)은 `SmtpConfig`가 검증한다. |
 | 큐와 연합 그래프의 원본은? | [워커](../src/server/mod.rs)의 `spawn_workers`가 [표본 수집](../src/server/events/monitoring/history.rs)의 `collect_history`를 시작하고 [관리 화면](../src/ui/admin/monitoring.rs)의 `QueueCharts`가 그린다. |

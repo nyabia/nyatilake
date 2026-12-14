@@ -1,9 +1,11 @@
 use super::{api, ErrorNotice, Message};
 use crate::{
     contracts::auth::EmailProof,
-    ui::pages::auth::email::{
-        email_error, form_value, requires_authenticator, EmailAddressField,
-        EmailAuthenticatorField, EmailCodeField,
+    ui::{
+        pages::auth::email::{
+            email_error, requires_authenticator, EmailAddressField, EmailCodeField,
+        },
+        shared::{authenticator_code, form_value, AuthenticatorField, CurrentPasswordField},
     },
 };
 use dioxus::prelude::*;
@@ -128,7 +130,7 @@ fn BindingEditor(
                     let account_id = account_id.clone();
                     let proof = EmailProof { challenge: challenge.clone(), code: form_value(&event, "email-code") };
                     let password = form_value(&event, "current-password");
-                    let code = needs_otp.then(|| form_value(&event, "otp"));
+                    let code = authenticator_code(&event);
                     busy.set(true);
                     error.set(None);
                     spawn(async move {
@@ -143,8 +145,8 @@ fn BindingEditor(
                     });
                 },
                 EmailCodeField { id: "bind-email-code", busy: working }
-                CurrentPasswordField { id: "bind-email-password", busy: working }
-                if needs_otp { EmailAuthenticatorField { id: "bind-email-otp", busy: working } }
+                div { class: "login-field", CurrentPasswordField { id: "bind-email-password", busy: working } }
+                if needs_otp { div { class: "login-field", AuthenticatorField { id: "bind-email-otp", busy: working } } }
                 if let Some(message) = error() { ErrorNotice { message } }
                 EditorActions { busy: working, action: Message::AccountEmailSave, on_cancel }
             }
@@ -184,7 +186,7 @@ fn RemoveEditor(
                 let account_id = account_id.clone();
                 let address = address.clone();
                 let password = form_value(&event, "current-password");
-                let code = needs_otp.then(|| form_value(&event, "otp"));
+                let code = authenticator_code(&event);
                 busy.set(true);
                 error.set(None);
                 spawn(async move {
@@ -199,20 +201,10 @@ fn RemoveEditor(
                 });
             },
             p { id: "remove-email-hint", class: "section-description", {Message::AccountEmailRemoveHint.text()} }
-            CurrentPasswordField { id: "remove-email-password", busy: working }
-            if needs_otp { EmailAuthenticatorField { id: "remove-email-otp", busy: working } }
+            div { class: "login-field", CurrentPasswordField { id: "remove-email-password", busy: working } }
+            if needs_otp { div { class: "login-field", AuthenticatorField { id: "remove-email-otp", busy: working } } }
             if let Some(message) = error() { ErrorNotice { message } }
             EditorActions { busy: working, action: Message::AccountEmailRemove, on_cancel }
-        }
-    }
-}
-
-#[component]
-fn CurrentPasswordField(id: &'static str, busy: bool) -> Element {
-    rsx! {
-        div { class: "login-field",
-            label { r#for: id, {Message::ChangePasswordCurrent.text()} }
-            input { id, name: "current-password", r#type: "password", autocomplete: "current-password", required: true, readonly: busy }
         }
     }
 }

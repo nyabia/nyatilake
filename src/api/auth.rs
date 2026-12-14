@@ -130,6 +130,17 @@ pub async fn logout() -> Result<(), ServerFnError> {
     crate::server::auth::logout(origin).await
 }
 
+#[post("/api/settings/withdraw", session: MemberMutation)]
+pub(crate) async fn withdraw(
+    expected_account: String,
+    current_password: String,
+    code: Option<String>,
+    confirmed: bool,
+) -> Result<(), ServerFnError> {
+    crate::server::auth::withdraw(session, expected_account, current_password, code, confirmed)
+        .await
+}
+
 #[post("/api/settings/password", session: MemberMutation)]
 pub async fn change_password(
     current_password: String,

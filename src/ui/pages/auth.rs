@@ -272,7 +272,7 @@ pub(super) fn AccountCredentials(
                 }
                 let email_proof = if email_required {
                     let Some(challenge) = email_challenge() else { return; };
-                    Some(EmailProof { challenge, code: email::form_value(&event, "email-code") })
+                    Some(EmailProof { challenge, code: form_value(&event, "email-code") })
                 } else {
                     None
                 };
@@ -287,7 +287,9 @@ pub(super) fn AccountCredentials(
                 busy.set(true);
                 error.set(None);
 
-                let (name, pass, otp) = account_form_values(&event);
+                let name = form_value(&event, "username").trim().trim_start_matches('@').to_owned();
+                let pass = form_value(&event, "password");
+                let otp = authenticator_code(&event);
                 if let Some(field) = otp_field() {
                     clear_account_code(&field);
                 }
@@ -376,18 +378,13 @@ pub(super) fn AccountCredentials(
                     p { id: "signup-password-hint", class: "section-description", {Message::SignupPasswordHint.text()} }
                 } else if challenge {
                     div { class: "login-field login-otp",
-                        label { r#for: "otp", {Message::LoginOtpLabel.text()} }
-                        input {
-                            id: "otp", name: "code", inputmode: "numeric", autocomplete: "one-time-code",
-                            maxlength: 6, pattern: OTP_INPUT_PATTERN, required: true, readonly: submitting,
-                            aria_describedby: "login-otp-hint",
-                            onmounted: move |event| {
+                        AuthenticatorField { id: "otp", busy: submitting,
+                            on_ready: move |event: MountedEvent| {
                                 let field = event.data();
                                 focus_account_field(field.clone());
                                 otp_field.set(Some(field));
                             },
                         }
-                        p { id: "login-otp-hint", class: "section-description", {Message::LoginOtpHint.text()} }
                     }
                 }
                 {children}
@@ -497,24 +494,6 @@ fn login_error(error: &ServerFnError, challenge: bool) -> String {
         ServerFnError::ServerError { code: 401, .. } => Message::LoginInvalid.text(),
         _ => Message::LoginUnavailable.text(),
     }
-}
-
-fn account_form_values(event: &FormEvent) -> (String, String, Option<String>) {
-    let mut username = String::new();
-    let mut password = String::new();
-    let mut code = None;
-    for (name, value) in event.values() {
-        let dioxus::html::FormValue::Text(value) = value else {
-            continue;
-        };
-        match name.as_str() {
-            "username" => username = value.trim().trim_start_matches('@').to_owned(),
-            "password" => password = value,
-            "code" => code = Some(value),
-            _ => {}
-        }
-    }
-    (username, password, code)
 }
 
 fn clear_account_code(_field: &MountedData) {

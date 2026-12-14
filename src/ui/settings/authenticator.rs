@@ -1,5 +1,5 @@
 use super::{api, ErrorNotice, Loading, Message};
-use crate::ui::shared::OTP_INPUT_PATTERN;
+use crate::ui::shared::{authenticator_code, form_value, AuthenticatorField, CurrentPasswordField};
 use dioxus::prelude::*;
 
 #[component]
@@ -121,7 +121,7 @@ fn Draft(enabled: bool, close: EventHandler<Outcome>) -> Element {
                 event.prevent_default();
                 if busy() { return; }
                 let password = form_value(&event, "current-password");
-                let code = form_value(&event, "code");
+                let code = authenticator_code(&event).unwrap_or_default();
                 busy.set(true);
 
                 spawn(async move {
@@ -163,29 +163,16 @@ fn Credentials(step: Step, retry: bool, busy: bool) -> Element {
     rsx! {
         fieldset { class: "settings-form-fields", disabled: busy, aria_labelledby: "authenticator-title",
             if step != Step::Enable {
-                label { r#for: "authenticator-password", {Message::ChangePasswordCurrent.text()} }
-                input { id: "authenticator-password", name: "current-password", r#type: "password",
-                    required: true, autocomplete: "current-password", onmounted: focus_field,
-                    aria_describedby: if retry { Some("authenticator-error") } else { (step == Step::Disable).then_some("authenticator-disable-hint") },
+                CurrentPasswordField { id: "authenticator-password", busy, on_ready: focus_field,
+                    described_by: if retry { Some("authenticator-error") } else { (step == Step::Disable).then_some("authenticator-disable-hint") },
                 }
             }
             if step != Step::Begin {
-                label { r#for: "authenticator-code", {Message::LoginOtpLabel.text()} }
-                input { id: "authenticator-code", name: "code", r#type: "text", required: true,
-                    inputmode: "numeric", autocomplete: "one-time-code", maxlength: 6, pattern: OTP_INPUT_PATTERN,
-                    aria_describedby: if retry { "authenticator-code-hint authenticator-error" } else { "authenticator-code-hint" },
-                    onmounted: move |event| { if step == Step::Enable && retry { focus_field(event); } },
+                AuthenticatorField { id: "authenticator-code", busy, error_id: retry.then_some("authenticator-error"),
+                    on_ready: move |event| { if step == Step::Enable && retry { focus_field(event); } },
                 }
-                p { id: "authenticator-code-hint", class: "section-description", {Message::LoginOtpHint.text()} }
             }
         }
-    }
-}
-
-fn form_value(event: &FormEvent, name: &str) -> String {
-    match event.get_first(name) {
-        Some(dioxus::html::FormValue::Text(value)) => value,
-        _ => String::new(),
     }
 }
 

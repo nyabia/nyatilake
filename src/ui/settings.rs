@@ -1,6 +1,7 @@
 mod authenticator;
 mod email;
 mod profile;
+mod withdraw;
 
 use super::{
     composer::publishing::{PublicationOrigin, TransferStatus},
@@ -141,6 +142,7 @@ pub(super) fn SettingsScreen(section: SettingsSection, mobile: bool) -> Element 
                                 }
                                 {rsx! { ChangePasswordForm { key: "{account.id}", username: account.username.clone() } }}
                                 {rsx! { email::RecoveryEmailSettings { key: "{account.id}", account_id: account.id.clone() } }}
+                                {rsx! { withdraw::WithdrawSettings { key: "{account.id}", username: account.username.clone() } }}
                                 SessionSettings { account }
                             },
                         }
@@ -694,13 +696,9 @@ fn ChangePasswordForm(username: String) -> Element {
                 event.prevent_default();
                 if busy() { return; }
                 clear_feedback.call(());
-                let value = |name: &str| match event.get_first(name) {
-                    Some(dioxus::html::FormValue::Text(value)) => value,
-                    _ => String::new(),
-                };
-                let current = value("current-password");
-                let new = value("new-password");
-                let repeated = value("password-confirmation");
+                let current = form_value(&event, "current-password");
+                let new = form_value(&event, "new-password");
+                let repeated = form_value(&event, "password-confirmation");
                 current_password.set(current.clone());
                 new_password.set(new.clone());
                 confirmation.set(repeated.clone());

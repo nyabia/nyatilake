@@ -1,18 +1,11 @@
 use super::{api, focus_account_field, AppState, ErrorNotice, Message, Route};
 use crate::{
     contracts::auth::{EmailProof, EMAIL_ADDRESS_MAX_BYTES, EMAIL_CODE_LENGTH, LOGIN_OTP_REQUIRED},
-    ui::shared::OTP_INPUT_PATTERN,
+    ui::shared::{authenticator_code, form_value, AuthenticatorField},
 };
 use dioxus::prelude::*;
 
 const EMAIL_CODE_PATTERN: &str = "[A-Za-z2-7]{12}";
-
-pub(in crate::ui) fn form_value(event: &FormEvent, name: &str) -> String {
-    match event.get_first(name) {
-        Some(dioxus::html::FormValue::Text(value)) => value,
-        _ => String::new(),
-    }
-}
 
 pub(in crate::ui) fn email_error(err: &ServerFnError) -> String {
     match err {
@@ -60,19 +53,6 @@ pub(in crate::ui) fn EmailCodeField(id: &'static str, busy: bool) -> Element {
 }
 
 #[component]
-pub(in crate::ui) fn EmailAuthenticatorField(id: &'static str, busy: bool) -> Element {
-    rsx! {
-        div { class: "login-field",
-            label { r#for: id, {Message::LoginOtpLabel.text()} }
-            input { id, name: "otp", inputmode: "numeric", autocomplete: "one-time-code",
-                maxlength: 6, pattern: OTP_INPUT_PATTERN, required: true, readonly: busy,
-            }
-            p { class: "section-description", {Message::LoginOtpHint.text()} }
-        }
-    }
-}
-
-#[component]
 pub fn PasswordRecovery() -> Element {
     let enabled = use_server_future(api::auth::email_capabilities)?;
     let state = use_context::<AppState>();
@@ -106,7 +86,7 @@ pub fn PasswordRecovery() -> Element {
                                     error.set(Some(Message::ChangePasswordMismatch.text()));
                                     return;
                                 }
-                                let code = needs_otp().then(|| form_value(&event, "otp"));
+                                let code = authenticator_code(&event);
                                 let proof = EmailProof { challenge: challenge.clone(), code: form_value(&event, "email-code") };
                                 busy.set(true);
                                 error.set(None);
@@ -136,7 +116,7 @@ pub fn PasswordRecovery() -> Element {
                                 });
                             },
                             EmailCodeField { id: "recovery-email-code", busy: working }
-                            if needs_otp() { EmailAuthenticatorField { id: "recovery-otp", busy: working } }
+                            if needs_otp() { div { class: "login-field", AuthenticatorField { id: "recovery-otp", busy: working } } }
                             div { class: "login-field",
                                 label { r#for: "recovery-password", {Message::ChangePasswordNew.text()} }
                                 input { id: "recovery-password", name: "new-password", r#type: "password", autocomplete: "new-password",

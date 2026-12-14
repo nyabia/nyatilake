@@ -54,6 +54,7 @@ async fn members_page(
 
     let mut query = accounts::table
         .filter(accounts::host.is_null())
+        .filter(accounts::withdrawn_at.is_null())
         .order(accounts::username.asc())
         .limit((PAGE_SIZE + 1) as i64)
         .select((

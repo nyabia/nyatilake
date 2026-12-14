@@ -1,6 +1,7 @@
 use super::{
-    accounts, cookie, db, error, issue_session, lock_authenticated_session, password_matches,
-    password_permit, request::MemberMutation, session_duration, sessions, UserRow,
+    accounts, authenticator, cookie, db, error, issue_session, lock_authenticated_session,
+    password_matches, password_permit, request::MemberMutation, revoke_sessions_and_proofs,
+    session_duration, UserRow,
 };
 use argon2::{
     password_hash::{rand_core::OsRng, SaltString},
@@ -28,6 +29,43 @@ pub(super) fn hash_password(password: &str) -> Result<String, ServerFnError> {
         .map_err(db::internal)
 }
 
+fn invalid_current_password() -> ServerFnError {
+    error(401, "현재 비밀번호를 확인해 주세요.")
+}
+
+fn validate_current_password(password: &str) -> Result<(), ServerFnError> {
+    if !(1..=1024).contains(&password.len()) {
+        return Err(invalid_current_password());
+    }
+    Ok(())
+}
+
+fn check_current_password(stored: &str, password: &str) -> Result<(), ServerFnError> {
+    if !password_matches(stored, password) {
+        return Err(invalid_current_password());
+    }
+    Ok(())
+}
+
+pub(super) async fn reauthenticate(user: &UserRow, password: String) -> Result<(), ServerFnError> {
+    authenticator::record_attempt(&user.id).await?;
+    verify_password(user.password_hash.clone(), password).await
+}
+
+pub(super) async fn verify_password(
+    password_hash: String,
+    current_password: String,
+) -> Result<(), ServerFnError> {
+    validate_current_password(&current_password)?;
+    let permit = password_permit()?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        check_current_password(&password_hash, &current_password)
+    })
+    .await
+    .map_err(db::internal)?
+}
+
 pub async fn change_password(
     session: MemberMutation,
     current_password: String,
@@ -35,18 +73,13 @@ pub async fn change_password(
 ) -> Result<(), ServerFnError> {
     let user = session.user();
     validate_new_password(&new_password)?;
-    let invalid_password = || error(401, "현재 비밀번호를 확인해 주세요.");
-    if current_password.is_empty() || current_password.len() > 1024 {
-        return Err(invalid_password());
-    }
+    validate_current_password(&current_password)?;
 
     let permit = password_permit()?;
     let stored = user.password_hash.clone();
     let new_hash = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        if !password_matches(&stored, &current_password) {
-            return Err(invalid_password());
-        }
+        check_current_password(&stored, &current_password)?;
         hash_password(&new_password)
     })
     .await
@@ -84,16 +117,13 @@ pub(super) async fn write_password_and_revoke(
         .set(accounts::password_hash.eq(new_hash))
         .execute(conn)
         .await?;
-    diesel::delete(sessions::table.filter(sessions::account_id.eq(account)))
-        .execute(conn)
-        .await?;
-    super::email::invalidate_account(conn, account).await
+    revoke_sessions_and_proofs(conn, account).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::auth::{insert_account, lock_active_account, token_hash};
+    use crate::server::auth::{insert_account, lock_active_account, sessions, token_hash};
     use uuid::Uuid;
 
     #[tokio::test]

@@ -96,15 +96,22 @@ async fn apply(
     action: MemberAction,
 ) -> Result<(), ServerFnError> {
     conn.transaction::<_, db::TransactionError, _>(async move |conn| {
-        let (protected, suspended) = accounts::table
+        let (protected, suspended, withdrawn_at) = accounts::table
             .find(id)
             .filter(accounts::host.is_null())
-            .select((accounts::is_admin, accounts::is_suspended))
+            .select((
+                accounts::is_admin,
+                accounts::is_suspended,
+                accounts::withdrawn_at,
+            ))
             .for_update()
-            .first::<(bool, bool)>(conn)
+            .first::<(bool, bool, Option<DateTime<Utc>>)>(conn)
             .await
             .optional()?
             .ok_or_else(missing)?;
+        if withdrawn_at.is_some() {
+            return Err(auth::error(409, "탈퇴한 계정은 변경할 수 없습니다.").into());
+        }
         if protected || actor == id {
             return Err(auth::error(403, "관리자 계정은 변경할 수 없습니다.").into());
         }
@@ -126,10 +133,7 @@ async fn apply(
                 .await?;
         }
         if action != MemberAction::Restore {
-            auth::email::invalidate_account(conn, id).await?;
-            diesel::delete(sessions::table.filter(sessions::account_id.eq(id)))
-                .execute(conn)
-                .await?;
+            auth::revoke_sessions_and_proofs(conn, id).await?;
         }
         diesel::insert_into(member_actions::table)
             .values((
@@ -215,5 +219,19 @@ mod tests {
                 MemberAction::SignOut
             ]
         );
+
+        diesel::update(accounts::table.find(&target))
+            .set((
+                accounts::withdrawn_at.eq(Utc::now()),
+                accounts::is_suspended.eq(true),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(matches!(
+            apply(&mut conn, &actor, &target, MemberAction::Restore).await,
+            Err(ServerFnError::ServerError { code: 409, .. })
+        ));
+        assert!(load_detail(&mut conn, &target).await.is_err());
     }
 }

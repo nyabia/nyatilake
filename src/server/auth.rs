@@ -42,6 +42,9 @@ use password::{hash_password, validate_new_password};
 
 pub(crate) mod request;
 
+mod withdrawal;
+pub(crate) use withdrawal::withdraw;
+
 const COOKIE_NAME: &str = "nyatilake_session";
 static PASSWORD_JOBS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
@@ -102,27 +105,32 @@ pub(in crate::server) async fn user_from_session_hash(
     session_hash: &str,
 ) -> Result<Option<UserRow>, ServerFnError> {
     let mut conn = db::connection().await?;
+    session_user(&mut conn, session_hash)
+        .await
+        .map_err(db::internal)
+}
+
+async fn session_user(
+    conn: &mut diesel_async::AsyncPgConnection,
+    session_hash: &str,
+) -> QueryResult<Option<UserRow>> {
     let result = sessions::table
         .inner_join(accounts::table)
         .filter(sessions::token_hash.eq(session_hash))
         .filter(sessions::expires_at.gt(Utc::now()))
-        .filter(accounts::host.is_null())
-        .filter(accounts::is_suspended.eq(false))
+        .filter(active_local_account())
         .select((
             UserRow::as_select(),
             super::operations::operations_activity_due(accounts::id),
         ))
-        .first::<(UserRow, bool)>(&mut conn)
+        .first::<(UserRow, bool)>(conn)
         .await
-        .optional()
-        .map_err(db::internal)?;
+        .optional()?;
     let Some((user, due)) = result else {
         return Ok(None);
     };
     if due {
-        super::operations::touch(&mut conn, &user.id)
-            .await
-            .map_err(db::internal)?;
+        super::operations::touch(conn, &user.id).await?;
     }
     Ok(Some(user))
 }
@@ -140,8 +148,16 @@ pub(super) fn require_expected_account(
     Ok(())
 }
 
+#[diesel::dsl::auto_type]
+fn active_local_account() -> _ {
+    accounts::host
+        .is_null()
+        .and(accounts::is_suspended.eq(false))
+        .and(accounts::withdrawn_at.is_null())
+}
+
 pub fn ensure_local_actor(user: &UserRow) -> Result<(), ServerFnError> {
-    if user.host.is_some() || user.is_suspended {
+    if user.host.is_some() || user.is_suspended || user.withdrawn_at.is_some() {
         return Err(error(403, "이 계정은 로컬 작업을 수행할 수 없습니다."));
     }
     Ok(())
@@ -178,6 +194,9 @@ fn invalid_otp() -> ServerFnError {
 }
 
 fn authenticator_step(secret: &str, code: &str, now: u64) -> Option<i64> {
+    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     let secret = totp_rs::Secret::try_from_base32(secret).ok()?;
     let authenticator = totp_rs::Builder::new().with_secret(secret).build().ok()?;
     i64::try_from(authenticator.check(code, now)?).ok()
@@ -193,8 +212,7 @@ async fn lock_active_account(
 ) -> diesel::QueryResult<bool> {
     accounts::table
         .find(&user.id)
-        .filter(accounts::host.is_null())
-        .filter(accounts::is_suspended.eq(false))
+        .filter(active_local_account())
         .filter(accounts::password_hash.eq(&user.password_hash))
         .select(accounts::id)
         .for_update()
@@ -250,6 +268,16 @@ async fn issue_session(
         .await?;
     super::operations::touch(conn, account_id).await?;
     Ok(token)
+}
+
+pub(super) async fn revoke_sessions_and_proofs(
+    conn: &mut diesel_async::AsyncPgConnection,
+    account: &str,
+) -> QueryResult<()> {
+    diesel::delete(sessions::table.filter(sessions::account_id.eq(account)))
+        .execute(conn)
+        .await?;
+    email::invalidate_account(conn, account).await
 }
 
 fn session_duration() -> Duration {
@@ -358,14 +386,8 @@ async fn check_login_password(
         Ok(lease) => lease,
         Err(retry) => return Ok(PasswordCheck::Throttled(retry)),
     };
-    let user = accounts::table
-        .filter(accounts::username.eq(&username))
-        .filter(accounts::host.is_null())
-        .filter(accounts::is_suspended.eq(false))
-        .select(UserRow::as_select())
-        .first(&mut conn)
+    let user = login_user(&mut conn, &username)
         .await
-        .optional()
         .map_err(db::internal)?;
     drop(conn);
     let user = tokio::task::spawn_blocking(move || {
@@ -400,6 +422,19 @@ async fn check_login_password(
     })
 }
 
+async fn login_user(
+    conn: &mut diesel_async::AsyncPgConnection,
+    username: &str,
+) -> QueryResult<Option<UserRow>> {
+    accounts::table
+        .filter(accounts::username.eq(username))
+        .filter(active_local_account())
+        .select(UserRow::as_select())
+        .first(conn)
+        .await
+        .optional()
+}
+
 enum LoginResult {
     Authenticated(String),
     InvalidPassword,
@@ -419,17 +454,7 @@ async fn finish_login(
     if !lock_active_account(conn, user).await? {
         return Ok(LoginResult::InvalidPassword);
     }
-    let factor = account_authenticators::table
-        .find(&user.id)
-        .select((
-            account_authenticators::secret,
-            account_authenticators::last_step,
-        ))
-        .for_update()
-        .first::<(String, Option<i64>)>(conn)
-        .await
-        .optional()?;
-    if let Some((factor, last_step)) = factor {
+    if let Some(factor) = authenticator::lock_factor(conn, &user.id).await? {
         let Some(code) = code else {
             return Ok(LoginResult::OtpRequired);
         };
@@ -438,8 +463,7 @@ async fn finish_login(
             Ok(lease) => lease,
             Err(retry) => return Ok(LoginResult::Throttled(retry)),
         };
-        let step = authenticator_step(&factor, code, otp_now())
-            .filter(|step| last_step.is_none_or(|last| last < *step));
+        let step = factor.fresh_step(code, otp_now());
         // OTP failures are committed rather than returned as transaction errors. On
         // success the consumed code, reset, and new session commit together.
         if let Some(retry) = lease.finish(conn, step.is_some()).await? {
@@ -448,10 +472,7 @@ async fn finish_login(
         let Some(step) = step else {
             return Ok(LoginResult::InvalidOtp);
         };
-        diesel::update(account_authenticators::table.find(&user.id))
-            .set(account_authenticators::last_step.eq(step))
-            .execute(conn)
-            .await?;
+        authenticator::consume_step(conn, &user.id, step).await?;
     }
     Ok(LoginResult::Authenticated(
         issue_session(conn, &user.id, duration).await?,
@@ -507,6 +528,10 @@ async fn hash_new_password(password: String) -> Result<String, ServerFnError> {
     .map_err(db::internal)?
 }
 
+fn username_unavailable() -> ServerFnError {
+    error(409, "이미 사용 중인 아이디입니다.")
+}
+
 async fn insert_account(
     conn: &mut diesel_async::AsyncPgConnection,
     username: &str,
@@ -529,7 +554,7 @@ async fn insert_account(
         Err(diesel::result::Error::DatabaseError(
             diesel::result::DatabaseErrorKind::UniqueViolation,
             _,
-        )) => Err(error(409, "이미 사용 중인 아이디입니다.")),
+        )) => Err(username_unavailable()),
         Err(e) => Err(db::internal(e)),
     }
 }
@@ -542,14 +567,23 @@ pub async fn create_account(
     let username = signup_username(&username, &password)?;
     let hash = hash_new_password(password).await?;
     let mut conn = db::connection().await?;
-    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+    create_with_role(&mut conn, &username, hash, is_admin)
+        .await
+        .map(|user| user.account(false))
+        .map_err(|err| err.0)
+}
+
+async fn create_with_role(
+    conn: &mut diesel_async::AsyncPgConnection,
+    username: &str,
+    hash: String,
+    is_admin: bool,
+) -> Result<UserRow, db::TransactionError> {
+    conn.transaction(async |conn| {
         claim_initial_setup(conn).await?;
-        Ok(insert_account(conn, &username, hash, is_admin)
-            .await?
-            .account(false))
+        Ok(insert_account(conn, username, hash, is_admin).await?)
     })
     .await
-    .map_err(|err| err.0)
 }
 
 async fn claim_initial_setup(conn: &mut diesel_async::AsyncPgConnection) -> QueryResult<bool> {

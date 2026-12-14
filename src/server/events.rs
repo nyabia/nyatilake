@@ -33,6 +33,7 @@ struct Events {
 static EVENTS: OnceLock<Events> = OnceLock::new();
 static WORKER_STARTED: AtomicBool = AtomicBool::new(false);
 const REVISION_BYTES: usize = 1024;
+pub(super) const ACCOUNT_WITHDRAWN: &str = "account.withdrawn";
 
 fn err(error: impl std::fmt::Display) -> anyhow::Error {
     anyhow::anyhow!(error.to_string())
@@ -818,6 +819,9 @@ pub async fn subscribe(
                     Err(_) => break,
                 }
             }
+            if batch.iter().any(|change| change.kind == ACCOUNT_WITHDRAWN && change.account_id == account) {
+                break;
+            }
             if batch.iter().any(|change| change.reset || (change.kind == "follow.changed" && change.actor_id == account) || (change.kind == "relationship.changed" && change.account_id == account)) {
                 match interests(&account).await { Ok(next) => selected_interests = next, Err(_) => break }
             }
@@ -861,7 +865,7 @@ pub async fn stream(
     let stream = async_stream::stream! {
         futures_util::pin_mut!(updates);
         while let Some(event) = updates.next().await {
-            if event.kind == "heartbeat"
+            if (event.reset || event.kind == "heartbeat")
                 && !matches!(auth::user_from_session_hash(member.session_hash()).await, Ok(Some(_)))
             {
                 break;

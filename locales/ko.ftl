@@ -107,6 +107,13 @@ change-password-mismatch = 새 비밀번호가 서로 일치하지 않습니다.
 change-password-busy = 비밀번호 변경 중
 change-password-saved = 비밀번호를 변경했어요.
 
+withdraw-account = 회원 탈퇴
+withdraw-warning = 탈퇴는 되돌릴 수 없으며 이 서버에서 같은 사용자 이름을 다시 사용할 수 없어요. 기존 글과 첨부 파일은 남아요. 탈퇴하면 모든 로그인과 토큰이 종료됩니다.
+withdraw-username = 확인을 위해 사용자 이름을 @ 없이 입력해 주세요.
+withdraw-confirm = 위 내용을 확인했으며 회원 탈퇴에 동의합니다.
+withdraw-submit = 확인하고 탈퇴
+withdraw-busy = 탈퇴 처리 중…
+
 landing-attribution = powered by NyatiLake
 landing-product-intro = 다른 서버의 사람도 팔로우하고 글과 답글을 주고받을 수 있는 소셜 네트워크예요.
 landing-site-error = 서버 정보를 불러오지 못했어요.

@@ -3,7 +3,9 @@ use super::{
 };
 use crate::{
     contracts::auth::EmailProof,
-    server::auth::{accounts, hash_new_password, password, validate_new_password},
+    server::auth::{
+        accounts, active_local_account, hash_new_password, password, validate_new_password,
+    },
 };
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
@@ -76,8 +78,7 @@ async fn deliver(
 async fn lock_recoverable(conn: &mut AsyncPgConnection, account: &str) -> QueryResult<bool> {
     accounts::table
         .find(account)
-        .filter(accounts::host.is_null())
-        .filter(accounts::is_suspended.eq(false))
+        .filter(active_local_account())
         .select(accounts::id)
         .for_update()
         .first::<String>(conn)

@@ -1,4 +1,5 @@
 use super::schema::accounts;
+use chrono::{DateTime, Utc};
 use diesel::{Queryable, Selectable};
 
 pub(super) fn media_url(id: &str) -> String {
@@ -14,6 +15,7 @@ pub struct UserRow {
     pub display_name: String,
     pub bio: String,
     pub password_hash: String,
+    pub withdrawn_at: Option<DateTime<Utc>>,
     pub is_admin: bool,
     pub display_mode: String,
     pub media_quota_bytes: Option<i64>,

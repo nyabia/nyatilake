@@ -1,7 +1,6 @@
 use super::{
     account_authenticators as active, authenticator_step, db, error, invalid_otp,
-    lock_authenticated_session, password_matches, password_permit, request::MemberMutation,
-    sessions, OsRng,
+    lock_authenticated_session, password::reauthenticate, request::MemberMutation, sessions, OsRng,
 };
 use crate::server::schema::{
     account_authenticator_attempts as attempts, account_authenticator_setups as setups,
@@ -12,6 +11,7 @@ use diesel::{
     dsl::{case_when, exists},
     prelude::*,
     upsert::excluded,
+    OptionalExtension,
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
@@ -29,8 +29,7 @@ pub async fn begin_authenticator(
 ) -> Result<String, ServerFnError> {
     let user = session.user();
     let session_hash = session.session_hash();
-    record_attempt(&user.id).await?;
-    verify_password(user.password_hash.clone(), current_password).await?;
+    reauthenticate(user, current_password).await?;
     let mut conn = db::connection().await?;
 
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
@@ -114,25 +113,17 @@ pub async fn disable_authenticator(
 ) -> Result<(), ServerFnError> {
     let user = session.user();
     let session_hash = session.session_hash();
-    record_attempt(&user.id).await?;
-    verify_password(user.password_hash.clone(), current_password).await?;
+    reauthenticate(user, current_password).await?;
     let mut conn = db::connection().await?;
 
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
         lock_authenticated_session(conn, user, session_hash).await?;
-        let (secret, last_step) = active::table
-            .find(&user.id)
-            .select((active::secret, active::last_step))
-            .for_update()
-            .first::<(String, Option<i64>)>(conn)
-            .await
-            .optional()?
+        let factor = lock_factor(conn, &user.id)
+            .await?
             .ok_or_else(|| error(409, "인증 앱이 설정되어 있지 않습니다."))?;
-        let step = authenticator_step(&secret, &code, Utc::now().timestamp() as u64)
+        factor
+            .fresh_step(&code, Utc::now().timestamp() as u64)
             .ok_or_else(invalid_otp)?;
-        if last_step.is_some_and(|last| step <= last) {
-            return Err(invalid_otp().into());
-        }
 
         diesel::delete(active::table.find(&user.id))
             .execute(conn)
@@ -150,6 +141,64 @@ pub(super) async fn is_enabled(
     diesel::select(exists(active::table.find(account_id)))
         .get_result(conn)
         .await
+}
+
+pub(super) struct LockedFactor {
+    secret: String,
+    last_step: Option<i64>,
+}
+
+impl LockedFactor {
+    pub(super) fn fresh_step(&self, code: &str, now: u64) -> Option<i64> {
+        authenticator_step(&self.secret, code, now)
+            .filter(|step| self.last_step.is_none_or(|last| last < *step))
+    }
+}
+
+pub(super) async fn lock_factor(
+    conn: &mut AsyncPgConnection,
+    account: &str,
+) -> QueryResult<Option<LockedFactor>> {
+    active::table
+        .find(account)
+        .select((active::secret, active::last_step))
+        .for_update()
+        .first::<(String, Option<i64>)>(conn)
+        .await
+        .optional()
+        .map(|factor| factor.map(|(secret, last_step)| LockedFactor { secret, last_step }))
+}
+
+pub(super) async fn consume_step(
+    conn: &mut AsyncPgConnection,
+    account: &str,
+    step: i64,
+) -> QueryResult<()> {
+    diesel::update(active::table.find(account))
+        .set(active::last_step.eq(step))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn required_step(
+    conn: &mut AsyncPgConnection,
+    account: &str,
+    code: Option<&str>,
+    now: u64,
+) -> Result<Option<i64>, db::TransactionError> {
+    let Some(factor) = lock_factor(conn, account).await? else {
+        return Ok(None);
+    };
+
+    let code = code.filter(|code| !code.is_empty()).ok_or_else(|| {
+        error(
+            crate::contracts::auth::LOGIN_OTP_REQUIRED,
+            "인증 앱 코드도 입력해 주세요.",
+        )
+    })?;
+    let step = factor.fresh_step(code, now).ok_or_else(invalid_otp)?;
+    Ok(Some(step))
 }
 
 fn already_enabled() -> ServerFnError {
@@ -204,24 +253,4 @@ pub(super) async fn record_attempt(account: &str) -> Result<(), ServerFnError> {
         return Err(error(429, "요청이 많습니다. 잠시 후 다시 시도해 주세요."));
     }
     Ok(())
-}
-
-pub(super) async fn verify_password(
-    password_hash: String,
-    current_password: String,
-) -> Result<(), ServerFnError> {
-    let invalid_password = || error(401, "현재 비밀번호를 확인해 주세요.");
-    if current_password.is_empty() || current_password.len() > 1024 {
-        return Err(invalid_password());
-    }
-    let permit = password_permit()?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        if !password_matches(&password_hash, &current_password) {
-            return Err(invalid_password());
-        }
-        Ok(())
-    })
-    .await
-    .map_err(db::internal)?
 }

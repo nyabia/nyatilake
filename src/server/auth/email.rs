@@ -69,6 +69,10 @@ pub(crate) async fn begin_signup_email(
     if !capabilities().signup_required || super::signup_bootstrap(invitation.as_deref()).await? {
         return Err(error(409, "현재 가입에는 메일 확인이 필요하지 않습니다."));
     }
+    {
+        let mut conn = db::connection().await?;
+        check_signup_username(&mut conn, &username).await?;
+    }
     let recipient = recipient(&address)?;
     let admission = Admission::prepare(captcha).await?;
     let permit = mail_permit()?;
@@ -91,6 +95,36 @@ pub(crate) async fn begin_signup_email(
     drop(conn);
     send(Purpose::Signup, recipient, &code, permit).await?;
     Ok(id)
+}
+
+async fn check_signup_username(
+    conn: &mut AsyncPgConnection,
+    username: &str,
+) -> Result<(), ServerFnError> {
+    use super::accounts;
+
+    let taken: bool = diesel::select(diesel::dsl::exists(
+        accounts::table
+            .filter(accounts::host.is_null())
+            .filter(accounts::username.eq(username)),
+    ))
+    .get_result(conn)
+    .await
+    .map_err(db::internal)?;
+    if taken {
+        return Err(super::username_unavailable());
+    }
+    Ok(())
+}
+
+pub(super) async fn delete_verified_email(
+    conn: &mut AsyncPgConnection,
+    account: &str,
+) -> QueryResult<()> {
+    diesel::delete(emails::table.find(account))
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 pub(super) struct SignupVerification(Verified);
@@ -230,31 +264,9 @@ async fn check_authenticator(
     code: Option<&str>,
     now: u64,
 ) -> Result<(), db::TransactionError> {
-    use super::account_authenticators as factors;
-    let current = factors::table
-        .find(account)
-        .select((factors::secret, factors::last_step))
-        .for_update()
-        .first::<(String, Option<i64>)>(conn)
-        .await
-        .optional()?;
-    if let Some((secret, last)) = current {
-        let code = code.filter(|code| !code.is_empty()).ok_or_else(|| {
-            error(
-                crate::contracts::auth::LOGIN_OTP_REQUIRED,
-                "인증 앱 코드도 입력해 주세요.",
-            )
-        })?;
-        let valid = code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit());
-        let step = valid
-            .then(|| super::authenticator_step(&secret, code, now))
-            .flatten()
-            .filter(|step| last.is_none_or(|last| last < *step))
-            .ok_or_else(super::invalid_otp)?;
-        diesel::update(factors::table.find(account))
-            .set(factors::last_step.eq(step))
-            .execute(conn)
-            .await?;
+    use super::authenticator;
+    if let Some(step) = authenticator::required_step(conn, account, code, now).await? {
+        authenticator::consume_step(conn, account, step).await?;
     }
     Ok(())
 }

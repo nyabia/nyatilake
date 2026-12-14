@@ -326,3 +326,63 @@ async fn email_reset_requires_mfa_revokes_sessions_and_keeps_verified_address() 
     );
     fixture.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn withdrawn_account_cannot_redeem_email_reset_or_begin_email_signup() {
+    use super::super::{bind, check_signup_username, emails, recovery::apply_reset};
+    use crate::server::auth::{normalized_signup_username, token_hash, withdrawal::finalize};
+
+    let mut fixture = Fixture::open().await;
+    let conn = &mut fixture.first;
+    let user = insert_account(conn, "retired_email", "old-fixture-password".into(), false)
+        .await
+        .unwrap();
+    let address = "retired@example.test";
+    bind(conn, &user.id, address).await.unwrap();
+    let session = issue_session(conn, &user.id, Duration::days(1))
+        .await
+        .unwrap();
+
+    let id = new_id();
+    let scope = Scope::Reset { account: &user.id };
+    let code = conn
+        .transaction(async |conn| issue(conn, &id, scope, address, None).await)
+        .await
+        .unwrap();
+    let verified = verify_on(conn, Purpose::Reset, None, id.clone(), &code)
+        .await
+        .unwrap();
+    finalize(conn, &user, &token_hash(&session), None, Utc::now)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        apply_reset(conn, &verified, "new-password-hash".into(), None, || 0).await,
+        Err(db::TransactionError(ServerFnError::ServerError {
+            code: 400,
+            ..
+        }))
+    ));
+    assert!(verify_on(conn, Purpose::Reset, None, id, &code)
+        .await
+        .is_err());
+    assert_eq!(
+        emails::table
+            .find(&user.id)
+            .count()
+            .get_result::<i64>(conn)
+            .await
+            .unwrap(),
+        0
+    );
+    let alias = normalized_signup_username("RETIRED_Email").unwrap();
+    assert!(matches!(
+        check_signup_username(conn, &alias).await,
+        Err(ServerFnError::ServerError { code: 409, .. })
+    ));
+    check_signup_username(conn, "new_email_member")
+        .await
+        .unwrap();
+    fixture.close().await;
+}

@@ -87,6 +87,23 @@ async fn server_fns_reject_missing_auth_and_cross_origin_without_db() {
         private_json(request, status).await;
     }
 
+    let withdraw = || {
+        client
+            .post(format!("{base}/api/settings/withdraw"))
+            .json(&json!({
+                "expected_account": "member",
+                "current_password": "not an actual credential",
+                "code": null,
+                "confirmed": true
+            }))
+    };
+    private_json(withdraw(), StatusCode::FORBIDDEN).await;
+    private_json(
+        withdraw().header(header::ORIGIN, origin),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+
     let request = || {
         client
             .post(format!("{base}/api/signup/invitation/check"))
