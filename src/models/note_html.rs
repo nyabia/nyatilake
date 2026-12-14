@@ -22,10 +22,11 @@ use mentions::MentionTags;
 
 use serde::{Deserialize, Serialize};
 
-/// Largest HTML body accepted for projection. Receive enforces the same bound at ingest;
-/// hydration re-checks because it parses retained rows.
+/// Receive and hydration bound conversion of untrusted note HTML independently of its plain text.
 #[cfg(feature = "server")]
-const MAX_HTML_BYTES: usize = 100_000;
+const MAX_NOTE_HTML_BYTES: usize = 256 * 1024;
+#[cfg(feature = "server")]
+const MAX_SUMMARY_HTML_BYTES: usize = 100_000;
 /// Largest projected tree accepted from one note.
 #[cfg(feature = "server")]
 const MAX_NODES: usize = 2_048;
@@ -202,12 +203,15 @@ impl HtmlBody {
         verified: impl Fn(&str) -> bool,
         mentions: &MentionTags,
     ) -> Option<Self> {
+        if html.len() > MAX_NOTE_HTML_BYTES {
+            return None;
+        }
         Self::project(html, Some(base), verified, mentions)
     }
 
     /// Summaries keep formatting but have no verified links, mentions or emoji.
     pub(crate) fn summary(html: &str, limit: usize) -> Option<Self> {
-        if !html.contains('<') {
+        if html.len() > MAX_SUMMARY_HTML_BYTES || !html.contains('<') {
             return None;
         }
         let body = Self::project(html, None, |_| false, &MentionTags::default())?;
@@ -221,7 +225,7 @@ impl HtmlBody {
         verified: impl Fn(&str) -> bool,
         mentions: &MentionTags,
     ) -> Option<Self> {
-        if html.is_empty() || html.len() > MAX_HTML_BYTES {
+        if html.is_empty() {
             return None;
         }
         let document = scraper::Html::parse_fragment(html);

@@ -236,6 +236,69 @@ mod tests {
         assert!(MAX_DOCUMENT_BYTES >= 10 * 1024 * 1024);
     }
 
+    #[tokio::test]
+    async fn canonical_note_response_enforces_wire_and_aggregate_caps_without_content_length() {
+        use dioxus::server::axum::{body::Body, extract::Path};
+        use serde_json::json;
+
+        const REMAINING: usize = 1024;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let peer = origin.clone();
+        let app = Router::new().route(
+            "/notes/{size}",
+            get(move |Path(size): Path<usize>| {
+                let id = format!("{peer}/notes/{size}");
+                let author = format!("{peer}/users/writer");
+                async move {
+                    let mut bytes = serde_json::to_vec(&json!({
+                        "@context": "https://www.w3.org/ns/activitystreams",
+                        "id": id, "type": "Note", "content": "<p>먼 곳의 긴 글</p>",
+                        "attributedTo": author, "to": ["https://www.w3.org/ns/activitystreams#Public"]
+                    }))
+                    .unwrap();
+                    bytes.resize(size, b' ');
+                    let chunks = futures_util::stream::once(async move {
+                        Ok::<_, std::convert::Infallible>(bytes)
+                    });
+                    (
+                        [(header::CONTENT_TYPE, "application/activity+json")],
+                        Body::from_stream(chunks),
+                    )
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            dioxus::server::axum::serve(listener, app).await.unwrap();
+        });
+        let client =
+            super::super::network::transport_test_client(std::slice::from_ref(&origin)).unwrap();
+        let url = Url::parse(&origin).unwrap();
+
+        for (previous, remaining) in [
+            (0, MAX_DOCUMENT_BYTES),
+            (MAX_TOTAL_BYTES - REMAINING, REMAINING),
+        ] {
+            for over in [0, 1] {
+                let target = url.join(&format!("/notes/{}", remaining + over)).unwrap();
+                let mut budget = FetchBudget {
+                    consumed_bytes: previous,
+                    ..Default::default()
+                };
+                let result = budget.anonymous(&client, &target, 1).await;
+                if over == 0 {
+                    assert_eq!(result.unwrap()["content"], "<p>먼 곳의 긴 글</p>");
+                } else {
+                    assert_eq!(
+                        result.unwrap_err().to_string(),
+                        "federation byte budget exceeded"
+                    );
+                }
+            }
+        }
+        server.abort();
+    }
+
     #[test]
     fn retry_only_transient_http_statuses() {
         assert!(retryable_status(StatusCode::SERVICE_UNAVAILABLE));

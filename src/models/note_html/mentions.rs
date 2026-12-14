@@ -1,5 +1,5 @@
 use super::{
-    collect_inline_text, mention_acct, HtmlInline, MAX_HTML_BYTES, MAX_LINK_BYTES, MAX_NODES,
+    collect_inline_text, mention_acct, HtmlInline, MAX_LINK_BYTES, MAX_NODES, MAX_NOTE_HTML_BYTES,
 };
 use std::collections::BTreeMap;
 
@@ -99,7 +99,7 @@ impl MentionTags {
     /// MFM target is not stored here. The tag's href identifies the actor, not
     /// necessarily a browser page; it is never used as a URL fallback by itself.
     pub fn mfm_profile_urls(&self, html: &str) -> BTreeMap<String, String> {
-        if html.is_empty() || html.len() > MAX_HTML_BYTES {
+        if html.is_empty() || html.len() > MAX_NOTE_HTML_BYTES {
             return BTreeMap::new();
         }
         let mut candidates = BTreeMap::new();

@@ -1,6 +1,6 @@
 //! Plain projections of ActivityPub HTML. Formatting belongs in `HtmlBody`, never in the
 //! Unicode characters used for searching, sharing or computing emoji byte offsets.
-use super::MAX_HTML_BYTES;
+use super::{MAX_NOTE_HTML_BYTES, MAX_SUMMARY_HTML_BYTES};
 use html2text::{
     config::{self, Config},
     render::{PlainDecorator, TaggedLine, TextDecorator},
@@ -19,7 +19,15 @@ fn note_config<D: TextDecorator>(decorator: D) -> Config<D> {
 }
 
 pub(crate) fn note(html: &str) -> anyhow::Result<String> {
-    anyhow::ensure!(html.len() <= MAX_HTML_BYTES, "content too large");
+    convert(html, MAX_NOTE_HTML_BYTES)
+}
+
+pub(crate) fn warning(html: &str) -> anyhow::Result<String> {
+    convert(html, MAX_SUMMARY_HTML_BYTES)
+}
+
+fn convert(html: &str, max_bytes: usize) -> anyhow::Result<String> {
+    anyhow::ensure!(html.len() <= max_bytes, "content too large");
     let mut text = note_config(PlainDecorator::new()).string_from_read(html.as_bytes(), WIDTH)?;
     text.truncate(text.trim_end().len());
     Ok(text)
@@ -29,7 +37,7 @@ pub(crate) fn annotated<D: TextDecorator>(
     html: &str,
     decorator: D,
 ) -> Option<Vec<TaggedLine<Vec<D::Annotation>>>> {
-    if html.len() > MAX_HTML_BYTES {
+    if html.len() > MAX_NOTE_HTML_BYTES {
         return None;
     }
     note_config(decorator)
@@ -37,13 +45,21 @@ pub(crate) fn annotated<D: TextDecorator>(
         .ok()
 }
 
+pub(crate) fn restore(stored: &str, html: &str) -> Option<String> {
+    restore_with_limit(stored, html, MAX_NOTE_HTML_BYTES)
+}
+
+pub(crate) fn restore_warning(stored: &str, html: &str) -> Option<String> {
+    restore_with_limit(stored, html, MAX_SUMMARY_HTML_BYTES)
+}
+
 /// Old fallbacks may include a server-appended quote URL. Only replace the HTML-derived
 /// prefix, and only when the retained source accounts for every other character.
-pub(crate) fn restore(stored: &str, html: &str) -> Option<String> {
+fn restore_with_limit(stored: &str, html: &str, max_bytes: usize) -> Option<String> {
     if !stored.contains(LEGACY_STRIKE) {
         return None;
     }
-    let mut plain = note(html).ok()?;
+    let mut plain = convert(html, max_bytes).ok()?;
     if plain == stored {
         return None;
     }
@@ -68,7 +84,7 @@ pub(crate) fn summary(source: &str, limit: usize) -> String {
     if !source.contains(['<', '&']) {
         return source.chars().take(limit).collect();
     }
-    if source.len() > MAX_HTML_BYTES {
+    if source.len() > MAX_SUMMARY_HTML_BYTES {
         return String::new();
     }
     plain(PlainDecorator::new())
@@ -133,11 +149,36 @@ mod tests {
     }
 
     #[test]
-    fn oversized_markup_never_reaches_a_projector() {
-        let html = format!("<s>{}</s>", "a".repeat(MAX_HTML_BYTES));
+    fn note_html_byte_limit_keeps_full_text_and_a_formatted_quote_excerpt() {
+        let head = "<p><s>지난 공지</s> 새 소식</p><!--";
+        let tail = "-->";
+        let mut html = format!(
+            "{head}{}{tail}",
+            "x".repeat(MAX_NOTE_HTML_BYTES - head.len() - tail.len())
+        );
+        let base = "https://peer.example/notes/one".parse().unwrap();
+        let body = |value: &str| HtmlBody::parse(value, &base, |_| false, &Default::default());
+
+        assert_eq!(note(&html).unwrap(), "지난 공지 새 소식");
+        assert!(annotated(&html, PlainDecorator::new()).is_some());
+        assert_eq!(
+            body(&html).unwrap().static_excerpt(4).blocks,
+            vec![HtmlBlock::Paragraph {
+                children: vec![HtmlInline::Strike(vec![HtmlInline::Text("지난 공".into())])],
+            }]
+        );
+
+        html.push(' ');
         assert!(note(&html).is_err());
+        assert!(body(&html).is_none());
+        assert!(annotated(&html, PlainDecorator::new()).is_none());
+    }
+
+    #[test]
+    fn warning_and_summary_html_keep_their_original_conversion_limits() {
+        let html = format!("<s>공지</s><!--{}-->", "a".repeat(MAX_SUMMARY_HTML_BYTES));
+        assert!(warning(&html).is_err());
         assert!(summary(&html, 50).is_empty());
         assert!(HtmlBody::summary(&html, 50).is_none());
-        assert!(annotated(&html, PlainDecorator::new()).is_none());
     }
 }

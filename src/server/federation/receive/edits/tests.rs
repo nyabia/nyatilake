@@ -2,6 +2,7 @@ use super::*;
 use crate::server::{
     config::Config,
     db,
+    federation::note_content::MAX_REMOTE_NOTE_BODY_CHARS,
     schema::{accounts, federation_actors, note_revisions},
 };
 use clap::Parser;
@@ -43,6 +44,7 @@ async fn edits_preserve_identity_and_reject_stale_or_narrower_copies() -> anyhow
         ))
         .execute(&mut conn)
         .await?;
+
     let id = "revision-note";
     let uri = "https://peer.example/notes/one";
     let public = "https://www.w3.org/ns/activitystreams#Public";
@@ -73,10 +75,19 @@ async fn edits_preserve_identity_and_reject_stale_or_narrower_copies() -> anyhow
 
     let mut message = json!({"type":"Update","to":[public],"object":old});
     message["object"]["updated"] = json!("2025-01-03T00:00:00Z");
-    message["object"]["content"] = json!("second");
+    let edited = "글".repeat(MAX_REMOTE_NOTE_BODY_CHARS);
+    message["object"]["content"] = json!("<p>fallback</p>");
+    message["object"]["source"] = json!({"mediaType":"text/x.misskeymarkdown", "content":edited});
     message["object"]["summary"] = json!("");
     message["object"]["attachment"] = json!([]);
     update(&mut conn, &actor, &message, Default::default()).await?;
+
+    message["object"]["updated"] = json!("2025-01-04T00:00:00Z");
+    message["object"]["source"]["content"] = json!(format!("{edited}글"));
+    let error = update(&mut conn, &actor, &message, Default::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "note text too long");
 
     message["object"]["updated"] = json!("2025-01-02T00:00:00Z");
     message["object"]["content"] = json!("stale");
@@ -91,7 +102,10 @@ async fn edits_preserve_identity_and_reject_stale_or_narrower_copies() -> anyhow
         .select(objects::raw_json)
         .first::<Value>(&mut conn)
         .await?;
-    assert_eq!(snapshot["content"], "second");
+    assert_eq!(
+        snapshot["source"]["content"].as_str(),
+        Some(edited.as_str())
+    );
     assert_eq!(
         notes::table
             .find(id)
@@ -108,7 +122,7 @@ async fn edits_preserve_identity_and_reject_stale_or_narrower_copies() -> anyhow
             .select(note_revisions::body)
             .load::<String>(&mut conn)
             .await?,
-        ["first", "second"]
+        ["first", edited.as_str()]
     );
     diesel::update(notes::table.find(id))
         .set(notes::deleted_at.eq(Utc::now()))

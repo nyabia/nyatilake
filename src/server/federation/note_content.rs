@@ -2,11 +2,23 @@ use crate::server::{
     schema::{accounts, federation_actors, federation_local_keys, follows, note_mentions, notes},
     sql::federation_contact_allowed,
 };
+use anyhow::ensure;
 use diesel::{dsl::not, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::{json, Value};
 
 pub(super) const MFM_MEDIA_TYPE: &str = "text/x.misskeymarkdown";
+pub(super) const MAX_REMOTE_NOTE_BODY_CHARS: usize = 65_536;
+
+pub(super) fn check_remote_body_length(body: &str) -> anyhow::Result<()> {
+    ensure!(
+        body.len() <= MAX_REMOTE_NOTE_BODY_CHARS
+            || body.chars().nth(MAX_REMOTE_NOTE_BODY_CHARS).is_none(),
+        "note text too long"
+    );
+    Ok(())
+}
+
 type MentionActor = (
     String,
     String,

@@ -148,6 +148,15 @@ pub(crate) fn append_link(text: &mut String, uri: &str) {
     }
 }
 
+fn append_remote_link(text: &mut String, uri: &str) -> anyhow::Result<()> {
+    let before = text.len();
+    append_link(text, uri);
+    if text.len() > before {
+        super::note_content::check_remote_body_length(text)?;
+    }
+    Ok(())
+}
+
 const QUOTE: [&str; 2] = ["quote", "https://w3id.org/fep/044f#quote"];
 const QUOTE_AUTHORIZATION: [&str; 2] = [
     "quoteAuthorization",
@@ -293,12 +302,12 @@ pub(super) async fn incoming(
                 }
             }
         }
-        append_link(text, &target.link);
+        append_remote_link(text, &target.link)?;
     } else if let Some(missing) = Missing::remote(uri, ReferenceKind::QuoteTarget) {
         if resolution.is_some_and(|resolution| resolution.discover(ReferenceKind::QuoteTarget)) {
             return Err(missing.into());
         }
-        append_link(text, uri);
+        append_remote_link(text, uri)?;
     }
     Ok(None)
 }

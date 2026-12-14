@@ -1,5 +1,5 @@
 use super::{live, same_origin, FederatedActor};
-use crate::models::{compose::MAX_NOTE_BODY_CHARS, note_html::text};
+use crate::models::note_html::text;
 use crate::server::{
     direct,
     federation::{
@@ -32,7 +32,7 @@ pub(super) fn content_warning(note: &Map<String, Value>) -> anyhow::Result<Optio
         .filter(|summary| {
             !summary.trim().is_empty() || note.get("sensitive") == Some(&Value::Bool(true))
         })
-        .map(text::note)
+        .map(text::warning)
         .transpose()
 }
 
@@ -45,13 +45,13 @@ pub(super) fn note_body(note: &Map<String, Value>) -> anyhow::Result<(String, bo
         .get("mediaType")
         .filter(|media_type| **media_type == note_content::MFM_MEDIA_TYPE)
         .and_then(|_| typed_body.get("content").and_then(Value::as_str));
-    match mfm {
-        Some(text) => Ok((text.to_owned(), true)),
-        None => Ok((
-            text::note(note.get("content").and_then(Value::as_str).unwrap_or(""))?,
-            false,
-        )),
+    if let Some(body) = mfm {
+        note_content::check_remote_body_length(body)?;
+        return Ok((body.to_owned(), true));
     }
+    let body = text::note(note.get("content").and_then(Value::as_str).unwrap_or(""))?;
+    note_content::check_remote_body_length(&body)?;
+    Ok((body, false))
 }
 
 mod authority;
@@ -202,10 +202,6 @@ pub(in crate::server::federation) async fn create_note(
         quoted.as_deref(),
     )
     .await?;
-    ensure!(
-        text.chars().count() <= MAX_NOTE_BODY_CHARS,
-        "note text too long"
-    );
 
     let pending = parent_uri
         .filter(|_| parent.is_none())
@@ -404,6 +400,217 @@ mod tests {
             warning(json!({"summary": "<p>spoiler</p>"})).as_deref(),
             Some("spoiler")
         );
+    }
+
+    #[test]
+    fn article_length_notes_keep_non_ascii_paragraphs_and_ignore_source_markdown() {
+        let prose =
+            "새벽에 문을 열고 마을을 걸었다. 오래된 가게와 다시 쓰는 표지판을 사진으로 기록했다. ";
+        let paragraph = format!("{}마지막 문장.", prose.repeat(4));
+        let journal = "historic-district editorial original-photo notes-for-visitors ".repeat(8);
+        let content_and_source = (0..145).map(|i| {
+            let href = format!(
+                "https://peer.example/places/{}{:03}",
+                "old-town-historic-center-".repeat(3),
+                i / 24
+            );
+            (
+                format!("<p data-note=\"{journal}\">{paragraph} <a href=\"{href}\">사진</a></p>"),
+                format!("{paragraph} [사진]({href})"),
+            )
+        });
+        let (html, markdown): (Vec<_>, Vec<_>) = content_and_source.unzip();
+        let tags: Vec<_> = (0..24)
+            .map(|i| json!({"type":"Hashtag", "href":format!("https://peer.example/tags/travel-{i}"),"name":format!("#여행{i}")}))
+            .collect();
+        let attachments: Vec<_> = (0..4)
+            .map(|i| json!({
+                "type":"Image", "mediaType":"image/webp", "url":format!("https://peer.example/media/image{i}.webp"),
+                "name":"사진에 나온 장소와 방문 날짜를 간단히 정리했다. ".repeat(4), "width":1920, "height":1080,
+                "blurhash":"UBL_:rOpGG-oBUNG,qRj2so|=eE1w^n4S5NH"
+            }))
+            .collect();
+        let note = json!({
+            "@context":"https://www.w3.org/ns/activitystreams",
+            "id":"https://peer.example/notes/long", "type":"Note",
+            "attributedTo":"https://peer.example/users/writer",
+            "to":["https://www.w3.org/ns/activitystreams#Public"],
+            "content":html.concat(), "source":{"mediaType":"text/markdown","content":markdown.join("\n\n")},
+            "tag":tags, "attachment":attachments,
+        });
+
+        let bytes = serde_json::to_vec(&note).unwrap();
+        let parsed = crate::server::federation::context::parse(&bytes).unwrap();
+        let (body, mfm) = note_body(parsed.as_object().unwrap()).unwrap();
+        assert!(!mfm);
+        assert_eq!(body.matches("마지막 문장.").count(), 145);
+        assert!(body.contains("https://peer.example/places/"));
+        assert!(!body.contains("[사진]("));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn remote_note_size_boundaries_match_for_delivery_and_reference_storage() {
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+
+        let author = "long_note_author";
+        let reader = "long_note_reader";
+        let actor = FederatedActor {
+            account_id: author.into(),
+            uri: "https://long-note.example/users/writer".parse().unwrap(),
+            inbox: "https://long-note.example/inbox".parse().unwrap(),
+            followers: None,
+        };
+        diesel::insert_into(accounts::table)
+            .values(
+                [(author, Some("long-note.example")), (reader, None)].map(|(id, host)| {
+                    (
+                        accounts::id.eq(id),
+                        accounts::username.eq(id),
+                        accounts::display_name.eq(id),
+                        accounts::password_hash.eq("!"),
+                        accounts::host.eq(host),
+                    )
+                }),
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        diesel::insert_into(follows::table)
+            .values((
+                follows::follower_id.eq(reader),
+                follows::followee_id.eq(author),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        let context = "https://www.w3.org/ns/activitystreams";
+        let public = "https://www.w3.org/ns/activitystreams#Public";
+        let last_line = "중간에서 자르지 않은 마지막 문장.";
+        let text = format!(
+            "{}{last_line}",
+            "글".repeat(note_content::MAX_REMOTE_NOTE_BODY_CHARS - last_line.chars().count())
+        );
+        let head = format!("<p>{last_line}</p><!--");
+        let tail = "-->";
+        let html = format!(
+            "{head}{}{tail}",
+            "x".repeat(256 * 1024 - head.len() - tail.len())
+        );
+        let cases = [
+            (
+                "text-at",
+                "<p>MFM fallback</p>".to_owned(),
+                Some(text.clone()),
+                Ok(text.as_str()),
+            ),
+            (
+                "text-over",
+                "<p>MFM fallback</p>".to_owned(),
+                Some(format!("{text}글")),
+                Err("note text too long"),
+            ),
+            (
+                "quote-over",
+                "<p>MFM fallback</p>".to_owned(),
+                Some(text.clone()),
+                Err("note text too long"),
+            ),
+            ("html-at", html.clone(), None, Ok(last_line)),
+            (
+                "html-over",
+                format!("{html} "),
+                None,
+                Err("content too large"),
+            ),
+        ];
+
+        for delivered in [true, false] {
+            for (name, content, source, expected) in &cases {
+                let uri = actor
+                    .uri
+                    .join(&format!("/notes/{delivered}-{name}"))
+                    .unwrap();
+                let mut object = json!({
+                    "@context":context, "id":uri, "type":"Note", "attributedTo":actor.uri,
+                    "content":content, "to":[public],
+                });
+                if let Some(mfm) = source {
+                    object["source"] =
+                        json!({"mediaType":note_content::MFM_MEDIA_TYPE,"content":mfm});
+                }
+                if *name == "quote-over" {
+                    object["quoteUrl"] = json!("https://long-note.example/notes/unavailable-quote");
+                }
+                let parse = |doc: &Value| {
+                    crate::server::federation::context::parse(&serde_json::to_vec(doc).unwrap())
+                        .unwrap()
+                };
+
+                let stored = if delivered {
+                    let activity = parse(&json!({
+                        "@context":context, "id":format!("{uri}/create"), "type":"Create",
+                        "actor":actor.uri, "to":[public], "object":object,
+                    }));
+                    create_note(
+                        &mut conn,
+                        &actor,
+                        &activity,
+                        &activity["object"],
+                        NoteSource::Delivery(reference::Resolution {
+                            attempted: &[ReferenceKind::QuoteTarget],
+                            ..Default::default()
+                        }),
+                    )
+                    .await
+                } else {
+                    let object = parse(&object);
+                    let kind = ReferenceKind::AnnounceTarget;
+                    let owner = reference::public_owner(&object, &uri, kind).unwrap();
+                    reference::store(
+                        &mut conn,
+                        &actor,
+                        &reference::Fetched {
+                            kind,
+                            object,
+                            owner,
+                            person: None,
+                            featured_fence: None,
+                        },
+                    )
+                    .await
+                };
+
+                let id = identity::resolve_note(&mut conn, uri.as_str())
+                    .await
+                    .unwrap();
+                match expected {
+                    Ok(expected) => {
+                        stored.unwrap();
+                        let (body, reference_only) = notes::table
+                            .find(id.unwrap())
+                            .select((notes::text, notes::reference_only))
+                            .first::<(String, bool)>(&mut conn)
+                            .await
+                            .unwrap();
+                        assert!(
+                            body == *expected,
+                            "body changed for {name}, delivered={delivered}"
+                        );
+                        assert_eq!(reference_only, !delivered);
+                    }
+                    Err(expected) => {
+                        assert_eq!(stored.unwrap_err().to_string(), *expected);
+                        assert!(id.is_none());
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]

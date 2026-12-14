@@ -6,7 +6,7 @@ use super::{
 };
 use crate::models::{
     compose::{CreateNote, PollDraft, QuoteComposerSettings},
-    note::{Note, Visibility},
+    note::{Note, ReplyParentBody, Visibility, REPLY_EXCERPT_CHARS},
     note_html::{HtmlBlock, HtmlInline},
     note_id::note_path_id,
 };
@@ -510,7 +510,7 @@ async fn published_quotes_stop_after_one_visible_original() {
 
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL and FEDERATION_ENABLED=true"]
-async fn remote_quote_uses_retained_body_even_without_excerpt_shortcodes() {
+async fn long_remote_note_keeps_its_local_quote_and_reply_previews() {
     let writer = "quote_html_writer";
     let peer = "quote_html_peer";
     let b = "quote_html_b";
@@ -527,7 +527,8 @@ async fn remote_quote_uses_retained_body_even_without_excerpt_shortcodes() {
         .unwrap();
     // The plain renderer includes image alt text and link footnotes; the safe
     // rich body drops this non-emoji image, exposing an emoji outside the plain prefix.
-    let html = format!("<p><a href='/yaml/yamlscript'>リポジトリ</a></p><p><img src='/ignored' alt='{}'>日本語の段落 :quote_cat:<script>bad script</script></p>", "x".repeat(300));
+    let continuation = format!("<p>{}</p>", "다음 문장. ".repeat(90)).repeat(10);
+    let html = format!("<p><a href='/yaml/yamlscript'>リポジトリ</a></p><p><img src='/ignored' alt='{}'>日本語の段落 :quote_cat:<script>bad script</script></p>{continuation}<!--{}-->", "x".repeat(300), "x".repeat(100_000));
     let fallback = crate::models::note_html::text::note(&html).unwrap();
     let prefix: String = fallback.chars().take(280).collect();
     assert!(!prefix.contains(':') && fallback.contains(":quote_cat:"));
@@ -579,7 +580,7 @@ async fn remote_quote_uses_retained_body_even_without_excerpt_shortcodes() {
     assert!(preview.remote_emojis && preview.excerpt_emojis.is_empty());
     let body = preview.html.unwrap();
     assert_eq!(body.link_urls(), ["https://peer.example/yaml/yamlscript"]);
-    let [HtmlBlock::Paragraph { children: link }, HtmlBlock::Paragraph { children: text }] =
+    let [HtmlBlock::Paragraph { children: link }, HtmlBlock::Paragraph { children: text }, ..] =
         body.blocks.as_slice()
     else {
         panic!("missing original paragraphs: {body:?}")
@@ -595,6 +596,21 @@ async fn remote_quote_uses_retained_body_even_without_excerpt_shortcodes() {
                 name: "quote_cat".into()
             }
         ]
+    );
+
+    let mut reply = input("reply to the long remote note", Visibility::Home);
+    reply["reply_to"] = json!(b);
+    let reply = publish_input(&mut conn, writer, reply).await.unwrap();
+    let parent = read_thread(&mut conn, &reply.id, Some(writer))
+        .await
+        .unwrap()
+        .note
+        .reply_parent
+        .unwrap();
+    assert_eq!(parent.id, b);
+    assert_eq!(
+        parent.body,
+        ReplyParentBody::Text(fallback.chars().take(REPLY_EXCERPT_CHARS).collect())
     );
 
     let mut plain = raw;

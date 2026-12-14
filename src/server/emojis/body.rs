@@ -253,7 +253,7 @@ pub(in crate::server) async fn by_note(
                 .legacy_warning
                 .as_deref()
                 .zip(row.warning_html.as_deref())
-                .and_then(|(stored, html)| text::restore(stored, html));
+                .and_then(|(stored, html)| text::restore_warning(stored, html));
             let (html_emojis, body) = match &row.html {
                 _ if row.is_mfm => (Vec::new(), None),
                 Some(source) if display_html && row.object_uri.is_some() => {

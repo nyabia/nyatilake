@@ -107,7 +107,7 @@ async fn receive_inner(
 
     let bytes = to_bytes(body, context::MAX_DOCUMENT_BYTES)
         .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        .context("reading inbox document")?;
     // Verify signed digest coverage before fetching any attacker-chosen URL.
     let sig = signature::prepare(&parts.headers, &parts.method, &parts.uri, &bytes)?;
     let activity = context::parse(&bytes)?;
@@ -209,6 +209,60 @@ async fn receive_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn inbox_create_counts_the_entire_signed_http_envelope() {
+        use clap::Parser;
+        use dioxus::server::axum::{body::Body, http::Method};
+        use serde_json::json;
+
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let url = format!("{}/ap/inbox", super::super::origin());
+        let actor = super::super::instance::uri();
+        let keys = super::super::instance::KeyPair::generate().await.unwrap();
+        let key_id = format!("{actor}#main-key");
+        let public = "https://www.w3.org/ns/activitystreams#Public";
+        let create = json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": format!("{actor}/long-create"), "type": "Create", "actor": actor, "to": [public],
+            "object": { "id": format!("{actor}/long-note"), "type": "Note",
+                "attributedTo": actor, "content": "<p>먼 곳의 긴 글</p>", "to": [public] }
+        });
+
+        for (over, expected) in [
+            (0, "remote actor cannot be local"),
+            (1, "reading inbox document"),
+        ] {
+            let mut bytes = serde_json::to_vec(&create).unwrap();
+            bytes.pop();
+            bytes.extend_from_slice(br#","extensionPadding":""#);
+            bytes.resize(context::MAX_DOCUMENT_BYTES + over - 2, b'x');
+            bytes.extend_from_slice(br#""}"#);
+            let request = Request::<()>::builder()
+                .method(Method::POST)
+                .uri(url.as_str())
+                .header(header::CONTENT_TYPE, "application/activity+json")
+                .body(())
+                .unwrap();
+            let (mut parts, ()) = request.into_parts();
+            signature::sign(
+                &parts.method,
+                &parts.uri,
+                &mut parts.headers,
+                &bytes,
+                &key_id,
+                &keys.private_key,
+            )
+            .unwrap();
+
+            // The local actor guard is after body, digest and JSON checks, with no DB or GET.
+            let error = receive_inner(Request::from_parts(parts, Body::from(bytes)), &mut None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
     #[test]
     fn only_transient_failures_request_redelivery() {
         assert!(!is_retryable(&anyhow::anyhow!("unknown pending follow")));
