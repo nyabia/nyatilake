@@ -11,7 +11,7 @@ use crate::models::note::download_name;
 use diesel::{
     dsl::{now, IntervalDsl},
     prelude::*,
-    sql_types::{BigInt, Bool, Interval, Text, Timestamptz},
+    sql_types::{BigInt, Bool, Interval, Nullable, Text, Timestamptz},
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use dioxus::server::axum::{
@@ -143,29 +143,36 @@ pub(in crate::server) async fn get_or_fill(
     source: &str,
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Result<Cached, StatusCode> {
-    get_or_fill_with_margin(scope, source, 0, fill).await
+    get_or_fill_with_margin(scope, source, None, 0, fill).await
 }
 
 pub(in crate::server) async fn refresh_site_icon(
+    peer: &str,
     source: &str,
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Result<Cached, StatusCode> {
-    get_or_fill_with_margin(SITE_ICON_SCOPE, source, SITE_ICON_REFRESH_HOURS, fill).await
+    get_or_fill_with_margin(
+        SITE_ICON_SCOPE,
+        source,
+        Some(peer),
+        SITE_ICON_REFRESH_HOURS,
+        fill,
+    )
+    .await
 }
 
 async fn get_or_fill_with_margin(
     scope: &str,
     source: &str,
+    site_peer: Option<&str>,
     margin_hours: i32,
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Result<Cached, StatusCode> {
     let digest = identity(scope, source);
     let id = data_encoding::HEXLOWER.encode(&digest);
 
-    if let Some(entry) = load(&id, margin_hours).await? {
-        if entry.fresh {
-            return Ok(Cached::from(entry));
-        }
+    if let Some(entry) = fresh_hit(&id, margin_hours, source, site_peer).await? {
+        return Ok(entry);
     }
 
     let _waiting = WAITERS
@@ -177,10 +184,8 @@ async fn get_or_fill_with_margin(
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
 
     // A queued duplicate may have filled the entry while this request waited.
-    if let Some(entry) = load(&id, margin_hours).await? {
-        if entry.fresh {
-            return Ok(Cached::from(entry));
-        }
+    if let Some(entry) = fresh_hit(&id, margin_hours, source, site_peer).await? {
+        return Ok(entry);
     }
 
     let _permit = tokio::time::timeout(Duration::from_secs(12), FETCHES.acquire())
@@ -214,15 +219,42 @@ async fn get_or_fill_with_margin(
 
     // On an ambiguous commit the marker stays as the write put it; deleting a
     // possibly-referenced key here would be worse than a late reclaim.
-    commit(&id, &key, &mime, size).await.map_err(|error| {
-        tracing::warn!(%error, "remote cache commit failed");
-        StatusCode::SERVICE_UNAVAILABLE
-    })?;
+    commit(&id, &key, &mime, size, (scope, source, site_peer))
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "remote cache commit failed");
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
     Ok(Cached {
         key,
         mime,
         size: size as u64,
     })
+}
+
+async fn fresh_hit(
+    id: &str,
+    margin: i32,
+    source: &str,
+    site_peer: Option<&str>,
+) -> Result<Option<Cached>, StatusCode> {
+    let Some(entry) = load(id, margin).await?.filter(|entry| entry.fresh) else {
+        return Ok(None);
+    };
+    // A second site's cache hit obtains a share without republishing bytes.
+    if let Some(peer) = site_peer {
+        let mut conn = db::connection()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        conn.transaction::<_, anyhow::Error, _>(async |conn| {
+            let owner = permitted_owner(conn, SITE_ICON_SCOPE, source, Some(peer)).await?;
+            register_owner(conn, id, owner.as_deref()).await?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    }
+    Ok(Some(entry.into()))
 }
 
 /// Retire entries past their horizon into the cleanup outbox.
@@ -326,12 +358,79 @@ async fn stage(key: &str) -> Result<(), StatusCode> {
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
+#[derive(QueryableByName)]
+struct CachePeers {
+    #[diesel(sql_type = Nullable<Text>)]
+    authority: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    source_peer: Option<String>,
+}
+
+async fn permitted_owner(
+    conn: &mut diesel_async::AsyncPgConnection,
+    scope: &str,
+    source: &str,
+    site_peer: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    #[expect(clippy::disallowed_methods, reason = "Missing scope row is distinct from a local owner; resolve both authorities together")]
+    let peers = diesel::sql_query("SELECT authority, federation_peer_uri_authority($2) AS source_peer FROM remote_cache_scope_peer($1, $3)")
+        .bind::<Text,_>(scope)
+        .bind::<Text,_>(source)
+        .bind::<Nullable<Text>,_>(site_peer)
+        .get_result::<CachePeers>(conn).await?;
+    let mut locks = [peers.authority.as_deref(), peers.source_peer.as_deref()];
+    locks.sort_unstable();
+    for (i, peer) in locks.iter().enumerate() {
+        if let Some(peer) = peer {
+            if i == 0 || locks[i - 1] != Some(*peer) {
+                anyhow::ensure!(
+                    super::federation::retirement::lock_open(conn, peer).await?,
+                    "retired cache peer"
+                );
+            }
+        }
+    }
+    Ok(peers.authority)
+}
+
+diesel::table! {
+    remote_cache_peers (authority, cache_id) {
+        authority -> Text,
+        cache_id -> Text,
+    }
+}
+
+async fn register_owner(
+    conn: &mut diesel_async::AsyncPgConnection,
+    id: &str,
+    owner: Option<&str>,
+) -> QueryResult<()> {
+    if let Some(authority) = owner {
+        diesel::insert_into(remote_cache_peers::table)
+            .values((
+                remote_cache_peers::authority.eq(authority),
+                remote_cache_peers::cache_id.eq(id),
+            ))
+            .on_conflict_do_nothing()
+            .execute(conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Point the row at the new version under a cluster-wide lock: the previous
 /// object is retired, quota is freed the same way, and the write-time marker
 /// is removed now that the object is durably referenced.
-async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()> {
+async fn commit(
+    id: &str,
+    key: &str,
+    mime: &str,
+    size: i64,
+    (scope, source, site_peer): (&str, &str, Option<&str>),
+) -> anyhow::Result<()> {
     let mut conn = db::connection().await?;
     conn.transaction::<_, anyhow::Error, _>(async |conn| {
+        let owner = permitted_owner(conn, scope, source, site_peer).await?;
         db::advisory_lock(conn, QUOTA_LOCK).await?;
 
         let due = now.into_sql::<Timestamptz>() + RECLAIM_GRACE_HOURS.hours();
@@ -397,6 +496,7 @@ async fn commit(id: &str, key: &str, mime: &str, size: i64) -> anyhow::Result<()
             .execute(conn)
             .await?;
 
+        register_owner(conn, id, owner.as_deref()).await?;
         diesel::delete(emoji_object_cleanup::table.find(key))
             .execute(conn)
             .await?;
@@ -419,6 +519,68 @@ mod tests {
         assert_ne!(identity("profile/1", "https://peer.example/b.png"), id);
         assert_ne!(identity("ab", "c"), identity("a", "bc"));
         assert_ne!(identity("a|bc", "d"), identity("a", "bc|d"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated loopback NYATILAKE_TEST_DATABASE_URL"]
+    async fn retirement_cache_publication_rechecks_owner_and_source_after_fetch() {
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        let url = url::Url::parse(&database).unwrap();
+        assert!(
+            matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                && url.path().contains("_test")
+        );
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = diesel_async::AsyncPgConnection::establish(&database)
+            .await
+            .unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        use diesel_async::SimpleAsyncConnection;
+        conn.batch_execute(
+            "INSERT INTO accounts(id,username,host,display_name,password_hash) VALUES
+            ('cache-retired','cacheret','cache-retired.example','peer','!')",
+        )
+        .await
+        .unwrap();
+        let cdn = "https://cdn.example/path";
+        assert_eq!(
+            permitted_owner(&mut conn, "profile/cache-retired", cdn, None)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("cache-retired.example")
+        );
+        conn.batch_execute(
+            "INSERT INTO federation_retired_peers(authority) VALUES ('cache-retired.example')",
+        )
+        .await
+        .unwrap();
+        assert!(
+            permitted_owner(&mut conn, "profile/cache-retired", cdn, None)
+                .await
+                .is_err()
+        );
+        assert!(permitted_owner(
+            &mut conn,
+            SITE_ICON_SCOPE,
+            "https://cache-retired.example/old",
+            Some("healthy.example")
+        )
+        .await
+        .is_err());
+        assert!(
+            permitted_owner(&mut conn, SITE_ICON_SCOPE, cdn, Some("healthy.example"))
+                .await
+                .is_ok()
+        );
+        conn.batch_execute("DELETE FROM accounts WHERE id='cache-retired'")
+            .await
+            .unwrap();
+        assert!(
+            permitted_owner(&mut conn, "profile/cache-retired", cdn, None)
+                .await
+                .is_err()
+        );
     }
 
     #[test]
@@ -466,6 +628,11 @@ mod tests {
             &format!("{SITE_ICON_PREFIX}new"),
             "image/webp",
             1,
+            (
+                SITE_ICON_SCOPE,
+                "https://quota.example/icon",
+                Some("quota.example"),
+            ),
         )
         .await
         .unwrap();
@@ -477,6 +644,7 @@ mod tests {
             &format!("{PUBLIC_PREFIX}new"),
             "image/webp",
             1,
+            ("quota", "", None),
         )
         .await
         .unwrap();
@@ -544,20 +712,23 @@ mod tests {
             .bytes;
         let source = format!("https://origin.example/{}.png", Uuid::new_v4());
 
-        let id = public_id("profile/1", &source);
-        let legacy = object_key("profile/1", &id, "image/gif");
-        commit(&id, &legacy, "image/gif", 1).await.unwrap();
+        let scope = "cache-test";
+        let id = public_id(scope, &source);
+        let legacy = object_key(scope, &id, "image/gif");
+        commit(&id, &legacy, "image/gif", 1, (scope, &source, None))
+            .await
+            .unwrap();
         let mut conn = db::connection().await.unwrap();
         assert!(fresh_ids(&mut conn, &[&id]).await.unwrap().is_empty());
         drop(conn);
         assert_eq!(
-            respond_public_cached("profile/1", &source, &HeaderMap::new())
+            respond_public_cached(scope, &source, &HeaderMap::new())
                 .await
                 .status(),
             StatusCode::NOT_FOUND
         );
 
-        let entry = get_or_fill("profile/1", &source, fill(png)).await.unwrap();
+        let entry = get_or_fill(scope, &source, fill(png)).await.unwrap();
         assert_eq!(entry.mime, "image/webp");
         let mut conn = db::connection().await.unwrap();
         assert!(outboxed(&mut conn, &legacy).await);
@@ -569,7 +740,7 @@ mod tests {
             expected
         );
 
-        let response = respond_public_cached("profile/1", &source, &HeaderMap::new()).await;
+        let response = respond_public_cached(scope, &source, &HeaderMap::new()).await;
         let download = entry.download(&HeaderMap::new(), "file").await.unwrap();
         assert_eq!(download.status(), response.status());
         if public_base.is_empty() {
@@ -631,7 +802,7 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        let reused = get_or_fill("profile/1", &source, poisoned()).await.unwrap();
+        let reused = get_or_fill(scope, &source, poisoned()).await.unwrap();
         assert_eq!(reused.key, entry.key);
 
         diesel::update(remote_cache::table.find(&id))
@@ -642,7 +813,7 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        let expired = respond_public_cached("profile/1", &source, &HeaderMap::new()).await;
+        let expired = respond_public_cached(scope, &source, &HeaderMap::new()).await;
         assert_eq!(expired.status(), StatusCode::NOT_FOUND);
 
         cleanup().await.unwrap();

@@ -1,5 +1,5 @@
 use crate::models::{
-    federation_peers::{PeerHistory, PeerPage},
+    federation_peers::{PeerAction, PeerHistory, PeerPage, PeerRetirement},
     monitoring::{QueueFailure, QueueFailurePage, QueueHistory, QueueSnapshot},
 };
 #[cfg(feature = "server")]
@@ -51,4 +51,17 @@ pub(crate) async fn page(
 #[get("/api/admin/monitoring/peer-history?authority", admin: Admin)]
 pub(crate) async fn peer_history(authority: Option<String>) -> Result<PeerHistory, ServerFnError> {
     crate::server::events::monitoring::peer_history(admin, authority.as_deref()).await
+}
+
+#[get("/api/admin/monitoring/peer-retirement?authority", admin: Admin)]
+pub(crate) async fn peer_retirement(authority: String) -> Result<PeerRetirement, ServerFnError> {
+    crate::server::federation::retirement::inspect(admin, &authority).await
+}
+
+#[post("/api/admin/monitoring/peer-retirement", admin: AdminMutation)]
+pub(crate) async fn manage_peer(
+    authority: String,
+    action: PeerAction,
+) -> Result<PeerRetirement, ServerFnError> {
+    crate::server::federation::retirement::manage(admin, &authority, action).await
 }

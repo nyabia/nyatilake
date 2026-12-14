@@ -1,3 +1,5 @@
+mod retirement;
+
 use super::super::{commit_api_error, ErrorNotice, Loading, Message, QuerySearchForm};
 use super::chart::{Chart, Plot, Point};
 use crate::api::monitoring;
@@ -17,6 +19,8 @@ pub(super) fn Peers() -> Element {
     let mut filter = use_signal(|| "all".to_owned());
     let mut sort = use_signal(|| "problems".to_owned());
     let mut expanded_chart = use_signal(|| None::<String>);
+    let retirement_target = use_signal(|| None::<String>);
+
     let mut fleet = use_resource(|| monitoring::peer_history(None));
     let mut page = use_resource(move || {
         let after = cursors.read().last().cloned();
@@ -46,6 +50,7 @@ pub(super) fn Peers() -> Element {
             }
             p { class: "monitor-muted", {Message::PeerHint.text()} }
             a { href: "#monitor-fleet", {Message::PeerFleetHistory.text()} }
+            retirement::PeerRetirementLookup { target: retirement_target, on_change: move |_| page.restart() }
             div { class: "monitor-peer-controls",
                 QuerySearchForm {
                     id: "peer-status-search", label: Message::PeerSearch.text(), initial: String::new(),
@@ -74,6 +79,7 @@ pub(super) fn Peers() -> Element {
                                 expanded_chart.set(None);
                             },
                             option { value: "all", {Message::PeerFilterAll.text()} }
+                            option { value: "closed", {Message::PeerRetirementStopped.text()} }
                             option { value: "problems", {Message::PeerFilterProblems.text()} }
                             option { value: "successful", {Message::PeerFilterSuccessful.text()} }
                             option { value: "unobserved", {Message::PeerUnobserved.text()} }
@@ -110,7 +116,7 @@ pub(super) fn Peers() -> Element {
                     Some(Ok(list)) => rsx! {
                         ul { class: "monitor-peers", role: "list",
                             for peer in &list.items {
-                                PeerRow { key: "{peer.authority}", peer: peer.clone(), expanded_chart }
+                                PeerRow { key: "{peer.authority}", peer: peer.clone(), expanded_chart, retirement_target }
                             }
                         }
                     },
@@ -153,7 +159,11 @@ pub(super) fn Peers() -> Element {
 }
 
 #[component]
-fn PeerRow(peer: PeerStatus, mut expanded_chart: Signal<Option<String>>) -> Element {
+fn PeerRow(
+    peer: PeerStatus,
+    mut expanded_chart: Signal<Option<String>>,
+    mut retirement_target: Signal<Option<String>>,
+) -> Element {
     let outbound = peer
         .outbound
         .as_ref()
@@ -164,11 +174,17 @@ fn PeerRow(peer: PeerStatus, mut expanded_chart: Signal<Option<String>>) -> Elem
         .map(|o| (o.last_result, o.last_attempt_at));
     let show_history = expanded_chart.read().as_deref() == Some(peer.authority.as_str());
     let authority = peer.authority.clone();
+    let retirement_authority = peer.authority.clone();
     rsx! {
         li {
             NativeDisclosure { class: "monitor-card monitor-peer", trigger_class: "monitor-peer-summary",
                 label: rsx! {
-                    strong { class: "monitor-authority", dir: "ltr", "{peer.authority}" }
+                    span { class: "monitor-authority",
+                        strong { dir: "ltr", "{peer.authority}" }
+                        if peer.closed {
+                            span { class: "monitor-badge monitor-badge-problem", {Message::PeerRetirementStopped.text()} }
+                        }
+                    }
                     DirectionSummary { label: Message::PeerOutbound, arrow: "↗", latest: outbound }
                     DirectionSummary { label: Message::PeerInbound, arrow: "↙", latest: inbound }
                 },
@@ -183,6 +199,10 @@ fn PeerRow(peer: PeerStatus, mut expanded_chart: Signal<Option<String>>) -> Elem
                             strong { {Message::PeerNextOutboundRetry.text()} }
                             DetailTime { value: retry_at.to_rfc3339() }
                         }
+                    }
+                    a { href: "#peer-retirement", class: "button button-small",
+                        onclick: move |_| retirement_target.set(Some(retirement_authority.clone())),
+                        {Message::PeerRetirementOpen.text()}
                     }
                     button { class: "button button-small", r#type: "button", aria_expanded: show_history,
                         onclick: move |_| expanded_chart.set((!show_history).then(|| authority.clone())),

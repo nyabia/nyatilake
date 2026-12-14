@@ -43,6 +43,10 @@ diesel::define_sql_function! { fn federation_peer_received(samples: Jsonb) -> Bi
 pub(super) struct Authority(String);
 
 impl Authority {
+    pub(super) fn into_string(self) -> String {
+        self.0
+    }
+
     pub(super) fn from_url(url: &Url) -> Option<Self> {
         if !matches!(url.scheme(), "https" | "http")
             || !url.username().is_empty()

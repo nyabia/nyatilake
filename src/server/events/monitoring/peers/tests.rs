@@ -247,3 +247,65 @@ async fn peer_ranked_cursor_keeps_tied_failures_before_a_newer_success() {
     );
     assert!(second.next_after.is_none());
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn stopped_peers_remain_discoverable_once_after_profile_and_traffic_expire() {
+    use crate::server::federation::retirement::federation_retired_peers as stopped;
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+
+    let prefix = format!("closed-dashboard-{}", Uuid::new_v4().simple());
+    let observed = format!("{prefix}-a.example");
+    let known = format!("{prefix}-b.example");
+    let expired = format!("{prefix}-c.example");
+    let active = format!("{prefix}-d.example");
+    let peers = [&observed, &known, &expired];
+
+    for authority in peers {
+        diesel::insert_into(stopped::table)
+            .values(stopped::authority.eq(authority))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    for host in [&observed, &known, &active] {
+        diesel::insert_into(sites::table)
+            .values(sites::host.eq(host))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    record(&mut conn, &observed, "receive", "success", 202, 0, None).await;
+    record(&mut conn, &expired, "send", "temporary", 503, 24 * 8, None).await;
+
+    let closed = load_page(&mut conn, None, &prefix, Some("closed"), Some("address"))
+        .await
+        .unwrap();
+    assert!(closed.items.iter().all(|p| p.closed));
+    assert_eq!(
+        closed
+            .items
+            .iter()
+            .map(|p| &p.authority)
+            .collect::<Vec<_>>(),
+        peers
+    );
+    let all = load_page(&mut conn, None, &prefix, None, Some("address"))
+        .await
+        .unwrap();
+    assert_eq!(
+        all.items
+            .iter()
+            .map(|p| (&p.authority, p.closed))
+            .collect::<Vec<_>>(),
+        [
+            (&observed, true),
+            (&known, true),
+            (&expired, true),
+            (&active, false)
+        ]
+    );
+}

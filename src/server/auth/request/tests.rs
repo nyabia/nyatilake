@@ -62,7 +62,12 @@ async fn server_fns_reject_missing_auth_and_cross_origin_without_db() {
         "로그인이 필요합니다."
     );
 
-    for path in ["/api/notes/lookup", "/api/stream", "/api/admin/site"] {
+    for path in [
+        "/api/notes/lookup",
+        "/api/stream",
+        "/api/admin/site",
+        "/api/admin/monitoring/peer-retirement?authority=retired.example",
+    ] {
         let request = if path == "/api/notes/lookup" {
             client
                 .post(format!("{base}{path}"))
@@ -86,6 +91,18 @@ async fn server_fns_reject_missing_auth_and_cross_origin_without_db() {
         // Authentication must reject the request before attempting to read the file.
         private_json(request, status).await;
     }
+
+    let retire = || {
+        client
+            .post(format!("{base}/api/admin/monitoring/peer-retirement"))
+            .json(&json!({"authority": "retired.example", "action": "Stop"}))
+    };
+    private_json(retire(), StatusCode::FORBIDDEN).await;
+    private_json(
+        retire().header(header::ORIGIN, origin),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
 
     let withdraw = || {
         client

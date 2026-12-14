@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use diesel::{
     pg::data_types::PgInterval,
     sql_query,
-    sql_types::{BigInt, Integer, Interval, Nullable, Text, Timestamptz},
+    sql_types::{BigInt, Bool, Integer, Interval, Nullable, Text, Timestamptz},
     QueryableByName,
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
@@ -47,6 +47,8 @@ struct Cursor {
 struct Row {
     #[diesel(sql_type = Text)]
     authority: String,
+    #[diesel(sql_type = Bool)]
+    closed: bool,
     #[diesel(sql_type = Integer)]
     priority: i32,
     #[diesel(sql_type = Nullable<Timestamptz>)]
@@ -97,6 +99,7 @@ async fn load_page(
         Some("problems") => 1,
         Some("successful") => 2,
         Some("unobserved") => 3,
+        Some("closed") => 4,
         Some("all") | None => 0,
         _ => return Err(invalid()),
     };
@@ -122,6 +125,7 @@ async fn load_page(
             SELECT authority, CASE WHEN $8 = 0 AND problem_at IS NOT NULL THEN 0 ELSE 1 END AS priority,
                    CASE WHEN $8 = 0 THEN coalesce(problem_at, latest) WHEN $8 = 1 THEN latest END AS activity
             FROM seen WHERE $7 = 0 OR ($7 = 1 AND problem_at IS NOT NULL) OR ($7 = 2 AND problem_at IS NULL)
+                OR ($7 = 4 AND EXISTS (SELECT FROM federation_retired_peers p WHERE p.authority = seen.authority))
         ), candidates AS (
             (SELECT authority, priority, activity FROM ranked
              WHERE $1 = '' OR priority > $9 OR (priority = $9 AND (
@@ -136,9 +140,19 @@ async fn load_page(
                  AND NOT EXISTS (SELECT FROM federation_peer_traffic AS traffic
                      WHERE traffic.authority = site.host AND last_attempt_at >= now() - $6)
              ORDER BY host LIMIT $3)
+            UNION ALL
+            (SELECT authority, 1 AS priority, NULL::timestamptz AS activity
+             FROM federation_retired_peers p
+             WHERE $7 IN (0, 3, 4) AND starts_with(authority, $2)
+                 AND ($1 = '' OR $9 = 0 OR $10 IS NOT NULL OR authority > $1)
+                 AND ($7 = 4 OR NOT EXISTS (SELECT FROM federation_site_profiles WHERE host = p.authority))
+                 AND NOT EXISTS (SELECT FROM federation_peer_traffic AS traffic
+                     WHERE traffic.authority = p.authority AND last_attempt_at >= now() - $6)
+             ORDER BY authority LIMIT $3)
             ORDER BY priority, activity DESC NULLS LAST, authority LIMIT $3
         )
         SELECT candidate.authority, candidate.priority, candidate.activity, traffic.direction,
+               stopped.authority IS NOT NULL AS closed,
                coalesce(traffic.success_count, 0) AS success_count,
                coalesce(traffic.temporary_count, 0) AS temporary_count,
                coalesce(traffic.rejected_count, 0) AS rejected_count,
@@ -146,6 +160,7 @@ async fn load_page(
                CASE WHEN traffic.direction = 'send' AND traffic.resend_not_before > now()
                     THEN traffic.resend_not_before END AS next_outbound_retry_at
         FROM candidates AS candidate
+        LEFT JOIN federation_retired_peers stopped ON stopped.authority = candidate.authority
         LEFT JOIN federation_peer_traffic AS traffic
           ON traffic.authority = candidate.authority AND traffic.last_attempt_at >= now() - $6
         ORDER BY candidate.priority, candidate.activity DESC NULLS LAST, candidate.authority, traffic.direction
@@ -188,6 +203,7 @@ async fn load_page(
             last_rank = (row.priority, row.activity);
             items.push(PeerStatus {
                 authority: row.authority,
+                closed: row.closed,
                 outbound: None,
                 inbound: None,
                 next_outbound_retry_at: None,

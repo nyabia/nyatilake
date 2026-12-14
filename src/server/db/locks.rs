@@ -11,6 +11,7 @@ pub struct PgVoid;
 #[declare_sql_function]
 extern "SQL" {
     fn pg_advisory_xact_lock(key: BigInt) -> PgVoid;
+    fn pg_advisory_xact_lock_shared(key: BigInt) -> PgVoid;
     fn hashtext(value: Text) -> Integer;
     fn hashtextextended(value: Text, seed: BigInt) -> BigInt;
     fn pg_advisory_lock(key: BigInt) -> PgVoid;
@@ -30,6 +31,17 @@ pub(crate) async fn advisory_name_lock(
     seed: i64,
 ) -> QueryResult<()> {
     diesel::select(pg_advisory_xact_lock(hashtextextended(value, seed)))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn advisory_name_lock_shared(
+    conn: &mut AsyncPgConnection,
+    value: &str,
+    seed: i64,
+) -> QueryResult<()> {
+    diesel::select(pg_advisory_xact_lock_shared(hashtextextended(value, seed)))
         .execute(conn)
         .await?;
     Ok(())

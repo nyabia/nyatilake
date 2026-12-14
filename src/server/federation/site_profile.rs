@@ -12,7 +12,7 @@ use diesel::{
     prelude::*,
     sql_types::{BigInt, Bool, Nullable, Text, Timestamptz},
 };
-use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
     extract::Path,
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -638,29 +638,42 @@ async fn schedule_active_sites(conn: &mut AsyncPgConnection) -> QueryResult<usiz
         .collect();
     let ids: Vec<_> = rows.iter().filter_map(|(_, id)| id.as_deref()).collect();
     let current = remote_cache::current_site_icon_ids(conn, &ids).await?;
-    let hosts: Vec<_> = rows
+    let mut hosts: Vec<_> = rows
         .iter()
         .filter(|(_, id)| id.as_ref().is_none_or(|id| !current.contains(id)))
-        .map(|(host, _)| site::host.eq(host))
+        .map(|(host, _)| host.as_str())
         .collect();
     if hosts.is_empty() {
         return Ok(0);
     }
-    let stamp = now.into_sql::<Timestamptz>();
-    let schedule = diesel::insert_into(site::table)
-        .values(hosts)
-        .on_conflict(site::host)
-        .do_update()
-        .set((site::pending.eq(true), site::next_attempt.eq(stamp)));
-    diesel::query_dsl::methods::FilterDsl::filter(
-        schedule,
-        site::pending.eq(false).and(
-            site::next_attempt
-                .le(now)
-                .or(site::next_attempt.gt(stamp + 1.days())),
-        ),
-    )
-    .execute(conn)
+    hosts.sort_unstable();
+    conn.transaction(async |conn| {
+        let mut pending = Vec::with_capacity(hosts.len());
+        for host in hosts {
+            if super::retirement::lock_open(conn, host).await? {
+                pending.push(site::host.eq(host));
+            }
+        }
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let stamp = now.into_sql::<Timestamptz>();
+        let schedule = diesel::insert_into(site::table)
+            .values(pending)
+            .on_conflict(site::host)
+            .do_update()
+            .set((site::pending.eq(true), site::next_attempt.eq(stamp)));
+        diesel::query_dsl::methods::FilterDsl::filter(
+            schedule,
+            site::pending.eq(false).and(
+                site::next_attempt
+                    .le(now)
+                    .or(site::next_attempt.gt(stamp + 1.days())),
+            ),
+        )
+        .execute(conn)
+        .await
+    })
     .await
 }
 
@@ -735,15 +748,24 @@ async fn next_site(client: &ClientWithMiddleware, reschedule: bool) -> anyhow::R
         let mut conn = db::connection().await?;
         // Recording a fresh source retires any pre-cache bytes: the managed
         // cache, not PostgreSQL, holds the image from here on.
-        let keep_bytes = icon.is_none().into_sql::<Bool>();
-        diesel::update(site::table.find(&host))
-            .set((
-                site::name.eq(keep_site_text(name, site::name)),
-                site::icon_source.eq(keep_site_text(icon, site::icon_source)),
-                site::icon.eq(case_when(keep_bytes, site::icon)),
-            ))
-            .execute(&mut conn)
-            .await?;
+        let peer = super::peer::Authority::from_url(&url)
+            .ok_or_else(|| anyhow::anyhow!("invalid site authority"))?
+            .into_string();
+        conn.transaction::<_, diesel::result::Error, _>(async |conn| {
+            if super::retirement::lock_open(conn, &peer).await? {
+                let keep_bytes = icon.is_none().into_sql::<Bool>();
+                diesel::update(site::table.find(&host))
+                    .set((
+                        site::name.eq(keep_site_text(name, site::name)),
+                        site::icon_source.eq(keep_site_text(icon, site::icon_source)),
+                        site::icon.eq(case_when(keep_bytes, site::icon)),
+                    ))
+                    .execute(conn)
+                    .await?;
+            }
+            Ok(())
+        })
+        .await?;
     }
     Ok(true)
 }
@@ -760,6 +782,7 @@ async fn warm_icon(
         }
         drop(conn);
         match remote_cache::refresh_site_icon(
+            super::discovery::authority(peer),
             source.as_str(),
             vetted_icon_upload(client, peer, &source),
         )

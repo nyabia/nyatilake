@@ -25,6 +25,7 @@ pub(crate) struct Observation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PeerStatus {
     pub authority: String,
+    pub closed: bool,
     pub outbound: Option<Observation>,
     pub inbound: Option<Observation>,
     /// Future outbound cooldown, not a scheduled delivery or a health verdict.
@@ -52,6 +53,39 @@ pub(crate) struct PeerHour {
     pub inbound: Option<i64>,
     pub inbound_errors: Option<i64>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(diesel::QueryableByName))]
+pub(crate) struct PeerCounts {
+    #[cfg_attr(feature = "server", diesel(sql_type = diesel::sql_types::BigInt))]
+    pub accounts: i64,
+    #[cfg_attr(feature = "server", diesel(sql_type = diesel::sql_types::BigInt))]
+    pub notes: i64,
+    #[cfg_attr(feature = "server", diesel(sql_type = diesel::sql_types::BigInt))]
+    pub media: i64,
+    #[cfg_attr(feature = "server", diesel(sql_type = diesel::sql_types::BigInt))]
+    pub follows: i64,
+    #[cfg_attr(feature = "server", diesel(sql_type = diesel::sql_types::BigInt))]
+    pub pending: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PeerRetirement {
+    pub authority: String,
+    pub closed: bool,
+    pub counts: PeerCounts,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum PeerAction {
+    Stop,
+    Resume,
+    Purge {
+        confirmation: String,
+        expected: PeerCounts,
+    },
+}
+
 pub(crate) fn valid_prefix(value: &str) -> bool {
     value.len() <= MAX_AUTHORITY_BYTES
         && value.bytes().all(|byte| {

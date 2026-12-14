@@ -158,20 +158,13 @@ pub(crate) async fn store_person_in(
     verify_person(&person, expected)?;
 
     let uri = person.id.to_string();
-    let host = match person.id.port() {
-        Some(p) => format!(
-            "{}:{p}",
-            person
-                .id
-                .host_str()
-                .ok_or_else(|| anyhow!("actor lacks host"))?
-        ),
-        None => person
-            .id
-            .host_str()
-            .ok_or_else(|| anyhow!("actor lacks host"))?
-            .to_owned(),
-    };
+    let host = super::peer::Authority::from_url(&person.id)
+        .ok_or_else(|| anyhow!("invalid actor authority"))?
+        .into_string();
+    ensure!(
+        super::retirement::lock_open(conn, &host).await?,
+        "actor authority is closed"
+    );
 
     let inbox = person.inbox.to_string();
     let followers = person.followers.as_ref().map(Url::to_string);

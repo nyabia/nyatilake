@@ -26,6 +26,7 @@ mod quote_handshake;
 pub mod quotes;
 pub mod receive;
 mod reference;
+pub(crate) mod retirement;
 pub mod signature;
 pub(crate) mod site_profile;
 
