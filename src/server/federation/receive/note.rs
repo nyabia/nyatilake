@@ -3,7 +3,7 @@ use crate::models::compose::MAX_NOTE_BODY_CHARS;
 use crate::server::{
     direct,
     federation::{
-        inbox, note_content, question, quotes,
+        inbox, note_content, parent_lookup, question, quotes,
         reference::{self, Missing, ReferenceKind},
     },
     note_access, notifications,
@@ -67,7 +67,7 @@ pub(super) use authority::locally_followed;
 #[derive(Clone, Copy)]
 pub(in crate::server::federation) enum NoteSource<'a> {
     Delivery(reference::Resolution<'a>),
-    Reference,
+    Reference(ReferenceKind),
 }
 #[derive(Queryable)]
 struct Existing {
@@ -145,7 +145,7 @@ pub(in crate::server::federation) async fn create_note(
 
     let resolution = match source {
         NoteSource::Delivery(resolution) => Some(resolution),
-        NoteSource::Reference => None,
+        NoteSource::Reference(_) => None,
     };
     let reference = resolution.is_none();
     let existing = existing_note(conn, &uri, object).await?;
@@ -217,13 +217,11 @@ pub(in crate::server::federation) async fn create_note(
     let pending = parent_uri
         .filter(|_| parent.is_none())
         .and_then(|v| Missing::remote(v, ReferenceKind::ReplyParent).map(|missing| (v, missing)));
-    if resolution.is_some_and(|resolution| resolution.discover(ReferenceKind::ReplyParent)) {
-        let input = &object["inReplyTo"];
-        // Inline context is only a URI hint; don't dereference an object declared restricted.
-        if input.is_string() || super::audience(input, None).is_ok_and(|scope| scope == "public") {
-            if let Some((_, missing)) = pending {
-                return Err(missing.into());
-            }
+    if resolution.is_some_and(|resolution| resolution.discover(ReferenceKind::ReplyParent))
+        && reference::lookup_hint(&object["inReplyTo"]).is_some()
+    {
+        if let Some((_, missing)) = pending {
+            return Err(missing.into());
         }
     }
 
@@ -279,6 +277,9 @@ pub(in crate::server::federation) async fn create_note(
 
     if let Some((parent_uri, _)) = pending {
         reference::waiting(conn, &id, parent_uri).await?;
+        if let NoteSource::Reference(kind) = source {
+            parent_lookup::schedule(conn, &id, kind, &object["inReplyTo"]).await?;
+        }
     }
     if !authorized.recipients.is_empty() {
         direct::store(conn, &id, &authorized.recipients).await?;
@@ -599,7 +600,8 @@ mod tests {
             ],
         });
         crate::server::federation::context::validate(&object).unwrap();
-        create_note(&mut conn, &actor, &object, &object, NoteSource::Reference)
+        let reference = NoteSource::Reference(ReferenceKind::AnnounceTarget);
+        create_note(&mut conn, &actor, &object, &object, reference)
             .await
             .unwrap();
         let id = identity::resolve_note(&mut conn, uri)
@@ -663,7 +665,7 @@ mod tests {
             },
         });
         crate::server::federation::context::validate(&sibling).unwrap();
-        create_note(&mut conn, &actor, &sibling, &sibling, NoteSource::Reference)
+        create_note(&mut conn, &actor, &sibling, &sibling, reference)
             .await
             .unwrap();
         let sibling_id = identity::resolve_note(&mut conn, sibling_uri)
@@ -674,15 +676,9 @@ mod tests {
         let mut restricted = sibling;
         restricted["id"] = json!("https://peer.example/notes/restricted");
         restricted["to"] = json!(["https://peer.example/intended-reader"]);
-        let err = create_note(
-            &mut conn,
-            &actor,
-            &restricted,
-            &restricted,
-            NoteSource::Reference,
-        )
-        .await
-        .unwrap_err();
+        let err = create_note(&mut conn, &actor, &restricted, &restricted, reference)
+            .await
+            .unwrap_err();
         assert_eq!(err.to_string(), "reference visibility restricted");
 
         let mut projected = std::collections::HashMap::new();
@@ -813,9 +809,15 @@ mod tests {
             .unwrap()
             .is_none());
 
-        create_note(&mut conn, &quoter, &quote, &quote, NoteSource::Reference)
-            .await
-            .unwrap();
+        create_note(
+            &mut conn,
+            &quoter,
+            &quote,
+            &quote,
+            NoteSource::Reference(ReferenceKind::AnnounceTarget),
+        )
+        .await
+        .unwrap();
         let id = identity::resolve_note(&mut conn, quote_uri)
             .await
             .unwrap()
@@ -862,7 +864,7 @@ mod tests {
             &author,
             &original,
             &original,
-            NoteSource::Reference,
+            NoteSource::Reference(ReferenceKind::QuoteTarget),
         )
         .await
         .unwrap();

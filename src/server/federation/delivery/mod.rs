@@ -47,6 +47,7 @@ pub fn spawn_worker() {
         return;
     }
     tokio::spawn(super::site_profile::worker());
+    tokio::spawn(super::parent_lookup::worker());
     tokio::spawn(async {
         loop {
             if run().await.is_err() {

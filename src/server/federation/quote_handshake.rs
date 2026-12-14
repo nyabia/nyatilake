@@ -198,7 +198,14 @@ pub(super) async fn incoming(
                         == Some(original),
                 "instrument does not bind signer and target"
             );
-            receive::create_note(conn, actor, doc, doc, receive::NoteSource::Reference).await?;
+            receive::create_note(
+                conn,
+                actor,
+                doc,
+                doc,
+                receive::NoteSource::Reference(ReferenceKind::QuoteInstrument),
+            )
+            .await?;
         } else if identity::resolve_note(conn, quote).await?.is_none() {
             ensure!(
                 resolution.discover(ReferenceKind::QuoteInstrument),

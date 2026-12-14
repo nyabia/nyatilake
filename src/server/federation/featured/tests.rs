@@ -187,6 +187,7 @@ async fn featured_snapshots_and_signed_deltas_cannot_resurrect_stale_pins() {
         missing
     );
     let resolved = [Fetched {
+        kind: ReferenceKind::FeaturedPost,
         object: json!({"id":missing}),
         owner: actor.uri.clone(),
         person: None,

@@ -1,0 +1,2 @@
+DROP TABLE federation_parent_lookups;
+DROP TABLE federation_parent_lookup_pace;

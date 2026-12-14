@@ -46,6 +46,8 @@ NyatiLake(냐티레이크)는 ActivityPub 마이크로블로깅 서버입니다.
 
 NyatiLake는 다른 서버와 WebFinger와 ActivityPub으로 통신합니다. 그렇다고 Misskey 클라이언트 API까지 호환하는 것은 아닙니다. 어떤 글과 활동을 주고받는지는 [연합 지원 범위](docs/federation-support.md)에, 다른 제품과 실제로 주고받아 확인한 항목은 [연합 검증](docs/federation-testing.md)에 정리했습니다. 기존 Misskey 도메인을 그대로 쓸 계획이라면 새 서버를 열기 전에 [이관 절차](docs/cutover.md)를 먼저 확인하세요.
 
+리노트나 인용 등을 통해 처음 받은 글이 답글이면 서버가 바로 앞의 공개 글을 백그라운드에서 찾아 대화에 연결합니다. 글을 열 때마다 상대 서버에 요청하지는 않습니다. 원문이 비공개이거나 조회에 실패하면 대화의 일부만 보일 수 있습니다.
+
 연합을 켜면 다른 서버가 NodeInfo 2.1의 `software.repository`에서 [NyatiLake 소스 저장소](https://github.com/nyabia/nyatilake)를 찾을 수 있습니다. NodeInfo 2.0 응답은 그대로입니다.
 
 원격 서버 아이콘은 워커가 미리 받아 두며, 사본을 읽을 수 없으면 서버별 대체 아이콘을 표시합니다. 이미 받은 Misskey 인용이 링크로만 남았다면 운영자가 [해당 글 하나의 인용 원문을 다시 확인](docs/federation-support.md#인용-원문-다시-확인)할 수 있습니다.

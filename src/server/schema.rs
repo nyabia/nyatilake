@@ -293,6 +293,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     federation_actors,
     federation_local_keys,
     federation_objects,
+    federation_pending_replies,
     federation_instance_key,
     federation_site_profiles,
     remote_attachments,
@@ -643,6 +644,22 @@ diesel::table! {
     federation_pending_replies (note_id) {
         note_id -> Text,
         parent_uri -> Text,
+    }
+}
+diesel::table! {
+    federation_parent_lookups (parent_uri) {
+        parent_uri -> Text,
+        child_id -> Text,
+        attempt_count -> Int4,
+        next_attempt_at -> Nullable<Timestamptz>,
+        lease_until -> Nullable<Timestamptz>,
+        expires_at -> Timestamptz,
+    }
+}
+diesel::table! {
+    federation_parent_lookup_pace (singleton) {
+        singleton -> Bool,
+        next_claim_at -> Timestamptz,
     }
 }
 diesel::table! {

@@ -21,6 +21,17 @@ pub(super) fn reply_uri(object: &Value) -> Option<&str> {
     parent.as_str().or_else(|| parent["id"].as_str())
 }
 
+pub(super) fn lookup_hint(parent: &Value) -> Option<&str> {
+    if let Some(uri) = parent.as_str() {
+        return Some(uri);
+    }
+    // Embedded content is never authoritative, but a restricted audience vetoes lookup.
+    let uri = parent["id"].as_str()?;
+    audience(parent, None)
+        .is_ok_and(|scope| scope == "public")
+        .then_some(uri)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReferenceKind {
     ReplyParent,
@@ -47,6 +58,7 @@ impl std::fmt::Display for Missing {
 impl std::error::Error for Missing {}
 
 pub(super) struct Fetched {
+    pub kind: ReferenceKind,
     pub object: Value,
     pub owner: Url,
     pub person: Option<Arc<Value>>,
@@ -85,6 +97,9 @@ impl Missing {
     }
 
     pub fn remote(uri: &str, kind: ReferenceKind) -> Option<Self> {
+        if uri.len() > REFERENCE_URI_BYTE_LIMIT {
+            return None;
+        }
         let uri = Url::parse(uri).ok()?;
         (uri.as_str().len() <= REFERENCE_URI_BYTE_LIMIT
             && uri.origin() != Url::parse(&origin()).ok()?.origin()
@@ -140,6 +155,7 @@ impl Missing {
             Some(Arc::new(raw))
         };
         Ok(Fetched {
+            kind: self.kind,
             object,
             owner,
             person,
@@ -213,7 +229,7 @@ pub(super) async fn store(
         &owner,
         &fetched.object,
         &fetched.object,
-        super::receive::NoteSource::Reference,
+        super::receive::NoteSource::Reference(fetched.kind),
     )
     .await
 }
@@ -328,9 +344,25 @@ pub(super) async fn waiting(
 
 #[cfg(test)]
 mod tests {
-    use super::{public_owner, ReferenceKind::*};
+    use super::{lookup_hint, public_owner, ReferenceKind::*};
     use serde_json::json;
     use url::Url;
+
+    #[test]
+    fn embedded_parent_needs_explicit_public_address_before_lookup() {
+        let id = "https://town.example/notes/parent";
+        let public = "https://www.w3.org/ns/activitystreams#Public";
+        assert_eq!(lookup_hint(&json!(id)), Some(id));
+        assert_eq!(lookup_hint(&json!({"id":id,"to":[public]})), Some(id));
+        for hint in [
+            json!({"id":id}),
+            json!({"id":id,"cc":[public]}),
+            json!({"id":id,"to":["https://town.example/followers"]}),
+            json!({"id":id,"to":[public],"bto":["https://town.example/bob"]}),
+        ] {
+            assert_eq!(lookup_hint(&hint), None);
+        }
+    }
 
     #[test]
     fn references_require_a_public_object_and_announces_may_add_home() {
@@ -524,6 +556,7 @@ mod database_tests {
             .unwrap();
 
         let parent = Fetched {
+            kind: super::ReferenceKind::ReplyParent,
             object: json!({"id":"https://town.example/notes/one"}),
             owner: "https://town.example/users/writer".parse().unwrap(),
             person: None,

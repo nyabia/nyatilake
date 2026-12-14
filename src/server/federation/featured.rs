@@ -464,6 +464,7 @@ pub(super) async fn refresh(
                     .is_ok_and(|owner| owner == actor.uri) =>
             {
                 fetched.push(Fetched {
+                    kind: ReferenceKind::FeaturedPost,
                     object: value,
                     owner: actor.uri.clone(),
                     person: None,

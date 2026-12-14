@@ -15,6 +15,7 @@ pub mod network;
 pub mod nodeinfo;
 mod note_content;
 pub mod outgoing;
+mod parent_lookup;
 pub(in crate::server) mod peer;
 pub(super) mod policy;
 mod profile_fields;
