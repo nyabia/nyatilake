@@ -912,6 +912,12 @@ composer-image-preview = 이미지 크게 보기 · { $name }
 notification-follow-welcome = 님의 팔로우 환영 문구
 profile-follow-welcome = 팔로우 환영 문구
 profile-follow-welcome-hint = 새 팔로워에게 보여 줄 문구입니다. 승인제 계정은 승인한 뒤에 알립니다. 프로필과 연합 서버에도 공개되니 비밀 정보는 쓰지 마세요.
+profile-stats-title = 계정 통계
+profile-stats-posts = 게시물
+profile-stats-following = 팔로잉
+profile-stats-followers = 팔로워
+profile-stats-private = 비공개
+profile-stats-local-scope = 이 서버에서 확인할 수 있는 글과 팔로우 관계만 집계했어요.
 
 shortcut-guide-title = 단축키 가이드
 shortcut-guide-menu = 단축키

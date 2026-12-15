@@ -45,6 +45,7 @@ fn AppProfileDetail(username: String) -> Element {
             };
         }
     };
+    let checking_access = verified != version();
     let blocked = profile.relationship.as_ref().is_some_and(|rel| rel.blocked);
     rsx! {
         ProfileHeader {
@@ -53,8 +54,9 @@ fn AppProfileDetail(username: String) -> Element {
             relationship: profile.relationship,
             mention_media: profile.mention_media,
             profile_fields: profile.profile_fields,
+            stats: if checking_access { None } else { profile.stats },
         }
-        if verified != version() {
+        if checking_access {
             Loading {}
         } else if blocked {
             h2 { class: "detail-section-heading", "작성한 글" }

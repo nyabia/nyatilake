@@ -1,14 +1,19 @@
 use super::{
+    i18n::Message,
     shared::{Avatar, DisplayName, ErrorNotice},
     AppState, Route,
 };
 use crate::{
     api,
     mfm_view::{HtmlBodyView, Mfm},
-    models::{account::Account, profile_fields::ProfileField, relationships::Relationship},
+    models::{
+        account::{Account, ProfileStats},
+        profile_fields::ProfileField,
+        relationships::Relationship,
+    },
 };
 use dioxus::prelude::*;
-use lucide_dioxus::WavesHorizontal;
+use lucide_dioxus::{MessageCircle, WavesHorizontal};
 
 pub(crate) fn profile_error_message(error: &ServerFnError) -> String {
     match error {
@@ -76,13 +81,14 @@ pub(super) fn ProfileHeader(
     relationship: Option<Relationship>,
     #[props(default)] mention_media: crate::models::mentions::MentionMedia,
     profile_fields: Vec<ProfileField>,
+    stats: Option<ProfileStats>,
     #[props(default)] on_change: EventHandler<()>,
 ) -> Element {
     let state = use_context::<AppState>();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut confirming_block = use_signal(|| false);
-    let unavailable = !(state.interactive)() || busy();
+    let unavailable = !(state.interactive)() || busy() || stats.is_none();
     let mut failed_banner = use_signal(|| None::<String>);
     let id = user.id.clone();
     let change = use_callback(move |(blocked, muted): (Option<bool>, Option<bool>)| {
@@ -125,11 +131,17 @@ pub(super) fn ProfileHeader(
                         }
                     }
                 }
-                if let Some(welcome) = account.extension_properties.get(crate::models::account::FOLLOW_WELCOME).and_then(crate::models::account::follow_welcome) {
-                    div { class: "profile-welcome", strong { {crate::ui::i18n::Message::FollowWelcomeTitle.text()} } p { "{welcome}" } }
-                }
                 if !profile_fields.is_empty() {
                     ProfileFields { fields: profile_fields, local: account.host.is_none() }
+                }
+                if let Some(welcome) = account.extension_properties.get(crate::models::account::FOLLOW_WELCOME).and_then(crate::models::account::follow_welcome) {
+                    div { class: "follow-welcome profile-welcome",
+                        h2 { class: "follow-welcome-title",
+                            span { aria_hidden: true, MessageCircle {} }
+                            {Message::FollowWelcomeTitle.text()}
+                        }
+                        p { class: "follow-welcome-text", dir: "auto", "{welcome}" }
+                    }
                 }
                 if let Some(me) = (state.account)() {
                     if me.id == account.id { Link { to: Route::Settings { section: super::SettingsSection::Profile }, class: "button profile-edit", "프로필 수정" } }
@@ -177,6 +189,40 @@ pub(super) fn ProfileHeader(
                     }
                 }
                 if let Some(message) = error() { ErrorNotice { message } }
+                if let Some(stats) = stats {
+                    ProfileStatsStrip { stats, remote: account.host.is_some() }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ProfileStatsStrip(stats: ProfileStats, remote: bool) -> Element {
+    rsx! {
+        section { class: "profile-stats", aria_label: Message::ProfileStatsTitle.text(),
+            dl {
+                div {
+                    dt { {Message::ProfileStatsPosts.text()} }
+                    dd { "{stats.posts}" }
+                }
+                div {
+                    dt { {Message::ProfileStatsFollowing.text()} }
+                    dd { "{stats.following}" }
+                }
+                div {
+                    dt { {Message::ProfileStatsFollowers.text()} }
+                    dd {
+                        if let Some(followers) = stats.followers {
+                            "{followers}"
+                        } else {
+                            span { class: "profile-stats-private", {Message::ProfileStatsPrivate.text()} }
+                        }
+                    }
+                }
+            }
+            if remote {
+                p { class: "profile-stats-scope", {Message::ProfileStatsLocalScope.text()} }
             }
         }
     }

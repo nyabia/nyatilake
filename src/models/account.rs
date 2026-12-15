@@ -107,6 +107,14 @@ impl AvatarSubject {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileStats {
+    pub posts: i64,
+    pub following: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub followers: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +124,8 @@ pub struct ProfileView {
     pub bio_html: Option<super::note_html::HtmlBody>,
     #[serde(default)]
     pub relationship: Option<Relationship>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<ProfileStats>,
     pub notes: FeedPage,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_notes: Vec<Note>,

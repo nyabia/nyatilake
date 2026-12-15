@@ -293,13 +293,16 @@ fn ProfileDetail(username: String) -> Element {
     let fetch_name = username.clone();
     let mut relation_revision = use_signal(|| 0_u64);
     let previous = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None)));
-    let fresh = use_server_future(move || {
-        let scope = (
+    let current_scope = use_memo(move || {
+        (
             (state.incoming)(),
             relation_revision(),
             (state.profile_pins_revision)(),
-        );
-        (state.follow_requests_incoming)();
+            (state.follow_requests_incoming)(),
+        )
+    });
+    let fresh = use_server_future(move || {
+        let scope = current_scope();
         let name = fetch_name.clone();
         async move { (scope, api::profile::profile(name, None).await) }
     });
@@ -314,8 +317,8 @@ fn ProfileDetail(username: String) -> Element {
     let Some((scope, result)) = resource() else {
         return rsx! { Loading {} };
     };
-    let pin_revision = (state.profile_pins_revision)();
-    let checking_access = scope != ((state.incoming)(), relation_revision(), pin_revision);
+    let checking_access = scope != current_scope();
+    let pin_revision = scope.2;
     match result {
         Err(err) => {
             commit_api_error(&err);
@@ -334,6 +337,7 @@ fn ProfileDetail(username: String) -> Element {
                 relationship: profile.relationship.clone(),
                 mention_media: profile.mention_media,
                 profile_fields: profile.profile_fields,
+                stats: if checking_access { None } else { profile.stats },
                 on_change: move |_| relation_revision += 1,
             }
             if checking_access {

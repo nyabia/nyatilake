@@ -1068,7 +1068,11 @@ fn BasicNotification(item: Notification, excerpt: Option<(String, NotificationNo
                 if readable && card_body_clicked(&event) { open_note.call(event); }
             },
             NotificationContents { actor: item.actor, action: notification_action(&item.kind), unread: !item.read, created_at: item.created_at,
-                if let Some(welcome) = item.welcome { p { class: "follow-welcome-text", "{welcome}" } }
+                if let Some(welcome) = item.welcome.filter(|text| !text.trim().is_empty()) {
+                    div { class: "follow-welcome notification-welcome",
+                        p { class: "follow-welcome-text", dir: "auto", "{welcome}" }
+                    }
+                }
                 if let Some(reaction) = reaction { {reaction} }
                 if let Some((id, note)) = excerpt { NotificationNoteLink { id, note } }
             }

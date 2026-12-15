@@ -5,13 +5,20 @@ pub(super) use mentions::MentionBatch;
 use super::{
     accounts::{AccountRow, UserRow},
     auth, db,
-    note_access::guest_profile_visible,
+    note_access::{guest_profile_visible, visible_to},
     posts::share,
-    schema::accounts,
+    schema::{account_follow_policies, accounts, follows, notes},
     sql::{federation_has_rule, lower},
 };
-use crate::models::{account::ProfileView, mentions::MentionTargets};
-use diesel::{prelude::*, sql_types::Bool};
+use crate::models::{
+    account::{ProfileStats, ProfileView},
+    mentions::MentionTargets,
+};
+use diesel::{
+    dsl::{case_when, exists, not},
+    prelude::*,
+    sql_types::Bool,
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
@@ -125,6 +132,45 @@ pub(super) async fn read_profile_user(
     })
 }
 
+async fn read_stats(
+    conn: &mut AsyncPgConnection,
+    owner: &str,
+    viewer: Option<&str>,
+) -> QueryResult<ProfileStats> {
+    let posts = notes::table
+        .filter(notes::author_id.eq(owner))
+        .filter(visible_to(viewer))
+        .count()
+        .single_value()
+        .assume_not_null();
+    let following = follows::table
+        .filter(follows::follower_id.eq(owner))
+        .count()
+        .single_value()
+        .assume_not_null();
+    let followers = follows::table
+        .filter(follows::followee_id.eq(owner))
+        .count()
+        .single_value()
+        .assume_not_null();
+    let can_see_followers = not(exists(
+        account_follow_policies::table
+            .find(owner)
+            .filter(not(account_follow_policies::public_followers)),
+    ))
+    .or::<_, Bool>(viewer == Some(owner));
+
+    let (posts, following, followers) =
+        diesel::select((posts, following, case_when(can_see_followers, followers)))
+            .get_result(conn)
+            .await?;
+    Ok(ProfileStats {
+        posts,
+        following,
+        followers,
+    })
+}
+
 pub async fn profile_as(
     username: String,
     before: Option<String>,
@@ -152,6 +198,15 @@ pub async fn profile_as(
     super::emojis::name::apply(&mut conn, std::iter::once(&mut profile_user))
         .await
         .map_err(db::internal)?;
+    let stats = if before.is_none() {
+        Some(
+            read_stats(&mut conn, &user.id, viewer)
+                .await
+                .map_err(db::internal)?,
+        )
+    } else {
+        None
+    };
     let (pinned_notes, notes) =
         super::profile_pins::profile_feed(&mut conn, &user.id, viewer, before).await?;
 
@@ -172,9 +227,13 @@ pub async fn profile_as(
         user: profile_user,
         bio_html,
         relationship,
+        stats,
         notes,
         pinned_notes,
         mention_media,
         profile_fields,
     })
 }
+
+#[cfg(test)]
+mod tests;
