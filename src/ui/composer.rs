@@ -1,4 +1,10 @@
-use super::{i18n::Message, shared::*, AppState};
+use super::{
+    i18n::Message,
+    notices::{AccountNotice, NoticeBox},
+    shared::*,
+    AppState,
+};
+use crate::models::preferences::Notice;
 use crate::{
     api,
     mfm_view::MfmPreview,
@@ -339,6 +345,9 @@ pub fn Composer(
             });
         } else {
             cw_open.set(opening);
+            if replying && !redraft_active {
+                reply.write().cw_chosen = true;
+            }
             invalidate_request.call(());
         }
         preview_revealed.set(false);
@@ -967,7 +976,6 @@ pub fn Composer(
     let quote_target = edit_target.clone();
 
     let edit_notice = edit_session.zip(edit_target).map(|(session, id)| rsx! {
-        p { class: "composer-direct-hint", {Message::RevisionHint.text()} }
         edit::EditFederationNotice {}
         if let Some(message) = &session.error {
             ErrorNotice { message: message.clone() }
@@ -1042,22 +1050,22 @@ pub fn Composer(
                         p { class: "composer-drop-hint", role: "status", "여기에 놓아 미디어를 첨부하세요." }
                     }
                     if !edit_active && visibility() == Visibility::Specified {
-                        p { class: "composer-direct-hint",
+                        AccountNotice { notice: Notice::Direct, class: "composer-direct-hint",
                             if redraft_active && parent_visibility == Visibility::Specified {
-                                "원글의 다이렉트 수신자를 그대로 유지합니다."
+                                {Message::DirectRedraftKeep.text()}
                             } else if redraft_active {
-                                "본문의 @멘션으로 수신자를 지정합니다."
+                                {Message::DirectRedraftMentions.text()}
                             } else if reply_to.is_some() {
-                                if reply.read().manual { "사람 아이콘에서 지정한 사람에게만 보냅니다." }
-                                else { "본문의 @멘션에만 보냅니다. 사람 아이콘으로 직접 지정할 수도 있어요." }
+                                if reply.read().manual { {Message::DirectReplyManual.text()} }
+                                else { {Message::DirectReplyMentions.text()} }
                             } else {
-                                "본문에 @계정 또는 @계정@서버를 입력해 수신자를 지정하세요."
+                                {Message::DirectRecipientsHint.text()}
                             }
                         }
                     }
                     if private_scope_change && !edit_active {
-                        p { class: "composer-direct-hint", role: "status",
-                            "답글만 선택한 범위로 공개됩니다. 원글은 그대로이며, 알릴 사람이 있으면 직접 멘션하세요."
+                        AccountNotice { notice: Notice::ReplyScope, class: "composer-direct-hint",
+                            {Message::ReplyScopeHint.text()}
                         }
                     }
                     if reply_to.is_some() && reply.read().manual {
@@ -1268,15 +1276,10 @@ pub fn Composer(
                 }
                 if quote_warning_visible(quote_warning(), checked,
                     quote_settings.ready().map(|settings| settings.notice_dismissed)) {
-                    div { class: "composer-direct-hint quote-warning", role: "status",
-                        span { {Message::QuoteWarning.text()} }
-                        button { class: "text-button", r#type: "button", disabled: (state.quote_notice_saving)(),
-                            onclick: move |_| state.dismiss_quote_notice(),
-                            {Message::QuoteWarningClose.text()}
-                        }
-                        if (state.quote_notice_error)() {
-                            p { role: "alert", {Message::QuoteWarningSaveFailed.text()} }
-                        }
+                    NoticeBox { class: "composer-direct-hint quote-warning",
+                        saving: (state.quote_notice_saving)(), failed: (state.quote_notice_error)(),
+                        on_close: move |_| state.dismiss_quote_notice(),
+                        {Message::QuoteWarning.text()}
                     }
                 }
                 if quote_warning() && !checked && quote_settings.pending() {

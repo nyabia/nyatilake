@@ -8,6 +8,8 @@ pub(in crate::ui) struct SessionView {
     #[serde(default)]
     pub(in crate::ui) mobile_primary_feed: FeedKind,
     #[serde(default)]
+    pub(in crate::ui) dismissed_notices: i16,
+    #[serde(default)]
     pub(in crate::ui) appearance: Appearance,
     #[serde(default)]
     pub(in crate::ui) default_visibility: Option<Visibility>,
@@ -38,6 +40,7 @@ impl SessionView {
                 account: user.account(false),
                 display_mode: user.display_mode(),
                 mobile_primary_feed: preferences.mobile_primary_feed,
+                dismissed_notices: preferences.dismissed_notices,
                 appearance: preferences.appearance,
                 default_visibility: preferences.default_visibility,
                 default_visibility_ready,
@@ -59,6 +62,7 @@ impl SessionView {
                 account: settings.account,
                 display_mode: settings.display_mode,
                 mobile_primary_feed: settings.mobile_primary_feed,
+                dismissed_notices: settings.dismissed_notices,
                 appearance: settings.appearance,
                 default_visibility: settings.default_visibility,
                 default_visibility_ready: true,
@@ -69,6 +73,7 @@ impl SessionView {
                 account,
                 display_mode: DisplayMode::Single,
                 mobile_primary_feed: FeedKind::Home,
+                dismissed_notices: 0,
                 appearance: Appearance::default(),
                 default_visibility: None,
                 default_visibility_ready: false,
@@ -129,6 +134,7 @@ pub(in crate::ui) fn SessionConnection(recover_session: bool) -> Element {
                 state.set_account(Some(session.account));
                 state.mode.set(session.display_mode);
                 state.mobile_primary_feed.set(session.mobile_primary_feed);
+                state.notices.write().dismissed |= session.dismissed_notices;
                 state.appearance.set(session.appearance);
                 state.max_upload_bytes.set(session.max_upload_bytes);
                 if session.default_visibility_ready {

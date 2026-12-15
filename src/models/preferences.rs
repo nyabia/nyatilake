@@ -38,6 +38,26 @@ pub struct Appearance {
     pub accent_color: Option<String>,
 }
 
+/// Persisted bit assignments; never reuse a retired notice's bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(i16)]
+pub enum Notice {
+    Edit = 1,
+    Direct = 1 << 1,
+    ReplyScope = 1 << 2,
+    BookmarkFolders = 1 << 3,
+    SearchScope = 1 << 4,
+    Welcome = 1 << 5,
+    ProfileFields = 1 << 6,
+}
+
+impl Notice {
+    pub fn bit(self) -> i16 {
+        self as i16
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserSettings {
     #[serde(default)]
@@ -50,6 +70,8 @@ pub struct UserSettings {
     pub display_mode: DisplayMode,
     #[serde(default)]
     pub mobile_primary_feed: FeedKind,
+    #[serde(default)]
+    pub dismissed_notices: i16,
     pub media_used_bytes: i64,
     pub media_quota_bytes: Option<i64>,
     pub max_upload_bytes: u64,

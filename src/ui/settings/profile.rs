@@ -8,6 +8,7 @@ use crate::{
     extensions::PropertyKind,
     models::account::{ProfileImage, MAX_BIO_CHARS},
 };
+use crate::{models::preferences::Notice, ui::notices::AccountNotice};
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -83,7 +84,8 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
                 }
                 div { class: "settings-field",
                     label { r#for: "follow-welcome", {Message::FollowWelcomeTitle.text()} }
-                    textarea { id: "follow-welcome", rows: "2", maxlength: "256", readonly: busy(), aria_describedby: "follow-welcome-hint",
+                    textarea { id: "follow-welcome", rows: "2", maxlength: "256", readonly: busy(),
+                        aria_describedby: state.shows_notice(Notice::Welcome).then_some("follow-welcome-hint"),
                         value: edits.read().get(crate::models::account::FOLLOW_WELCOME).cloned()
                             .unwrap_or_else(|| base.read().extension_properties.get(crate::models::account::FOLLOW_WELCOME).cloned())
                             .and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
@@ -94,15 +96,20 @@ fn Form(initial: Editor, reload: EventHandler<()>) -> Element {
                             saved.set(false);
                         }
                     }
-                    p { class: "section-description", id: "follow-welcome-hint", {Message::FollowWelcomeHint.text()} }
+                    AccountNotice { notice: Notice::Welcome, class: "section-description", id: "follow-welcome-hint",
+                        {Message::FollowWelcomeHint.text()}
+                    }
                 }
             }
             if !initial.fields.is_empty() {
                 section { class: "settings-form-section", aria_labelledby: "profile-public-properties-title",
                     h3 { id: "profile-public-properties-title", {Message::PublicProfileFields.text()} }
-                    p { class: "section-description", id: "profile-public-properties-hint", {Message::PublicProfileFieldsHint.text()} }
+                    AccountNotice { notice: Notice::ProfileFields, class: "section-description", id: "profile-public-properties-hint",
+                        {Message::PublicProfileFieldsHint.text()}
+                    }
                     fieldset { class: "settings-form-fields", disabled: busy(),
-                        aria_labelledby: "profile-public-properties-title", aria_describedby: "profile-public-properties-hint",
+                        aria_labelledby: "profile-public-properties-title",
+                        aria_describedby: state.shows_notice(Notice::ProfileFields).then_some("profile-public-properties-hint"),
                         for field in initial.fields {
                             PropertyInput { key: "{field.iri}",
                                 value: edits.read().get(&field.iri).cloned().unwrap_or_else(|| base.read().extension_properties.get(&field.iri).cloned()),

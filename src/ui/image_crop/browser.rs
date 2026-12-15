@@ -209,6 +209,53 @@ impl Drop for Source {
     }
 }
 
+/// A locally stored wallpaper reuses the bounded raster decoder and its
+/// EXIF-oriented first frame. No original file bytes or metadata are saved.
+pub(in crate::ui) async fn background_data_url(
+    file: &FileData,
+    max_chars: usize,
+) -> Result<String, Message> {
+    let source = Source::decode(file)
+        .await
+        .map_err(|message| match message {
+            Message::CropSourceTooLarge => Message::SettingsBackgroundTooLarge,
+            _ => Message::SettingsBackgroundUnsupported,
+        })?;
+    encode_background(&source, max_chars)
+        .map_err(|_| Message::SettingsBackgroundUnsupported)?
+        .ok_or(Message::SettingsBackgroundTooLarge)
+}
+
+fn encode_background(source: &Source, max_chars: usize) -> Result<Option<String>, JsValue> {
+    let canvas = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|doc| doc.create_element("canvas").ok())
+        .and_then(|el| el.dyn_into::<HtmlCanvasElement>().ok())
+        .ok_or(JsValue::UNDEFINED)?;
+    source.preview(&canvas)?;
+    let ctx = canvas
+        .get_context("2d")?
+        .ok_or(JsValue::UNDEFINED)?
+        .dyn_into::<CanvasRenderingContext2d>()?;
+    ctx.set_global_composite_operation("destination-over")?;
+    ctx.set_fill_style_str("#ffffff");
+    ctx.fill_rect(
+        0.0,
+        0.0,
+        f64::from(canvas.width()),
+        f64::from(canvas.height()),
+    );
+
+    for quality in [0.78, 0.52] {
+        let data = canvas
+            .to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(quality))?;
+        if data.len() <= max_chars {
+            return Ok(Some(data));
+        }
+    }
+    Ok(None)
+}
+
 const SQUARE: Aspect = Aspect::Fixed(Size::new(1, 1));
 const BANNER: Aspect = Aspect::Fixed(Size::new(3, 1));
 const STANDARD: Aspect = Aspect::Fixed(Size::new(4, 3));

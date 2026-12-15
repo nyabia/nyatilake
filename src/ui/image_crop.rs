@@ -3,6 +3,8 @@ use dioxus::{html::FileData, prelude::*};
 
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 mod browser;
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+pub(super) use browser::background_data_url;
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
 mod format;
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]

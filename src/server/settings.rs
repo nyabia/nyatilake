@@ -11,7 +11,9 @@ use crate::models::{
     feed::FeedKind,
     membership::AccountMediaQuota,
     note::Visibility,
-    preferences::{Appearance, ColorTheme, DisplayMode, FontSize, UpdateSettings, UserSettings},
+    preferences::{
+        Appearance, ColorTheme, DisplayMode, FontSize, Notice, UpdateSettings, UserSettings,
+    },
 };
 use diesel::{prelude::*, OptionalExtension};
 use diesel_async::{AsyncConnection, RunQueryDsl};
@@ -72,6 +74,7 @@ pub(crate) async fn for_user(user: &UserRow) -> Result<UserSettings, ServerFnErr
         account: user.account(false),
         display_mode: user.display_mode(),
         mobile_primary_feed: preferences.mobile_primary_feed,
+        dismissed_notices: preferences.dismissed_notices,
         media_used_bytes: used,
         media_quota_bytes: quota,
         max_upload_bytes: super::config().upload_limit_bytes,
@@ -123,12 +126,64 @@ pub(crate) struct AccountPreferences {
     pub appearance: Appearance,
     pub default_visibility: Option<Visibility>,
     pub mobile_primary_feed: FeedKind,
+    pub dismissed_notices: i16,
 }
 
 /// Read the private preferences needed to bootstrap the viewer without loading quota data.
 pub(crate) async fn preferences_for(user_id: &str) -> Result<AccountPreferences, ServerFnError> {
     let mut conn = db::connection().await?;
     read_preferences(&mut conn, user_id).await
+}
+
+pub async fn dismiss_notice(
+    viewer: &str,
+    expected_account: &str,
+    notice: Notice,
+) -> Result<i16, ServerFnError> {
+    auth::require_expected_account(viewer, Some(expected_account))?;
+    let mut conn = db::connection().await?;
+    store_dismissal(&mut conn, viewer, notice).await
+}
+
+async fn store_dismissal(
+    conn: &mut diesel_async::AsyncPgConnection,
+    account_id: &str,
+    notice: Notice,
+) -> Result<i16, ServerFnError> {
+    use account_appearance::dismissed_notices;
+    use diesel::sql_types::SmallInt;
+    diesel::define_sql_function! {
+        fn int2or(existing: SmallInt, additional: SmallInt) -> SmallInt;
+    }
+
+    (*conn)
+        .transaction::<_, db::TransactionError, _>(async |conn| {
+            super::outbox::ensure_outbox_budget(conn).await?;
+            let saved = diesel::insert_into(account_appearance::table)
+                .values((
+                    account_appearance::account_id.eq(account_id),
+                    dismissed_notices.eq(notice.bit()),
+                ))
+                .on_conflict(account_appearance::account_id)
+                .do_update()
+                .set(dismissed_notices.eq(int2or(dismissed_notices, notice.bit())))
+                .returning(dismissed_notices)
+                .get_result(conn)
+                .await
+                .map_err(db::internal)?;
+
+            super::outbox::emit_event(
+                conn,
+                "settings.updated",
+                account_id,
+                1,
+                serde_json::json!({"account_id": account_id}),
+            )
+            .await?;
+            Ok(saved)
+        })
+        .await
+        .map_err(|error| error.0)
 }
 
 pub async fn update_mobile_primary_feed(
@@ -253,35 +308,41 @@ fn visibility_name(value: Visibility) -> &'static str {
     }
 }
 
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = account_appearance)]
+struct StoredPreferences {
+    theme: String,
+    accent_color: Option<String>,
+    font_size: String,
+    default_visibility: Option<String>,
+    mobile_primary_feed: String,
+    dismissed_notices: i16,
+}
+
 async fn read_preferences(
     conn: &mut diesel_async::AsyncPgConnection,
     user_id: &str,
 ) -> Result<AccountPreferences, ServerFnError> {
     let row = account_appearance::table
         .find(user_id)
-        .select((
-            account_appearance::theme,
-            account_appearance::accent_color,
-            account_appearance::font_size,
-            account_appearance::default_visibility,
-            account_appearance::mobile_primary_feed,
-        ))
-        .first::<(String, Option<String>, String, Option<String>, String)>(conn)
+        .select(StoredPreferences::as_select())
+        .first(conn)
         .await
         .optional()
         .map_err(db::internal)?;
 
-    let Some((theme, accent_color, font_size, visibility, feed)) = row else {
+    let Some(row) = row else {
         return Ok(AccountPreferences::default());
     };
     Ok(AccountPreferences {
         appearance: Appearance {
-            theme: theme_from_db(&theme),
-            accent_color,
-            font_size: font_size_from_db(&font_size),
+            theme: theme_from_db(&row.theme),
+            accent_color: row.accent_color,
+            font_size: font_size_from_db(&row.font_size),
         },
-        default_visibility: visibility.as_deref().map(parse_visibility),
-        mobile_primary_feed: match feed.as_str() {
+        default_visibility: row.default_visibility.as_deref().map(parse_visibility),
+        dismissed_notices: row.dismissed_notices,
+        mobile_primary_feed: match row.mobile_primary_feed.as_str() {
             "local" => FeedKind::Local,
             "social" => FeedKind::Social,
             "global" => FeedKind::Global,
@@ -844,6 +905,20 @@ mod tests {
             FeedKind::Home
         );
 
+        for notice in [Notice::Direct, Notice::Edit, Notice::Direct] {
+            store_dismissal(&mut conn, owner, notice).await.unwrap();
+        }
+        assert_eq!(
+            read_preferences(&mut conn, other)
+                .await
+                .unwrap()
+                .dismissed_notices,
+            0
+        );
+        assert!(dismiss_notice(owner, other, Notice::ReplyScope)
+            .await
+            .is_err());
+
         store_mobile_primary_feed(&mut conn, owner, FeedKind::Local)
             .await
             .unwrap();
@@ -878,6 +953,10 @@ mod tests {
             .unwrap();
         let preferences = read_preferences(&mut conn, owner).await.unwrap();
         assert_eq!(preferences.mobile_primary_feed, FeedKind::Global);
+        assert_eq!(
+            preferences.dismissed_notices,
+            Notice::Direct.bit() | Notice::Edit.bit()
+        );
         assert_eq!(preferences.appearance.theme, ColorTheme::Dark);
         assert_eq!(preferences.appearance.font_size, FontSize::Large);
         assert_eq!(preferences.default_visibility, Some(Visibility::Followers));

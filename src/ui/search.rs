@@ -1,4 +1,5 @@
-use super::{feed::NoteCard, route_query, shared::*, Route};
+use super::{feed::NoteCard, i18n::Message, notices::AccountNotice, route_query, shared::*, Route};
+use crate::models::preferences::Notice;
 use crate::{
     api,
     models::search::{
@@ -132,7 +133,9 @@ pub fn Search(query: SearchQuery) -> Element {
                 } else {
                     p { class: "search-empty", role: "status", "검색 결과가 없습니다." }
                     if kind == SearchKind::Notes {
-                        p { "NyatiLake에 저장되어 있고 볼 수 있는 글만 검색할 수 있습니다." }
+                        AccountNotice { notice: Notice::SearchScope, class: "section-description",
+                            {Message::SearchScopeHint.text()}
+                        }
                     }
                 }
             }

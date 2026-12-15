@@ -111,6 +111,22 @@ pub struct DraftValues {
 }
 
 impl DraftValues {
+    fn for_reply(values: Option<Self>, note: &Note, account: &Account) -> Self {
+        values.unwrap_or_else(|| {
+            let reply = ReplyDraft::for_note(note, account);
+            Self {
+                text: reply.prefix.clone(),
+                reply,
+                cw: note.cw.clone().unwrap_or_default(),
+                cw_open: note.cw.is_some(),
+                visibility: note.visibility,
+                ..Default::default()
+            }
+        })
+    }
+}
+
+impl DraftValues {
     pub fn has_content(&self) -> bool {
         !self.text.is_empty()
             || !self.cw.is_empty()
@@ -119,6 +135,7 @@ impl DraftValues {
             || !self.files.is_empty()
             || self.poll.is_some()
             || self.reply.manual
+            || self.reply.cw_chosen
             || self.visibility_chosen
     }
 
@@ -174,6 +191,7 @@ pub(super) struct ReplyDraft {
     local_domain: String,
     prefix: String,
     pub(super) manual: bool,
+    pub(super) cw_chosen: bool,
     pub(super) input: String,
     pub(super) focus_end: bool,
 }
@@ -377,15 +395,7 @@ impl DraftState {
     }
 
     pub fn load_reply(self, values: Option<DraftValues>, note: &Note, account: &Account) {
-        let values = values.unwrap_or_else(|| {
-            let reply = ReplyDraft::for_note(note, account);
-            DraftValues {
-                text: reply.prefix.clone(),
-                reply,
-                visibility: note.visibility,
-                ..Default::default()
-            }
-        });
+        let values = DraftValues::for_reply(values, note, account);
         self.load(Some(values), note.visibility, Some(account.id.clone()));
     }
 
@@ -458,6 +468,66 @@ impl DraftState {
 mod tests {
     use super::{CreateNote, DraftRecipients, DraftValues, ReplyDraft};
     use crate::models::note::Visibility;
+
+    fn reply_note(cw: Option<&str>) -> crate::models::note::Note {
+        serde_json::from_value(serde_json::json!({
+            "id": "1", "public_id": "1",
+            "author": {"id": "1", "username": "a", "display_name": "a", "bio": "", "is_admin": false, "following": false},
+            "text": "hello", "cw": cw, "visibility": "home", "created_at": "2026-11-20T11:41:00Z",
+            "attachments": [], "reactions": [], "reply_count": 0, "is_mine": false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn fresh_reply_inherits_only_its_target_warning() {
+        let note = reply_note(Some("original warning"));
+        let draft = DraftValues::for_reply(None, &note, &note.author);
+        assert_eq!(draft.cw, "original warning");
+        assert!(draft.cw_open);
+        assert_eq!(draft.visibility, Visibility::Home);
+
+        let empty_warning = reply_note(Some(""));
+        let draft = DraftValues::for_reply(None, &empty_warning, &empty_warning.author);
+        assert!(draft.cw.is_empty());
+        assert!(draft.cw_open);
+
+        let no_warning = reply_note(None);
+        let draft = DraftValues::for_reply(None, &no_warning, &no_warning.author);
+        assert!(draft.cw.is_empty());
+        assert!(!draft.cw_open);
+    }
+
+    #[test]
+    fn disabled_and_cleared_warning_still_preserves_reply_draft() {
+        let saved = DraftValues {
+            reply: ReplyDraft {
+                cw_chosen: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(saved.has_content());
+        let note = reply_note(Some("original warning"));
+        let draft = DraftValues::for_reply(Some(saved), &note, &note.author);
+        assert!(draft.cw.is_empty());
+        assert!(!draft.cw_open);
+    }
+
+    #[test]
+    fn preserved_reply_warning_choices_are_not_reinitialized() {
+        let note = reply_note(Some("original warning"));
+        for (cw, cw_open) in [("edited", true), ("original warning", false), ("", false)] {
+            let saved = DraftValues {
+                cw: cw.into(),
+                cw_open,
+                ..Default::default()
+            };
+            let draft = DraftValues::for_reply(Some(saved), &note, &note.author);
+            assert_eq!(draft.cw, cw);
+            assert_eq!(draft.cw_open, cw_open);
+        }
+    }
 
     #[test]
     fn audience_only_draft_is_kept() {

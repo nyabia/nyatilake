@@ -14,6 +14,7 @@
     --ink:#263d3a;
     --muted:#62766f;
     --border:#e2e9e5;
+    --field-border:var(--border);
     --hover-bg:#f8faf9;
     --hover-border:#cbd8d1;
     --focus-ring:#8bc6b5;
@@ -99,7 +100,7 @@
   }
   input:not([type="checkbox"],[type="radio"]),textarea,select {
     background:var(--field-bg);
-    border:1px solid var(--border);
+    border:1px solid var(--field-border);
     border-radius:var(--radius-control);
     color:var(--ink);
     caret-color:var(--accent);
@@ -857,8 +858,21 @@
   .quote-warning {
     margin:0 1.25rem 0.5rem;
   }
-  .quote-warning button {
-    margin-inline-start:0.5rem;
+  .dismissible-notice {
+    display:flex;
+    justify-content:space-between;
+    align-items:flex-start;
+    gap:0.5rem;
+    overflow-wrap:anywhere;
+  }
+  .dismissible-notice > .icon-button {
+    flex:none;
+    color:inherit;
+    margin-block:-0.375rem;
+  }
+  .dismissible-notice > .icon-button svg {
+    inline-size:1.125rem;
+    block-size:1.125rem;
   }
   .composer-submit .button {
     padding:0.4375rem 0.875rem;
@@ -1107,7 +1121,7 @@
     column-gap:var(--note-gutter);
     border-bottom:1px solid var(--border);
     padding:0.875rem 1rem 0.375rem;
-    background:var(--surface);
+    background:var(--note-surface,var(--surface));
   }
   :where(.feed-page) > .note-card { --note-avatar-size:3.5rem; }
   .feed-page > article[data-timeline-entry]:focus-visible {
@@ -4435,13 +4449,13 @@
 /* 82% accent + 18% black keeps the default light accent above 7:1 on white
    while reading as a darker shade of the same hue. */
 .mfm .mfm-mention-domain {
-  color:color-mix(in srgb, var(--accent) 82%, #000);
+  color:var(--mention-domain,color-mix(in srgb, var(--accent) 82%, #000));
   font-weight:500;
 }
 /* The dark accent is light, so 80% still clears 5:1 on the dark surface and
    stays visibly darker than the account name. */
 html[data-theme="dark"] .mfm .mfm-mention-domain {
-  color:color-mix(in srgb, var(--accent) 80%, #000);
+  color:var(--mention-domain,color-mix(in srgb, var(--accent) 80%, #000));
 }
 .mfm .mfm-mention-suffix {
   color:var(--muted);
@@ -4612,6 +4626,32 @@ html[data-theme="dark"] .mfm .mfm-mention-domain {
   --app-block-space:0rem;
   padding:0;
   background:var(--surface-sunken);
+}
+html[data-theme-background] .app-layout .timeline-main {
+  --wallpaper-wash:color-mix(in srgb,var(--bg) 45%,transparent);
+  --wallpaper-paper:color-mix(in srgb,var(--surface) 95%,transparent);
+  background:linear-gradient(var(--wallpaper-wash),var(--wallpaper-wash)),
+    var(--theme-background-image) center / cover no-repeat var(--bg);
+}
+html[data-theme-background] .timeline-main :is(.feed-column,.deck-cell:not(:has(.feed-column)),.mobile-widget-surface) {
+  background:var(--wallpaper-paper);
+}
+html[data-theme-background] .timeline-main .deck-cell:has(.feed-column) {
+  background:transparent;
+}
+html[data-theme-background] .timeline-main .feed-column {
+  --note-surface:transparent;
+}
+html[data-theme-background] .timeline-main .feed-tabs {
+  background:var(--surface-alt);
+  border-radius:var(--radius-surface);
+}
+html[data-theme-background] .timeline-main .deck-empty-layout {
+  background:var(--wallpaper-paper);
+}
+html[data-theme-background] .timeline-main:has(.deck-mode:not([hidden])) {
+  --app-block-space:1rem;
+  padding:0.5rem;
 }
 .deck-mode {
   --deck-gap:0.5rem;
@@ -4956,6 +4996,12 @@ h2:has(> .column-title-button) { flex:1; align-self:stretch; min-inline-size:0; 
     block-size:calc(100dvh - var(--app-chrome-height));
   }
   .mobile-workspace[hidden] { display:none; }
+  html[data-theme-background] .mobile-workspace {
+    padding:1.25rem 0.625rem 0.5rem;
+  }
+  html[data-theme-background] .mobile-workspace .feed-column {
+    border-radius:var(--radius-surface);
+  }
   .mobile-workspace > .feed-columns,
   .mobile-workspace :is(.feed-slot:not([hidden]), .feed-slot-list:not([hidden]), .feed-slot-detail, .feed-column) {
     display:flex;
@@ -5594,6 +5640,38 @@ h2:has(> .column-title-button) { flex:1; align-self:stretch; min-inline-size:0; 
   cursor:default;
   opacity:0.5;
 }
+.theme-background-settings {
+  display:grid;
+  gap:0.625rem;
+}
+.theme-background-settings .section-description { margin:0; }
+#theme-background-preview {
+  display:block;
+  inline-size:min(100%,24rem);
+  aspect-ratio:16 / 9;
+  object-fit:cover;
+  border:1px solid var(--border);
+  border-radius:var(--radius-surface);
+}
+.theme-background-actions {
+  display:flex;
+  flex-wrap:wrap;
+  gap:0.5rem;
+}
+.theme-background-picker { position:relative; cursor:pointer; }
+.theme-background-picker input[type="file"] {
+  position:absolute;
+  inset:0;
+  opacity:0;
+  padding:0;
+  cursor:inherit;
+}
+.theme-background-picker:focus-within {
+  outline:2px solid var(--teal-dark);
+  outline-offset:3px;
+}
+.theme-background-picker[data-disabled] { cursor:default; opacity:.5; }
+.theme-background-settings .save-success:empty { display:none; }
 .font-size-options .layout-option {
   grid-template-columns:minmax(0,1fr) auto;
 }

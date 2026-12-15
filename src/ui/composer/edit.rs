@@ -5,7 +5,12 @@ use std::rc::Rc;
 
 #[component]
 pub(super) fn EditFederationNotice() -> Element {
-    rsx! { p { class: "composer-direct-hint edit-federation-notice", {Message::EditFederationNotice.text()} } }
+    rsx! {
+        super::AccountNotice { notice: super::Notice::Edit, class: "composer-direct-hint",
+            div { {Message::RevisionHint.text()} }
+            div { {Message::EditFederationNotice.text()} }
+        }
+    }
 }
 
 #[derive(Default)]

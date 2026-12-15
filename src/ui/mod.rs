@@ -18,6 +18,7 @@ pub(crate) mod image_crop;
 mod image_crop_source;
 mod legal;
 mod note_navigation;
+mod notices;
 mod pages;
 mod preview_url;
 pub(crate) use note_navigation::{local_domain, profile_link};
@@ -299,6 +300,7 @@ impl QuoteSettingsLoad {
 }
 
 struct SettingsEpochs {
+    appearance: u64,
     default_visibility: u64,
     mobile_primary_feed: u64,
 }
@@ -329,6 +331,8 @@ pub struct AppState {
     mobile_primary_feed_saving: Signal<bool>,
     mobile_primary_feed_epoch: Signal<u64>,
     pub appearance: Signal<Appearance>,
+    appearance_epoch: Signal<u64>,
+    appearance_saving: Signal<bool>,
     /// The viewer's fixed default composer scope; `None` means "last used".
     pub default_visibility: Signal<Option<Visibility>>,
     default_visibility_ready: Signal<bool>,
@@ -336,6 +340,7 @@ pub struct AppState {
     last_published: Signal<Option<Visibility>>,
     quote_settings: Signal<QuoteSettingsLoad>,
     quote_settings_epoch: Signal<u64>,
+    notices: Signal<notices::NoticeState>,
     quote_notice_saving: Signal<bool>,
     quote_notice_error: Signal<bool>,
     pub sidebar_expanded: Signal<Option<bool>>,
@@ -388,11 +393,15 @@ impl AppState {
             #[cfg(all(feature = "web", target_arch = "wasm32"))]
             self.display.invalidate();
             self.viewer_revision += 1;
+            self.appearance_epoch += 1;
+            self.appearance_saving.set(false);
             self.bookmark_actions.clear();
             self.quote_notice_saving.set(false);
             self.changed_notes.write().clear();
             self.deleted_notes.write().clear();
             if viewer_changed {
+                #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                appearance::apply_account_background(None);
                 self.unread_notifications.set(false);
                 self.clear_publications();
                 self.default_visibility.set(None);
@@ -401,6 +410,7 @@ impl AppState {
                 self.quote_settings.set(QuoteSettingsLoad::Unloaded);
                 self.quote_settings_epoch += 1;
                 self.quote_notice_error.set(false);
+                self.notices.set(notices::NoticeState::default());
                 self.mobile_primary_feed.set(FeedKind::Home);
                 self.mobile_primary_feed_saving.set(false);
                 self.mobile_primary_feed_epoch += 1;
@@ -552,6 +562,7 @@ impl AppState {
 
     fn settings_epochs(self) -> SettingsEpochs {
         SettingsEpochs {
+            appearance: *self.appearance_epoch.peek(),
             default_visibility: *self.default_visibility_epoch.peek(),
             mobile_primary_feed: *self.mobile_primary_feed_epoch.peek(),
         }
@@ -561,7 +572,10 @@ impl AppState {
         self.follow_locked.set(settings.follow_locked);
         self.set_account(Some(settings.account));
         self.mode.set(settings.display_mode);
-        self.appearance.set(settings.appearance);
+        if *self.appearance_epoch.peek() == epochs.appearance && !*self.appearance_saving.peek() {
+            self.appearance.set(settings.appearance);
+        }
+        self.notices.write().dismissed |= settings.dismissed_notices;
         self.max_upload_bytes.set(settings.max_upload_bytes);
         if *self.default_visibility_epoch.peek() == epochs.default_visibility {
             self.set_default_visibility(settings.default_visibility);
@@ -1097,6 +1111,7 @@ pub fn App() -> Element {
         .as_ref()
         .map(|s| s.appearance.clone())
         .unwrap_or_default();
+    let initial_palette = appearance::palette_style(&initial_appearance);
     let state_appearance = initial_appearance.clone();
 
     use_context_provider(move || AppState {
@@ -1135,6 +1150,8 @@ pub fn App() -> Element {
         mobile_primary_feed_saving: Signal::new(false),
         mobile_primary_feed_epoch: Signal::new(0),
         appearance: Signal::new(state_appearance.clone()),
+        appearance_epoch: Signal::new(0),
+        appearance_saving: Signal::new(false),
         default_visibility: Signal::new(session.as_ref().and_then(|s| s.default_visibility)),
         default_visibility_ready: Signal::new(
             session.as_ref().is_some_and(|s| s.default_visibility_ready),
@@ -1184,15 +1201,22 @@ pub fn App() -> Element {
     let state = use_context::<AppState>();
     composer::publishing::use_unload_warning(state);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    state.display.watch(state.interactive, state.account);
-    use_effect(move || appearance::apply_document_appearance(&(state.appearance)()));
+    {
+        state.display.watch(state.interactive, state.account);
+        use_effect(move || appearance::apply_document_appearance(&state.appearance.read()));
+        use_effect(move || {
+            (state.viewer_revision)();
+            let account = state.account.peek();
+            appearance::apply_account_background(account.as_ref().map(|user| user.id.as_str()));
+        });
+    }
     rsx! {
         SiteTitle {}
         document::Meta { name: "theme-color", content: "#26796b" }
         document::Meta { name: "nyatilake-appearance-theme", content: appearance::theme_value(initial_appearance.theme) }
         document::Meta { name: "nyatilake-appearance-font-size", content: appearance::font_size_value(initial_appearance.font_size) }
-        if let Some(accent) = &initial_appearance.accent_color {
-            document::Meta { name: "nyatilake-appearance-accent", content: accent.clone() }
+        if let Some(palette) = initial_palette {
+            document::Meta { name: "nyatilake-appearance-palette", content: palette }
         }
         document::Script { "{appearance::APPEARANCE_SCRIPT}" }
         document::Link { rel: "manifest", href: "{PWA}/manifest.webmanifest" }

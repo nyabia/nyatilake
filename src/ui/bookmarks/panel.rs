@@ -6,6 +6,7 @@ use crate::{
     api::bookmarks,
     models::bookmark_folders::{BookmarkEdit, BookmarkFolder},
 };
+use crate::{models::preferences::Notice, ui::notices::AccountNotice};
 use dioxus::prelude::*;
 use lucide_dioxus::{Folder, X};
 use std::rc::Rc;
@@ -130,7 +131,9 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
         !first && current.is_none_or(|snapshot| snapshot.revision != (state.bookmark_revision)());
     let result = current.map(|snapshot| &snapshot.result);
     let locked = busy() || stale;
-    let show_pick_hint = filing && matches!(result, Some(Ok(items)) if !items.is_empty());
+    let show_pick_hint = filing
+        && matches!(result, Some(Ok(items)) if !items.is_empty())
+        && state.shows_notice(Notice::BookmarkFolders);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     let opener = panel.trigger;
     rsx! {
@@ -160,7 +163,9 @@ pub(super) fn FolderDialog(owner: String, panel: FolderPanel) -> Element {
             }
             div { class: "bookmark-folder-body",
                 if show_pick_hint {
-                    p { id: "bookmark-folder-hint", class: "bookmark-folder-hint", {Message::BookmarkPickHint.text()} }
+                    AccountNotice { notice: Notice::BookmarkFolders, id: "bookmark-folder-hint", class: "bookmark-folder-hint",
+                        {Message::BookmarkPickHint.text()}
+                    }
                 }
                 if !first {
                     match result {

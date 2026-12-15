@@ -235,6 +235,7 @@ diesel::table! {
         font_size -> Text,
         default_visibility -> Nullable<Text>,
         mobile_primary_feed -> Text,
+        dismissed_notices -> SmallInt,
     }
 }
 diesel::joinable!(account_appearance -> accounts (account_id));

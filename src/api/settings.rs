@@ -5,7 +5,7 @@ use crate::models::{
     feed::FeedKind,
     membership::AccountMediaQuota,
     note::Visibility,
-    preferences::{Appearance, DisplayMode, UserSettings},
+    preferences::{Appearance, DisplayMode, Notice, UserSettings},
 };
 #[cfg(feature = "server")]
 use crate::server::auth::request::{AdminMutation, Member, MemberMutation};
@@ -40,6 +40,14 @@ pub async fn update_mobile_primary_feed(
         expected_account_id.as_deref(),
     )
     .await
+}
+
+#[post("/api/settings/dismiss-notice", member: MemberMutation)]
+pub async fn dismiss_notice(
+    expected_account: String,
+    notice: Notice,
+) -> Result<i16, ServerFnError> {
+    crate::server::settings::dismiss_notice(&member.user().id, &expected_account, notice).await
 }
 
 #[get("/api/settings/deck?expected_account", member: Member)]
