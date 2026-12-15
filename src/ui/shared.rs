@@ -300,7 +300,7 @@ pub fn NoteBody(
             |_| replacements.next(),
         );
     }
-    let urls = if embeds {
+    let urls = if embeds && !preview {
         match (&html, is_mfm) {
             (Some(body), _) => body.link_urls(),
             (None, true) => parsed
@@ -336,8 +336,8 @@ pub fn NoteBody(
         class: "note-body", style: plain.then_some("white-space: pre-wrap"), {content}
     } };
     let embeds = rsx! {
-        if let Some(card) = link_card {
-            a { class: "note-link-card", href: card.url, target: "_blank", rel: "nofollow noopener noreferrer",
+        if let Some(card) = link_card.filter(|_| !preview) {
+            a { class: "note-link-card", href: &card.url, target: "_blank", rel: "nofollow noopener noreferrer",
                 if let Some(image) = card.thumbnail {
                     img { class: "note-link-card-thumb", src: image, alt: "", width: "56", height: "56", loading: "lazy" }
                 } else {
@@ -346,7 +346,11 @@ pub fn NoteBody(
                 span { class: "note-link-card-copy",
                     strong { "{card.title}" }
                     if !card.description.is_empty() { span { "{card.description}" } }
-                    small { "{card.host}" }
+                    if card.title == card.host {
+                        small { title: &card.url, "{card.url}" }
+                    } else {
+                        small { "{card.host}" }
+                    }
                 }
             }
         }
@@ -950,5 +954,53 @@ pub fn bytes_label(bytes: i64) -> String {
         format!("{:.1} MiB", bytes as f64 / 1_048_576.0)
     } else {
         format!("{:.2} GiB", bytes as f64 / 1_073_741_824.0)
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_card_fallback_shows_the_url_without_loading_media_or_leaking_into_excerpts() {
+        let destination = "https://example.org/no-metadata";
+        let select = |css| scraper::Selector::parse(css).unwrap();
+        for preview in [false, true] {
+            let html = dioxus::ssr::render_element(rsx! {
+                NoteBody {
+                    note_id: "preview-fixture",
+                    remote: false,
+                    text: "Read this",
+                    preview,
+                    link_card: Some(LinkCard {
+                        url: destination.into(),
+                        host: "example.org".into(),
+                        title: "example.org".into(),
+                        description: String::new(),
+                        thumbnail: None,
+                    }),
+                }
+            });
+            let fragment = scraper::Html::parse_fragment(&html);
+            let card_selector = select(".note-link-card");
+            let mut cards = fragment.select(&card_selector);
+            if preview {
+                assert!(cards.next().is_none());
+                continue;
+            }
+
+            let card = cards.next().expect("a public fallback card");
+            assert_eq!(card.attr("href"), Some(destination));
+            assert_eq!(
+                card.select(&select("small"))
+                    .next()
+                    .unwrap()
+                    .text()
+                    .collect::<String>(),
+                destination
+            );
+            assert!(card.select(&select("img")).next().is_none());
+            assert!(cards.next().is_none());
+        }
     }
 }

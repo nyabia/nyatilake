@@ -77,11 +77,10 @@ pub(super) async fn save(
     Ok(())
 }
 
-type Cached = (String, String, Option<Vec<u8>>);
 pub(super) async fn load(
     conn: &mut AsyncPgConnection,
     urls: Vec<&str>,
-) -> QueryResult<HashMap<String, Cached>> {
+) -> QueryResult<HashMap<String, Metadata>> {
     use link_cards as c;
     let rows = c::table
         .filter(c::url.eq_any(urls))
@@ -97,7 +96,16 @@ pub(super) async fn load(
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(url, t, d, b)| (url, (t, d, b)))
+        .map(|(url, title, description, thumbnail)| {
+            (
+                url,
+                Metadata {
+                    title,
+                    description,
+                    thumbnail,
+                },
+            )
+        })
         .collect())
 }
 

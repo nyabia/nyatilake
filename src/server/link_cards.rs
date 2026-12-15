@@ -114,9 +114,14 @@ fn safe_url(raw: &str) -> Option<Url> {
     destinations().candidate(raw)
 }
 
-fn first(text: &str, is_mfm: bool, html: Option<&HtmlBody>) -> Option<Url> {
+fn first(
+    text: &str,
+    is_mfm: bool,
+    html: Option<&HtmlBody>,
+    eligible: impl Fn(&str) -> Option<Url>,
+) -> Option<Url> {
     if html.is_none() && !is_mfm {
-        return first_plain(text, safe_url);
+        return first_plain(text, eligible);
     }
     let links = if let Some(body) = html {
         body.link_urls()
@@ -125,7 +130,7 @@ fn first(text: &str, is_mfm: bool, html: Option<&HtmlBody>) -> Option<Url> {
     } else {
         return None;
     };
-    links.iter().find_map(|raw| safe_url(raw))
+    links.iter().find_map(|raw| eligible(raw))
 }
 
 fn first_plain(text: &str, eligible: impl Fn(&str) -> Option<Url>) -> Option<Url> {
@@ -150,9 +155,10 @@ fn guest_notes() -> notes::BoxedQuery<'static, Pg> {
         .filter(notes::cw.is_null())
         .filter(notes::reference_only.eq(false))
         .filter(notes::pure_renote.eq(false))
+        .filter(notes::renote_of.is_null())
 }
 
-/// Note reads cannot enqueue work. A saturated worker keeps the original link.
+/// Note reads cannot enqueue work.
 pub(super) fn published(id: &str) {
     static QUEUE: LazyLock<mpsc::Sender<String>> = LazyLock::new(|| {
         let (tx, mut rx) = mpsc::channel::<String>(64);
@@ -191,7 +197,7 @@ async fn fill(id: &str) -> Result<(), ServerFnError> {
             .remove(id)
             .and_then(|b| b.body)
     };
-    let Some(url) = first(&text, mfm, body.as_ref()) else {
+    let Some(url) = first(&text, mfm, body.as_ref(), safe_url) else {
         return Ok(());
     };
     let policy = destinations();
@@ -227,11 +233,15 @@ pub(super) async fn project(
     notes: &mut [Note],
     viewer: Option<&str>,
 ) -> Result<(), ServerFnError> {
-    let candidates: Vec<_> = notes
+    let mut candidates: Vec<_> = notes
         .iter()
         .enumerate()
-        .filter(|(_, n)| n.visibility == Visibility::Public && n.cw.is_none() && !n.pure_renote)
-        .filter_map(|(i, n)| first(&n.text, n.is_mfm, n.html.as_ref()).map(|url| (i, url)))
+        .filter(|(_, n)| {
+            n.visibility == Visibility::Public && n.cw.is_none() && !n.pure_renote && !n.has_renote
+        })
+        .filter_map(|(i, n)| {
+            first(&n.text, n.is_mfm, n.html.as_ref(), safe_url).map(|url| (i, url))
+        })
         .collect();
     if candidates.is_empty() {
         return Ok(());
@@ -260,48 +270,62 @@ pub(super) async fn project(
         .map_err(db::internal)?
         .into_iter()
         .collect();
-    let candidates: Vec<_> = candidates
-        .into_iter()
-        .filter(|(i, _)| visible.contains(&notes[*i].id))
-        .collect();
+    candidates.retain(|(i, _)| visible.contains(&notes[*i].id));
     if candidates.is_empty() {
         return Ok(());
     }
     let allowed = store::allowed_hosts(conn, &candidates)
         .await
         .map_err(db::internal)?;
+    candidates.retain(|(_, url)| {
+        allowed.contains(&url[url::Position::BeforeHost..url::Position::AfterPort])
+    });
+    if candidates.is_empty() {
+        return Ok(());
+    }
+
     let cache = store::load(conn, candidates.iter().map(|(_, u)| u.as_str()).collect())
         .await
         .map_err(db::internal)?;
     let providers = extensions::link_providers(conn).await?;
     for (i, url) in candidates {
-        if !allowed.contains(&url[url::Position::BeforeHost..url::Position::AfterPort]) {
-            continue;
-        }
-        let host = url.host_str().unwrap_or_default();
-        let (title, description, thumbnail) =
-            if let Some(label) = providers.iter().find_map(|p| p.title(&url)) {
-                (label, String::new(), None)
-            } else if let Some((title, summary, bytes)) = cache.get(url.as_str()) {
-                (
-                    title.clone(),
-                    summary.clone(),
-                    bytes
-                        .as_ref()
-                        .map(|b| format!("data:image/jpeg;base64,{}", STANDARD.encode(b))),
-                )
-            } else {
-                continue;
-            };
-        notes[i].link_card = Some(LinkCard {
-            host: host.to_owned(),
-            url: url.into(),
-            title,
-            description,
-            thumbnail,
-        });
+        let provider_title = providers.iter().find_map(|p| p.title(&url));
+        let metadata = cache.get(url.as_str());
+        notes[i].link_card = Some(result_card(url, provider_title, metadata));
     }
     Ok(())
+}
+
+fn result_card(
+    url: Url,
+    provider_title: Option<String>,
+    cached: Option<&fetch::Metadata>,
+) -> LinkCard {
+    let host = url.host_str().expect("validated link card host").to_owned();
+    let (title, description, thumbnail) = if let Some(label) = provider_title {
+        (label, String::new(), None)
+    } else if let Some(data) = cached {
+        (
+            if data.title.is_empty() {
+                host.clone()
+            } else {
+                data.title.clone()
+            },
+            data.description.clone(),
+            data.thumbnail
+                .as_ref()
+                .map(|bytes| format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes))),
+        )
+    } else {
+        (host.clone(), String::new(), None)
+    };
+    LinkCard {
+        url: url.into(),
+        host,
+        title,
+        description,
+        thumbnail,
+    }
 }
 
 #[cfg(test)]

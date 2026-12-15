@@ -80,7 +80,7 @@ async fn link_card_shared_cache_denies_repeat_fetch_and_expires() {
     .await
     .unwrap();
     assert_eq!(
-        store::load(&mut conn, vec![url]).await.unwrap()[url].0,
+        store::load(&mut conn, vec![url]).await.unwrap()[url].title,
         "Cached"
     );
     diesel::update(c::table.find(url))
@@ -100,11 +100,46 @@ fn link_card_plaintext_finds_bare_links_not_mfm_targets_or_source_suffix() {
     assert!(plain("No body link\n\nhttps://outside.example.org/quoted-source").is_none());
 }
 
+#[test]
+fn link_card_uses_visible_links_not_silent_code_sources_or_youtube() {
+    use crate::models::note_html::HtmlBlock;
+
+    let policy = Destinations {
+        app: Url::parse("https://social.example.org").unwrap(),
+        storage: Vec::new(),
+        fixtures: Vec::new(),
+    };
+    let pick = |text, mfm, html| first(text, mfm, html, |url| policy.candidate(url));
+    let accepted = "https://public.example.org/story";
+    let mfm = format!(
+        "?[silent](https://public.example.org/silent) `https://public.example.org/code` \
+         https://youtu.be/dQw4w9WgXcQ {accepted} https://public.example.org/second"
+    );
+    assert_eq!(pick(&mfm, true, None).unwrap().as_str(), accepted);
+    let body = HtmlBody {
+        blocks: vec![
+            HtmlBlock::Source {
+                url: "https://public.example.org/quote".into(),
+            },
+            HtmlBlock::Code {
+                text: "https://public.example.org/code".into(),
+            },
+        ],
+    };
+    assert!(pick(accepted, false, Some(&body)).is_none());
+}
+
 #[tokio::test]
 #[ignore = "requires an isolated migrated NYATILAKE_TEST_DATABASE_URL"]
-async fn link_card_guest_policy_is_applied_before_worker_can_see_a_url() {
-    use crate::server::schema::{accounts, site_settings};
+async fn link_card_url_only_fallback_respects_guest_and_host_policy() {
+    use crate::server::{
+        note_row::NoteRow,
+        posts::hydration::hydrate,
+        schema::{accounts, federation_domain_rules, site_settings},
+    };
+    use clap::Parser as _;
     use diesel_async::AsyncConnection;
+    crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
     let mut conn =
         AsyncPgConnection::establish(&std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap())
             .await
@@ -121,12 +156,22 @@ async fn link_card_guest_policy_is_applied_before_worker_can_see_a_url() {
         .execute(&mut conn)
         .await
         .unwrap();
-    for (id, scope, cw) in [
-        ("card_public", "public", None),
-        ("card_home", "home", None),
-        ("card_followers", "followers", None),
-        ("card_direct", "specified", None),
-        ("card_warning", "public", Some("CW")),
+    let public_url = "https://preview-card.example.org/story";
+    let denied_url = "https://blocked-preview.example.org/story";
+    for (id, scope, cw, quote, text) in [
+        ("card_public", "public", None, None, public_url),
+        ("card_home", "home", None, None, public_url),
+        ("card_followers", "followers", None, None, public_url),
+        ("card_direct", "specified", None, None, public_url),
+        ("card_warning", "public", Some("CW"), None, public_url),
+        (
+            "card_quote",
+            "public",
+            None,
+            Some("card_public"),
+            public_url,
+        ),
+        ("card_blocked", "public", None, None, denied_url),
     ] {
         diesel::insert_into(notes::table)
             .values((
@@ -134,9 +179,10 @@ async fn link_card_guest_policy_is_applied_before_worker_can_see_a_url() {
                 notes::request_id.eq(id),
                 notes::author_id.eq(owner),
                 notes::audience_id.eq(owner),
-                notes::text.eq("Fixture URL"),
+                notes::text.eq(text),
                 notes::visibility.eq(scope),
                 notes::cw.eq(cw),
+                notes::renote_of.eq(quote),
             ))
             .execute(&mut conn)
             .await
@@ -148,14 +194,50 @@ async fn link_card_guest_policy_is_applied_before_worker_can_see_a_url() {
             .select(notes::id)
     };
     diesel::update(site_settings::table.find(true))
-        .set(site_settings::guest_content.eq("local"))
+        .set((
+            site_settings::guest_content.eq("local"),
+            site_settings::federation_mode.eq("all"),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    diesel::insert_into(federation_domain_rules::table)
+        .values((
+            federation_domain_rules::rule.eq("blocked"),
+            federation_domain_rules::host.eq("blocked-preview.example.org"),
+        ))
         .execute(&mut conn)
         .await
         .unwrap();
     assert_eq!(
-        eligible().load::<String>(&mut conn).await.unwrap(),
-        ["card_public"]
+        eligible()
+            .order(notes::id)
+            .load::<String>(&mut conn)
+            .await
+            .unwrap(),
+        ["card_blocked", "card_public"]
     );
+
+    let rows = note_access::visible_notes(Some(owner))
+        .filter(notes::author_id.eq(owner))
+        .select(NoteRow::as_select())
+        .load::<NoteRow>(&mut conn)
+        .await
+        .unwrap();
+    let projected = hydrate(&mut conn, rows.clone(), Some(owner)).await.unwrap();
+    let mut cards = projected
+        .iter()
+        .filter_map(|note| note.link_card.as_ref().map(|card| (&note.id, card)));
+    let (id, card) = cards
+        .next()
+        .expect("the permitted link has an offline fallback");
+    assert_eq!(id, "card_public");
+    assert_eq!(card.title, "preview-card.example.org");
+    assert_eq!(card.url, public_url);
+    assert!(card.description.is_empty());
+    assert!(card.thumbnail.is_none());
+    assert!(cards.next().is_none());
+
     diesel::update(site_settings::table.find(true))
         .set(site_settings::guest_content.eq("none"))
         .execute(&mut conn)
@@ -166,4 +248,9 @@ async fn link_card_guest_policy_is_applied_before_worker_can_see_a_url() {
         .await
         .unwrap()
         .is_empty());
+    assert!(hydrate(&mut conn, rows, Some(owner))
+        .await
+        .unwrap()
+        .iter()
+        .all(|note| note.link_card.is_none()));
 }
