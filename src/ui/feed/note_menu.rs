@@ -93,6 +93,7 @@ pub(in crate::ui) fn NoteMenu(
         id: public_id.clone(),
     }
     .to_string();
+    let mut reporting = use_signal(|| false);
     let report_note_id = note_id.clone();
     let (_, open) = use_note_link(note_id, public_id);
     let origin = use_publication_origin();
@@ -226,9 +227,8 @@ pub(in crate::ui) fn NoteMenu(
                         popup: id.clone(), popup_action: "hide", onclick: move |_| owner_action.call(OwnedAction::Redraft), PencilLine {} }
                 }
                 if (state.account)().is_some() && !can_revise {
-                    crate::ui::shared::NativeDisclosure { class: "report-disclosure", label: rsx! { {Message::ReportNote.text()} },
-                        crate::ui::reports::ReportForm { note_id: Some(report_note_id.clone()), target_account_id: None }
-                    }
+                    NoteMenuItem { label: Message::ReportNote.text(), action: "report", aria_haspopup: "dialog",
+                        popup: id.clone(), popup_action: "hide", onclick: move |_| reporting.set(true), lucide_dioxus::Flag {} }
                 }
                 if let Some(pinned) = pin_state {
                     NoteMenuItem { label: if pinned { Message::NoteActionUnpin.text() } else { Message::NoteActionPin.text() },
@@ -241,6 +241,12 @@ pub(in crate::ui) fn NoteMenu(
                     NoteMenuItem { label: Message::NoteActionRemove.text(), danger: true, popup: id.clone(), popup_action: "hide",
                         onclick: move |_| on_delete.call(()), Trash {} }
                 }
+            }
+        }
+        if reporting() {
+            crate::ui::reports::ReportDialog {
+                target: crate::ui::reports::ReportTarget::Note(report_note_id),
+                reporting, trigger,
             }
         }
     }

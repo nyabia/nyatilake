@@ -1,4 +1,5 @@
 mod admin;
+pub(crate) use admin::emoji_review_route;
 mod app {
     pub(super) mod live;
     pub(super) mod preferences;

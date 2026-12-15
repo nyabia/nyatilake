@@ -34,6 +34,16 @@ pub struct Node {
     pub stream_peak: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetSnapshot {
+    pub sampled_at: chrono::DateTime<chrono::Utc>,
+    pub active_users: i64,
+    pub queue_depth: i64,
+    pub queue_age: i64,
+    pub web: i64,
+    pub workers: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub sampled: Option<chrono::DateTime<chrono::Utc>>,

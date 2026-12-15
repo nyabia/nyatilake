@@ -730,6 +730,13 @@ pub fn Composer(
             error.set(Some("투표 선택지를 모두 입력해 주세요.".into()));
             return;
         }
+        if draft_poll
+            .as_ref()
+            .is_some_and(|draft| draft.deadline(chrono::Utc::now()).is_err())
+        {
+            error.set(Some(Message::PollInvalidDeadline.text()));
+            return;
+        }
         if draft_visibility == Visibility::Specified
             && replying
             && reply
@@ -742,11 +749,7 @@ pub fn Composer(
             ));
             return;
         }
-        // A redraft keeps the original visibility, so its direct recipients
-        // come from the seed rather than from body mentions.
-        // Choosing Specified on a redraft of a public/home original needs
-        // mentions just like an ordinary note; a specified original is locked
-        // and reuses its stored recipients.
+        // Only a redraft that stays direct inherits its original recipients.
         if draft_visibility == Visibility::Specified
             && !replying
             && parent_visibility != Visibility::Specified
@@ -759,19 +762,17 @@ pub fn Composer(
         }
         drop(draft_text);
         drop(draft_poll);
-        // Only the ordinary replacement needs the destructive warning; an
-        // early deletion already told the writer the original is gone.
-        let needs_warning = redraft.as_ref().is_some_and(|session| {
-            !session.deleted
-                && !session.request_id().is_some_and(|request| {
+        if let Some(session) = redraft {
+            let deleted = session.deleted
+                || session.request_id().is_some_and(|request| {
                     state.redraft_already_deleted(&session.original.id, request)
-                })
-        });
-        if needs_warning {
-            confirm.set(Some(RedraftConfirm::Publish));
-        } else {
-            publish.call(());
+                });
+            if !deleted || session.original.visibility != draft_visibility {
+                confirm.set(Some(RedraftConfirm::Publish { deleted }));
+                return;
+            }
         }
+        publish.call(());
     });
 
     let delete_now = use_callback(move |()| {
@@ -1349,6 +1350,7 @@ pub fn Composer(
                             onclick: move |_| {
                                 let next = poll.peek().is_none().then(|| PollDraft {
                                     choices: vec![String::new(); PollDraft::MIN_CHOICES],
+                                    expires_in_seconds: Some(DEFAULT_POLL_SECONDS),
                                     ..Default::default()
                                 });
                                 poll.set(next);
@@ -1383,11 +1385,8 @@ pub fn Composer(
                 div { class: "composer-submit",
                     if !edit_active {
                         VisibilityPicker { value: display_scope,
-                            disabled: input_disabled
-                                || (redraft_active
-                                    && matches!(parent_visibility, Visibility::Followers | Visibility::Specified)),
+                            disabled: input_disabled,
                             limited: limited_visibility,
-                            no_public: redraft_active && parent_visibility == Visibility::Home,
                             on_select: move |value| {
                                 visibility.set(value);
                                 visibility_chosen.set(true);
@@ -1426,7 +1425,12 @@ pub fn Composer(
     };
     let confirm_dialog = confirm().map(|kind| {
         let (title, description, action) = match kind {
-            RedraftConfirm::Publish => (
+            RedraftConfirm::Publish { deleted: true } => (
+                "공개 범위를 바꿔 게시할까요?",
+                "원글은 이미 삭제됐어요. 새 글의 공개 범위를 확인해 주세요.",
+                "게시",
+            ),
+            RedraftConfirm::Publish { deleted: false } => (
                 "원글을 지우고 다시 쓸까요?",
                 "게시하면 원글이 삭제되고 새 글이 남습니다.",
                 "지우고 다시 쓰기",
@@ -1439,7 +1443,16 @@ pub fn Composer(
         };
         rsx! {
             DialogTitle { class: "redraft-confirm-title", "{title}" }
-            DialogDescription { class: "redraft-confirm-description", "{description}" }
+            DialogDescription { class: "redraft-confirm-description",
+                "{description}"
+                if matches!(kind, RedraftConfirm::Publish { .. }) && parent_visibility != visibility() {
+                    strong { class: "redraft-scope-change",
+                        VisibilityIcon { value: parent_visibility } {visibility_label(parent_visibility)}
+                        " → "
+                        VisibilityIcon { value: visibility() } {visibility_label(visibility())}
+                    }
+                }
+            }
             div { class: "redraft-confirm-actions",
                 button { class: "button", r#type: "button", autofocus: true,
                     onclick: move |_| cancel_confirm.call(()), "계속 작성"
@@ -1448,7 +1461,7 @@ pub fn Composer(
                     onclick: move |_| {
                         confirm.set(None);
                         match kind {
-                            RedraftConfirm::Publish => publish.call(()),
+                            RedraftConfirm::Publish { .. } => publish.call(()),
                             RedraftConfirm::Delete => delete_now.call(()),
                         }
                         if modal_open.is_some_and(|open| *open.peek()) { refocus.call(()); }
@@ -1558,7 +1571,7 @@ fn server_status(err: &ServerFnError) -> Option<u16> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum RedraftConfirm {
-    Publish,
+    Publish { deleted: bool },
     Delete,
 }
 
@@ -1617,22 +1630,11 @@ fn VisibilityPicker(
     #[props(!optional)] value: Option<Visibility>,
     disabled: bool,
     limited: bool,
-    #[props(default)] no_public: bool,
     on_select: EventHandler<Visibility>,
 ) -> Element {
     let id = format!("composer-visibility-{}", current_scope_id().0);
     let scopes: &[Visibility] = if limited {
-        if no_public {
-            &[Visibility::Home]
-        } else {
-            &[Visibility::Public, Visibility::Home]
-        }
-    } else if no_public {
-        &[
-            Visibility::Home,
-            Visibility::Followers,
-            Visibility::Specified,
-        ]
+        &[Visibility::Public, Visibility::Home]
     } else {
         &[
             Visibility::Public,

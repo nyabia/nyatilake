@@ -66,6 +66,11 @@ pub(super) fn SelectedEditor(choice: Choice, on_saved: EventHandler<String>) -> 
 #[component]
 fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Element {
     let remote = choice.host.is_some();
+    let mut failed = use_signal(|| false);
+    let preview = match &choice.host {
+        Some(host) => crate::models::emoji::preview_route(host, &choice.name),
+        None => format!("/emoji-icons/{}", choice.name),
+    };
     let mut name = use_signal(|| draft.name.clone());
     let mut category = use_signal(|| draft.metadata.category.clone().unwrap_or_default());
     let mut aliases = use_signal(|| draft.metadata.aliases.join(", "));
@@ -139,8 +144,15 @@ fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Ele
     rsx! {
         form { class: "settings-card emoji-review", onsubmit: save,
             h2 { {if remote { Message::EmojiReviewImport } else { Message::EmojiMetadata }.text()} }
+            crate::mfm_view::EmojiInfo {
+                label: format!(":{}:", choice.name),
+                by: choice.host.as_ref().map(|host| format!("{} · {host}", Message::EmojiSource.text())),
+                glyph: rsx! {
+                    if !failed() { img { src: preview, alt: "", onerror: move |_| failed.set(true) } }
+                },
+            }
+            if failed() { p { class: "section-description", role: "status", {Message::EmojiPreviewUnavailable.text()} } }
             if let Some(host) = choice.host {
-                p { class: "emoji-source", {Message::EmojiSource.text()} " · " strong { ":{choice.name}:" } " @ {host}" }
                 button { r#type: "button", class: "button button-small", disabled: busy(), onclick: move |_| {
                     if busy() { return; }
                     let origin = format!("https://{host}");
@@ -161,8 +173,6 @@ fn EditForm(choice: Choice, draft: Draft, on_saved: EventHandler<String>) -> Ele
                 label { r#for: "emoji-destination", {Message::EmojiDestination.text()} }
                 input { id: "emoji-destination", value: "{name}", maxlength: "100", pattern: "[A-Za-z0-9_]+", required: true,
                     disabled: busy(), oninput: move |e| name.set(e.value()) }
-            } else {
-                strong { ":{choice.name}:" }
             }
             EmojiMetadataFields { prefix: "emoji-edit", category, aliases, license, allowed_roles, sensitive, local_only, disabled: busy() }
             if let Some(message) = error() { ErrorNotice { message } }

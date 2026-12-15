@@ -296,7 +296,7 @@
   display:inline-block;
   height:var(--inline-custom-emoji-height,1.5em);
   width:auto;
-  max-width:min(8em,100%);
+  max-width:var(--inline-custom-emoji-max-width,min(8em,100%));
   object-fit:contain;
   vertical-align:-0.35em;
 }

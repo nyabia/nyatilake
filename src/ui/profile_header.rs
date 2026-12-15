@@ -167,6 +167,7 @@ pub(super) fn ProfileHeader(
                                 button { class: "button", disabled: unavailable, aria_expanded: confirming_block(),
                                     onclick: move |_| confirming_block.toggle(), "차단" }
                             }
+                            ProfileMore { key: "{account.id}", account_id: account.id.clone() }
                         }
                         if confirming_block() && !rel.blocked {
                             div { class: "inline-confirm profile-block-confirm", role: "group", aria_label: "차단 확인",
@@ -179,15 +180,38 @@ pub(super) fn ProfileHeader(
                         }
                     }
                 }
-                if (state.account)().is_some_and(|me| me.id != account.id) {
-                    crate::ui::shared::NativeDisclosure { class: "report-disclosure", label: rsx! { {super::i18n::Message::ReportAccount.text()} },
-                        crate::ui::reports::ReportForm { target_account_id: Some(account.id.clone()), note_id: None }
-                    }
-                }
                 if let Some(message) = error() { ErrorNotice { message } }
                 if let Some(stats) = stats {
                     ProfileStatsStrip { stats, remote: account.host.is_some() }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn ProfileMore(account_id: String) -> Element {
+    let id = format!("profile-more-{}", dioxus::core::current_scope_id().0);
+    let mut trigger = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut reporting = use_signal(|| false);
+    let more = Message::NavigationMore.text();
+    rsx! {
+        button { class: "button profile-more-trigger", r#type: "button", aria_label: &more,
+            title: &more, "popovertarget": &id, onmounted: move |event| trigger.set(Some(event.data())),
+            lucide_dioxus::EllipsisVertical {}
+        }
+        div { class: "note-action-popover note-more-popover", id: &id, popover: "auto",
+            button { class: "action-popover-option note-menu-item", r#type: "button",
+                "data-action": "report", "popovertarget": &id, "popovertargetaction": "hide",
+                aria_haspopup: "dialog", onclick: move |_| reporting.set(true),
+                span { class: "note-menu-icon", aria_hidden: "true", lucide_dioxus::Flag {} }
+                span { class: "note-menu-label", {Message::ReportAccount.text()} }
+            }
+        }
+        if reporting() {
+            crate::ui::reports::ReportDialog {
+                target: crate::ui::reports::ReportTarget::Account(account_id),
+                reporting, trigger,
             }
         }
     }

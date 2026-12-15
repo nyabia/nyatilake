@@ -144,7 +144,8 @@ fn ReactionPreview(emoji: String, icon_url: Option<String>) -> Element {
         .map(|host| format!("{emoji} · {host}"))
         .unwrap_or_else(|| emoji.clone());
     rsx! {
-        EmojiInfo { label, glyph: rsx! { ReactionLabel { emoji, icon_url } } }
+        EmojiInfo { label, review_key: emoji.strip_prefix(':').and_then(|key| key.strip_suffix(':')).map(str::to_owned),
+            glyph: rsx! { ReactionLabel { emoji, icon_url } } }
     }
 }
 

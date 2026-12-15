@@ -324,6 +324,7 @@ pub(in crate::ui) fn ImageViewer(
                 event.prevent_default();
             },
             ViewerImage { key: "{index}:{url}", url: url.clone(), alt: alt.clone(), percent, reading, source, swipe,
+                previous: index > 0, next: index + 1 < total,
                 viewport_zoomed: viewport_zoomed(), on_close: close, on_step: step }
             if total > 1 {
                 button { class: "viewer-previous viewer-step", r#type: "button", disabled: index == 0,
@@ -361,6 +362,8 @@ fn ViewerImage(
     reading: bool,
     mut source: Signal<Option<(u32, u32)>>,
     mut swipe: Signal<Swipe>,
+    previous: bool,
+    next: bool,
     viewport_zoomed: bool,
     on_close: EventHandler<()>,
     on_step: EventHandler<isize>,
@@ -392,6 +395,12 @@ fn ViewerImage(
         .unwrap_or_default();
     let pan = percent > 100 || reading;
     let swiping = !pan && !viewport_zoomed;
+    let (dx, dy) = if swiping {
+        swipe.read().offset(previous, next)
+    } else {
+        (0.0, 0.0)
+    };
+    let dragging = dx != 0.0 || dy != 0.0;
     rsx! {
         div { class: "viewer-stage", style: "--image-zoom:{size};{geometry}", "data-pan": pan, "data-reading": reading, "data-swipe": swiping,
             onclick: move |_| { if swiping && !swipe.peek().suppress_click { on_close.call(()); } },
@@ -400,26 +409,34 @@ fn ViewerImage(
                 stage.set(_e.data().downcast::<web_sys::Element>().cloned());
             },
             onpointerdown: move |_e: PointerEvent| {
-                let kind = _e.pointer_type();
-                if kind == "touch" {
-                    if swiping && _e.is_primary() {
-                        let p = _e.client_coordinates();
-                        swipe.write().start(_e.pointer_id(), p.x, p.y);
-                    }
+                if !_e.is_primary() || _e.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) {
                     return;
                 }
-                *swipe.write() = Swipe::default();
-                #[cfg(all(feature = "web", target_arch = "wasm32"))]
-                if pan && kind == "mouse" && _e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
-                    if let Some(el) = stage.peek().as_ref() {
-                        let p = _e.client_coordinates();
-                        let _ = el.set_pointer_capture(_e.pointer_id());
-                        drag.set(Some((_e.pointer_id(), el.scroll_left(), el.scroll_top(), p.x, p.y)));
+                let p = _e.client_coordinates();
+                if swiping {
+                    // Capture on the original target so a click on the image is not a backdrop click.
+                    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                    {
+                        use dioxus::web::WebEventExt;
+                        use web_sys::wasm_bindgen::JsCast;
+                        if let Some(target) = _e.data().try_as_web_event().and_then(|e| e.target())
+                            .and_then(|target| target.dyn_into::<web_sys::Element>().ok()) {
+                            let _ = target.set_pointer_capture(_e.pointer_id());
+                        }
+                    }
+                    swipe.write().start(_e.pointer_id(), p.x, p.y);
+                } else {
+                    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                    if pan && _e.pointer_type() == "mouse" {
+                        if let Some(el) = stage.peek().as_ref() {
+                            let _ = el.set_pointer_capture(_e.pointer_id());
+                            drag.set(Some((_e.pointer_id(), el.scroll_left(), el.scroll_top(), p.x, p.y)));
+                        }
                     }
                 }
             },
             onpointermove: move |_e: PointerEvent| {
-                if swiping {
+                if swiping && swipe.peek().tracking(_e.pointer_id()) {
                     let p = _e.client_coordinates();
                     swipe.write().track(_e.pointer_id(), p.x, p.y);
                 }
@@ -449,7 +466,8 @@ fn ViewerImage(
                 #[cfg(all(feature = "web", target_arch = "wasm32"))]
                 if drag.peek().is_some_and(|d| d.0 == event.pointer_id()) { drag.set(None); }
             },
-            div { class: "viewer-canvas",
+            div { class: "viewer-canvas", "data-dragging": dragging,
+                style: "transform:translate3d({dx}px,{dy}px,0)",
                 if failed() { p { role: "status", {Message::ImageLoadFailed.text()} } } else {
                     img { class: "attachment-viewer-image", src: url, alt, draggable: "false", decoding: "async", referrerpolicy: "no-referrer",
                         onmounted: move |_event| {

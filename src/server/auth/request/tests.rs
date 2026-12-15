@@ -67,6 +67,8 @@ async fn server_fns_reject_missing_auth_and_cross_origin_without_db() {
         "/api/stream",
         "/api/admin/site",
         "/api/admin/monitoring/peer-retirement?authority=retired.example",
+        "/api/extensions/deck-widgets",
+        "/api/extensions/server-status?digest=unknown",
     ] {
         let request = if path == "/api/notes/lookup" {
             client
@@ -240,6 +242,8 @@ async fn server_fns_keep_session_and_admin_gates_on_http_and_ssr() {
         ctx.take_response_headers().unwrap()[header::CACHE_CONTROL],
         "private, no-store"
     );
+
+    check_server_status_deck(&base, &client, &user, &cookie, &admin, &admin_cookie).await;
     task.abort();
 
     let mut conn = db::connection().await.unwrap();
@@ -251,4 +255,123 @@ async fn server_fns_keep_session_and_admin_gates_on_http_and_ssr() {
         .execute(&mut conn)
         .await
         .unwrap();
+}
+
+async fn check_server_status_deck(
+    base: &str,
+    client: &reqwest::Client,
+    member: &str,
+    member_cookie: &str,
+    admin: &str,
+    admin_cookie: &str,
+) {
+    let status = || {
+        client.get(format!(
+            "{base}/api/extensions/server-status?digest=unknown"
+        ))
+    };
+    private_json(
+        status().header(header::COOKIE, member_cookie),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    private_json(
+        status().header(header::COOKIE, admin_cookie),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    let key = format!("{}/fleet", crate::extensions::SERVER_STATUS_PACK);
+    let unavailable = "org.example.disabled/chart";
+    let cell = |id: &str, widgets: &[&str]| {
+        json!([{
+            "id": id, "height": "fit", "kind": {"widgets": {"name": null, "widgets": widgets}}
+        }])
+    };
+    let save = |account: &str, cookie: &str, revision: i64, stacks: Vec<Value>| {
+        client
+            .post(format!("{base}/api/settings/deck"))
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, config().public_url.trim_end_matches('/'))
+            .json(&json!({
+                "expected_account": account,
+                "expected_revision": revision,
+                "layout": {"stacks": stacks}
+            }))
+    };
+    let layout = vec![cell("status", &[&key, unavailable])];
+    private_json(
+        save(member, member_cookie, 0, layout.clone()),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(
+        private_json(save(admin, admin_cookie, 0, layout), StatusCode::OK).await["revision"],
+        1
+    );
+
+    let mut conn = db::connection().await.unwrap();
+    diesel::update(schema::accounts::table.find(admin))
+        .set(schema::accounts::is_admin.eq(false))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    drop(conn);
+
+    private_json(
+        status().header(header::COOKIE, admin_cookie),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let moved = cell("restored", &[unavailable, &key]);
+    private_json(
+        save(
+            admin,
+            admin_cookie,
+            1,
+            vec![moved.clone(), cell("duplicate", &[&key])],
+        ),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    private_json(
+        save(
+            admin,
+            admin_cookie,
+            1,
+            vec![cell("changed", &["io.github.nyabia.server-status/another"])],
+        ),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let receipt = private_json(save(admin, admin_cookie, 1, vec![moved]), StatusCode::OK).await;
+    assert_eq!(receipt["revision"], 2);
+    assert_eq!(
+        receipt["layout"]["stacks"][0][0]["kind"]["widgets"]["widgets"],
+        json!([unavailable, &key])
+    );
+
+    assert_eq!(
+        private_json(
+            save(
+                admin,
+                admin_cookie,
+                2,
+                vec![cell("restored", &[unavailable])]
+            ),
+            StatusCode::OK,
+        )
+        .await["revision"],
+        3
+    );
+    private_json(
+        save(
+            admin,
+            admin_cookie,
+            3,
+            vec![cell("restored", &[unavailable, &key])],
+        ),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
 }

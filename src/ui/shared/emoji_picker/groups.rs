@@ -3,7 +3,7 @@ use crate::models::emoji::{local_emoji_name, EmojiPickerGroup};
 use crate::ui::shared::{emoji::UnicodeEmoji, grouped_unicode, unicode_matches, Twemoji};
 use dioxus::prelude::*;
 use lucide_dioxus::{ChevronDown, ChevronLeft, ChevronRight};
-use std::{fmt::Write, sync::LazyLock};
+use std::{collections::BTreeSet, fmt::Write, sync::LazyLock};
 
 static UNICODE: LazyLock<Vec<Section>> = LazyLock::new(|| {
     grouped_unicode(unicode_matches(""))
@@ -141,23 +141,34 @@ pub(super) fn unicode_grid(entries: &[&UnicodeEmoji], choices: Choices) -> Eleme
     }
 }
 
+pub(super) enum CategoryAction {
+    Toggle(String),
+    Navigate(String),
+}
+
+pub(super) fn has_category(local: &[Section], key: &str) -> bool {
+    local
+        .iter()
+        .chain(UNICODE.iter())
+        .any(|group| group.key == key)
+}
+
 pub(super) fn browse_groups(
     scope: usize,
     local: &[Section],
-    active: Signal<Option<String>>,
-    select: EventHandler<Option<String>>,
+    expanded: &BTreeSet<String>,
+    select: EventHandler<CategoryAction>,
     choices: Choices,
 ) -> Element {
-    let active = active.read();
     let section = |group: &Section| {
-        let open = active.as_deref() == Some(group.key.as_str());
+        let open = expanded.contains(&group.key);
         let key = group.key.clone();
         let label = group.label();
         rsx! {
             section { key: "{group.key}", id: group_id(scope, &group.key), class: "emoji-catalog-group", aria_label: label,
                 h3 { class: "emoji-catalog-group-name",
                     button { class: "emoji-group-toggle", r#type: "button", aria_expanded: open,
-                        onclick: move |_| select.call((!open).then(|| key.clone())),
+                        onclick: move |_| select.call(CategoryAction::Toggle(key.clone())),
                         "{label}" ChevronDown {}
                     }
                 }
@@ -181,7 +192,7 @@ pub(super) fn category_footer(
     scope: usize,
     local: &[Section],
     active: Signal<Option<String>>,
-    select: EventHandler<Option<String>>,
+    select: EventHandler<CategoryAction>,
 ) -> Element {
     let groups = local.iter().chain(UNICODE.iter());
     let active = active.read();
@@ -196,7 +207,7 @@ pub(super) fn category_footer(
     let previous_label = Message::EmojiCategoryPrevious.text();
     let next_label = Message::EmojiCategoryNext.text();
     let navigate = move |key: &str| {
-        select.call(Some(key.to_owned()));
+        select.call(CategoryAction::Navigate(key.to_owned()));
         focus_category(scope, key);
     };
     let previous = previous.map(|group| group.key.clone());
@@ -233,7 +244,7 @@ pub(super) fn category_footer(
                         rsx! {
                             button { key: "{group.key}", id: category_button_id(scope, &group.key), r#type: "button",
                                 title: label, aria_label: label, aria_pressed: active.as_deref() == Some(group.key.as_str()), aria_controls: &id,
-                                onclick: move |_| select.call(Some(key.clone())),
+                                onclick: move |_| select.call(CategoryAction::Navigate(key.clone())),
                                 {group.icon()}
                             }
                         }

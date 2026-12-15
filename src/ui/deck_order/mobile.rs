@@ -1,7 +1,7 @@
 use super::{
     layout::{cell, cells},
     sync::{use_deck_sync, DeckAccess, DeckSync, SyncNotice},
-    use_widgets, DeckChange, Viewer, WidgetContents, Widgets,
+    use_widgets, DeckChange, Viewer, WidgetColumn,
 };
 use crate::{
     models::{
@@ -130,9 +130,9 @@ pub(in crate::ui) fn DeckScope(
     let mut mobile = use_mobile_columns();
     let widgets_page = matches!(use_route::<Route>(), Route::Widgets {});
     let access = match (mobile.narrow)() {
-        Some(true) => DeckAccess::ReadOnly,
-        Some(false) if desktop_visible => DeckAccess::Desktop,
-        Some(false) if widgets_page => DeckAccess::ReadOnly,
+        Some(_) if widgets_page => DeckAccess::Layout,
+        Some(false) if desktop_visible => DeckAccess::Layout,
+        Some(true) => DeckAccess::Browse,
         _ => DeckAccess::Hidden,
     };
     let (sync, retry, change) = use_deck_sync(viewer.clone(), access);
@@ -192,7 +192,7 @@ fn use_select_column(mut mobile: MobileColumns, timeline: bool) -> Callback<Mobi
             {
                 let selector = match target {
                     MobileColumn::Feed(_) => ".mobile-workspace .feed-slot:not([hidden]) .feed-slot-list:not([hidden]) .feed-scroll",
-                    MobileColumn::Widget(_) => ".mobile-workspace .mobile-widget-surface:not([hidden])",
+                    MobileColumn::Widget(_) => ".mobile-workspace .mobile-widget-surface:not([hidden]) .mobile-widget-content",
                 };
                 let Some(doc) = web_sys::window().and_then(|window| window.document()) else {
                     return;
@@ -439,8 +439,15 @@ pub(in crate::ui) fn MobileWorkspace(
     let mobile = use_context::<MobileColumns>();
     let route = use_route::<Route>();
     let selected = mobile.selected.read();
-    let DeckSession { sync, viewer, .. } = use_context::<DeckSession>();
+    let DeckSession {
+        sync,
+        viewer,
+        retry,
+        widget_names,
+        ..
+    } = use_context::<DeckSession>();
     let saved = sync.saved.read();
+    let names = widget_names.read();
     let detail = note_id.is_some();
     let timeline_origin = placement.as_ref().and_then(NotePlacement::timeline_column);
     let widget = saved
@@ -484,15 +491,12 @@ pub(in crate::ui) fn MobileWorkspace(
 
     let feeds = visited_feeds.borrow();
     let widget_ids_seen = visited_widgets.borrow();
-    let (widgets, retry_widgets) = use_widgets(
-        viewer.clone(),
-        widget.is_some_and(|(_, ids)| !ids.is_empty()),
-    );
-    let retry = matches!(&widgets, Widgets::Failed);
+    let (widgets, retry_widgets) = use_widgets(viewer.clone(), widget.is_some());
     let shortcuts = show_feed && (viewer.state.interactive)();
 
     rsx! {
         div { class: "workspace mobile-workspace", hidden: !shown,
+            if shown && (widget.is_some() || !sync.failed_to_load()) { SyncNotice { sync, retry } }
             div { class: "feed-columns", "data-timeline-shortcuts": shortcuts.then_some(""),
                 "data-shortcut-key": column.map(Column::key),
                 for feed in feeds.iter().copied() {
@@ -510,14 +514,15 @@ pub(in crate::ui) fn MobileWorkspace(
                 }
                 for id in widget_ids_seen.iter() {
                     if let Some(ids) = saved.as_ref().and_then(|saved| widget_ids(&saved.layout, id)) {
-                        div { key: "{id}", class: "mobile-widget-surface", hidden: widget.is_none_or(|(selected, _)| selected != id.as_str()),
-                            if widget.is_some_and(|(selected, _)| selected == id.as_str()) {
-                                TransferStatus { origin: PublicationOrigin::MobileWidget(id.as_str().into()) }
-                            }
-                            WidgetContents { widgets: widgets.clone(), ids: ids.to_vec() }
-                            if retry && !ids.is_empty() {
-                                button { class: "button button-small mobile-widget-retry", r#type: "button",
-                                    onclick: move |_| retry_widgets.call(()), {Message::DeckRetry.text()}
+                        {
+                            let visible = widget.is_some_and(|(selected, _)| selected == id.as_str());
+                            rsx! {
+                                section { key: "{id}", class: "mobile-widget-surface", hidden: !visible, "data-widget-column": id.as_str(),
+                                    WidgetColumn {
+                                        id: id.clone(), name: names[id].clone(), info_label: names[id].clone(), shown: visible,
+                                        ids: ids.to_vec(), body_class: "mobile-widget-content", widgets: widgets.clone(), retry_widgets,
+                                        if visible { TransferStatus { origin: PublicationOrigin::MobileWidget(id.as_str().into()) } }
+                                    }
                                 }
                             }
                         }

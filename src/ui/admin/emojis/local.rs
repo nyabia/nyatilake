@@ -21,7 +21,6 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
     let mut view = use_signal(View::default);
     let mut selection = use_signal(BTreeSet::<String>::new);
     let mut group_members = use_signal(|| None::<Vec<String>>);
-    let mut editing = use_signal(|| None::<Choice>);
     let mut target = use_signal(String::new);
     let mut saved = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
@@ -116,12 +115,13 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
         });
     });
 
-    if let Some(choice) = editing() {
+    if let Some(choice) = Choice::parse(&query.selected) {
+        let back = query.list_route();
         return rsx! {
-            button { class: "button button-small emoji-back", r#type: "button", onclick: move |_| editing.set(None),
+            Link { key: "{query.selected}", class: "button button-small emoji-back", to: back.clone(),
                 ArrowLeft {} {Message::EmojiCatalogReturn.text()} }
             SelectedEditor { choice, on_saved: move |name: String| {
-                editing.set(None);
+                nav.replace(back.clone());
                 navigate.call(Navigate::Reload);
                 counts_version += 1;
                 saved.set(Some(i18n::emoji_metadata_saved(&name)));
@@ -212,9 +212,10 @@ pub(super) fn LocalCatalog(mut busy: Signal<bool>, query: EmojiQuery) -> Element
                         (members.iter().filter(|name| checked.contains(*name)).count(), members.len())
                     });
                     let group_all = group_total != 0 && group_selected == group_total;
+                    let edit_query = query.clone();
                     let edit = move |name| {
                         if !busy() && view.peek().version == version {
-                            editing.set(Some(Choice { name, host: None }));
+                            nav.push(edit_query.select(name));
                         }
                     };
                     let check = move |(names, add): (Vec<String>, bool)| {
@@ -335,7 +336,7 @@ fn grouped_rows(
     checked: &BTreeSet<String>,
     disabled: bool,
     check: impl FnMut(CheckNames) + Copy + 'static,
-    edit: impl FnMut(String) + Copy + 'static,
+    edit: impl FnMut(String) + Clone + 'static,
 ) -> Element {
     let mut groups = BTreeMap::<Option<&str>, Vec<&EmojiMetadata>>::new();
     for row in rows {
@@ -374,7 +375,7 @@ fn grouped_rows(
                                     }
                                     button { class: "emoji-result", r#type: "button", "data-emoji-edit": &row.name, disabled, onclick: {
                                         let name = row.name.clone();
-                                        let mut open = edit;
+                                        let mut open = edit.clone();
                                         move |_| open(name.clone())
                                     },
                                         if row.has_preview { img { src: "/emoji-icons/{row.name}", loading: "lazy", alt: "", class: "emoji-catalog-image" } }

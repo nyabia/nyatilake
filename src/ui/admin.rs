@@ -1,4 +1,5 @@
 mod emojis;
+pub(crate) use emojis::emoji_review_route;
 mod extensions;
 mod membership;
 mod monitoring;
@@ -160,7 +161,7 @@ impl From<&str> for AdminQuery {
 
 impl std::fmt::Display for AdminQuery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let [tab, q, group] = self.emoji.fields();
+        let [tab, q, group, emoji] = self.emoji.fields();
         let member = app_path_id(&self.member);
         route_query::write_pairs(
             f,
@@ -171,6 +172,7 @@ impl std::fmt::Display for AdminQuery {
                 ("tab", tab),
                 ("q", q),
                 ("group", group),
+                ("emoji", emoji),
             ],
         )
     }

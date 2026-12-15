@@ -2,7 +2,7 @@ mod dashboard;
 mod resources;
 mod tables;
 use super::{config::Role, db, extensions, schema::site_settings as site};
-pub(crate) use dashboard::{configure, status};
+pub(crate) use dashboard::{configure, status, widget_snapshot};
 use diesel::{
     prelude::*,
     sql_types::{Bool, Text, Timestamptz},

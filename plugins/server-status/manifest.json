@@ -1,0 +1,10 @@
+{
+  "manifest_version": 1,
+  "id": "io.github.nyabia.server-status",
+  "name": "관리자 위젯팩",
+  "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "capabilities": ["admin-node-load"],
+  "operations": ["admin.node-load/v1"],
+  "webapp": { "widgets": [{ "id": "fleet", "label": "서버 상태", "module": "fleet.json" }] }
+}

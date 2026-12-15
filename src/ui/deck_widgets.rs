@@ -1,5 +1,5 @@
 use super::{
-    shared::{NotificationUnreadDot, NOTIFICATION_UNREAD_DESCRIPTION},
+    shared::{NotificationNavIcon, NOTIFICATION_UNREAD_DESCRIPTION},
     AppState, Route,
 };
 use crate::extensions::{DeckWidget, WidgetDestination, WidgetModule, WidgetValue};
@@ -7,6 +7,7 @@ use chrono::{Datelike, NaiveDate};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
+mod status;
 mod surface;
 mod weather;
 use surface::{prepare_clock, text_row, use_surface};
@@ -16,17 +17,21 @@ pub(crate) use weather::{WeatherBackdrop, WeatherScope};
 #[component]
 pub(super) fn WidgetView(widget: DeckWidget) -> Element {
     let key = format!("{}@{}", widget.id, widget.digest);
-    rsx! { ModuleView { key: "{key}", module: Rc::new(widget.module) } }
+    rsx! { ModuleView { key: "{key}", module: Rc::new(widget.module), digest: widget.digest } }
 }
 
 #[component]
-fn ModuleView(module: Rc<WidgetModule>) -> Element {
-    let state = use_context::<AppState>();
+fn ModuleView(module: Rc<WidgetModule>, digest: String) -> Element {
     use_surface(module, prepare_clock, |module, sample| {
         let mut times = sample.times.iter();
+        let groups = module.rows.chunk_by(|left, right| {
+            matches!(left.value, WidgetValue::Shortcut { .. })
+                && matches!(right.value, WidgetValue::Shortcut { .. })
+        });
         rsx! {
-            for row in &module.rows {
+            for rows in groups {
                 {
+                    let row = &rows[0];
                     match &row.value {
                         WidgetValue::Text { text } => text_row(row.style, text),
                         WidgetValue::LocalTime { .. } => text_row(row.style, times.next().map_or("", String::as_str)),
@@ -36,13 +41,13 @@ fn ModuleView(module: Rc<WidgetModule>) -> Element {
                             }
                         },
                         WidgetValue::Weather {} => rsx! { weather::WeatherRow {} },
-                        WidgetValue::Shortcut { label, destination } => {
-                            let unread = *destination == WidgetDestination::Notifications && (state.unread_notifications)();
-                            rsx! {
-                                Link { to: shortcut_route(*destination), class: "button deck-widget-shortcut",
-                                    aria_describedby: unread.then_some(NOTIFICATION_UNREAD_DESCRIPTION),
-                                    "{label}"
-                                    if unread { NotificationUnreadDot {} }
+                        WidgetValue::ServerStatus {} => rsx! { status::ServerStatus { digest: digest.clone() } },
+                        WidgetValue::Shortcut { .. } => rsx! {
+                            div { class: "deck-widget-shortcuts",
+                                for row in rows {
+                                    if let WidgetValue::Shortcut { label, destination } = &row.value {
+                                        Shortcut { label: label.clone(), destination: *destination }
+                                    }
                                 }
                             }
                         },
@@ -51,6 +56,23 @@ fn ModuleView(module: Rc<WidgetModule>) -> Element {
             }
         }
     })
+}
+
+#[component]
+fn Shortcut(label: String, destination: WidgetDestination) -> Element {
+    let state = use_context::<AppState>();
+    let unread = destination == WidgetDestination::Notifications && (state.unread_notifications)();
+    rsx! {
+        Link { to: shortcut_route(destination), class: "icon-button deck-widget-shortcut",
+            aria_label: &label, title: &label,
+            aria_describedby: unread.then_some(NOTIFICATION_UNREAD_DESCRIPTION),
+            match destination {
+                WidgetDestination::Search => rsx! { span { aria_hidden: "true", lucide_dioxus::Search {} } },
+                WidgetDestination::Bookmarks => rsx! { span { aria_hidden: "true", lucide_dioxus::Bookmark {} } },
+                WidgetDestination::Notifications => rsx! { NotificationNavIcon { unread, lucide_dioxus::Bell {} } },
+            }
+        }
+    }
 }
 
 fn shortcut_route(destination: WidgetDestination) -> Route {

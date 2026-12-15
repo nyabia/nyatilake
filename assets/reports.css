@@ -1,10 +1,41 @@
-.report-disclosure { margin-block: .6rem; min-width: 0; }
-.report-disclosure summary { cursor: pointer; padding: .45rem .65rem; }
-.report-form { display: grid; gap: .6rem; padding: .65rem; min-width: 0; }
+.profile-more-trigger svg { width: 1rem; height: 1rem; }
+.report-form { display: grid; gap: .75rem; padding: 1rem; min-width: 0; }
 .report-form label { display: grid; gap: .35rem; }
-.report-form textarea { box-sizing: border-box; width: 100%; min-height: 6rem; resize: vertical; }
+.report-form textarea { box-sizing: border-box; width: 100%; min-height: 7rem; resize: vertical; }
 .report-form p { margin: 0; }
-.note-more-popover .report-form { width: min(20rem, 75vw); }
+.report-target { color: var(--muted); font-size: .9rem; }
+.report-dialog {
+  position: fixed;
+  inset: 0;
+  inline-size: min(30rem, calc(100% - 2rem));
+  max-inline-size: none;
+  max-block-size: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-dialog);
+}
+.report-dialog::backdrop { background: var(--overlay); }
+.report-dialog-heading {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .375rem .875rem .375rem 1rem;
+  border-block-end: 1px solid var(--border);
+  background: var(--surface);
+}
+.report-dialog-heading h2 { margin: 0; font-size: 1.125rem; line-height: 1.3; }
+.report-dialog-close { flex: none; inline-size: max(44px, 2.25rem); block-size: max(44px, 2.25rem); }
+html:has(.report-dialog:modal) { overflow: hidden; }
 .reports-admin select { margin-inline-start: .5rem; }
 .report-list { list-style: none; margin: 1rem 0; padding: 0; }
 .report-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding-block: .4rem; }

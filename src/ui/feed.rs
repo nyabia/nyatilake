@@ -2,13 +2,12 @@ use super::{
     areas::InlineComposer,
     composer::publishing::{use_publication_origin, use_publish_feed, TransferStatus},
     i18n::{view_reply_count, Message},
-    note_navigation::{
-        card_body_clicked, profile_link, use_note_link, Column, NoteLink, NotePlacement,
-    },
+    note_navigation::{profile_link, use_note_link, CardPress, Column, NoteLink, NotePlacement},
     shared::*,
     AppState, Route,
 };
 mod note_menu;
+mod notification_stream;
 mod reaction_people;
 use crate::{
     api,
@@ -25,6 +24,7 @@ use dioxus::prelude::*;
 use lucide_dioxus::*;
 pub(super) use note_menu::NoteMenu;
 use note_menu::NoteMenuItem;
+use notification_stream::{use_stream, use_viewport, Load};
 pub(super) use reaction_people::{reaction_people_id, ReactionPeople};
 use std::{cell::Cell, rc::Rc};
 
@@ -203,6 +203,7 @@ fn InteractiveNoteCard(
         });
     });
 
+    let mut press = use_signal(CardPress::default);
     if deleted() || state.deleted_notes.read().contains(&id) {
         return rsx! { div { class: "deleted-note", "삭제된 글입니다." } };
     }
@@ -215,7 +216,10 @@ fn InteractiveNoteCard(
     rsx! {
         article { class: if app_card && !expanded { "note-card app-note-card" } else { "note-card" }, "data-note-id": "{note.id}",
             "data-timeline-entry": timeline_entry, tabindex: tab_index,
-            onclick: move |event| { if app_card && !expanded && card_body_clicked(&event) { open_note.call(event); } },
+            onpointerdown: move |event| press.set(CardPress::start(&event)),
+            onclick: move |event| {
+                if app_card && !expanded && press.peek().opens_note(&event) { open_note.call(event); }
+            },
             if let Some(actor) = renote_actor { RenoteAttribution { actor } }
             if !thread_card {
                 if let Some(parent) = &note.reply_parent { ReplyParentContext { note: parent.clone() } }
@@ -838,22 +842,45 @@ fn MeasuredPage(notes: Vec<Note>, global: bool, on_height: EventHandler<f64>) ->
 }
 
 #[component]
+fn NotificationRows(page: Signal<Option<NotificationPage>>) -> Element {
+    let current = page.read();
+    rsx! {
+        if let Some(current) = current.as_ref() {
+            for item in &current.items {
+                NotificationRow { key: "{item.id}", item: item.clone(), page }
+            }
+        }
+    }
+}
+
+#[component]
 pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Element {
+    let shown = active && shown;
     let (mount_scroll, scroll) = use_feed_scroll(shown);
+    let (viewport, mount_viewport) = use_viewport();
     let state = use_context::<AppState>();
     let origin = use_publication_origin();
     let mut requests_before = use_signal(|| None::<String>);
-
-    let mut requests = use_resource(use_reactive((&active,), move |(active,)| {
-        let before = requests_before();
-        (state.incoming)();
-        (state.follow_requests_incoming)();
+    let visible = shown && (state.interactive)() && viewport.foreground();
+    let mut requests = use_resource(use_reactive((&visible,), move |(visible,)| {
+        let query = visible.then(|| {
+            (state.incoming)();
+            (state.follow_requests_incoming)();
+            (requests_before(), (state.viewer_revision)())
+        });
         async move {
-            if active {
-                api::relationships::follow_requests(before).await
-            } else {
-                std::future::pending().await
+            let Some((before, viewer)) = query else {
+                return std::future::pending().await;
+            };
+            let result = api::relationships::follow_requests(before).await;
+            if viewer != *state.viewer_revision.peek() {
+                return std::future::pending().await;
             }
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            if let Err(error) = &result {
+                state.expire_session(viewer, error);
+            }
+            result
         }
     }));
 
@@ -865,12 +892,21 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
         }
         reviewing.set(true);
         review_error.set(None);
+        let viewer = *state.viewer_revision.peek();
         spawn(async move {
-            if let Err(err) = api::relationships::respond_follow_request(request_id, approve).await
-            {
-                review_error.set(Some(err.to_string()));
+            let result = api::relationships::respond_follow_request(request_id, approve).await;
+            if viewer != *state.viewer_revision.peek() {
+                return;
             }
-            requests.restart();
+            if let Err(err) = result {
+                #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                if state.expire_session(viewer, &err) {
+                    return;
+                }
+                review_error.set(Some(err.to_string()));
+            } else {
+                requests.restart();
+            }
             reviewing.set(false);
         });
     });
@@ -878,76 +914,104 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
     let request_page = requests();
     let no_requests = matches!(&request_page, Some(Ok(page)) if page.items.is_empty());
 
-    let mut data = use_signal(|| None::<NotificationPage>);
-    let mut busy = use_signal(|| false);
-    let mut error = use_signal(|| None::<String>);
     let mut marking_read = use_signal(|| false);
+    let mut mark_error = use_signal(|| None::<String>);
+    let (stream, mut data, fetch) = use_stream(viewport, scroll.clone(), shown, marking_read);
     let mark_read = use_callback(move |()| {
-        if *marking_read.peek() {
+        if *marking_read.peek() || stream.peek().loading.is_some() {
             return;
         }
+        let Some(viewer_id) = state
+            .account
+            .peek()
+            .as_ref()
+            .map(|account| account.id.clone())
+        else {
+            return;
+        };
         marking_read.set(true);
-        error.set(None);
+        mark_error.set(None);
         let viewer = *state.viewer_revision.peek();
         let mut state = state;
         spawn(async move {
-            let result = api::notifications::read_notifications().await;
-            if viewer == *state.viewer_revision.peek() {
-                match result {
-                    Ok(()) => state.notifications_incoming += 1,
-                    Err(err) => error.set(Some(err.to_string())),
+            let result = api::notifications::read_notifications(Some(viewer_id)).await;
+            if viewer != *state.viewer_revision.peek() {
+                return;
+            }
+            match result {
+                Ok(()) => {
+                    if let Some(page) = &mut *data.write() {
+                        for item in &mut page.items {
+                            item.read = true;
+                        }
+                    }
+                    state.notifications_incoming += 1;
+                }
+                Err(err) => {
+                    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                    if state.expire_session(viewer, &err) {
+                        return;
+                    }
+                    mark_error.set(Some(err.to_string()));
                 }
             }
             marking_read.set(false);
         });
     });
 
-    let mut seen = use_signal(|| ((state.incoming)(), (state.notifications_incoming)()));
-    let mut current_before = use_signal(|| None::<String>);
-
-    let fetch = use_callback(move |before: Option<String>| {
-        if busy() {
-            return;
-        }
-        busy.set(true);
-        error.set(None);
-        let version = ((state.incoming)(), (state.notifications_incoming)());
-        spawn(async move {
-            match api::notifications::notifications(before.clone()).await {
-                Ok(page) => {
-                    data.set(Some(page));
-                    seen.set(version);
-                    current_before.set(before);
-                }
-                Err(err) => error.set(Some(err.to_string())),
-            }
-            busy.set(false);
-        });
+    let measure_scroll = scroll.clone();
+    let measure_content = scroll.clone();
+    let recent_scroll = scroll.clone();
+    let recent = use_callback(move |()| {
+        viewport.jump_to_top(&recent_scroll);
+        fetch.call(Load::Recent);
     });
 
-    use_effect(use_reactive((&active,), move |(active,)| {
-        if active && !busy() && error().is_none() {
-            let version = ((state.incoming)(), (state.notifications_incoming)());
-            if data.peek().is_none() || seen() != version {
-                fetch.call(current_before.peek().clone());
-            }
-        }
-    }));
-
+    let notification_stream = stream.read();
     let notification_page = data.read();
+    let loading = notification_stream.loading;
+    let busy = loading.is_some() || marking_read();
     let scope = current_scope_id().0;
     rsx! {
-        section { class: if active { "feed-column notification-column" } else { "feed-column hidden-column" },
+        section { class: if active { "feed-column notification-column" } else { "feed-column hidden-column" }, aria_label: Column::Notifications.label(),
             if shown && standalone {
                 header { class: "column-heading",
                     ColumnTitle { label: Column::Notifications.label(), notifications: true, Bell {} }
                     ColumnInfo { label: Column::Notifications.label(), kind: ColumnInfoKind::Feed(Column::Notifications) }
                 }
             }
-            div { class: "feed-scroll", onmounted: mount_scroll,
-                onscroll: move |event| { scroll.observe(event.scroll_top()); },
+            div { class: "feed-scroll", tabindex: "0", onmounted: move |event| {
+                    mount_scroll.call(event.clone());
+                    mount_viewport.call(event);
+                },
+                onscroll: move |event| {
+                    if scroll.observe(event.scroll_top()) { viewport.observe(&scroll); }
+                },
+                onresize: move |_| viewport.observe(&measure_scroll),
+                div { class: "notification-stream-content", onresize: move |_| viewport.observe(&measure_content),
+                if shown { TransferStatus { origin } }
 
-                if shown { TransferStatus { origin: origin } }
+                div { class: "notification-controls",
+                    button { class: "text-button", r#type: "button", disabled: !visible || busy,
+                        onclick: move |_| recent.call(()),
+                        if loading == Some(Load::Recent) && notification_page.is_some() {
+                            LoaderCircle { class: "loading-icon" }
+                        } else { RefreshCw {} }
+                        {Message::NotificationRecent.text()}
+                    }
+                    if (state.unread_notifications)() {
+                        button { class: "text-button", r#type: "button", disabled: !visible || busy, onclick: move |_| mark_read.call(()),
+                            CheckCheck {} {Message::NotificationMarkAll.text()}
+                        }
+                    }
+                }
+                if let Some(message) = mark_error() { ErrorNotice { message } }
+                if notification_stream.recent_failure.is_some() {
+                    ErrorNotice { message: Message::NotificationRecentFailed.text() }
+                    button { class: "button retry-button", r#type: "button", disabled: !visible || busy,
+                        onclick: move |_| recent.call(()), {Message::NotificationRetry.text()}
+                    }
+                }
                 if let Some(message) = review_error() { ErrorNotice { message } }
                 if requests_before().is_some() { button { class: "load-more", onclick: move |_| requests_before.set(None), ArrowUp {} "최근 팔로우 신청으로" } }
 
@@ -978,24 +1042,24 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
                     None => rsx! {},
                 }
 
-                if current_before().is_some() { button { class: "load-more", onclick: move |_| fetch.call(None), ArrowUp {} "최근 알림으로" } }
-                if let Some(message) = error() {
-                    ErrorNotice { message }
-                    button { class: "button retry-button", onclick: move |_| fetch.call(current_before.peek().clone()), "다시 시도" }
-                }
-
-                if (state.unread_notifications)() {
-                    button { class: "mark-read", disabled: marking_read(), onclick: move |_| mark_read.call(()),
-                        CheckCheck {} "모두 읽음으로 표시"
-                    }
-                }
+                if loading == Some(Load::Recent) && notification_page.is_none() { Loading {} }
                 if let Some(page) = notification_page.as_ref() {
-                    if page.items.is_empty() && no_requests { EmptyState { kind: "notifications", title: "알림이 없어요", description: "답글, 리노트, 리액션, 새 팔로우가 여기에 표시돼요." } }
-                    for item in &page.items {
-                        NotificationRow { key: "{item.id}", item: item.clone(), page: data }
+                    if page.items.is_empty() && page.next_cursor.is_none() && no_requests && loading.is_none() {
+                        EmptyState { kind: "notifications", title: Message::NotificationEmpty.text(), description: Message::NotificationEmptyDescription.text() }
                     }
-                    if let Some(cursor) = page.next_cursor.clone() { button { class: "load-more", disabled: busy(), onclick: move |_| fetch.call(Some(cursor.clone())), "이전 알림", ArrowDown {} } }
-                } else if busy() { Loading {} }
+                    NotificationRows { page: data }
+                    if notification_stream.earlier_failed {
+                        ErrorNotice { message: Message::NotificationEarlierFailed.text() }
+                    }
+                    if page.next_cursor.is_some() {
+                        if loading == Some(Load::Earlier) { Loading {} }
+                        button { class: "load-more", r#type: "button", aria_disabled: !visible || busy, onclick: move |_| fetch.call(Load::Earlier),
+                            if notification_stream.earlier_failed { {Message::NotificationRetry.text()} }
+                            else { {Message::NotificationEarlier.text()} ArrowDown {} }
+                        }
+                    }
+                }
+                }
             }
         }
     }
@@ -1040,6 +1104,7 @@ fn BasicNotification(item: Notification, excerpt: Option<(String, NotificationNo
         .unwrap_or_default();
     let (_, open_note) = use_note_link(id, public_id);
     let readable = excerpt.is_some();
+    let mut press = use_signal(CardPress::default);
     let reaction = item.reaction.map(|emoji| {
         let label = emoji.clone();
         let by = format!("@{}", item.actor.handle());
@@ -1050,6 +1115,7 @@ fn BasicNotification(item: Notification, excerpt: Option<(String, NotificationNo
                 crate::mfm_view::EmojiBubble {
                     label,
                     by,
+                    review_key: emoji.strip_prefix(':').and_then(|key| key.strip_suffix(':')).map(str::to_owned),
                     glyph,
                     ReactionLabel { emoji, icon_url }
                 }
@@ -1064,8 +1130,9 @@ fn BasicNotification(item: Notification, excerpt: Option<(String, NotificationNo
                 (true, false) => "notification",
                 (false, false) => "notification unread",
             },
+            onpointerdown: move |event| press.set(CardPress::start(&event)),
             onclick: move |event| {
-                if readable && card_body_clicked(&event) { open_note.call(event); }
+                if readable && press.peek().opens_note(&event) { open_note.call(event); }
             },
             NotificationContents { actor: item.actor, action: notification_action(&item.kind), unread: !item.read, created_at: item.created_at,
                 if let Some(welcome) = item.welcome.filter(|text| !text.trim().is_empty()) {

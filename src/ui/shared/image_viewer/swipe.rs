@@ -10,6 +10,9 @@ enum Axis {
     Vertical,
 }
 
+const DRAG_SLOP: f64 = 8.0;
+const SWIPE_DISTANCE: f64 = 72.0;
+
 fn dominant_axis(dx: f64, dy: f64, distance: f64) -> Option<Axis> {
     let (x, y) = (dx.abs(), dy.abs());
     if y >= distance && y >= 1.35 * x {
@@ -26,6 +29,7 @@ struct Contact {
     x: f64,
     y: f64,
     axis: Option<Axis>,
+    offset: f64,
 }
 
 #[derive(Default)]
@@ -42,6 +46,7 @@ impl Swipe {
                 x,
                 y,
                 axis: None,
+                offset: 0.0,
             }),
             suppress_click: false,
         };
@@ -50,8 +55,33 @@ impl Swipe {
     pub(super) fn track(&mut self, id: i32, x: f64, y: f64) {
         if let Some(contact) = self.contact.as_mut().filter(|contact| contact.id == id) {
             let (dx, dy) = (x - contact.x, y - contact.y);
-            self.suppress_click |= dx.abs().max(dy.abs()) >= 10.0;
-            contact.axis = contact.axis.or_else(|| dominant_axis(dx, dy, 16.0));
+            self.suppress_click |= dx.abs().max(dy.abs()) >= DRAG_SLOP;
+            contact.axis = contact.axis.or_else(|| dominant_axis(dx, dy, DRAG_SLOP));
+            contact.offset = match contact.axis {
+                Some(Axis::Vertical) => dy,
+                Some(Axis::Horizontal) => dx,
+                None => 0.0,
+            };
+        }
+    }
+
+    pub(super) fn tracking(&self, id: i32) -> bool {
+        self.contact
+            .as_ref()
+            .is_some_and(|contact| contact.id == id)
+    }
+
+    pub(super) fn offset(&self, previous: bool, next: bool) -> (f64, f64) {
+        let Some(contact) = &self.contact else {
+            return (0.0, 0.0);
+        };
+        let d = contact.offset;
+        match contact.axis {
+            Some(Axis::Vertical) => (0.0, d),
+            Some(Axis::Horizontal) if (d > 0.0 && previous) || (d < 0.0 && next) => (d, 0.0),
+            // At either end, give some resistance instead of promising another slide.
+            Some(Axis::Horizontal) => (d / (3.0 + d.abs() / SWIPE_DISTANCE), 0.0),
+            None => (0.0, 0.0),
         }
     }
 
@@ -62,7 +92,7 @@ impl Swipe {
         self.track(id, x, y);
         let contact = self.contact.take()?;
         let (dx, dy) = (x - contact.x, y - contact.y);
-        let axis = dominant_axis(dx, dy, 72.0)?;
+        let axis = dominant_axis(dx, dy, SWIPE_DISTANCE)?;
         if contact.axis != Some(axis) {
             return None;
         }
@@ -77,11 +107,7 @@ impl Swipe {
     }
 
     pub(super) fn cancel(&mut self, id: i32) {
-        if self
-            .contact
-            .as_ref()
-            .is_some_and(|contact| contact.id == id)
-        {
+        if self.tracking(id) {
             self.interrupt();
         }
     }
@@ -111,6 +137,26 @@ mod tests {
         swipe.track(4, 50.0, 2.0);
         assert_eq!(swipe.finish(4, 15.0, 150.0), None);
         assert!(swipe.suppress_click);
+    }
+
+    #[test]
+    fn drag_follows_one_axis_and_releases_back_at_gallery_edges() {
+        let mut swipe = Swipe::default();
+        swipe.start(1, 40.0, 40.0);
+        swipe.track(1, 42.0, 16.0);
+        assert_eq!(swipe.offset(true, true), (0.0, -24.0));
+        assert_eq!(swipe.finish(1, 42.0, 16.0), None);
+        assert_eq!(swipe.offset(true, true), (0.0, 0.0));
+
+        for dx in [-120.0, 120.0] {
+            swipe.start(1, 0.0, 0.0);
+            swipe.track(1, dx, 2.0);
+            assert_eq!(swipe.offset(dx > 0.0, dx < 0.0), (dx, 0.0));
+            let (resisted, _) = swipe.offset(dx < 0.0, dx > 0.0);
+            assert!(resisted.abs() < dx.abs() && resisted.signum() == dx.signum());
+            swipe.cancel(1);
+            assert_eq!(swipe.offset(true, true), (0.0, 0.0));
+        }
     }
 
     #[test]

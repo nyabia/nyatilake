@@ -22,7 +22,7 @@ pub(super) struct PageKey {
 pub(super) enum Load<T> {
     Loading,
     Ready(T),
-    Failed(String),
+    Failed(Rc<str>),
 }
 
 impl<T> PartialEq for Load<Rc<T>> {
@@ -51,6 +51,14 @@ impl<T> Entry<T> {
         }
     }
 
+    fn idle(&self) -> bool {
+        match &self.value {
+            Load::Loading => false,
+            Load::Ready(page) => Rc::strong_count(page) == 1,
+            Load::Failed(message) => Rc::strong_count(message) == 1,
+        }
+    }
+
     fn reusable(&self, refresh: bool) -> bool {
         matches!(self.value, Load::Loading) || (!refresh && now_ms() - self.loaded_at < TTL_MS)
     }
@@ -58,7 +66,7 @@ impl<T> Entry<T> {
     fn finish(&mut self, result: Result<T, ServerFnError>) {
         self.value = match result {
             Ok(data) => Load::Ready(Rc::new(data)),
-            Err(error) => Load::Failed(error.to_string()),
+            Err(error) => Load::Failed(error.to_string().into()),
         };
         self.loaded_at = now_ms();
     }
@@ -140,15 +148,19 @@ pub(super) fn load_page(mut cache: Signal<EmojiCatalogCache>, key: PageKey, refr
     }
     let request = {
         let mut data = cache.write();
-        if data.pages.len() >= MAX_CACHED_PAGES && !data.pages.contains_key(&key) {
-            if let Some(oldest) = data
+        // Mounted page memos hold their own Rc. Evicting one would immediately
+        // refetch it and evict another open group in a large picker.
+        while data.pages.len() >= MAX_CACHED_PAGES {
+            let Some(oldest) = data
                 .pages
                 .iter()
+                .filter(|(_, entry)| entry.idle())
                 .min_by_key(|(_, entry)| entry.request)
                 .map(|(key, _)| key.clone())
-            {
-                data.pages.remove(&oldest);
-            }
+            else {
+                break;
+            };
+            data.pages.remove(&oldest);
         }
 
         data.request += 1;

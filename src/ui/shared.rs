@@ -395,6 +395,7 @@ pub(super) fn available_renote_target(note: &Note, state: AppState) -> Option<&N
 #[component]
 pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
     let state = use_context::<AppState>();
+    let mut show_results = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
 
@@ -429,6 +430,7 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
         && (poll.multiple || !has_voted)
         && poll.choices.iter().any(|choice| !choice.mine);
 
+    let choosing = can_vote && (poll.totals_hidden || !show_results());
     let votes: i64 = poll
         .choices
         .iter()
@@ -436,13 +438,13 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
         .sum();
     rsx! {
         section { class: "note-poll", aria_label: "투표",
-            div { class: if can_vote { "poll-meta" } else { "poll-meta after-results" },
+            div { class: "poll-meta",
                 span { class: "poll-choice-line",
                     span {
                         strong { "투표" }
                         if poll.multiple { " · 복수 선택" }
                     }
-                    if !can_vote && !poll.totals_hidden {
+                    if !poll.totals_hidden {
                         span { class: "poll-result-total", role: "status", "총 {votes}표" }
                     }
                 }
@@ -453,7 +455,7 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
                     } else if poll.closed { "마감" } else { "마감 없음" }
                 }
             }
-            if can_vote {
+            if choosing {
                 div { class: "poll-choices", role: "group", aria_label: "투표 선택지", aria_busy: busy(),
                     for (i, choice) in poll.choices.iter().enumerate() {
                         button { key: "{i}", r#type: "button", class: "button button-secondary poll-choice",
@@ -476,12 +478,15 @@ pub fn NotePollView(note_id: String, poll: NotePoll, remote: bool) -> Element {
                     }
                 }
                 p { class: "poll-status", "원격 서버가 아직 집계를 공개하지 않았습니다." }
-            } else if can_vote {
-                Disclosure { class: "poll-disclosure", label: "결과 보기 · {votes}표", expanded_label: "결과 접기 · {votes}표",
-                    {poll_results(&poll.choices, votes)}
-                }
-            } else {
+            } else if !choosing {
                 {poll_results(&poll.choices, votes)}
+            }
+            if can_vote && !poll.totals_hidden {
+                button { class: "text-button poll-mode-toggle", r#type: "button", disabled: busy(),
+                    onclick: move |_| show_results.toggle(),
+                    if choosing { {super::i18n::Message::PollResults.text()} }
+                    else { {super::i18n::Message::PollBackToVote.text()} }
+                }
             }
             if remote && !poll.closed && has_voted {
                 p { class: "poll-status", "집계는 원격 서버가 결과를 보내면 갱신됩니다." }

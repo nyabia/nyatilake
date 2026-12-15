@@ -12,6 +12,8 @@ pub(crate) use operations::OperationsPoint;
 pub(crate) mod avatar_decorations;
 mod deck_widgets;
 pub use deck_widgets::DeckWidget;
+#[cfg(feature = "server")]
+pub(crate) use deck_widgets::{is_server_status_widget, SERVER_STATUS_PACK};
 pub(crate) use deck_widgets::{WidgetDestination, WidgetModule, WidgetStyle, WidgetValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

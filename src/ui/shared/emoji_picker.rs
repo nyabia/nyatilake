@@ -9,7 +9,10 @@ pub(in crate::ui) use cache::EmojiCatalogCache;
 use cache::{load_groups, Load};
 use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
-use groups::{browse_groups, category_footer, personal_group, scroll_to_group, Choices};
+use groups::{
+    browse_groups, category_footer, has_category, personal_group, scroll_to_group, CategoryAction,
+    Choices,
+};
 use lucide_dioxus::{FaceSlightlySmiling, Pin, X};
 use pages::{load_status, SearchResults};
 use preferences::PickerPreferences;
@@ -100,9 +103,26 @@ pub(in crate::ui) fn EmojiCatalog(
     let scope = current_scope_id().0;
     let catalog_id = format!("emoji-catalog-{scope}");
 
-    let select_category = use_callback(move |key: Option<String>| {
-        scroll_target.set(key.clone());
-        category.set(key);
+    let select_category = use_callback(move |action: CategoryAction| {
+        if preferences.peek().owner != *owner.peek() {
+            return;
+        }
+        let key = match action {
+            CategoryAction::Toggle(key) if preferences.peek().expanded.contains(&key) => {
+                preferences.write().set_expanded(&key, false);
+                if category.peek().as_ref() == Some(&key) {
+                    category.set(None);
+                }
+                return;
+            }
+            CategoryAction::Toggle(key) => key,
+            CategoryAction::Navigate(key) => {
+                scroll_target.set(Some(key.clone()));
+                key
+            }
+        };
+        preferences.write().set_expanded(&key, true);
+        category.set(Some(key));
     });
     use_effect(move || {
         if let Some(group) = scroll_target() {
@@ -111,11 +131,22 @@ pub(in crate::ui) fn EmojiCatalog(
         }
     });
 
+    let index = use_memo(move || cache.read().groups());
     use_effect(move || {
         let owner = owner();
         if preferences.peek().owner != owner {
             preferences.set(PickerPreferences::load(owner));
             editing.set(false);
+            category.set(None);
+            scroll_target.set(None);
+        }
+        // Only the full, successful index can invalidate saved categories.
+        if let Some(Load::Ready(local)) = index() {
+            let valid = |key: &str| has_category(&local, key);
+            preferences.write().retain_categories(valid);
+            if category.peek().as_deref().is_some_and(|key| !valid(key)) {
+                category.set(None);
+            }
         }
     });
 
@@ -165,7 +196,6 @@ pub(in crate::ui) fn EmojiCatalog(
         }
     });
 
-    let index = use_memo(move || cache.read().groups());
     let index = index();
     let local = match &index {
         Some(Load::Ready(groups)) => groups.as_slice(),
@@ -245,7 +275,9 @@ pub(in crate::ui) fn EmojiCatalog(
                     Some(Load::Failed(message)) => load_status(Some(message), disabled, move |_| load_groups(cache, true)),
                     _ => load_status(None, disabled, move |_| load_groups(cache, true)),
                 }
-                {browse_groups(scope, local, category, select_category, choices)}
+                if ready {
+                    {browse_groups(scope, local, &preferences.expanded, select_category, choices)}
+                }
             } else {
                 SearchResults { key: "{query}", query: query(), choices, search_field }
             }

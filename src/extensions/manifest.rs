@@ -1,4 +1,7 @@
-use super::{label, supported_editor, AttachmentAction, PropertyCondition, PropertyKind};
+use super::{
+    label, supported_editor, AttachmentAction, OperationsPoint, PropertyCondition, PropertyKind,
+    SERVER_STATUS_PACK,
+};
 use anyhow::{bail, ensure, Context};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -162,6 +165,15 @@ impl Manifest {
         self.webapp.as_ref()?.actions.first()
     }
 
+    pub(crate) fn grants_deck_widgets(&self) -> bool {
+        if self.id == SERVER_STATUS_PACK {
+            let point = OperationsPoint::NodeLoad;
+            self.grants(point.capability()) && self.operations.contains(&point)
+        } else {
+            self.grants(DECK_WIDGET)
+        }
+    }
+
     fn validate(&self) -> anyhow::Result<()> {
         ensure!(self.manifest_version == 1, "unsupported manifest_version");
         ensure!(package_id(&self.id), "expected a lowercase reverse-DNS ID");
@@ -225,6 +237,14 @@ impl Manifest {
             ensure!(
                 points.insert(point) && self.grants(point.capability()),
                 "duplicate operations point or missing capability"
+            );
+        }
+        if self.id == SERVER_STATUS_PACK {
+            ensure!(
+                !self.grants(DECK_WIDGET)
+                    && self.grants_deck_widgets()
+                    && self.webapp.as_ref().is_some_and(|web| !web.widgets.is_empty()),
+                "the server-status pack requires the node load point instead of the member deck-widget capability"
             );
         }
 
@@ -362,7 +382,7 @@ impl Manifest {
             "at most eight widgets are supported per package"
         );
         ensure!(
-            widgets.is_empty() || self.grants(DECK_WIDGET),
+            widgets.is_empty() || self.grants_deck_widgets(),
             "deck widgets require the deck-widget capability"
         );
         let mut ids = HashSet::new();

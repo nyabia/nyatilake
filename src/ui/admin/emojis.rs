@@ -29,6 +29,23 @@ pub(super) struct EmojiQuery {
     tab: Section,
     q: String,
     group: String,
+    selected: String,
+}
+
+pub(crate) fn emoji_review_route(key: &str) -> Option<Route> {
+    let choice = catalog::Choice::parse(key)?;
+    Some(
+        EmojiQuery {
+            tab: if choice.host.is_some() {
+                Section::Remote
+            } else {
+                Section::Local
+            },
+            selected: key.to_owned(),
+            ..Default::default()
+        }
+        .route(),
+    )
 }
 
 impl EmojiQuery {
@@ -43,6 +60,7 @@ impl EmojiQuery {
                 }
             }
             "q" => self.q = search_term(value),
+            "emoji" if catalog::Choice::parse(value).is_some() => self.selected = value.to_owned(),
             "group"
                 if value == "u"
                     || value
@@ -56,6 +74,11 @@ impl EmojiQuery {
     }
 
     pub(super) fn normalize(&mut self) {
+        if !matches!(self.tab, Section::Local | Section::Remote)
+            || (self.tab == Section::Remote) != self.selected.contains('@')
+        {
+            self.selected.clear();
+        }
         if self.tab != Section::Local {
             self.group.clear();
         }
@@ -64,14 +87,30 @@ impl EmojiQuery {
         }
     }
 
-    pub(super) fn fields(&self) -> [&str; 3] {
+    pub(super) fn fields(&self) -> [&str; 4] {
         let tab = match self.tab {
             Section::Local => "",
             Section::Remote => "remote",
             Section::Upload => "upload",
             Section::Manual => "manual",
         };
-        [tab, &self.q, &self.group]
+        [tab, &self.q, &self.group, &self.selected]
+    }
+
+    fn list_route(&self) -> Route {
+        Self {
+            selected: String::new(),
+            ..self.clone()
+        }
+        .route()
+    }
+
+    fn select(&self, selected: String) -> Route {
+        Self {
+            selected,
+            ..self.clone()
+        }
+        .route()
     }
 
     fn route(self) -> Route {
@@ -99,7 +138,7 @@ pub(super) fn EmojiAdmin() -> Element {
         Route::Admin { query } => query.emoji,
         _ => EmojiQuery::default(),
     };
-    let view_key = query.clone().route().to_string();
+    let view_key = query.list_route().to_string();
     let busy = use_signal(|| false);
     rsx! {
         nav { class: "query-tabs emoji-admin-nav", aria_label: Message::EmojiCatalog.text(),
@@ -114,7 +153,7 @@ pub(super) fn EmojiAdmin() -> Element {
                         aria_current: (query.tab == target).then_some("page"), {label.text()} }
                 } else {
                     Link { key: "{id}", id, class: "query-tab", aria_current: (query.tab == target).then_some("page"),
-                        to: if query.tab == target { query.clone().route() } else { EmojiQuery { tab: target, ..Default::default() }.route() },
+                        to: if query.tab == target { query.list_route() } else { EmojiQuery { tab: target, ..Default::default() }.route() },
                         {label.text()}
                     }
                 }
@@ -122,7 +161,7 @@ pub(super) fn EmojiAdmin() -> Element {
         }
         match query.tab {
             Section::Local => rsx! { local::LocalCatalog { key: "{view_key}", busy, query } },
-            Section::Remote => rsx! { catalog::Catalog { key: "{view_key}", q: query.q } },
+            Section::Remote => rsx! { catalog::Catalog { key: "{view_key}", query } },
             Section::Upload => rsx! { EmojiRegistration {} },
             Section::Manual => rsx! { EmojiImportForm {} },
         }

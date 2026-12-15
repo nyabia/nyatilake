@@ -17,7 +17,6 @@ use dioxus::prelude::ServerFnError;
 use serde_json::json;
 use std::collections::HashSet;
 
-const DURATION_SECONDS: std::ops::RangeInclusive<i64> = 1..=(10 * 365 * 24 * 60 * 60);
 const EXPIRY_BATCH_SIZE: i64 = 16;
 
 diesel::define_sql_function! {
@@ -33,16 +32,16 @@ pub(super) fn validate(poll: &PollDraft) -> Result<(), ServerFnError> {
     {
         return Err(auth::error(400,"서로 다른 선택지를 2~10개 입력해 주세요. 각 선택지는 앞뒤 공백 없이 50자까지 쓸 수 있어요."));
     }
-    if poll
-        .expires_in_seconds
-        .is_some_and(|seconds| !DURATION_SECONDS.contains(&seconds))
-    {
-        return Err(auth::error(
+    deadline(poll).map(|_| ())
+}
+
+fn deadline(poll: &PollDraft) -> Result<Option<DateTime<Utc>>, ServerFnError> {
+    poll.deadline(Utc::now()).map_err(|_| {
+        auth::error(
             400,
-            "투표 기간은 1초에서 10년까지 설정할 수 있습니다.",
-        ));
-    }
-    Ok(())
+            "투표 기간 또는 마감 시각 중 하나만 지정하고, 1초에서 10년 사이로 설정해 주세요.",
+        )
+    })
 }
 
 pub(super) async fn create(
@@ -50,9 +49,7 @@ pub(super) async fn create(
     id: &str,
     poll: &PollDraft,
 ) -> Result<(), ServerFnError> {
-    let end = poll
-        .expires_in_seconds
-        .map(|s| Utc::now() + chrono::Duration::seconds(s));
+    let end = deadline(poll)?;
     let votes = &[0; PollDraft::MAX_CHOICES][..poll.choices.len()];
     diesel::insert_into(note_polls::table)
         .values((
@@ -326,8 +323,7 @@ mod tests {
 
         let draft = PollDraft {
             choices: ["one", "two", "three"].map(str::to_owned).into(),
-            multiple: false,
-            expires_in_seconds: None,
+            ..Default::default()
         };
         create(&mut conn, "poll_note", &draft).await.unwrap();
         let poll = note_polls::table.find("poll_note");
@@ -411,8 +407,7 @@ mod tests {
             .unwrap();
         let draft = PollDraft {
             choices: ["one", "two"].map(str::to_owned).into(),
-            multiple: false,
-            expires_in_seconds: None,
+            ..Default::default()
         };
         for id in ids {
             create(&mut locker, id, &draft).await.unwrap();

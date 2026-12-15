@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "server")]
+pub(crate) const SERVER_STATUS_PACK: &str = "io.github.nyabia.server-status";
+
+#[cfg(feature = "server")]
+pub(crate) fn is_server_status_widget(key: &str) -> bool {
+    key.split_once('/')
+        .is_some_and(|(package, _)| package == SERVER_STATUS_PACK)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckWidget {
     pub id: String,
@@ -55,6 +64,7 @@ pub(crate) enum WidgetValue {
     },
     MonthGrid {},
     Weather {},
+    ServerStatus {},
     Shortcut {
         label: String,
         destination: WidgetDestination,
@@ -102,7 +112,7 @@ impl WidgetModule {
             match &row.value {
                 WidgetValue::Text { text } => ensure!(widget_text(text), "invalid widget text"),
                 WidgetValue::MonthGrid {} => uses_local_date = true,
-                WidgetValue::Weather {} => {}
+                WidgetValue::Weather {} | WidgetValue::ServerStatus {} => {}
                 WidgetValue::Shortcut { label, .. } => {
                     ensure!(widget_text(label), "invalid shortcut label")
                 }

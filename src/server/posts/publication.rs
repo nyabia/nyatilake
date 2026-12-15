@@ -246,9 +246,6 @@ pub(super) async fn create_locked(
             .await?,
         ),
     };
-    if let Some(source) = original {
-        redraft::check_audience(conn, source, input.visibility, audience, &recipients).await?;
-    }
     let (quote, quote_author) = if let Some(target_id) = &input.quote_id {
         if input.reply_to.is_some() || !input.visibility.supports_quotes() {
             return Err(

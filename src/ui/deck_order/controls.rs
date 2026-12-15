@@ -1,8 +1,9 @@
 use super::{
-    kind_icon, kind_key, kind_label, CellEdit, DeckChange, Direction, WidgetPresentation, Widgets,
+    cell, kind_icon, kind_key, kind_label, CellEdit, DeckChange, Direction, WidgetEdit,
+    WidgetPresentation, Widgets,
 };
 use crate::{
-    models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
+    models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth},
     ui::{i18n::Message, shared::popover_open},
 };
 use dioxus::prelude::*;
@@ -10,6 +11,7 @@ use lucide_dioxus::{
     ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronsDownUp, Columns2, MoveHorizontal,
     MoveVertical, Plus, RefreshCw, Ruler, Settings, Trash, X,
 };
+use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq)]
 struct Draft {
@@ -91,12 +93,124 @@ impl Draft {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct WidgetDrafts {
+    drafts: Signal<BTreeMap<String, WidgetDraft>>,
+    pub(super) new_id: Signal<Option<String>>,
+}
+
+impl WidgetDrafts {
+    pub(super) fn use_drafts() -> Self {
+        Self {
+            drafts: use_signal(BTreeMap::new),
+            new_id: use_signal(|| None),
+        }
+    }
+
+    pub(super) fn contains(self, id: &str) -> bool {
+        self.drafts.read().contains_key(id)
+    }
+
+    pub(super) fn start(mut self) {
+        if self.new_id.peek().is_none() {
+            let id = uuid::Uuid::new_v4().to_string();
+            self.open(id.clone(), String::new(), Vec::new(), true, true);
+            self.new_id.set(Some(id));
+        }
+    }
+
+    pub(super) fn open(
+        mut self,
+        id: String,
+        name: String,
+        ids: Vec<String>,
+        focus_name: bool,
+        creating: bool,
+    ) {
+        self.drafts
+            .write()
+            .entry(id)
+            .or_insert_with(|| WidgetDraft {
+                original_name: name.clone(),
+                original_ids: ids.clone(),
+                name,
+                ids,
+                focus_name,
+                creating,
+            });
+    }
+
+    pub(super) fn remove(mut self, id: &str) {
+        self.drafts.write().remove(id);
+        if self.new_id.peek().as_deref() == Some(id) {
+            self.new_id.set(None);
+        }
+    }
+
+    pub(super) fn rebase(mut self, layout: &DeckLayout) {
+        if self.drafts.peek().is_empty() {
+            return;
+        }
+        let names = layout.widget_names(&Message::DeckWidget.text());
+        for (id, draft) in self
+            .drafts
+            .write()
+            .iter_mut()
+            .filter(|(_, draft)| !draft.creating)
+        {
+            let Some(DeckKind::Widgets { widgets, .. }) = cell(layout, id).map(|cell| &cell.kind)
+            else {
+                continue;
+            };
+            draft.rebase(&names[id], widgets);
+        }
+    }
+
+    fn modify(mut self, id: &str, update: impl FnOnce(&mut WidgetDraft)) {
+        if let Some(draft) = self.drafts.write().get_mut(id) {
+            update(draft);
+        }
+    }
+}
+
 struct WidgetDraft {
     name: String,
+    original_name: String,
     ids: Vec<String>,
+    original_ids: Vec<String>,
+    focus_name: bool,
+    creating: bool,
 }
 
 impl WidgetDraft {
+    fn rebase(&mut self, name: &str, widgets: &[String]) {
+        if self.original_name != name {
+            if !self.name_changed() {
+                name.clone_into(&mut self.name);
+            }
+            name.clone_into(&mut self.original_name);
+        }
+        if self.original_ids.as_slice() != widgets {
+            if self.ids == self.original_ids {
+                widgets.clone_into(&mut self.ids);
+            }
+            widgets.clone_into(&mut self.original_ids);
+        }
+    }
+
+    fn name_changed(&self) -> bool {
+        self.name.trim() != self.original_name
+    }
+
+    fn rename_pending(&self, automatic_name: &str) -> bool {
+        self.name_changed()
+            && (!self.name.trim().is_empty() || automatic_name != self.original_name)
+    }
+
+    fn dirty(&self, automatic_name: &str) -> bool {
+        self.rename_pending(automatic_name) || self.ids != self.original_ids
+    }
+
     fn name_error(&self, layout: Option<&DeckLayout>, id: &str) -> Option<Message> {
         let name = self.name.trim();
         if name.is_empty() {
@@ -123,21 +237,66 @@ impl WidgetDraft {
         }
     }
 
-    fn display_name<'a>(&'a self, automatic: &'a str) -> &'a str {
+    fn edit(&self, automatic_name: &str) -> WidgetEdit {
         let name = self.name.trim();
-        if name.is_empty() {
-            automatic
+        let name = || (!name.is_empty()).then(|| name.to_owned());
+        if self.creating {
+            WidgetEdit::Append {
+                name: name(),
+                widgets: self.ids.clone(),
+            }
         } else {
-            name
+            WidgetEdit::Update {
+                name: self.rename_pending(automatic_name).then(name),
+                widgets: (self.ids != self.original_ids).then(|| self.ids.clone()),
+            }
         }
     }
+}
 
-    fn kind(&self) -> DeckKind {
-        let name = self.name.trim();
-        DeckKind::Widgets {
-            name: (!name.is_empty()).then(|| name.to_owned()),
-            widgets: self.ids.clone(),
-        }
+#[cfg(test)]
+mod widget_tests {
+    use super::*;
+
+    #[test]
+    fn a_retained_name_edit_rebases_the_untouched_widget_list() {
+        let mut draft = WidgetDraft {
+            original_name: "기존 이름".into(),
+            name: "  내 이름  ".into(),
+            original_ids: vec!["old:widget".into()],
+            ids: vec!["old:widget".into()],
+            focus_name: true,
+            creating: false,
+        };
+        draft.rebase("다른 이름", &["new:widget".into()]);
+
+        assert!(draft.dirty(""));
+        assert_eq!(draft.ids, ["new:widget"]);
+        assert!(matches!(
+            draft.edit(""),
+            WidgetEdit::Update { name: Some(Some(name)), widgets: None } if name == "내 이름"
+        ));
+    }
+
+    #[test]
+    fn reset_only_emits_a_change_if_the_automatic_name_differs() {
+        let draft = WidgetDraft {
+            original_name: "위젯 2".into(),
+            name: String::new(),
+            original_ids: Vec::new(),
+            ids: Vec::new(),
+            focus_name: true,
+            creating: false,
+        };
+        assert!(!draft.dirty("위젯 2"));
+        assert!(draft.dirty("위젯"));
+        assert!(matches!(
+            draft.edit("위젯"),
+            WidgetEdit::Update {
+                name: Some(None),
+                widgets: None
+            }
+        ));
     }
 }
 
@@ -183,7 +342,7 @@ fn SettingsSearch(label: String, query: Signal<String>, #[props(default)] focus:
     }
 }
 
-fn focus_field(event: MountedEvent) {
+pub(super) fn focus_field(event: MountedEvent) {
     let field = event.data();
     spawn(async move {
         let _ = field.set_focus(true).await;
@@ -355,85 +514,158 @@ pub(super) fn Gear(
     }
 }
 
+#[derive(Clone, Copy)]
+enum WidgetAction {
+    Up(usize),
+    Down(usize),
+    Remove(usize),
+}
+
 #[component]
 pub(super) fn WidgetEditor(
     id: String,
-    saved_name: String,
-    ids: Vec<String>,
-    deck: Signal<Option<SavedDeck>>,
+    body_class: &'static str,
     widgets: Widgets,
-    editable: bool,
-    renaming: bool,
-    on_change: EventHandler<DeckChange>,
-    on_finish: EventHandler<()>,
-    retry_widgets: EventHandler<()>,
+    retry_widgets: Callback<()>,
+    children: Element,
 ) -> Element {
-    let mut draft = use_signal(|| WidgetDraft {
-        name: saved_name.clone(),
-        ids: ids.clone(),
+    let super::DeckSession { sync, change, .. } = use_context::<super::DeckSession>();
+    let drafts = sync.widget_drafts;
+    let mut confirming = use_signal(|| false);
+    let mut cancel = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let restore_cancel = move |_| {
+        confirming.set(false);
+        if let Some(button) = cancel.peek().clone() {
+            spawn(async move {
+                let _ = button.set_focus(true).await;
+            });
+        }
+    };
+    let set_name = use_callback({
+        let id = id.clone();
+        move |name| drafts.modify(&id, |draft| draft.name = name)
     });
-    let mut submitted = use_signal(|| false);
-    let form = draft.read();
-    let saved = deck.read();
+    let reorder = use_callback({
+        let id = id.clone();
+        move |action| {
+            drafts.modify(&id, |draft| match action {
+                WidgetAction::Up(index) => draft.ids.swap(index - 1, index),
+                WidgetAction::Down(index) => draft.ids.swap(index, index + 1),
+                WidgetAction::Remove(index) => {
+                    draft.ids.remove(index);
+                }
+            })
+        }
+    });
+    let add = use_callback({
+        let id = id.clone();
+        move |widget: String| {
+            drafts.modify(&id, |draft| {
+                if draft.ids.len() < DeckLayout::MAX_WIDGETS && !draft.ids.contains(&widget) {
+                    draft.ids.push(widget);
+                }
+            })
+        }
+    });
+
+    let state = drafts.drafts.read();
+    let Some(form) = state.get(&id) else {
+        return VNode::empty();
+    };
+    let saved = sync.saved.read();
     let layout = saved.as_ref().map(|saved| &saved.layout);
     let name_error = form.name_error(layout, &id);
     let automatic_name = form.automatic_name(layout, &id);
-    let dirty = form.display_name(&automatic_name) != saved_name || form.ids != ids;
-
-    use_effect(use_reactive(
-        (&editable, &dirty),
-        move |(editable, dirty)| {
-            if editable && *submitted.peek() {
-                submitted.set(false);
-                if !dirty {
-                    on_finish.call(());
-                }
-            }
-        },
-    ));
-
+    let dirty = form.dirty(&automatic_name);
+    let creating = form.creating;
+    let focus_name = form.focus_name;
+    let editable = sync.editable();
+    let discardable = sync.widget_discardable();
+    let full_layout = creating
+        && layout.is_some_and(|layout| super::cells(layout).count() >= DeckLayout::MAX_CELLS);
+    let apply =
+        editable && !confirming() && !full_layout && (dirty || creating) && name_error.is_none();
+    let form_id = format!("deck-widget-form-{id}");
+    let confirmation_id = format!("{form_id}-discard");
+    let submit_id = id.clone();
+    let submit_automatic_name = automatic_name.clone();
+    let cancel_id = id.clone();
     rsx! {
-        form { class: "deck-widget-editor", aria_label: Message::DeckWidgetOptions.text(),
-            onsubmit: move |event| {
-                event.prevent_default();
-                let form = draft.peek();
-                let saved = deck.peek();
-                let layout = saved.as_ref().map(|saved| &saved.layout);
-                if !editable || !dirty || form.name_error(layout, &id).is_some() { return; }
-
-                submitted.set(true);
-                let edit = CellEdit { kind: Some(form.kind()), width: None, height: None };
-                on_change.call(DeckChange::Edit { id: id.clone(), edit });
-            },
-            fieldset { class: "deck-widget-edit-fields", disabled: !editable,
-                if renaming {
-                    div { class: "deck-widget-rename",
+        header { class: "deck-cell-heading deck-widget-edit-heading",
+            button { class: "button button-small deck-widget-cancel", r#type: "button",
+                disabled: !discardable,
+                aria_expanded: confirming(),
+                aria_controls: confirming().then_some(confirmation_id.as_str()),
+                onmounted: move |event| {
+                    if !focus_name { focus_field(event.clone()); }
+                    cancel.set(Some(event.data()));
+                },
+                onclick: move |_| {
+                    if dirty {
+                        confirming.set(true);
+                    } else {
+                        sync.discard_widget(&cancel_id);
+                    }
+                },
+                X {} span { {Message::DeckClose.text()} }
+            }
+            button { class: "button button-primary deck-widget-apply", r#type: "submit",
+                form: form_id.clone(), disabled: !apply,
+                Check {} span { {Message::DeckApply.text()} }
+            }
+        }
+        div { class: body_class,
+            {children}
+            form { id: form_id, class: "deck-widget-editor", "data-widget-editing": "",
+                aria_label: Message::DeckWidgetOptions.text(),
+                onsubmit: move |event| {
+                    event.prevent_default();
+                    if !apply { return; }
+                    let state = drafts.drafts.peek();
+                    if let Some(form) = state.get(&submit_id) {
+                        change.call(DeckChange::Widgets {
+                            id: submit_id.clone(), edit: form.edit(&submit_automatic_name),
+                        });
+                    }
+                },
+                if confirming() {
+                    div { class: "deck-widget-discard", role: "group", id: &confirmation_id, aria_label: Message::DeckWidgetDiscardPrompt.text(),
+                        p { {Message::DeckWidgetDiscardPrompt.text()} }
+                        div { class: "deck-widget-discard-actions",
+                            button { class: "button button-small", r#type: "button", onmounted: focus_field, onclick: restore_cancel,
+                                {Message::DeckWidgetContinueEditing.text()}
+                            }
+                            button { class: "button button-small deck-settings-remove deck-widget-discard-confirm",
+                                r#type: "button", disabled: !discardable, onclick: move |_| sync.discard_widget(&id),
+                                {Message::DeckWidgetDiscard.text()}
+                            }
+                        }
+                    }
+                }
+                fieldset { class: "deck-widget-edit-fields", disabled: !editable || confirming(),
+                    div { class: "deck-widget-name-fields",
                         label { class: "deck-settings-field",
                             span { {Message::DeckWidgetName.text()} }
                             input {
                                 r#type: "text", value: form.name.as_str(), placeholder: automatic_name.as_str(),
-                                aria_invalid: name_error.is_some().to_string(),
-                                onmounted: focus_field, oninput: move |event| draft.write().name = event.value(),
+                                aria_invalid: name_error.is_some(),
+                                onmounted: move |event| { if focus_name { focus_field(event); } },
+                                oninput: move |event| set_name.call(event.value()),
                             }
                         }
-                        button { r#type: "button", class: "button button-small",
-                            onclick: move |_| draft.write().name.clear(),
+                        button { r#type: "button", class: "button button-small", disabled: form.name.is_empty(),
+                            onclick: move |_| set_name.call(String::new()),
                             {Message::DeckWidgetResetName.text()}
                         }
                     }
                     p { class: "deck-settings-hint", {Message::DeckWidgetNameHint.text()} }
-                }
-                if let Some(error) = name_error {
-                    p { role: "alert", class: "deck-settings-error", {error.text()} }
-                }
-                WidgetSettings { draft, widgets, retry_widgets }
-            }
-            div { class: "deck-widget-edit-actions",
-                button { class: "button button-small", r#type: "button", onclick: move |_| on_finish.call(()),
-                    X {} span { {Message::DeckClose.text()} }
-                }
-                button { class: "button button-primary", r#type: "submit", disabled: !editable || !dirty || name_error.is_some(),
-                    Check {} span { {Message::DeckApply.text()} }
+                    if let Some(error) = name_error {
+                        p { role: "alert", class: "deck-settings-error", {error.text()} }
+                    }
+                    if full_layout {
+                        p { role: "alert", class: "deck-settings-error", {Message::DeckWidgetColumnsFull.text()} }
+                    }
+                    WidgetSettings { ids: form.ids.clone(), widgets, reorder, add, retry_widgets }
                 }
             }
         }
@@ -442,14 +674,14 @@ pub(super) fn WidgetEditor(
 
 #[component]
 fn WidgetSettings(
-    draft: Signal<WidgetDraft>,
+    ids: Vec<String>,
     widgets: Widgets,
-    retry_widgets: EventHandler<()>,
+    reorder: Callback<WidgetAction>,
+    add: Callback<String>,
+    retry_widgets: Callback<()>,
 ) -> Element {
-    let mut draft = draft;
     let mut adding = use_signal(|| false);
-    let form = draft.read();
-    let count = form.ids.len();
+    let count = ids.len();
     let full = count >= DeckLayout::MAX_WIDGETS;
 
     rsx! {
@@ -458,7 +690,7 @@ fn WidgetSettings(
                 p { class: "deck-settings-hint", {Message::DeckWidgetEmpty.text()} }
             } else {
                 ol { class: "deck-widget-edit-list", aria_label: Message::DeckWidgetOrder.text(),
-                    for (index, id) in form.ids.iter().enumerate() {
+                    for (index, id) in ids.iter().enumerate() {
                         {
                             let label = widgets.find(id).map_or(id.as_str(), |widget| widget.label.as_str());
                             rsx! {
@@ -467,15 +699,15 @@ fn WidgetSettings(
                                         strong { "{label}" }
                                         div { class: "deck-widget-row-actions",
                                             button { r#type: "button", class: "button button-small", disabled: index == 0,
-                                                onclick: move |_| draft.write().ids.swap(index - 1, index),
+                                                onclick: move |_| reorder.call(WidgetAction::Up(index)),
                                                 ArrowUp {} span { {Message::DeckUp.text()} }
                                             }
                                             button { r#type: "button", class: "button button-small", disabled: index + 1 == count,
-                                                onclick: move |_| draft.write().ids.swap(index, index + 1),
+                                                onclick: move |_| reorder.call(WidgetAction::Down(index)),
                                                 ArrowDown {} span { {Message::DeckDown.text()} }
                                             }
                                             button { r#type: "button", class: "button button-small deck-settings-remove",
-                                                onclick: move |_| { draft.write().ids.remove(index); },
+                                                onclick: move |_| reorder.call(WidgetAction::Remove(index)),
                                                 Trash {} span { {Message::DeckWidgetRemove.text()} }
                                             }
                                         }
@@ -491,27 +723,26 @@ fn WidgetSettings(
                     }
                 }
             }
-            button { r#type: "button", class: "button button-small", aria_expanded: adding().to_string(),
+            button { r#type: "button", class: "button button-small deck-widget-add", aria_expanded: adding(),
                 onclick: move |_| adding.toggle(),
                 Plus {} span { {Message::DeckWidgetAdd.text()} }
             }
             if full { p { class: "deck-settings-hint", role: "status", {Message::DeckWidgetFull.text()} } }
-            if adding() { WidgetPicker { draft, widgets, full, retry_widgets } }
+            if adding() { WidgetPicker { ids, widgets, full, add, retry_widgets } }
         }
     }
 }
 
 #[component]
 fn WidgetPicker(
-    draft: Signal<WidgetDraft>,
+    ids: Vec<String>,
     widgets: Widgets,
     full: bool,
-    retry_widgets: EventHandler<()>,
+    add: Callback<String>,
+    retry_widgets: Callback<()>,
 ) -> Element {
-    let mut draft = draft;
     let query = use_signal(String::new);
     let normalized = query.read().trim().to_lowercase();
-    let form = draft.read();
 
     rsx! {
         div { class: "deck-widget-picker",
@@ -535,18 +766,13 @@ fn WidgetPicker(
                                 for item in results {
                                     {
                                         let id = item.id.clone();
-                                        let selected = form.ids.contains(&id);
+                                        let selected = ids.contains(&id);
                                         let unavailable = selected || full;
                                         rsx! {
                                             li { key: "{item.id}",
                                                 button {
                                                     r#type: "button", class: "button", aria_disabled: unavailable.to_string(),
-                                                    onclick: move |_| {
-                                                        let mut current = draft.write();
-                                                        if current.ids.len() < DeckLayout::MAX_WIDGETS && !current.ids.contains(&id) {
-                                                            current.ids.push(id.clone());
-                                                        }
-                                                    },
+                                                    onclick: move |_| add.call(id.clone()),
                                                     if selected { Check {} } else { Plus {} }
                                                     span { "{item.label}" }
                                                     if selected { small { {Message::DeckWidgetAdded.text()} } }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::server::{
     polls,
-    schema::{accounts, note_revisions, outbox},
+    schema::{accounts, misskey_note_recipients, note_revisions, outbox},
 };
 use clap::Parser;
 
@@ -81,7 +81,8 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
         .values(
             [
                 ("redraft_atomic", OWNER, "specified", false),
-                ("redraft_early", OWNER, "public", false),
+                ("redraft_early", OWNER, "followers", false),
+                ("redraft_home", OWNER, "home", false),
                 ("redraft_unrelated", OWNER, "public", false),
                 ("redraft_pure", OWNER, "public", true),
                 ("redraft_foreign", OTHER, "public", false),
@@ -128,7 +129,7 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
     let poll = PollDraft {
         choices: vec!["a".into(), "b".into()],
         multiple: true,
-        expires_in_seconds: None,
+        ..Default::default()
     };
     polls::create(&mut conn, "redraft_atomic", &poll)
         .await
@@ -223,12 +224,6 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
     assert!(publish_in(&mut conn, "redraft_atomic", invalid, false)
         .await
         .is_err());
-    let mut widened = atomic.clone();
-    widened.visibility = Visibility::Public;
-    widened.recipient_handles.clear();
-    assert!(publish_in(&mut conn, "redraft_atomic", widened, false)
-        .await
-        .is_err());
     let live = locked_source(&mut conn, "redraft_atomic", OWNER)
         .await
         .unwrap();
@@ -268,6 +263,8 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
         .is_err());
     let mut atomic = seed_in(&mut conn, "redraft_atomic").await.input;
     atomic.text = "replacement".into();
+    atomic.visibility = Visibility::Public;
+    atomic.recipient_handles.clear();
     let [a, z] = [Uuid::new_v4(), Uuid::new_v4()];
     diesel::insert_into(media::table)
         .values([("order_a", a), ("order_z", z)].map(|(id, key)| {
@@ -300,6 +297,16 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
     let replacement = published.unwrap();
     assert_ne!(replacement, "redraft_atomic");
     let row = locked_source(&mut conn, &replacement, OWNER).await.unwrap();
+    assert_eq!(row.visibility, "public");
+    assert_eq!(
+        misskey_note_recipients::table
+            .filter(misskey_note_recipients::note_id.eq(&replacement))
+            .count()
+            .get_result::<i64>(&mut conn)
+            .await
+            .unwrap(),
+        0
+    );
     let own = hydration::hydrate(&mut conn, vec![row.clone()], Some(OWNER))
         .await
         .unwrap();
@@ -364,6 +371,19 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
         1
     );
 
+    let mut home = seed_in(&mut conn, "redraft_home").await.input;
+    home.visibility = Visibility::Public;
+    let public = publish_in(&mut conn, "redraft_home", home, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        locked_source(&mut conn, &public, OWNER)
+            .await
+            .unwrap()
+            .visibility,
+        "public"
+    );
+
     let early_seed = seed_in(&mut conn, "redraft_early").await;
     assert!(early_seed
         .attachments
@@ -378,6 +398,7 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
         .iter()
         .any(|file| file.id == "redraft_missing_asset" && file.unavailable));
     let mut early = early_seed.input;
+    early.visibility = Visibility::Public;
     let competing = seed_in(&mut conn, "redraft_early").await.input;
     assert!(publish_in(&mut conn, "redraft_early", early.clone(), true)
         .await
@@ -448,6 +469,13 @@ async fn redraft_rolls_back_and_replays_only_its_owned_original() {
     let replacement = publish_in(&mut conn, "redraft_early", early.clone(), true)
         .await
         .unwrap();
+    assert_eq!(
+        locked_source(&mut conn, &replacement, OWNER)
+            .await
+            .unwrap()
+            .visibility,
+        "public"
+    );
     assert_eq!(
         publish_in(&mut conn, "redraft_early", early, true)
             .await

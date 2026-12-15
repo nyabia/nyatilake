@@ -60,13 +60,15 @@ const show = () => {
 const hide = () => { if (transient && open()) popup.hidePopover(); };
 wrapper.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') show(); });
 wrapper.addEventListener('pointerleave', () => {
-    if (!focusTarget.matches(':focus-visible')) hide();
+    if (!wrapper.matches(':focus-within')) hide();
 });
 focusTarget.addEventListener('focus', () => {
     if (!focusTarget.matches(':focus-visible')) return;
     if (!link || link.querySelector('.body-emoji-linked') === trigger) show();
 });
-focusTarget.addEventListener('blur', () => { if (!wrapper.matches(':hover')) hide(); });
+wrapper.addEventListener('focusout', event => {
+    if (!wrapper.contains(event.relatedTarget) && !wrapper.matches(':hover')) hide();
+});
 if (!link) {
     trigger.addEventListener('click', event => {
         if (transient && open()) event.preventDefault();

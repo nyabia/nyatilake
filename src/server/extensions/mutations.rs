@@ -5,7 +5,7 @@ use super::{
     Installed,
 };
 use crate::{
-    extensions::{separate_site, Manifest, PropertyKind, ADMIN_PAGE},
+    extensions::{separate_site, Manifest, PropertyKind, ADMIN_PAGE, SERVER_STATUS_PACK},
     server::{auth, config::ExtensionCommand, db, outbox},
 };
 use anyhow::Context;
@@ -471,7 +471,15 @@ pub(crate) async fn provision() -> anyhow::Result<()> {
         Some(BUILTIN_ISCAT_V1_DIGEST),
     )
     .await?;
-    provision_deck_pack(&mut conn, &app).await
+    provision_deck_pack(&mut conn, &app).await?;
+    provision_builtin(
+        &mut conn,
+        &app,
+        SERVER_STATUS_PACK,
+        Bundle::builtin_server_status,
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn run_cli(command: &ExtensionCommand) -> anyhow::Result<()> {

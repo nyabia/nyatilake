@@ -14,7 +14,7 @@ use super::super::{
     sql::{lower, strpos},
 };
 use crate::models::emoji::{
-    is_emoji_name, EmojiImport, EmojiMetadata, RemoteEmojiItem, RemoteEmojiPage,
+    is_emoji_name, preview_route, EmojiImport, EmojiMetadata, RemoteEmojiItem, RemoteEmojiPage,
 };
 use crate::server::auth::request::{Admin, AdminMutation};
 use diesel::{dsl::case_when, prelude::*, sql_types::Int4};
@@ -323,10 +323,6 @@ fn is_page_key(value: &str) -> bool {
 
 fn page_key(host: &str, name: &str) -> String {
     format!("{}/{}", host.to_ascii_lowercase(), name)
-}
-
-fn preview_route(host: &str, name: &str) -> String {
-    format!("/known-remote-emoji-icons/{host}/{name}")
 }
 
 fn require_name(name: &str) -> Result<(), ServerFnError> {

@@ -1,8 +1,8 @@
 .inline-custom-emoji.inline-custom-emoji-lone {
     height: calc(var(--inline-custom-emoji-height, 1.5em) * 2);
-    max-width: min(16em, 100%);
+    max-width: var(--inline-custom-emoji-max-width, min(16em, 100%));
 }
-.body-emoji-linked { display: inline-block; }
+.body-emoji-linked { display: inline-block; max-inline-size: 100%; }
 .body-emoji-trigger {
     appearance: none;
     padding: 0;
@@ -45,6 +45,7 @@
 .emoji-info-glyph img { block-size: 3.75rem; inline-size: auto; max-inline-size: 100%; object-fit: contain; }
 .emoji-info-glyph span.unicode-emoji { font-size: 3rem; block-size:auto; }
 .emoji-info small { color: var(--muted); }
+.emoji-review-link { color:var(--teal-dark); text-decoration:underline; text-underline-offset:.18em; }
 .emoji-picker-info {
     position: fixed;
     inset: auto;

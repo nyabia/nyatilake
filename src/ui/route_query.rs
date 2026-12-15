@@ -50,6 +50,26 @@ mod tests {
     }
 
     #[test]
+    fn emoji_review_links_keep_remote_and_local_names_distinct() {
+        for (key, expected) in [
+            ("Cat", "/admin?section=emojis&emoji=Cat"),
+            (
+                "Cat@peer.example:8443",
+                "/admin?section=emojis&tab=remote&emoji=Cat%40peer.example%3A8443",
+            ),
+        ] {
+            let link = super::super::emoji_review_route(key).unwrap();
+            assert_eq!(link.to_string(), expected);
+            assert_eq!(expected.parse::<Route>().unwrap(), link);
+        }
+        assert!(super::super::emoji_review_route("Cat@../other").is_none());
+        let invalid = "/admin?section=emojis&emoji=Cat%40peer.example"
+            .parse::<Route>()
+            .unwrap();
+        assert_eq!(invalid.to_string(), "/admin?section=emojis");
+    }
+
+    #[test]
     fn app_note_links_open_the_same_note_in_old_and_short_formats() {
         let id = "01955ac1-3470-7000-8000-000000000000";
         let route = Route::AppNote { id: id.into() };

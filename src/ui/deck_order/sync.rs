@@ -1,4 +1,4 @@
-use super::{DeckChange, Viewer};
+use super::{controls::WidgetDrafts, DeckChange, Viewer};
 use crate::{api, models::deck::SavedDeck, ui::i18n::Message};
 use dioxus::prelude::*;
 
@@ -7,6 +7,7 @@ pub(super) struct DeckSync {
     pub saved: Signal<Option<SavedDeck>>,
     phase: Signal<Phase>,
     pub focus: Signal<Option<String>>,
+    pub widget_drafts: WidgetDrafts,
 }
 
 #[derive(Default)]
@@ -21,7 +22,9 @@ enum Phase {
         change: DeckChange,
         conflict: bool,
     },
-    Stale,
+    Stale {
+        widget: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -35,8 +38,8 @@ struct Pending {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum DeckAccess {
     Hidden,
-    ReadOnly,
-    Desktop,
+    Browse,
+    Layout,
 }
 
 pub(super) fn use_deck_sync(
@@ -47,6 +50,7 @@ pub(super) fn use_deck_sync(
         saved: use_signal(|| None),
         phase: use_signal(Phase::default),
         focus: use_signal(|| None),
+        widget_drafts: WidgetDrafts::use_drafts(),
     };
     let mut opened_as = use_signal(|| DeckAccess::Hidden);
     let retry_viewer = viewer.clone();
@@ -81,6 +85,26 @@ impl DeckSync {
         matches!(*self.phase.read(), Phase::LoadFailed)
     }
 
+    pub(super) fn widget_discardable(self) -> bool {
+        !matches!(
+            *self.phase.read(),
+            Phase::Reading | Phase::Saving | Phase::RefreshFailed(_)
+        )
+    }
+
+    pub(super) fn discard_widget(mut self, id: &str) {
+        let pending = match &*self.phase.peek() {
+            Phase::Reading | Phase::Saving | Phase::RefreshFailed(_) => return,
+            Phase::Retryable { change, .. } => change.widget_target() == Some(id),
+            Phase::Stale { widget } => widget.as_deref() == Some(id),
+            _ => false,
+        };
+        self.widget_drafts.remove(id);
+        if pending {
+            self.phase.set(Phase::Idle);
+        }
+    }
+
     fn read(mut self, viewer: Viewer, access: DeckAccess) {
         if !viewer.current() {
             return;
@@ -93,6 +117,7 @@ impl DeckSync {
             }
             match result {
                 Ok(receipt) => {
+                    self.widget_drafts.rebase(&receipt.layout);
                     self.saved.set(Some(receipt));
                     self.phase.set(Phase::Idle);
                 }
@@ -120,7 +145,9 @@ impl DeckSync {
             })
         };
         let Some((expected, layout)) = proposal else {
-            self.phase.set(Phase::Stale);
+            self.phase.set(Phase::Stale {
+                widget: change.widget_target().map(str::to_owned),
+            });
             return;
         };
 
@@ -155,6 +182,10 @@ impl DeckSync {
     }
 
     fn finish(mut self, receipt: SavedDeck, change: DeckChange) {
+        if let Some(id) = change.widget_target() {
+            self.widget_drafts.remove(id);
+        }
+        self.widget_drafts.rebase(&receipt.layout);
         self.focus.set(Some(change.focus_target(&receipt.layout)));
         self.saved.set(Some(receipt));
         self.phase.set(Phase::Idle);
@@ -166,9 +197,17 @@ impl DeckSync {
             return;
         }
         match result {
-            Ok(receipt) if receipt.layout == pending.layout => self.finish(receipt, pending.change),
+            Ok(receipt)
+                if receipt.layout == pending.layout
+                    || pending
+                        .change
+                        .widget_saved(&pending.layout, &receipt.layout) =>
+            {
+                self.finish(receipt, pending.change);
+            }
             Ok(receipt) => {
                 let conflict = pending.conflict || receipt.revision != pending.expected;
+                self.widget_drafts.rebase(&receipt.layout);
                 self.saved.set(Some(receipt));
                 self.phase.set(Phase::Retryable {
                     change: pending.change,
@@ -207,26 +246,38 @@ pub(super) fn SyncNotice(sync: DeckSync, retry: Callback<()>) -> Element {
     let (message, retry_label, dismiss) = match &*sync.phase.read() {
         Phase::Idle => return VNode::empty(),
         Phase::Reading if sync.saved.read().is_none() => return VNode::empty(),
-        Phase::Reading => (Message::DeckLoading, None, false),
-        Phase::Saving => (Message::DeckSaving, None, false),
-        Phase::LoadFailed => (Message::DeckLoadError, Some(Message::DeckRetry), false),
+        Phase::Reading => (Message::DeckLoading, None, None),
+        Phase::Saving => (Message::DeckSaving, None, None),
+        Phase::LoadFailed => (Message::DeckLoadError, Some(Message::DeckRetry), None),
         Phase::RefreshFailed(_) => (
             Message::DeckConflictLoadError,
             Some(Message::DeckRetry),
-            false,
+            None,
         ),
-        Phase::Retryable { conflict, .. } => (
+        Phase::Retryable { conflict, change } => (
             if *conflict {
                 Message::DeckConflict
             } else {
                 Message::DeckSaveError
             },
             Some(Message::DeckRetryEdit),
-            true,
+            Some(if change.widget_target().is_some() {
+                Message::DeckWidgetBackToEdit
+            } else {
+                Message::DeckDismiss
+            }),
         ),
-        Phase::Stale => (Message::DeckStaleEdit, None, true),
+        Phase::Stale { widget } => (
+            Message::DeckStaleEdit,
+            None,
+            Some(if widget.is_some() {
+                Message::DeckWidgetBackToEdit
+            } else {
+                Message::DeckDismiss
+            }),
+        ),
     };
-    let announcement = if retry_label.is_some() || dismiss {
+    let announcement = if retry_label.is_some() || dismiss.is_some() {
         "alert"
     } else {
         "status"
@@ -238,8 +289,8 @@ pub(super) fn SyncNotice(sync: DeckSync, retry: Callback<()>) -> Element {
             if let Some(label) = retry_label {
                 button { r#type: "button", class: "button button-small", onclick: move |_| retry.call(()), {label.text()} }
             }
-            if dismiss {
-                button { r#type: "button", class: "button button-small", onclick: move |_| phase.set(Phase::Idle), {Message::DeckDismiss.text()} }
+            if let Some(label) = dismiss {
+                button { r#type: "button", class: "button button-small", onclick: move |_| phase.set(Phase::Idle), {label.text()} }
             }
         }
     }
@@ -248,7 +299,7 @@ pub(super) fn SyncNotice(sync: DeckSync, retry: Callback<()>) -> Element {
 async fn load(viewer: &Viewer, access: DeckAccess) -> Result<SavedDeck, ServerFnError> {
     let receipt = api::settings::deck_layout(viewer.account.to_string()).await?;
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    if access == DeckAccess::Desktop && receipt.revision == 0 && viewer.current() {
+    if access == DeckAccess::Layout && receipt.revision == 0 && viewer.current() {
         let Some((storage, key, layout)) = legacy_for(&viewer.account, &receipt.layout) else {
             return Ok(receipt);
         };

@@ -50,7 +50,7 @@ pub(super) fn EmojiPages(
     let page = use_memo(move || cache.read().page(&key.read()));
     let missing = use_memo(move || page.read().is_none());
     use_effect(move || {
-        missing(); // Reload after eviction or admin invalidation, including an already-mounted search.
+        missing(); // Reload on admin invalidation, including an already-mounted search.
         load_page(cache, key(), false);
     });
 

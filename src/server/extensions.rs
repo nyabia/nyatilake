@@ -6,8 +6,9 @@ use super::{auth, db};
 use crate::{
     contracts::extension_admin::{AdminPage, AdminSettings, Package},
     extensions::{
-        separate_site, AttachmentAction, CaptchaProvider, DeckWidget, Manifest, PropertyCondition,
-        WebDescriptor, ADMIN_PAGE, COMPOSER, DECK_WIDGET, PRESENTATION, PROFILE,
+        separate_site, AttachmentAction, CaptchaProvider, DeckWidget, Manifest, OperationsPoint,
+        PropertyCondition, WebDescriptor, ADMIN_PAGE, COMPOSER, DECK_WIDGET, PRESENTATION, PROFILE,
+        SERVER_STATUS_PACK,
     },
 };
 use diesel::prelude::*;
@@ -274,19 +275,30 @@ async fn active_attachment_actions(
     Ok(actions)
 }
 
-pub(crate) async fn deck_widgets() -> Result<Vec<DeckWidget>, ServerFnError> {
+pub(crate) async fn deck_widgets(include_admin: bool) -> Result<Vec<DeckWidget>, ServerFnError> {
     let mut conn = db::connection().await?;
-    active_deck_widgets(&mut conn).await
+    active_deck_widgets(&mut conn, include_admin).await
 }
 
 async fn active_deck_widgets(
     conn: &mut AsyncPgConnection,
+    include_admin: bool,
 ) -> Result<Vec<DeckWidget>, ServerFnError> {
     use extension_packages as p;
     lock_catalog(conn).await?;
-    let rows = p::table
-        .filter(p::enabled.eq(true))
-        .filter(p::approved.contains([DECK_WIDGET].as_slice()))
+    let members = p::id
+        .ne(SERVER_STATUS_PACK)
+        .and(p::approved.contains(vec![DECK_WIDGET]));
+    let admin = p::id
+        .eq(SERVER_STATUS_PACK)
+        .and(p::approved.contains(vec![OperationsPoint::NodeLoad.capability()]));
+    let query = p::table.filter(p::enabled.eq(true)).into_boxed();
+    let query = if include_admin {
+        query.filter(members.or(admin))
+    } else {
+        query.filter(members)
+    };
+    let rows = query
         .order(p::id)
         .select((p::id, p::digest, p::manifest, p::deck_widgets))
         .load::<(String, String, Value, Value)>(conn)
@@ -295,7 +307,7 @@ async fn active_deck_widgets(
 
     let mut widgets = Vec::new();
     for (id, digest, manifest, modules) in rows {
-        if !decode(manifest)?.grants(DECK_WIDGET) {
+        if !decode(manifest)?.grants_deck_widgets() {
             continue;
         }
         let modules: Vec<bundle::InstalledWidget> =

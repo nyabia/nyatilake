@@ -245,20 +245,39 @@ pub(super) async fn hydrate_notifications(
 pub async fn notifications(
     viewer: &str,
     before: Option<String>,
+    through: Option<String>,
+) -> Result<NotificationPage, ServerFnError> {
+    if before
+        .iter()
+        .chain(through.iter())
+        .any(|cursor| cursor.len() > MAX_CURSOR_BYTES)
+    {
+        return Err(auth::error(400, "페이지 위치가 올바르지 않습니다."));
+    }
+
+    let mut conn = db::connection().await?;
+    notification_page(&mut conn, viewer, before, through).await
+}
+
+async fn notification_page(
+    conn: &mut AsyncPgConnection,
+    viewer: &str,
+    before: Option<String>,
+    through: Option<String>,
 ) -> Result<NotificationPage, ServerFnError> {
     let mut query = visible_notifications(viewer);
     if let Some(before) = before {
-        if before.len() > MAX_CURSOR_BYTES {
-            return Err(auth::error(400, "페이지 위치가 올바르지 않습니다."));
-        }
         query = query.filter(notices::id.lt(before));
     }
-    let mut conn = db::connection().await?;
+    if let Some(through) = through {
+        query = query.filter(notices::id.ge(through));
+    }
+
     let mut rows = query
         .order(notices::id.desc())
         .limit(PAGE_SIZE + 1)
         .select(NoticeRow::as_select())
-        .load::<NoticeRow>(&mut conn)
+        .load::<NoticeRow>(conn)
         .await
         .map_err(db::internal)?;
     let more = rows.len() > PAGE_SIZE as usize;
@@ -268,5 +287,92 @@ pub async fn notifications(
     } else {
         None
     };
-    hydrate_notifications(&mut conn, rows, viewer, next_cursor).await
+    hydrate_notifications(conn, rows, viewer, next_cursor).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use diesel_async::AsyncConnection;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn notification_cursor_windows_survive_a_burst_and_a_removed_notice() {
+        const VIEWER: &str = "ncw_reader";
+        const ACTOR: &str = "ncw_actor";
+        fn id(index: u32) -> String {
+            format!("ncw-{index:04}")
+        }
+
+        async fn notices_for(conn: &mut AsyncPgConnection, indexes: std::ops::RangeInclusive<u32>) {
+            let rows: Vec<_> = indexes
+                .map(|index| {
+                    (
+                        notices::id.eq(id(index)),
+                        notices::account_id.eq(VIEWER),
+                        notices::actor_id.eq(ACTOR),
+                        notices::kind.eq("follow"),
+                    )
+                })
+                .collect();
+            diesel::insert_into(notices::table)
+                .values(rows)
+                .execute(conn)
+                .await
+                .unwrap();
+        }
+
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(url.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+        diesel::insert_into(accounts::table)
+            .values([VIEWER, ACTOR].map(|account| {
+                (
+                    accounts::id.eq(account),
+                    accounts::username.eq(account),
+                    accounts::display_name.eq(account),
+                    accounts::password_hash.eq("!"),
+                )
+            }))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        notices_for(&mut conn, 1..=52).await;
+        let before_burst = notification_page(&mut conn, VIEWER, None, None)
+            .await
+            .unwrap();
+        let floor = before_burst.next_cursor.unwrap();
+        assert_eq!(floor, id(33));
+
+        notices_for(&mut conn, 53..=77).await;
+        diesel::delete(notices::table.find(id(40)))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        let mut read = Vec::new();
+        for through in [Some(floor.clone()), None] {
+            let mut before = through.is_none().then(|| floor.clone());
+            loop {
+                let page = notification_page(&mut conn, VIEWER, before, through.clone())
+                    .await
+                    .unwrap();
+                assert!(page.items.iter().all(|item| !item.read));
+                read.extend(page.items.into_iter().map(|item| item.id));
+                let Some(next) = page.next_cursor else { break };
+                before = Some(next);
+            }
+        }
+        let expected: Vec<_> = (1..=77)
+            .rev()
+            .filter(|index| *index != 40)
+            .map(id)
+            .collect();
+        assert_eq!(read, expected);
+        assert!(unread_for(&mut conn, VIEWER).await.unwrap());
+    }
 }

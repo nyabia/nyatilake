@@ -1,4 +1,4 @@
-use crate::extensions::{Manifest, WidgetModule};
+use crate::extensions::{Manifest, WidgetModule, WidgetValue, SERVER_STATUS_PACK};
 use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -74,6 +74,21 @@ impl Bundle {
         )
     }
 
+    pub(super) fn builtin_server_status() -> anyhow::Result<Self> {
+        Self::load(
+            include_bytes!("../../../plugins/server-status/manifest.json"),
+            |path| {
+                ensure!(
+                    path == "fleet.json",
+                    "unknown server status widget asset: {path}"
+                );
+                Ok(Cow::Borrowed(include_bytes!(
+                    "../../../plugins/server-status/fleet.json"
+                )))
+            },
+        )
+    }
+
     pub(super) fn load(
         raw_manifest: &[u8],
         mut resolve: impl FnMut(&str) -> anyhow::Result<Cow<'static, [u8]>>,
@@ -124,6 +139,21 @@ impl Bundle {
                 let bytes = resolve(&widget.module)?;
                 let module = WidgetModule::parse(&bytes)
                     .with_context(|| format!("invalid widget module {}", widget.module))?;
+                let status = module
+                    .rows
+                    .iter()
+                    .any(|row| matches!(row.value, WidgetValue::ServerStatus {}));
+                if manifest.id == SERVER_STATUS_PACK {
+                    ensure!(
+                        status && module.rows.len() == 1,
+                        "the server-status pack only accepts single-row server-status modules"
+                    );
+                } else {
+                    ensure!(
+                        !status,
+                        "the server-status row is reserved for the bundled admin pack"
+                    );
+                }
                 hash.update(Sha256::digest(&bytes));
                 widgets.push(InstalledWidget {
                     id: widget.id.clone(),
@@ -221,6 +251,31 @@ fn read(root: &Path, relative: &str, limit: usize) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_packages_cannot_claim_the_server_status_surface() {
+        let raw = include_bytes!("../../../plugins/server-status/manifest.json");
+        let module = include_bytes!("../../../plugins/server-status/fleet.json");
+        let load = |manifest: &serde_json::Value| {
+            Bundle::load(manifest.to_string().as_bytes(), |_| {
+                Ok(Cow::Borrowed(module))
+            })
+        };
+        let mut manifest: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        assert!(Bundle::builtin_server_status().is_ok());
+
+        manifest["capabilities"] = serde_json::json!(["admin-node-load", "deck-widget"]);
+        assert!(
+            load(&manifest).is_err(),
+            "admin pack also exposed to member catalogs"
+        );
+
+        manifest["id"] = serde_json::json!("org.example.widgets");
+        assert!(
+            load(&manifest).is_err(),
+            "public package claimed privileged telemetry surface"
+        );
+    }
 
     #[test]
     fn package_digest_pins_exact_manifest_bytes_even_without_wasm() {

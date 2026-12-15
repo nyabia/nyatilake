@@ -434,32 +434,58 @@ pub(super) fn NoteLink(
     rsx! { Link { to, class, title, aria_label, onclick_only: true, onclick: open, "data-note-shortcut": permalink.then_some("open"), {children} } }
 }
 
-pub(super) fn card_body_clicked(event: &MouseEvent) -> bool {
-    if !event.modifiers().is_empty()
-        || event.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary)
-    {
-        return false;
-    }
+#[derive(Clone, Copy, Default)]
+pub(super) struct CardPress {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
-    {
-        use dioxus::web::WebEventExt;
-        use web_sys::wasm_bindgen::JsCast;
+    touch: bool,
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    clearing_selection: bool,
+}
 
-        let selection = web_sys::window().and_then(|window| window.get_selection().ok().flatten());
-        let target = event
-            .data()
-            .try_as_web_event()
-            .and_then(|event| event.dyn_into::<web_sys::MouseEvent>().ok())
-            .and_then(|event| event.target())
-            .and_then(|target| target.dyn_into::<web_sys::Element>().ok());
-        selection.is_none_or(|selection| selection.is_collapsed())
-            && target.is_some_and(|target| {
-                !matches!(
-                    target.closest("a, button, input, textarea, select, summary, label, video, audio, [role=button], .shared-note, .note-action-popover, .composer, .inline-confirm, [contenteditable]"),
-                    Ok(Some(_))
-                )
-            })
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+fn selecting_text() -> bool {
+    web_sys::window()
+        .and_then(|window| window.get_selection().ok().flatten())
+        .is_some_and(|selection| !selection.is_collapsed())
+}
+
+impl CardPress {
+    pub(super) fn start(_event: &PointerEvent) -> Self {
+        // A click that clears a selection reaches onclick after it has collapsed.
+        Self {
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            touch: _event.pointer_type() == "touch",
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            clearing_selection: selecting_text(),
+        }
     }
-    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
-    false
+
+    pub(super) fn opens_note(self, event: &MouseEvent) -> bool {
+        if !event.modifiers().is_empty()
+            || event.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary)
+        {
+            return false;
+        }
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        {
+            use dioxus::web::WebEventExt;
+            use web_sys::wasm_bindgen::JsCast;
+
+            if self.clearing_selection || selecting_text() {
+                return false;
+            }
+            let target = event
+                .data()
+                .try_as_web_event()
+                .and_then(|event| event.dyn_into::<web_sys::MouseEvent>().ok())
+                .and_then(|event| event.target())
+                .and_then(|target| target.dyn_into::<web_sys::Element>().ok());
+            target.is_some_and(|target| {
+                (self.touch || matches!(target.closest(".note-body"), Ok(None)))
+                    && matches!(target.closest("a, button, input, textarea, select, summary, label, video, audio, dialog, [role=button], .shared-note, .note-action-popover, .composer, .inline-confirm, .note-poll, [contenteditable]"), Ok(None))
+            })
+        }
+        #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+        false
+    }
 }

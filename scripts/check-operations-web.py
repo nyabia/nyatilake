@@ -11,6 +11,7 @@ SUFFIX = secrets.token_hex(4)
 PASS = secrets.token_urlsafe(27)
 NODE = 'io.github.nyabia.node-load'
 CTRL = 'io.github.nyabia.registration-capacity'
+WIDGET = 'io.github.nyabia.server-status'
 
 async def start(channel):
     global pw, browser, admin, member, guest, invited, ap, mp, gp, ip
@@ -38,19 +39,81 @@ async def manual(enabled):
     await ap.locator('form.site-editor button[type=submit]').click()
     await expect(ap.locator('.save-success')).to_be_visible()
 
-async def signups():
+async def setup_accounts():
     public = await (await guest.request.get(ORIGIN+'/api/site')).json()
     if public.get('initial_setup') is not True:
         raise RuntimeError('requires a fresh, disposable instance')
     await auth(ap,'admin')
     await manual(True)
     await auth(mp,'member')
+
+async def signups():
+    await setup_accounts()
     await mp.goto(ORIGIN+ADMIN)
     await expect(mp.locator('.admin-restricted')).to_be_visible()
     assert await mp.get_by_role('heading',name='서버 노드 부하').count()==0
     await ap.goto(ORIGIN+ADMIN)
-    await expect(ap.get_by_role('heading',name='서버 노드 부하',exact=True)).to_be_visible()
-    await expect(ap.get_by_role('heading',name='일반 가입 수용량',exact=True)).to_be_visible()
+    await expect(extension_card('서버 노드 부하').get_by_role('heading',level=4,name='서버 노드 부하',exact=True)).to_be_visible()
+    await expect(extension_card('가입 수용량 조절').get_by_role('heading',level=4,name='일반 가입 수용량',exact=True)).to_be_visible()
+
+def extension_card(title):
+    return ap.locator('section.package-card').filter(has=ap.locator('h3', has_text=title))
+
+async def status_widget():
+    catalog = '/api/extensions/deck-widgets'
+    key = WIDGET + '/fleet'
+    member_widgets = await (await member.request.get(ORIGIN+catalog)).json()
+    assert key not in {widget['id'] for widget in member_widgets}
+    admin_widgets = await (await admin.request.get(ORIGIN+catalog)).json()
+    pack = next(widget for widget in admin_widgets if widget['id'] == key)
+    path = '/api/extensions/server-status?'+urlencode({'digest':pack['digest']})
+    for ctx,expected in [(guest,401),(member,403)]:
+        response = await ctx.request.get(ORIGIN+path)
+        assert response.status == expected, response.status
+        assert response.headers['cache-control'] == 'private, no-store'
+
+    point = {'id':WIDGET,'digest':pack['digest'],'point':'admin.node-load/v1'}
+    operations = '/api/admin/operations/status?'+urlencode(point)
+    summary, full = await asyncio.gather(admin.request.get(ORIGIN+path), admin.request.get(ORIGIN+operations))
+    assert summary.ok and full.ok
+    snapshot, reference = await summary.json(), await full.json()
+    assert snapshot is not None and snapshot['web'] >= 1
+    if snapshot['sampled_at'] == reference['sampled']:
+        for metric in ['active_users','queue_depth','queue_age']:
+            assert snapshot[metric] == reference[metric], metric
+
+    session = await (await admin.request.get(ORIGIN+'/api/session')).json()
+    viewer = session['id']
+    settings = await admin.request.post(ORIGIN+'/api/settings/display', headers={'Origin':ORIGIN},
+        data={'display_mode':'deck','expected_account_id':viewer})
+    assert settings.ok, settings.status
+    cell = {'id':'status','height':'fit','kind':{'widgets':{'name':None,'widgets':[
+        key, 'io.github.nyabia.deck-clock/app-shortcuts'
+    ]}}}
+    saved = await admin.request.post(ORIGIN+'/api/settings/deck', headers={'Origin':ORIGIN},
+        data={'expected_account':viewer,'expected_revision':0,'layout':{'stacks':[[cell]]}})
+    assert saved.ok, saved.status
+    await ap.goto(ORIGIN+'/app')
+    await expect(ap.locator('.deck-server-status').get_by_text('정상 웹 노드', exact=True)).to_be_visible()
+    shortcuts = ap.locator('.deck-widget-shortcuts')
+    boxes = []
+    for label in ('검색','북마크','알림'):
+        link = shortcuts.get_by_role('link', name=label, exact=True)
+        await expect(link).to_be_visible()
+        boxes.append(await link.bounding_box())
+    assert boxes[0]['y'] == boxes[1]['y'] == boxes[2]['y']
+    assert boxes[0]['x'] < boxes[1]['x'] < boxes[2]['x']
+    await ap.locator('.deck-widget-contents').screenshot(path=str(ROOT/'deck-server-status.png'))
+
+    await ap.goto(ORIGIN+ADMIN)
+    pack_card = extension_card('관리자 위젯팩')
+    await pack_card.get_by_role('button', name='비활성화', exact=True).click()
+    await expect(pack_card.get_by_role('button', name='활성화', exact=True)).to_be_visible()
+    assert (await admin.request.get(ORIGIN+path)).status == 404
+    inactive_widgets = await (await admin.request.get(ORIGIN+catalog)).json()
+    assert key not in {widget['id'] for widget in inactive_widgets}
+    await pack_card.get_by_role('button', name='활성화', exact=True).click()
+    await expect(pack_card.get_by_role('button', name='비활성화', exact=True)).to_be_visible()
 
 async def get_status(ctx, pkg, point):
     path = '/api/admin/operations/status?'+urlencode({'id':pkg,'digest':digests[pkg],'point':point})
@@ -74,15 +137,16 @@ async def checks():
     assert all(n['pool_limit']>0 and n['cpu_percent'] is not None and n['resident_kib']>0 for n in fresh)
     r = await get_status(admin,CTRL,'registration.capacity/v1'); c=await r.json()
     assert c['limits'] is None and not c['nodes'] and c['ordinary_open'] and c['reason']=='metrics'
-    await ap.locator('details:has(summary)').filter(has_text='DB 연결').first.locator('summary').click()
-    await ap.get_by_role('heading',name='서버 노드 부하',exact=True).locator('..').screenshot(path=str(ROOT/'admin-node-load.png'))
-    load_card = ap.locator('section.package-card').filter(has=ap.locator('h3', has_text='서버 노드 부하'))
+    load_card = extension_card('서버 노드 부하')
+    panel = load_card.get_by_role('heading', level=4, name='서버 노드 부하', exact=True)
+    await load_card.locator('details:has(summary)').filter(has_text='DB 연결').first.locator('summary').click()
+    await panel.locator('..').screenshot(path=str(ROOT/'admin-node-load.png'))
     await load_card.get_by_role('button', name='비활성화', exact=True).click()
     await expect(load_card.get_by_role('button', name='활성화', exact=True)).to_be_visible()
-    await expect(load_card.get_by_role('heading', name='서버 노드 부하', exact=True)).to_have_count(0)
+    await expect(panel).to_have_count(0)
     assert (await get_status(admin, NODE, 'admin.node-load/v1')).status == 404
     await load_card.get_by_role('button', name='활성화', exact=True).click()
-    await expect(load_card.get_by_role('heading', name='서버 노드 부하', exact=True)).to_be_visible()
+    await expect(panel).to_be_visible()
     print('permissions + distinct current reporter roles:', [(n['role'],n['cpu_percent'] is not None,n['resident_kib'] is not None) for n in s['nodes']])
 
 async def set_limits(users):
@@ -114,7 +178,7 @@ async def overload_invite():
         data={'username':'ops_denied_'+SUFFIX,'password':PASS,'captcha':None}, max_redirects=0)
     assert denied.status == 403, denied.status
     await ap.goto(ORIGIN+ADMIN)
-    panel=ap.get_by_role('heading',name='일반 가입 수용량',exact=True).locator('..')
+    panel=extension_card('가입 수용량 조절').get_by_role('heading',level=4,name='일반 가입 수용량',exact=True).locator('..')
     await expect(panel).to_contain_text('활성 계정이 수용 한도에 도달했습니다.')
     await panel.screenshot(path=str(ROOT/'capacity-closed.png'))
     await ap.goto(ORIGIN+'/admin?section=invitations')
@@ -164,7 +228,8 @@ async def main(args):
     os.environ.update(TMP=str(ROOT), TEMP=str(ROOT), TMPDIR=str(ROOT))
     await start(args.channel)
     try:
-        for phase in (signups, checks, overload_invite, recovery):
+        phases = (setup_accounts, status_widget) if args.server_status_only else (signups, status_widget, checks, overload_invite, recovery)
+        for phase in phases:
             try:
                 await phase()
             except Exception as err:
@@ -178,4 +243,5 @@ if __name__ == '__main__':
     p.add_argument('--fresh-fixture', dest='origin', required=True, help='disposable numeric loopback origin; creates accounts, changes site and plugin settings')
     p.add_argument('--output', required=True, help='scratch directory for synthetic screenshots and temporary browser files')
     p.add_argument('--channel', help='Playwright Chromium channel, e.g. msedge')
+    p.add_argument('--server-status-only', action='store_true', help='Check just the bundled admin status widget on a fresh fleet')
     asyncio.run(main(p.parse_args()))

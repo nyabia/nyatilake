@@ -34,9 +34,13 @@ pub(super) fn InlineCustomEmoji(
         };
     }
 
+    let review_key = match &author_host {
+        Some(host) => format!("{name}@{host}"),
+        None => name,
+    };
     let label = identifier(&shortcode, author_host);
     rsx! {
-        EmojiBubble { label: label.clone(), linked,
+        EmojiBubble { label: label.clone(), linked, review_key: (!linked).then_some(review_key),
             glyph: rsx! { img { src: src.clone(), alt: "", loading: "lazy" } },
             img { class, src, alt: if linked { label } else { String::new() }, onerror: move |_| failed.set(true) }
         }
@@ -44,11 +48,32 @@ pub(super) fn InlineCustomEmoji(
 }
 
 #[component]
-pub(crate) fn EmojiInfo(label: String, glyph: Element, by: Option<String>) -> Element {
+pub(crate) fn EmojiInfo(
+    label: String,
+    glyph: Element,
+    by: Option<String>,
+    review_key: Option<String>,
+) -> Element {
+    let review = review_key.as_deref().and_then(|key| {
+        let state = try_use_context::<crate::ui::AppState>()?;
+        if !state
+            .account
+            .read()
+            .as_ref()
+            .is_some_and(|account| account.is_admin)
+        {
+            return None;
+        }
+        crate::ui::emoji_review_route(key)
+    });
     rsx! {
         span { class: "emoji-info",
             span { class: "emoji-info-glyph", aria_hidden: true, {glyph} }
-            code { "{label}" }
+            if let Some(to) = review {
+                Link { class: "emoji-review-link", to, code { "{label}" } }
+            } else {
+                code { "{label}" }
+            }
             if let Some(by) = by { small { "{by}" } }
         }
     }
@@ -59,6 +84,7 @@ pub(crate) fn EmojiBubble(
     label: String,
     glyph: Element,
     by: Option<String>,
+    review_key: Option<String>,
     #[props(default)] linked: bool,
     children: Element,
 ) -> Element {
@@ -77,8 +103,11 @@ pub(crate) fn EmojiBubble(
                 }
             }
             span { class: "body-emoji-details", id: &id, popover: "auto", aria_hidden: linked,
-                onclick: move |event| { event.prevent_default(); event.stop_propagation(); },
-                EmojiInfo { label, glyph, by }
+                onclick: move |event| {
+                    if linked { event.prevent_default(); }
+                    event.stop_propagation();
+                },
+                EmojiInfo { label, glyph, by, review_key }
             }
         }
     }

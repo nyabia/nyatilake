@@ -14,7 +14,7 @@ use crate::{
         note_row::NoteRow,
         schema::{
             accounts, media, misskey_media_files as legacy, misskey_note_attachments as imports,
-            misskey_note_recipients, note_polls, note_redrafts, notes,
+            note_polls, note_redrafts, notes,
         },
     },
 };
@@ -111,8 +111,9 @@ async fn read_seed(
             expires_in_seconds: expires_at.map(|end| {
                 (end - source.created_at)
                     .num_seconds()
-                    .clamp(1, 315_360_000)
+                    .clamp(1, PollDraft::MAX_DURATION_SECONDS)
             }),
+            expires_at: None,
         });
     let input = CreateNote {
         recipient_handles,
@@ -236,34 +237,6 @@ pub(super) async fn verify_attachments(
             )
             .into());
         }
-    }
-    Ok(())
-}
-
-pub(super) async fn check_audience(
-    conn: &mut AsyncPgConnection,
-    source: &NoteRow,
-    visibility: Visibility,
-    audience: &str,
-    recipients: &[String],
-) -> Result<(), TransactionError> {
-    let allowed = match source.visibility.as_str() {
-        "followers" => visibility == Visibility::Followers && audience == source.audience_id,
-        "specified" if visibility == Visibility::Specified => {
-            let original_count = misskey_note_recipients::table
-                .filter(misskey_note_recipients::note_id.eq(&source.id))
-                .filter(misskey_note_recipients::account_id.eq_any(recipients))
-                .count()
-                .get_result::<i64>(conn)
-                .await?;
-            original_count as usize == recipients.len()
-        }
-        "specified" => false,
-        "home" => visibility != Visibility::Public,
-        _ => true,
-    };
-    if !allowed {
-        return Err(auth::error(403, "원글보다 공개 범위나 수신자를 넓힐 수 없습니다.").into());
     }
     Ok(())
 }

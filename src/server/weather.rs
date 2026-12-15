@@ -64,7 +64,7 @@ struct Cache {
 static CACHE: LazyLock<Mutex<Option<Cache>>> = LazyLock::new(|| Mutex::new(None));
 
 async fn enabled() -> Result<bool, ServerFnError> {
-    Ok(extensions::deck_widgets().await?.iter().any(|widget| {
+    Ok(extensions::deck_widgets(false).await?.iter().any(|widget| {
         widget.id == PACKAGE
             && widget
                 .module

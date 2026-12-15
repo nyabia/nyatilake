@@ -1,7 +1,7 @@
 use super::{operations_capacity_open, statement_timestamp, tables::*};
 use crate::{
-    contracts::operations::{Limits, Node, Status},
-    extensions::{Manifest, OperationsPoint},
+    contracts::operations::{FleetSnapshot, Limits, Node, Status},
+    extensions::{Manifest, OperationsPoint, SERVER_STATUS_PACK},
     server::{
         auth, db,
         extensions::{self, extension_packages as e, extension_registry},
@@ -88,6 +88,54 @@ pub(crate) async fn configure(
     .map_err(|e| e.0)
 }
 
+async fn fleet_snapshot(conn: &mut AsyncPgConnection) -> QueryResult<(FleetSnapshot, bool)> {
+    use operations_node_health as n;
+    use operations_sample as s;
+    let (sampled_at, active_users, queue_depth, queue_age, now) = s::table
+        .find(true)
+        .select((
+            s::observed_at,
+            s::active_users,
+            s::queue_depth,
+            s::queue_age,
+            statement_timestamp(),
+        ))
+        .first::<(DateTime<Utc>, i64, i64, i64, DateTime<Utc>)>(conn)
+        .await?;
+    let current = sampled_at.timestamp() > 0 && (now - sampled_at).num_seconds() < 30;
+    let (web, workers) = n::table
+        .filter(n::fresh.and(n::responsive))
+        .select((
+            count(n::role).aggregate_filter(n::role.ne("worker")),
+            count(n::role).aggregate_filter(n::role.ne("web")),
+        ))
+        .first::<(i64, i64)>(conn)
+        .await?;
+    Ok((
+        FleetSnapshot {
+            sampled_at,
+            active_users,
+            queue_depth,
+            queue_age,
+            web,
+            workers,
+        },
+        current,
+    ))
+}
+
+pub(crate) async fn widget_snapshot(digest: &str) -> Result<Option<FleetSnapshot>, ServerFnError> {
+    let mut conn = db::connection().await?;
+    conn.transaction::<_, db::TransactionError, _>(async |conn| {
+        extensions::lock_catalog(conn).await?;
+        authorize(conn, SERVER_STATUS_PACK, digest, OperationsPoint::NodeLoad).await?;
+        let (snapshot, current) = fleet_snapshot(conn).await?;
+        Ok(current.then_some(snapshot))
+    })
+    .await
+    .map_err(|e| e.0)
+}
+
 pub(crate) async fn status(
     id: &str,
     digest: &str,
@@ -95,45 +143,24 @@ pub(crate) async fn status(
 ) -> Result<Status, ServerFnError> {
     use operations_node_health as n;
     use operations_policy as p;
-    use operations_sample as s;
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
         extensions::lock_catalog(conn).await?;
         let generation = authorize(conn, id, digest, point).await?;
-        let (stamp, active_users, queue_depth, queue_age, now) = s::table
-            .find(true)
-            .select((
-                s::observed_at,
-                s::active_users,
-                s::queue_depth,
-                s::queue_age,
-                statement_timestamp(),
-            ))
-            .first::<(DateTime<Utc>, i64, i64, i64, DateTime<Utc>)>(conn)
-            .await?;
-        let sampled = (stamp.timestamp() > 0).then_some(stamp);
-        let current = sampled.is_some_and(|t| (now - t).num_seconds() < 30);
-        let (web, workers) = n::table
-            .filter(n::fresh.and(n::responsive))
-            .select((
-                count(n::role).aggregate_filter(n::role.ne("worker")),
-                count(n::role).aggregate_filter(n::role.ne("web")),
-            ))
-            .first::<(i64, i64)>(conn)
-            .await?;
+        let (fleet, current) = fleet_snapshot(conn).await?;
         let (manual, automatic) = site::table
             .find(true)
             .select((site::registration_open, operations_capacity_open()))
             .first::<(bool, bool)>(conn)
             .await?;
         let mut status = Status {
-            sampled,
+            sampled: (fleet.sampled_at.timestamp() > 0).then_some(fleet.sampled_at),
             current,
-            active_users,
-            queue_depth,
-            queue_age,
-            web,
-            workers,
+            active_users: fleet.active_users,
+            queue_depth: fleet.queue_depth,
+            queue_age: fleet.queue_age,
+            web: fleet.web,
+            workers: fleet.workers,
             nodes: vec![],
             limits: None,
             reason: "metrics".into(),

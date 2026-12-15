@@ -5,14 +5,14 @@ mod scroll;
 mod sync;
 
 use self::{
-    controls::{Gear, WidgetEditor},
+    controls::{focus_field, Gear, WidgetEditor},
     layout::*,
     mobile::DeckSession,
     sync::SyncNotice,
 };
 use crate::{
     extensions::DeckWidget,
-    models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth, SavedDeck},
+    models::deck::{DeckCell, DeckHeight, DeckKind, DeckLayout, DeckWidth},
 };
 use dioxus::prelude::*;
 use lucide_dioxus::{LayoutGrid, Menu, Pencil, Plus, SquareDashed};
@@ -161,6 +161,7 @@ pub(super) fn DeckWorkspace(
     let desktop = (use_context::<MobileColumns>().narrow)() == Some(false);
     let shown = shown && desktop;
     let route = use_route::<Route>();
+    let nav = navigator();
     let mut jump = use_signal(|| None::<String>);
     let select = use_callback(move |id: String| {
         if picked.peek().as_ref() != Some(&id) {
@@ -255,9 +256,18 @@ pub(super) fn DeckWorkspace(
                                 p { {Message::DeckEmptyLayout.text()} }
                                 ColumnInfo { label: Message::DeckStart.text(), kind: ColumnInfoKind::EmptyDeck }
                             }
-                            button { id: "deck-start", r#type: "button", class: "button button-primary", disabled: !editable,
-                                onclick: move |_| on_change.call(DeckChange::Start { id: uuid::Uuid::new_v4().to_string() }),
-                                Plus {} {Message::DeckStart.text()}
+                            div { class: "deck-empty-layout-actions",
+                                button { id: "deck-start", r#type: "button", class: "button button-primary", disabled: !editable,
+                                    onclick: move |_| on_change.call(DeckChange::Start { id: uuid::Uuid::new_v4().to_string() }),
+                                    Plus {} {Message::DeckStart.text()}
+                                }
+                                button { class: "button deck-widget-create", r#type: "button", disabled: !editable,
+                                    onclick: move |_| {
+                                        sync.widget_drafts.start();
+                                        nav.push(Route::Widgets {});
+                                    },
+                                    LayoutGrid {} {Message::DeckWidgetCreate.text()}
+                                }
                             }
                         }
                     }
@@ -289,7 +299,7 @@ pub(super) fn DeckWorkspace(
                                             let expanded = note_target.as_deref() == Some(cell.id.as_str());
                                             rsx! {
                                                 DeckCard { key: "{cell.id}", cell: cell.clone(), number: first_number + row, widgets: widgets.clone(),
-                                                    deck: sync.saved, widget_name: names.get(&cell.id).cloned(),
+                                                    widget_name: names.get(&cell.id).cloned(),
                                                     editable, can_add,
                                                     directions: Direction::ALL.map(|direction| can_move(layout, stack_index, row, direction)),
                                                     shown: track_shown, note_id: if expanded { note_id.clone() } else { None },
@@ -325,16 +335,9 @@ fn kind_icon(kind: &DeckKind) -> Element {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum WidgetEditMode {
-    Order,
-    Rename,
-}
-
 #[component]
 fn DeckCard(
     cell: DeckCell,
-    deck: Signal<Option<SavedDeck>>,
     widget_name: Option<String>,
     number: usize,
     widgets: Widgets,
@@ -375,101 +378,141 @@ fn DeckCard(
     let pointer_id = cell.id.clone();
     let focus_id = cell.id.clone();
 
-    let is_widget = matches!(cell.kind, DeckKind::Widgets { .. });
-    let mut widget_editing = use_signal(|| None);
-    let mut widget_toggle = use_signal(|| None::<Rc<MountedData>>);
-    let mut widget_rename = use_signal(|| None::<Rc<MountedData>>);
-    let editing = widget_editing();
-    let renaming = editing == Some(WidgetEditMode::Rename);
-    let body_id = format!("deck-cell-body-{}", cell.id);
-    use_effect(use_reactive(
-        (&shown, &is_widget),
-        move |(shown, is_widget)| {
-            if !shown || !is_widget {
-                widget_editing.set(None);
-            }
-        },
-    ));
-    let finish_widget_edit = move |_| {
-        let trigger = match *widget_editing.peek() {
-            Some(WidgetEditMode::Rename) => widget_rename,
-            _ => widget_toggle,
-        };
-        let button = trigger.peek().clone();
-        widget_editing.set(None);
-        if let Some(button) = button {
-            spawn(async move {
-                let _ = button.set_focus(true).await;
-            });
-        }
+    let settings = rsx! {
+        Gear { cell: cell.clone(), label: deck_gear_label(cell_label.clone()), editable, can_add, directions, on_change }
     };
-
     rsx! {
         section { id: "deck-cell-{cell.id}", class: "feed-slot deck-cell {height} {width_class}", style, "data-shortcut-key": "{cell.id}",
             onpointerdown: move |_| select.call(pointer_id.clone()), onfocusin: move |_| select.call(focus_id.clone()),
-            header { class: "deck-cell-heading",
-                super::shared::ColumnTitle {
-                    label: label.to_string(), notifications: column == Some(Column::Notifications),
-                    {kind_icon(&cell.kind)}
-                }
-                div { class: "deck-cell-heading-actions",
-                    if is_widget {
-                        button { class: "icon-button deck-widget-rename-toggle", r#type: "button", disabled: !editable,
-                            aria_label: Message::DeckWidgetRename.text(), title: Message::DeckWidgetRename.text(),
-                            aria_controls: &body_id, aria_expanded: renaming,
-                            onmounted: move |event| widget_rename.set(Some(event.data())),
-                            onclick: move |_| widget_editing.set((!renaming).then_some(WidgetEditMode::Rename)),
-                            Pencil {}
-                        }
-                    }
-                    if shown {
-                        ColumnInfo { key: "{rendering_key}", label: cell_label.clone(),
-                            kind: match column {
-                                Some(column) => ColumnInfoKind::Feed(column),
-                                None if is_widget => ColumnInfoKind::Widgets,
-                                None => ColumnInfoKind::Empty,
-                            },
-                        }
-                    }
-                    if is_widget {
-                        button { class: "icon-button deck-widget-toggle", r#type: "button",
-                            aria_label: Message::DeckWidgetOptions.text(), title: Message::DeckWidgetOptions.text(),
-                            aria_controls: &body_id, aria_expanded: editing.is_some(),
-                            onmounted: move |event| widget_toggle.set(Some(event.data())),
-                            onclick: move |_| widget_editing.set(editing.is_none().then_some(WidgetEditMode::Order)),
-                            Menu {}
-                        }
-                    }
-                    Gear {
-                        cell: cell.clone(), label: deck_gear_label(cell_label),
-                        editable, can_add, directions, on_change,
+            "data-widget-column": matches!(&cell.kind, DeckKind::Widgets { .. }).then_some(cell.id.as_str()),
+            if let DeckKind::Widgets { widgets: ids, .. } = &cell.kind {
+                if shown {
+                    WidgetColumn {
+                        id: cell.id.clone(), name: label.to_string(), info_label: cell_label, ids: ids.clone(),
+                        body_class: "deck-cell-body", widgets, retry_widgets, settings,
+                        TransferStatus { origin }
                     }
                 }
-            }
-            if shown && column.is_none() && !opened { TransferStatus { origin: origin.clone() } }
-            div { class: "deck-cell-body", id: body_id,
-                if let Some(column) = column {
-                    for column in [column] {
-                        TimelineFeed { key: "{rendering_key}", column, active: shown, shown: shown && !opened, deck_cell: Some(cell.id.clone()) }
+            } else {
+                header { class: "deck-cell-heading",
+                    super::shared::ColumnTitle {
+                        label: label.to_string(), notifications: column == Some(Column::Notifications),
+                        {kind_icon(&cell.kind)}
                     }
-                } else if let DeckKind::Widgets { widgets: ids, .. } = &cell.kind {
-                    if shown {
-                        if editing.is_some() {
-                            WidgetEditor {
-                                id: cell.id.clone(), saved_name: label.to_string(), ids: ids.clone(), deck,
-                                widgets, editable, renaming, on_change, on_finish: finish_widget_edit, retry_widgets,
+                    div { class: "deck-cell-heading-actions",
+                        if shown {
+                            ColumnInfo { key: "{rendering_key}", label: cell_label,
+                                kind: column.map_or(ColumnInfoKind::Empty, ColumnInfoKind::Feed),
                             }
-                        } else {
-                            WidgetContents { widgets, ids: ids.clone() }
                         }
+                        {settings}
                     }
-                } else {
-                    p { class: "deck-cell-placeholder", {Message::DeckEmptyCell.text()} }
                 }
-                if let Some(id) = note_id {
-                    TimelineNote { id, column: column.unwrap_or_default(), placement, origin }
+                if shown && column.is_none() && !opened { TransferStatus { origin: origin.clone() } }
+                div { class: "deck-cell-body",
+                    if let Some(column) = column {
+                        for column in [column] {
+                            TimelineFeed { key: "{rendering_key}", column, active: shown, shown: shown && !opened, deck_cell: Some(cell.id.clone()) }
+                        }
+                    } else {
+                        p { class: "deck-cell-placeholder", {Message::DeckEmptyCell.text()} }
+                    }
+                    if let Some(id) = note_id {
+                        TimelineNote { id, column: column.unwrap_or_default(), placement, origin }
+                    }
                 }
             }
+        }
+    }
+}
+
+#[component]
+fn WidgetColumn(
+    id: String,
+    name: String,
+    info_label: String,
+    ids: Vec<String>,
+    body_class: &'static str,
+    widgets: Widgets,
+    retry_widgets: Callback<()>,
+    #[props(default = true)] shown: bool,
+    settings: Option<Element>,
+    children: Element,
+) -> Element {
+    let DeckSession {
+        sync, widget_names, ..
+    } = use_context::<DeckSession>();
+    let editable = sync.editable();
+    let drafts = sync.widget_drafts;
+    let editing = use_memo({
+        let id = id.clone();
+        move || drafts.contains(&id)
+    });
+    let mut return_focus = use_signal(|| None::<bool>);
+    let open = use_callback({
+        let id = id.clone();
+        move |rename: bool| {
+            let saved = sync.saved.peek();
+            let names = widget_names.peek();
+            let Some(DeckKind::Widgets { widgets, .. }) = saved
+                .as_ref()
+                .and_then(|saved| cell(&saved.layout, &id))
+                .map(|cell| &cell.kind)
+            else {
+                return;
+            };
+            return_focus.set(Some(rename));
+            drafts.open(
+                id.clone(),
+                names[&id].clone(),
+                widgets.clone(),
+                rename,
+                false,
+            );
+        }
+    });
+    if shown && editing() {
+        return rsx! { WidgetEditor { id, body_class, widgets, retry_widgets, {children} } };
+    }
+
+    let has_settings = settings.is_some();
+    rsx! {
+        header { class: "deck-cell-heading deck-widget-heading",
+            if has_settings {
+                super::shared::ColumnTitle { label: name, LayoutGrid {} }
+            } else {
+                h3 { class: "deck-widget-heading-title", title: &name,
+                    LayoutGrid {} span { "{name}" }
+                }
+            }
+            div { class: "deck-cell-heading-actions",
+                button { class: "icon-button deck-widget-rename-toggle", r#type: "button", disabled: !editable,
+                    aria_label: Message::DeckWidgetRename.text(), title: Message::DeckWidgetRename.text(),
+                    onmounted: move |event| {
+                        if shown && *return_focus.peek() == Some(true) {
+                            return_focus.set(None);
+                            focus_field(event);
+                        }
+                    },
+                    onclick: move |_| open.call(true), Pencil {}
+                }
+                if shown { ColumnInfo { label: info_label, kind: ColumnInfoKind::Widgets } }
+                button { class: "icon-button deck-widget-toggle", r#type: "button", disabled: !editable,
+                    aria_label: Message::DeckWidgetOptions.text(), title: Message::DeckWidgetOptions.text(),
+                    onmounted: move |event| {
+                        if shown && *return_focus.peek() == Some(false) {
+                            return_focus.set(None);
+                            focus_field(event);
+                        }
+                    },
+                    onclick: move |_| open.call(false), Menu {}
+                }
+                {settings}
+            }
+        }
+        div { class: body_class,
+            {children}
+            WidgetContents { widgets, ids, retry_widgets }
         }
     }
 }
@@ -485,52 +528,71 @@ pub(super) fn SingleWidgets(shown: bool) -> Element {
     } = use_context::<DeckSession>();
     let saved = sync.saved.read();
     let names = widget_names.read();
-    let mut groups = saved
+    let groups = saved
         .iter()
         .flat_map(|saved| cells(&saved.layout))
         .filter_map(|cell| match &cell.kind {
-            DeckKind::Widgets { widgets, .. } if !widgets.is_empty() => Some((&cell.id, widgets)),
+            DeckKind::Widgets { widgets, .. } => Some((&cell.id, widgets)),
             _ => None,
-        })
-        .peekable();
-    let configured = groups.peek().is_some();
-    let (widgets, retry_widgets) = use_widgets(viewer, shown && configured);
+        });
+    let has_groups = !names.is_empty();
+    let can_add = saved
+        .as_ref()
+        .is_some_and(|saved| cells(&saved.layout).count() < DeckLayout::MAX_CELLS);
+    let (widgets, retry_widgets) = use_widgets(viewer, shown);
+    let new_id = sync.widget_drafts.new_id.read();
+    let mut restore_create = use_signal(|| false);
     if !shown {
         return VNode::empty();
     }
 
     rsx! {
         section { class: "feed-column single-widget-panel",
-            header { class: "column-heading",
-                h2 { LayoutGrid {} {Message::DeckWidget.text()} }
-            }
-            div { class: "feed-scroll single-widget-scroll",
-                TransferStatus { origin: PublicationOrigin::Page(Route::Widgets {}) }
-                if sync.failed_to_load() {
+            if let Some(id) = new_id.as_ref() {
+                WidgetEditor { key: "{id}", id: id.clone(), body_class: "feed-scroll single-widget-scroll",
+                    widgets, retry_widgets,
                     SyncNotice { sync, retry }
-                } else if saved.is_none() {
-                    Loading { label: Message::DeckLoading.text() }
-                } else if !configured {
-                    div { class: "empty-state",
-                        span { class: "empty-icon", LayoutGrid {} }
-                        h3 { {Message::DeckWidgetEmpty.text()} }
-                        p { {Message::WidgetTabEmptyHint.text()} }
-                        Link { class: "button button-small", to: Route::Timeline {}, {Message::WidgetTabBackToTimeline.text()} }
-                    }
-                } else if matches!(widgets, Widgets::Loading) {
-                    Loading { label: Message::DeckWidgetLoading.text() }
-                } else if matches!(widgets, Widgets::Failed) {
-                    div { class: "deck-sync", role: "alert",
-                        span { {Message::DeckWidgetLoadError.text()} }
-                        button { r#type: "button", class: "button button-small",
-                            onclick: move |_| retry_widgets.call(()), {Message::DeckRetry.text()}
+                    TransferStatus { origin: PublicationOrigin::Page(Route::Widgets {}) }
+                }
+            } else {
+                header { class: "column-heading single-widget-heading",
+                    h2 { LayoutGrid {} {Message::DeckWidget.text()} }
+                    if can_add {
+                        button { class: "button button-small deck-widget-create", r#type: "button", disabled: !sync.editable(),
+                            onmounted: move |event| {
+                                if *restore_create.peek() {
+                                    restore_create.set(false);
+                                    focus_field(event);
+                                }
+                            },
+                            onclick: move |_| {
+                                restore_create.set(true);
+                                sync.widget_drafts.start();
+                            },
+                            Plus {} {Message::DeckWidgetCreate.text()}
                         }
                     }
-                } else {
-                    for (id, ids) in groups {
-                        section { class: "single-widget-group", key: "{id}",
-                            h3 { {names[id].as_str()} }
-                            WidgetContents { widgets: widgets.clone(), ids: ids.clone() }
+                }
+                SyncNotice { sync, retry }
+                div { class: "feed-scroll single-widget-scroll",
+                    TransferStatus { origin: PublicationOrigin::Page(Route::Widgets {}) }
+                    if saved.is_none() && !sync.failed_to_load() {
+                        Loading { label: Message::DeckLoading.text() }
+                    } else if saved.is_some() && !has_groups {
+                        div { class: "empty-state",
+                            span { class: "empty-icon", LayoutGrid {} }
+                            h3 { {Message::WidgetTabEmpty.text()} }
+                            if !can_add { p { {Message::DeckWidgetColumnsFull.text()} } }
+                        }
+                    } else {
+                        for (id, ids) in groups {
+                            section { class: "single-widget-group", key: "{id}", "data-widget-column": id.as_str(),
+                                WidgetColumn {
+                                    id: id.clone(), name: names[id].clone(), info_label: names[id].clone(),
+                                    ids: ids.clone(), body_class: "single-widget-content", widgets: widgets.clone(), retry_widgets,
+                                    children: rsx! {},
+                                }
+                            }
                         }
                     }
                 }
@@ -540,7 +602,7 @@ pub(super) fn SingleWidgets(shown: bool) -> Element {
 }
 
 #[component]
-pub(super) fn WidgetContents(widgets: Widgets, ids: Vec<String>) -> Element {
+fn WidgetContents(widgets: Widgets, ids: Vec<String>, retry_widgets: Callback<()>) -> Element {
     if ids.is_empty() {
         return rsx! { p { class: "deck-cell-placeholder", {Message::DeckWidgetEmpty.text()} } };
     }
@@ -550,7 +612,14 @@ pub(super) fn WidgetContents(widgets: Widgets, ids: Vec<String>) -> Element {
         Widgets::Ready { .. } => None,
     };
     if let Some(status) = status {
-        return rsx! { p { class: "deck-cell-placeholder", role: "status", {status.text()} } };
+        return rsx! {
+            p { class: "deck-cell-placeholder", role: "status", {status.text()} }
+            if matches!(widgets, Widgets::Failed) {
+                button { class: "button button-small deck-widget-retry", r#type: "button",
+                    onclick: move |_| retry_widgets.call(()), {Message::DeckRetry.text()}
+                }
+            }
+        };
     }
 
     rsx! {

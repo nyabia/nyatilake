@@ -42,6 +42,18 @@ impl CellEdit {
 }
 
 #[derive(Clone)]
+pub(super) enum WidgetEdit {
+    Append {
+        name: Option<String>,
+        widgets: Vec<String>,
+    },
+    Update {
+        name: Option<Option<String>>,
+        widgets: Option<Vec<String>>,
+    },
+}
+
+#[derive(Clone)]
 pub(super) enum DeckChange {
     Edit {
         id: String,
@@ -61,6 +73,10 @@ pub(super) enum DeckChange {
     },
     Start {
         id: String,
+    },
+    Widgets {
+        id: String,
+        edit: WidgetEdit,
     },
 }
 
@@ -176,6 +192,42 @@ fn relocate(stacks: &mut Vec<Vec<DeckCell>>, stack: usize, row: usize, direction
 }
 
 impl DeckChange {
+    pub(super) fn widget_target(&self) -> Option<&str> {
+        match self {
+            Self::Widgets { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn widget_saved(&self, expected: &DeckLayout, latest: &DeckLayout) -> bool {
+        let Self::Widgets { id, edit } = self else {
+            return false;
+        };
+        let (
+            Some(DeckKind::Widgets { name, widgets }),
+            Some(DeckKind::Widgets {
+                name: current_name,
+                widgets: current_widgets,
+            }),
+        ) = (
+            cell(expected, id).map(|cell| &cell.kind),
+            cell(latest, id).map(|cell| &cell.kind),
+        )
+        else {
+            return false;
+        };
+        match edit {
+            WidgetEdit::Append { .. } => current_name == name && current_widgets == widgets,
+            WidgetEdit::Update {
+                name: rename,
+                widgets: reorder,
+            } => {
+                (rename.is_none() || current_name == name)
+                    && (reorder.is_none() || current_widgets == widgets)
+            }
+        }
+    }
+
     pub(super) fn apply(&self, original: &DeckLayout) -> Option<DeckLayout> {
         let mut layout = original.clone();
         let names = original.widget_names(&Message::DeckWidget.text());
@@ -239,13 +291,59 @@ impl DeckChange {
                 };
             }
             Self::Start { .. } => return None,
+            Self::Widgets { id, edit } => {
+                let name = match edit {
+                    WidgetEdit::Append { name, .. } => Some(name),
+                    WidgetEdit::Update { name, .. } => name.as_ref(),
+                };
+                let name = match name {
+                    Some(Some(name)) if original.widget_name_taken(name, id) => return None,
+                    Some(Some(name)) => Some(name.clone()),
+                    Some(None) => Some(layout.next_widget_name(&Message::DeckWidget.text(), id)),
+                    None => None,
+                };
+                match edit {
+                    WidgetEdit::Append { widgets, .. } => {
+                        if cells(original).count() >= DeckLayout::MAX_CELLS
+                            || cell(original, id).is_some()
+                        {
+                            return None;
+                        }
+                        let mut new = empty(id);
+                        new.kind = DeckKind::Widgets {
+                            name,
+                            widgets: widgets.clone(),
+                        };
+                        layout.stacks.push(vec![new]);
+                    }
+                    WidgetEdit::Update { widgets, .. } => {
+                        let (stack, row) = position(original, id)?;
+                        let DeckKind::Widgets {
+                            name: saved_name,
+                            widgets: saved_widgets,
+                        } = &mut layout.stacks[stack][row].kind
+                        else {
+                            return None;
+                        };
+                        if let Some(name) = name {
+                            *saved_name = Some(name);
+                        }
+                        if let Some(widgets) = widgets {
+                            saved_widgets.clone_from(widgets);
+                        }
+                    }
+                }
+            }
         }
         (layout != *original).then_some(layout)
     }
 
     pub(super) fn focus_target(&self, layout: &DeckLayout) -> String {
         match self {
-            Self::Start { id } | Self::Move { id, .. } | Self::Edit { id, .. } => id.clone(),
+            Self::Start { id }
+            | Self::Move { id, .. }
+            | Self::Edit { id, .. }
+            | Self::Widgets { id, .. } => id.clone(),
             Self::Insert { anchor, .. } => anchor.clone(),
             Self::Remove { .. } => cells(layout)
                 .next()
@@ -306,6 +404,78 @@ mod tests {
             cell(&deck, "between").unwrap().kind,
             DeckKind::Empty
         ));
+    }
+
+    #[test]
+    fn first_widget_column_can_be_saved_without_widgets_or_other_columns() {
+        let empty = DeckLayout { stacks: Vec::new() };
+        let change = DeckChange::Widgets {
+            id: "first".into(),
+            edit: WidgetEdit::Append {
+                name: None,
+                widgets: Vec::new(),
+            },
+        };
+        let created = change.apply(&empty).unwrap();
+        assert_eq!(
+            created.stacks[0][0].kind,
+            DeckKind::Widgets {
+                name: Some("위젯".into()),
+                widgets: Vec::new(),
+            }
+        );
+        assert!(change.apply(&created).is_none());
+
+        let full = DeckLayout {
+            stacks: (0..DeckLayout::MAX_CELLS)
+                .map(|index| vec![super::empty(&index.to_string())])
+                .collect(),
+        };
+        assert!(change.apply(&full).is_none());
+    }
+
+    #[test]
+    fn widget_retry_keeps_remote_content_and_does_not_restore_retyped_columns() {
+        let mut latest = DeckLayout::default();
+        let remote = &mut latest.stacks[0][0];
+        remote.kind = DeckKind::Widgets {
+            name: Some("현재 이름".into()),
+            widgets: vec!["remote:widget".into()],
+        };
+        let change = DeckChange::Widgets {
+            id: "home".into(),
+            edit: WidgetEdit::Update {
+                name: Some(Some("새 이름".into())),
+                widgets: None,
+            },
+        };
+        let edited = change.apply(&latest).unwrap();
+        assert_eq!(
+            edited.stacks[0][0].kind,
+            DeckKind::Widgets {
+                name: Some("새 이름".into()),
+                widgets: vec!["remote:widget".into()],
+            }
+        );
+        let mut confirmed = edited.clone();
+        let DeckKind::Widgets { name, widgets } = &mut confirmed.stacks[0][0].kind else {
+            unreachable!();
+        };
+        widgets.clear();
+        assert!(!change.widget_saved(&edited, &latest));
+        *name = Some("다른 이름".into());
+        assert!(!change.widget_saved(&edited, &confirmed));
+        let DeckKind::Widgets { name, .. } = &mut confirmed.stacks[0][0].kind else {
+            unreachable!();
+        };
+        *name = Some("새 이름".into());
+        assert!(change.widget_saved(&edited, &confirmed));
+
+        latest.stacks[1][0].kind = edited.stacks[0][0].kind.clone();
+        assert!(change.apply(&latest).is_none());
+        latest.stacks[1][0].kind = DeckKind::Local;
+        latest.stacks[0][0].kind = DeckKind::Global;
+        assert!(change.apply(&latest).is_none());
     }
 
     #[test]

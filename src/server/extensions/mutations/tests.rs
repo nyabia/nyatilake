@@ -401,7 +401,7 @@ async fn active_widget_catalog_respects_approval_and_preserves_disabled_provisio
                 .await
                 .unwrap();
             let widget_id = format!("{id}/local-clock");
-            let visible = active_deck_widgets(conn)
+            let visible = active_deck_widgets(conn, false)
                 .await
                 .unwrap()
                 .into_iter()
@@ -421,7 +421,7 @@ async fn active_widget_catalog_respects_approval_and_preserves_disabled_provisio
             install(conn, &approved, fresh_provision(), &app)
                 .await
                 .unwrap();
-            assert!(!active_deck_widgets(conn)
+            assert!(!active_deck_widgets(conn, false)
                 .await
                 .unwrap()
                 .iter()
@@ -439,7 +439,7 @@ async fn active_widget_catalog_respects_approval_and_preserves_disabled_provisio
             )
             .await
             .unwrap();
-            assert!(!active_deck_widgets(conn)
+            assert!(!active_deck_widgets(conn, false)
                 .await
                 .unwrap()
                 .iter()
@@ -451,6 +451,55 @@ async fn active_widget_catalog_respects_approval_and_preserves_disabled_provisio
         result,
         Err(diesel::result::Error::RollbackTransaction)
     ));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn default_server_status_catalog_requires_admin_and_active_approval() {
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+    let app = url::Url::parse("https://app.example.org").unwrap();
+    let pack = Bundle::builtin_server_status().unwrap();
+    let id = SERVER_STATUS_PACK;
+    let key = format!("{id}/fleet");
+    provision_builtin(&mut conn, &app, id, Bundle::builtin_server_status, None)
+        .await
+        .unwrap();
+
+    let admin = active_deck_widgets(&mut conn, true).await.unwrap();
+    assert!(admin
+        .iter()
+        .any(|item| item.id == key && item.digest == pack.digest));
+    let member = active_deck_widgets(&mut conn, false).await.unwrap();
+    assert!(!member.iter().any(|item| item.id == key));
+
+    set_enabled(&mut conn, id, &pack.digest, false)
+        .await
+        .unwrap();
+    provision_builtin(&mut conn, &app, id, Bundle::builtin_server_status, None)
+        .await
+        .unwrap();
+    assert!(!active_deck_widgets(&mut conn, true)
+        .await
+        .unwrap()
+        .iter()
+        .any(|item| item.id == key));
+
+    set_enabled(&mut conn, id, &pack.digest, true)
+        .await
+        .unwrap();
+    diesel::update(packages::table.find(id))
+        .set(packages::approved.eq(Vec::<String>::new()))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert!(!active_deck_widgets(&mut conn, true)
+        .await
+        .unwrap()
+        .iter()
+        .any(|item| item.id == key));
 }
 
 #[tokio::test]
@@ -604,7 +653,7 @@ async fn builtin_deck_pack_provision_updates_only_pristine_installations() {
             set_enabled(conn, BUILTIN_DECK_PACK, &upgraded.digest, true)
                 .await
                 .unwrap();
-            let catalog: Vec<_> = active_deck_widgets(conn)
+            let catalog: Vec<_> = active_deck_widgets(conn, false)
                 .await
                 .unwrap()
                 .into_iter()

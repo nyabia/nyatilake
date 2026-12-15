@@ -124,6 +124,10 @@ pub struct EmojiMetadataUpdate {
     pub allowed_roles: Vec<String>,
 }
 
+pub(crate) fn preview_route(host: &str, name: &str) -> String {
+    format!("/known-remote-emoji-icons/{host}/{name}")
+}
+
 pub fn is_emoji_name(name: &str) -> bool {
     (1..=100).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }

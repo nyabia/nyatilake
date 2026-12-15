@@ -7,17 +7,40 @@ pub(super) struct Choice {
     pub host: Option<String>,
 }
 
+impl Choice {
+    pub(super) fn parse(key: &str) -> Option<Self> {
+        let (name, host) = match key.split_once('@') {
+            Some((name, host))
+                if !host.is_empty()
+                    && host.len() <= 300
+                    && !matches!(host, "." | "..")
+                    && host
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b)) =>
+            {
+                (name, Some(host.to_ascii_lowercase()))
+            }
+            Some(_) => return None,
+            None => (key, None),
+        };
+        crate::models::emoji::is_emoji_name(name).then(|| Self {
+            name: name.to_owned(),
+            host,
+        })
+    }
+}
+
 struct Row {
     source: Choice,
     preview: Option<String>,
 }
 
 #[component]
-pub(super) fn Catalog(q: String) -> Element {
+pub(super) fn Catalog(query: EmojiQuery) -> Element {
     let nav = navigator();
+    let q = &query.q;
     let submitted = q.clone();
     let mut cursors = use_signal(Vec::<String>::new);
-    let mut selected = use_signal(|| None::<Choice>);
     let mut saved = use_signal(|| None::<String>);
     let mut revision = use_signal(|| 0_u32);
     let mut resource = use_resource(move || {
@@ -41,13 +64,14 @@ pub(super) fn Catalog(q: String) -> Element {
         }
     });
 
-    if let Some(choice) = selected() {
+    if let Some(choice) = Choice::parse(&query.selected) {
+        let back = query.list_route();
         return rsx! {
-            button { class: "button button-small emoji-back", r#type: "button", onclick: move |_| selected.set(None),
+            Link { key: "{query.selected}", class: "button button-small emoji-back", to: back.clone(),
                 ArrowLeft {} {Message::EmojiCatalogReturn.text()} }
             SelectedEditor { choice, on_saved: move |name: String| {
                 saved.set(Some(i18n::emoji_imported(&name)));
-                selected.set(None);
+                nav.replace(back.clone());
                 revision += 1;
             } }
         };
@@ -74,10 +98,9 @@ pub(super) fn Catalog(q: String) -> Element {
                         ul { class: "emoji-results",
                             for row in rows {
                                 li { key: "{row.source.name}@{row.source.host.as_deref().unwrap_or_default()}",
-                                    button { class: "emoji-result", r#type: "button", onclick: {
-                                        let source = row.source.clone();
-                                        move |_| { saved.set(None); selected.set(Some(source.clone())); }
-                                    },
+                                    Link { class: "emoji-result",
+                                        to: query.select(format!("{}@{}", row.source.name, row.source.host.as_deref().unwrap_or_default())),
+                                        onclick: move |_| saved.set(None),
                                         if let Some(src) = &row.preview { img { src: "{src}", loading: "lazy", alt: "", class: "emoji-catalog-image" } }
                                         else { span { class: "emoji-catalog-image", aria_hidden: true, FaceGrinning {} } }
                                         span { class: "emoji-result-name", strong { ":{row.source.name}:" }
