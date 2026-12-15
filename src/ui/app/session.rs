@@ -6,6 +6,8 @@ pub(in crate::ui) struct SessionView {
     pub(in crate::ui) account: Account,
     pub(in crate::ui) display_mode: DisplayMode,
     #[serde(default)]
+    pub(in crate::ui) federation_enabled: bool,
+    #[serde(default)]
     pub(in crate::ui) mobile_primary_feed: FeedKind,
     #[serde(default)]
     pub(in crate::ui) dismissed_notices: i16,
@@ -39,6 +41,7 @@ impl SessionView {
             Ok(Some(Self {
                 account: user.account(false),
                 display_mode: user.display_mode(),
+                federation_enabled: crate::server::config().federation_enabled,
                 mobile_primary_feed: preferences.mobile_primary_feed,
                 dismissed_notices: preferences.dismissed_notices,
                 appearance: preferences.appearance,
@@ -57,10 +60,11 @@ impl SessionView {
         let Some(account) = crate::api::auth::current_account().await.map_err(|_| ())? else {
             return Ok(None);
         };
-        let session = match crate::api::settings::settings().await {
+        let session = match crate::api::settings::preferences().await {
             Ok(settings) if settings.account.id == account.id => Self {
                 account: settings.account,
                 display_mode: settings.display_mode,
+                federation_enabled: settings.federation_enabled,
                 mobile_primary_feed: settings.mobile_primary_feed,
                 dismissed_notices: settings.dismissed_notices,
                 appearance: settings.appearance,
@@ -72,6 +76,7 @@ impl SessionView {
             _ => Self {
                 account,
                 display_mode: DisplayMode::Single,
+                federation_enabled: false,
                 mobile_primary_feed: FeedKind::Home,
                 dismissed_notices: 0,
                 appearance: Appearance::default(),
@@ -133,6 +138,7 @@ pub(in crate::ui) fn SessionConnection(recover_session: bool) -> Element {
             Ok(Some(session)) => {
                 state.set_account(Some(session.account));
                 state.mode.set(session.display_mode);
+                state.federation_enabled.set(session.federation_enabled);
                 state.mobile_primary_feed.set(session.mobile_primary_feed);
                 state.notices.write().dismissed |= session.dismissed_notices;
                 state.appearance.set(session.appearance);

@@ -134,7 +134,7 @@ async fn receive_live_updates(
 
         if event.account || event.reset {
             let settings_epochs = state.settings_epochs();
-            match api::settings::settings().await {
+            match api::settings::preferences().await {
                 Ok(settings)
                     if settings.account.id == account_id
                         && viewer_revision == *state.viewer_revision.peek() =>

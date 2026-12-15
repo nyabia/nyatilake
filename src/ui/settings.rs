@@ -1,10 +1,11 @@
+mod appearance;
 mod authenticator;
 mod email;
 mod profile;
 mod withdraw;
 
+use self::appearance::{FontSizeSettings, ThemeSettings};
 use super::{
-    appearance::{default_accent, BackgroundSettings},
     composer::publishing::{PublicationOrigin, TransferStatus},
     i18n::Message,
     image_crop::{CropEditor, CropTarget},
@@ -21,7 +22,7 @@ use crate::{
         account::{Account, ProfileImage},
         feed::FeedKind,
         note::Visibility,
-        preferences::{Appearance, ColorTheme, DisplayMode, FontSize, UserSettings},
+        preferences::{Appearance, AppearanceFields, DisplayMode},
     },
 };
 use dioxus::{
@@ -136,7 +137,8 @@ pub(super) fn SettingsScreen(section: SettingsSection, mobile: bool) -> Element 
                                 DisplaySettings { key: "{account.id}", account_id: account.id.clone() }
                                 {rsx! { MobilePrimaryFeedSettings { key: "{account.id}", account_id: account.id } }}
                             },
-                            SettingsSection::Privacy | SettingsSection::Storage => rsx! { LoadedSettings { key: "{section.slug()}", section } },
+                            SettingsSection::Privacy => rsx! { PrivacySettings { key: "{account.id}", account_id: account.id } },
+                            SettingsSection::Storage => rsx! { StorageSettings { key: "{account.id}", account_id: account.id } },
                             SettingsSection::Account => rsx! {
                                 section { id: "login-security", class: "settings-card", aria_labelledby: "login-security-title",
                                     h3 { id: "login-security-title", {Message::AccountLoginSecurity.text()} }
@@ -262,263 +264,97 @@ fn sync_settings_navigation(close_menu: bool, reveal: bool) {
 }
 
 #[component]
-fn SaveSettings(busy: bool, saved: bool) -> Element {
+fn SaveSettings(busy: bool, saved: bool, #[props(default)] unchanged: bool) -> Element {
     rsx! {
         div { class: "settings-save",
             span { class: "save-success", role: "status",
-                if saved { Check {} "저장했어요" }
+                if saved { Check {} {Message::SettingsSaved.text()} }
             }
-            button { class: "button button-primary", disabled: busy, r#type: "submit",
-                if busy { "저장 중" } else { "변경사항 저장" }
+            button { class: "button button-primary", disabled: busy || unchanged, r#type: "submit",
+                {if busy { Message::SettingsSaving } else { Message::SettingsSave }.text()}
             }
         }
     }
 }
 
-fn save_appearance(
+fn save_feedback<T: 'static, V>(
+    mut draft: Signal<Option<T>>,
+    mut saved: Signal<bool>,
+    mut error: Signal<Option<String>>,
+    apply: impl FnOnce(V) + 'static,
+) -> impl FnOnce(Result<V, ServerFnError>) {
+    saved.set(false);
+    error.set(None);
+    move |result| match result {
+        Ok(value) => {
+            // The account outlives the form when the user navigates away while saving.
+            apply(value);
+            if let Ok(mut draft) = draft.try_write() {
+                *draft = None;
+            }
+            if let Ok(mut saved) = saved.try_write() {
+                *saved = true;
+            }
+        }
+        Err(err) => {
+            if let Ok(mut error) = error.try_write() {
+                *error = Some(request_error_message(&err, Message::SettingsSaveFailed));
+            }
+        }
+    }
+}
+
+fn save_appearance<T: 'static>(
     mut state: AppState,
     account_id: &str,
     input: Appearance,
-    mut saved: Signal<bool>,
-    mut error: Signal<Option<String>>,
-    clear_draft: impl FnOnce() + 'static,
+    fields: AppearanceFields,
+    draft: Signal<Option<T>>,
+    saved: Signal<bool>,
+    error: Signal<Option<String>>,
 ) {
-    if *state.appearance_saving.peek()
-        || !state
-            .account
-            .peek()
-            .as_ref()
-            .is_some_and(|account| account.id == account_id)
-    {
-        return;
-    }
-    let viewer = *state.viewer_revision.peek();
-    state.appearance_epoch += 1;
-    state.appearance_saving.set(true);
-    saved.set(false);
-    error.set(None);
-    spawn_forever(async move {
-        if viewer != *state.viewer_revision.peek() {
-            return;
-        }
-        let result = api::settings::update_appearance_settings(input).await;
-        if viewer != *state.viewer_revision.peek() {
-            return;
-        }
-        state.appearance_epoch += 1;
-        state.appearance_saving.set(false);
-        match result {
-            Ok(updated) => {
-                state.appearance.set(updated);
-                clear_draft();
-                if let Ok(mut saved) = saved.try_write() {
-                    *saved = true;
-                }
-            }
-            Err(err) => {
-                if let Ok(mut error) = error.try_write() {
-                    *error = Some(err.to_string());
-                }
-            }
-        }
-    });
-}
-
-#[component]
-fn ThemeSettings(account_id: String) -> Element {
-    let state = use_context::<AppState>();
-    let appearance = state.appearance.read();
-    let mut theme_draft = use_signal(|| None::<ColorTheme>);
-    let mut accent_draft = use_signal(|| None::<Option<String>>);
-    let mut custom_draft = use_signal(|| None::<bool>);
-    let mut saved = use_signal(|| false);
-    let error = use_signal(|| None::<String>);
-    let busy = (state.appearance_saving)();
-
-    let theme = theme_draft().unwrap_or(appearance.theme);
-    let custom = custom_draft().unwrap_or(appearance.accent_color.is_some());
-    let chosen_accent = custom.then(|| {
-        accent_draft()
-            .unwrap_or_else(|| appearance.accent_color.clone())
-            .unwrap_or_else(|| default_accent(theme).to_owned())
-    });
-    let accent = chosen_accent
-        .as_deref()
-        .unwrap_or(default_accent(theme))
-        .to_owned();
-    let form_account = account_id.clone();
-    rsx! {
-        form { id: "theme-color-settings", class: "settings-card", oninput: move |_| saved.set(false), onsubmit: move |event| {
-            event.prevent_default();
-            let input = Appearance {
-                theme,
-                font_size: state.appearance.peek().font_size,
-                accent_color: chosen_accent.clone(),
-            };
-            save_appearance(state, &form_account, input, saved, error, move || {
-                if let Ok(mut draft) = theme_draft.try_write() { *draft = None; }
-                if let Ok(mut draft) = accent_draft.try_write() { *draft = None; }
-                if let Ok(mut draft) = custom_draft.try_write() { *draft = None; }
-            });
-        },
-            fieldset { class: "layout-preference", disabled: busy,
-                legend { Palette {} {Message::SettingsTheme.text()} }
-                div { class: "layout-options",
-                    label { class: if theme == ColorTheme::Light { "layout-option selected" } else { "layout-option" },
-                        input { id: "theme-light", r#type: "radio", name: "theme", value: "light", checked: theme == ColorTheme::Light,
-                            onchange: move |_| { theme_draft.set(Some(ColorTheme::Light)); saved.set(false); }
-                        }
-                        Sun {} strong { {Message::SettingsThemeLight.text()} } span { {Message::SettingsThemeLightHint.text()} }
-                    }
-                    label { class: if theme == ColorTheme::Dark { "layout-option selected" } else { "layout-option" },
-                        input { id: "theme-dark", r#type: "radio", name: "theme", value: "dark", checked: theme == ColorTheme::Dark,
-                            onchange: move |_| { theme_draft.set(Some(ColorTheme::Dark)); saved.set(false); }
-                        }
-                        Moon {} strong { {Message::SettingsThemeDark.text()} } span { {Message::SettingsThemeDarkHint.text()} }
-                    }
-                }
-            }
-            label { class: "theme-accent-toggle",
-                input { id: "theme-accent-custom", r#type: "checkbox", checked: custom, disabled: busy,
-                    onchange: move |event| { custom_draft.set(Some(event.checked())); saved.set(false); }
-                }
-                {Message::SettingsAccentCustom.text()}
-            }
-            div { class: "settings-field theme-accent-field",
-                label { r#for: "accent-color", {Message::SettingsAccent.text()} }
-                input { id: "accent-color", r#type: "color", value: "{accent}",
-                    disabled: busy || !custom,
-                    oninput: move |event| { accent_draft.set(Some(Some(event.value()))); saved.set(false); }
-                }
-                button { id: "theme-accent-reset", r#type: "button", class: "text-button", disabled: busy || !custom,
-                    onclick: move |_| {
-                        custom_draft.set(Some(false));
-                        accent_draft.set(Some(None));
-                        saved.set(false);
-                    },
-                    {Message::SettingsAccentDefault.text()}
-                }
-            }
-            p { class: "section-description", {Message::SettingsAccentHint.text()} }
-            if let Some(message) = error() { ErrorNotice { message } }
-            SaveSettings { busy, saved: saved() }
-        }
-        BackgroundSettings { account_id }
-    }
-}
-
-#[component]
-fn FontSizeSettings(account_id: String) -> Element {
-    let state = use_context::<AppState>();
-    let mut draft = use_signal(|| None::<FontSize>);
-    let selected = draft().unwrap_or(state.appearance.read().font_size);
-    let busy = (state.appearance_saving)();
-    let mut saved = use_signal(|| false);
-    let error = use_signal(|| None::<String>);
-    rsx! {
-        form { class: "settings-card", oninput: move |_| saved.set(false), onsubmit: move |event| {
-            event.prevent_default();
-            let input = Appearance { font_size: selected, ..(*state.appearance.peek()).clone() };
-            save_appearance(state, &account_id, input, saved, error, move || {
-                if let Ok(mut draft) = draft.try_write() { *draft = None; }
-            });
-        },
-            fieldset { class: "layout-preference", disabled: busy,
-                legend { Type {} {Message::SettingsFontSize.text()} }
-                div { class: "layout-options font-size-options",
-                    label { class: if selected == FontSize::VerySmall { "layout-option selected" } else { "layout-option" },
-                        input { r#type: "radio", name: "font-size", checked: selected == FontSize::VerySmall,
-                            onchange: move |_| { draft.set(Some(FontSize::VerySmall)); saved.set(false); }
-                        }
-                        strong { {Message::SettingsFontSizeVerySmall.text()} } span { "87.5%" }
-                    }
-                    label { class: if selected == FontSize::Small { "layout-option selected" } else { "layout-option" },
-                        input { r#type: "radio", name: "font-size", checked: selected == FontSize::Small,
-                            onchange: move |_| { draft.set(Some(FontSize::Small)); saved.set(false); }
-                        }
-                        strong { {Message::SettingsFontSizeSmall.text()} } span { "93.75%" }
-                    }
-                    label { class: if selected == FontSize::Normal { "layout-option selected" } else { "layout-option" },
-                        input { r#type: "radio", name: "font-size", checked: selected == FontSize::Normal,
-                            onchange: move |_| { draft.set(Some(FontSize::Normal)); saved.set(false); }
-                        }
-                        strong { {Message::SettingsFontSizeNormal.text()} } span { "100%" }
-                    }
-                    label { class: if selected == FontSize::Large { "layout-option selected" } else { "layout-option" },
-                        input { r#type: "radio", name: "font-size", checked: selected == FontSize::Large,
-                            onchange: move |_| { draft.set(Some(FontSize::Large)); saved.set(false); }
-                        }
-                        strong { {Message::SettingsFontSizeLarge.text()} } span { "106.25%" }
-                    }
-                    label { class: if selected == FontSize::VeryLarge { "layout-option selected" } else { "layout-option" },
-                        input { r#type: "radio", name: "font-size", checked: selected == FontSize::VeryLarge,
-                            onchange: move |_| { draft.set(Some(FontSize::VeryLarge)); saved.set(false); }
-                        }
-                        strong { {Message::SettingsFontSizeVeryLarge.text()} } span { "112.5%" }
-                    }
-                }
-            }
-            p { class: "section-description", {Message::SettingsFontSizeHint.text()} }
-            if let Some(message) = error() { ErrorNotice { message } }
-            SaveSettings { busy, saved: saved() }
-        }
-    }
+    state.appearance_write.save(
+        api::settings::update_appearance_settings(input, Some(fields), Some(account_id.to_owned())),
+        save_feedback(draft, saved, error, move |updated| {
+            state.appearance.set(updated)
+        }),
+    );
 }
 
 #[component]
 fn DisplaySettings(account_id: String) -> Element {
-    let mut state = use_context::<AppState>();
-    let mut saving = state.mode_saving;
+    let state = use_context::<AppState>();
+    let saving = state.mode_write.pending();
     let mut draft = use_signal(|| None::<DisplayMode>);
     let mut error = use_signal(|| None::<String>);
     let mut saved = use_signal(|| false);
-    let mode = draft().unwrap_or_else(|| (state.mode)());
+    let stored = (state.mode)();
+    let mode = draft().unwrap_or(stored);
     rsx! {
         FontSizeSettings { account_id }
-        form { class: "settings-card", onsubmit: move |event| {
+        form { id: "display-mode-settings", class: "settings-card", onsubmit: move |event| {
             event.prevent_default();
-            if saving() { return; }
-            let Some(account) = (state.account)() else { return; };
-            saving.set(true);
-            saved.set(false);
-            error.set(None);
-            spawn_forever(async move {
-                let result = api::settings::update_display_settings(mode).await;
-                saving.set(false);
-                if !state.account.peek().as_ref().is_some_and(|current| current.id == account.id) {
-                    return;
-                }
-                match result {
-                    Ok(mode) => {
-                        state.mode.set(mode);
-                        if let Ok(mut draft) = draft.try_write() { *draft = None; }
-                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
-                    }
-                    Err(err) => {
-                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
-                    }
-                }
-            });
+            state.save_display_mode(mode, save_feedback(draft, saved, error, |()| {}));
         },
-            fieldset { class: "layout-preference", disabled: saving(),
+            fieldset { class: "layout-preference", disabled: saving,
                 legend { PanelsTopLeft {} "기본 화면" }
                 div { class: "layout-options",
                     label { class: if mode == DisplayMode::Single { "layout-option selected" } else { "layout-option" },
                         input { r#type: "radio", name: "display-mode", checked: mode == DisplayMode::Single,
-                            onchange: move |_| { draft.set(Some(DisplayMode::Single)); saved.set(false); }
+                            onchange: move |_| { draft.set((stored != DisplayMode::Single).then_some(DisplayMode::Single)); saved.set(false); error.set(None); }
                         }
                         PanelTop {} strong { "1칼럼" } span { "한 열에서 전환" }
                     }
                     label { class: if mode == DisplayMode::Deck { "layout-option selected" } else { "layout-option" },
                         input { r#type: "radio", name: "display-mode", checked: mode == DisplayMode::Deck,
-                            onchange: move |_| { draft.set(Some(DisplayMode::Deck)); saved.set(false); }
+                            onchange: move |_| { draft.set((stored != DisplayMode::Deck).then_some(DisplayMode::Deck)); saved.set(false); error.set(None); }
                         }
                         Columns3 {} strong { "덱" } span { {Message::DeckModeHint.text()} }
                     }
                 }
             }
             if let Some(message) = error() { ErrorNotice { message } }
-            SaveSettings { busy: saving(), saved: saved() }
+            SaveSettings { busy: saving, saved: saved(), unchanged: mode == stored }
         }
     }
 }
@@ -526,11 +362,12 @@ fn DisplaySettings(account_id: String) -> Element {
 #[component]
 fn MobilePrimaryFeedSettings(account_id: String) -> Element {
     let mut state = use_context::<AppState>();
-    let mut busy = state.mobile_primary_feed_saving;
+    let busy = state.mobile_primary_feed_write.pending();
     let mut draft = use_signal(|| None::<FeedKind>);
     let mut error = use_signal(|| None::<String>);
     let mut saved = use_signal(|| false);
-    let selected = draft().unwrap_or_else(|| (state.mobile_primary_feed)());
+    let stored = (state.mobile_primary_feed)();
+    let selected = draft().unwrap_or(stored);
     let choices = [
         (FeedKind::Home, Column::Home),
         (FeedKind::Local, Column::Local),
@@ -541,34 +378,13 @@ fn MobilePrimaryFeedSettings(account_id: String) -> Element {
     rsx! {
         form { id: "mobile-primary-feed-settings", class: "settings-card", onsubmit: move |event| {
             event.prevent_default();
-            if *busy.peek() || !state.account.peek().as_ref().is_some_and(|user| user.id == account_id) {
-                return;
-            }
-            let account_id = account_id.clone();
-            let epoch = *state.mobile_primary_feed_epoch.peek();
-            busy.set(true);
-            saved.set(false);
-            error.set(None);
-            spawn_forever(async move {
-                let result = api::settings::update_mobile_primary_feed(selected, Some(account_id)).await;
-                if *state.mobile_primary_feed_epoch.peek() != epoch {
-                    return;
-                }
-                match result {
-                    Ok(feed) => {
-                        state.mobile_primary_feed_epoch += 1;
-                        state.mobile_primary_feed.set(feed);
-                        if let Ok(mut draft) = draft.try_write() { *draft = None; }
-                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
-                    }
-                    Err(err) => {
-                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
-                    }
-                }
-                busy.set(false);
-            });
+            if selected == *state.mobile_primary_feed.peek() { return; }
+            state.mobile_primary_feed_write.save(
+                api::settings::update_mobile_primary_feed(selected, Some(account_id.clone())),
+                save_feedback(draft, saved, error, move |feed| state.mobile_primary_feed.set(feed)),
+            );
         },
-            fieldset { class: "layout-preference", disabled: busy(), aria_describedby: "mobile-primary-feed-hint",
+            fieldset { class: "layout-preference", disabled: busy, aria_describedby: "mobile-primary-feed-hint",
                 legend { Smartphone {} {Message::SettingsMobilePrimaryFeed.text()} }
                 div { class: "layout-options",
                     for (feed, column) in choices {
@@ -576,7 +392,7 @@ fn MobilePrimaryFeedSettings(account_id: String) -> Element {
                             key: "{column.key()}",
                             class: if selected == feed { "layout-option selected" } else { "layout-option" },
                             input { r#type: "radio", name: "mobile-primary-feed", value: column.key(), checked: selected == feed,
-                                onchange: move |_| { draft.set(Some(feed)); saved.set(false); }
+                                onchange: move |_| { draft.set((stored != feed).then_some(feed)); saved.set(false); error.set(None); }
                             }
                             ColumnIcon { column }
                             strong { {column.label()} }
@@ -586,37 +402,65 @@ fn MobilePrimaryFeedSettings(account_id: String) -> Element {
             }
             p { id: "mobile-primary-feed-hint", class: "section-description", {Message::SettingsMobilePrimaryFeedHint.text()} }
             if let Some(message) = error() { ErrorNotice { message } }
-            SaveSettings { busy: busy(), saved: saved() }
+            SaveSettings { busy, saved: saved(), unchanged: selected == stored }
         }
     }
 }
 
 #[component]
-fn LoadedSettings(section: SettingsSection) -> Element {
-    let data = use_resource(api::settings::settings);
-    match data() {
-        Some(Ok(settings)) => match section {
-            SettingsSection::Privacy => {
-                rsx! {
-                    DefaultVisibilitySetting { initial: settings.default_visibility }
-                    FollowApprovalSetting { initial_locked: settings.follow_locked }
-                }
+fn SettingsLoadError(message: String, retry: EventHandler<()>) -> Element {
+    rsx! {
+        ErrorNotice { message }
+        button { r#type: "button", class: "button button-small", onclick: move |_| retry.call(()),
+            {Message::SettingsRetry.text()}
+        }
+    }
+}
+
+#[component]
+fn PrivacySettings(account_id: String) -> Element {
+    let state = use_context::<AppState>();
+    let owner = account_id.clone();
+    let mut data = use_resource(move || {
+        let owner = owner.clone();
+        let epochs = state.settings_epochs();
+        async move {
+            let settings = api::settings::preferences().await?;
+            if settings.account.id != owner
+                || state.account.peek().as_ref().is_none_or(|a| a.id != owner)
+            {
+                return Ok(false);
             }
-            SettingsSection::Storage => rsx! { StorageSettings { settings } },
-            _ => VNode::empty(),
+            state.apply_privacy(&settings, &epochs);
+            Ok::<_, ServerFnError>(true)
+        }
+    });
+    let result = data.read();
+    match result.as_ref() {
+        Some(Ok(true)) => rsx! {
+            DefaultVisibilitySetting { account_id: account_id.clone() }
+            FollowApprovalSetting { account_id }
         },
-        Some(Err(error)) => rsx! { ErrorNotice { message: error.to_string() } },
+        Some(Ok(false)) => rsx! { ErrorNotice { message: Message::SettingsAccountChanged.text() } },
+        Some(Err(error)) => {
+            rsx! { SettingsLoadError {
+                message: request_error_message(error, Message::SettingsLoadFailed),
+                retry: move |_| data.restart(),
+            } }
+        }
         None => rsx! { Loading {} },
     }
 }
 
 #[component]
-fn DefaultVisibilitySetting(initial: Option<Visibility>) -> Element {
+fn DefaultVisibilitySetting(account_id: String) -> Element {
     let state = use_context::<AppState>();
-    let mut busy = use_signal(|| false);
+    let busy = state.default_visibility_write.pending();
     let mut saved = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let mut value = use_signal(|| initial);
+    let stored = (state.default_visibility)();
+    let mut draft = use_signal(|| None::<Option<Visibility>>);
+    let selected = draft().unwrap_or(stored);
     let choices = [
         (
             None,
@@ -645,42 +489,25 @@ fn DefaultVisibilitySetting(initial: Option<Visibility>) -> Element {
         ),
     ];
     rsx! {
-        form { class: "settings-card", onsubmit: move |event| {
+        form { id: "default-visibility-settings", class: "settings-card", onsubmit: move |event| {
             event.prevent_default();
-            if busy() { return; }
-            let Some(account) = (state.account)() else { return; };
-            let viewer_revision = (state.viewer_revision)();
-            let choice = value();
-            busy.set(true);
-            saved.set(false);
-            error.set(None);
-            spawn_forever(async move {
-                let result = api::settings::update_default_visibility(choice).await;
-                let same_viewer = (state.viewer_revision)() == viewer_revision
-                    && state.account.peek().as_ref().is_some_and(|current| current.id == account.id);
-                match result {
-                    Ok(updated) if same_viewer && updated.account.id == account.id => {
-                        state.set_default_visibility(updated.default_visibility);
-                        if let Ok(mut saved) = saved.try_write() { *saved = true; }
-                    }
-                    Ok(_) => {}
-                    Err(err) if same_viewer => {
-                        if let Ok(mut error) = error.try_write() { *error = Some(err.to_string()); }
-                    }
-                    Err(_) => {}
-                }
-                if let Ok(mut busy) = busy.try_write() { *busy = false; }
-            });
+            if selected == *state.default_visibility.peek() { return; }
+            state.default_visibility_write.save(
+                api::settings::update_default_visibility(selected, Some(account_id.clone())),
+                save_feedback(draft, saved, error, move |updated: crate::models::preferences::UserSettings| {
+                    state.set_default_visibility(updated.viewer.default_visibility);
+                }),
+            );
         },
-            fieldset { class: "layout-preference", disabled: busy(),
+            fieldset { class: "layout-preference", disabled: busy,
                 legend { Eye {} {Message::SettingsDefaultVisibility.text()} }
                 div { class: "layout-options visibility-options",
                     for (choice, title, hint) in choices {
                         label {
                             key: "{title.text()}",
-                            class: if value() == choice { "layout-option selected" } else { "layout-option" },
-                            input { r#type: "radio", name: "default-visibility", checked: value() == choice,
-                                onchange: move |_| { value.set(choice); saved.set(false); }
+                            class: if selected == choice { "layout-option selected" } else { "layout-option" },
+                            input { r#type: "radio", name: "default-visibility", checked: selected == choice,
+                                onchange: move |_| { draft.set((stored != choice).then_some(choice)); saved.set(false); error.set(None); }
                             }
                             if let Some(scope) = choice { VisibilityIcon { value: scope } } else { RotateCcw {} }
                             strong { {title.text()} } span { {hint.text()} }
@@ -690,21 +517,61 @@ fn DefaultVisibilitySetting(initial: Option<Visibility>) -> Element {
             }
             p { class: "section-description", {Message::SettingsDefaultVisibilityHint.text()} }
             if let Some(message) = error() { ErrorNotice { message } }
-            SaveSettings { busy: busy(), saved: saved() }
+            SaveSettings { busy, saved: saved(), unchanged: selected == stored }
         }
     }
 }
 
 #[component]
-fn StorageSettings(settings: UserSettings) -> Element {
+fn StorageSettings(account_id: String) -> Element {
+    let mut data = use_resource(api::settings::settings);
+    let result = data.read();
+    let settings = match result.as_ref() {
+        None => return rsx! { Loading {} },
+        Some(Err(err)) => {
+            return rsx! { SettingsLoadError {
+                message: request_error_message(err, Message::SettingsLoadFailed),
+                retry: move |_| data.restart(),
+            } }
+        }
+        Some(Ok(settings)) if settings.viewer.account.id == account_id => settings,
+        Some(Ok(_)) => {
+            return rsx! { ErrorNotice { message: Message::SettingsAccountChanged.text() } }
+        }
+    };
+    let used = settings.media_used_bytes;
+    let quota = settings.media_quota_bytes;
+    let pending = data.pending();
     rsx! {
-        div { class: "settings-card",
-            dl { class: "storage-details",
-                div { dt { "현재 사용량" } dd { "{bytes_label(settings.media_used_bytes)}" } }
-                div { dt { "누적 용량 한도" } dd { if let Some(quota) = settings.media_quota_bytes { "{bytes_label(quota)}" } else { "제한 없음" } } }
-                div { dt { "한 파일 크기" } dd { "{bytes_label(settings.max_upload_bytes as i64)}까지" } }
+        section { class: "settings-card storage-usage", aria_busy: pending,
+            div { class: "storage-usage-heading",
+                h3 { {Message::SettingsUsage.text()} }
+                button { class: "button button-small button-quiet", r#type: "button", disabled: pending,
+                    onclick: move |_| data.restart(),
+                    RefreshCw {} {Message::SettingsRefresh.text()}
+                }
             }
-            p { class: "section-description", "정지 이미지와 애니메이션, 동영상, 오디오를 한 글에 최대 4개까지 첨부할 수 있어요." }
+            if let Some(limit) = quota {
+                if limit > 0 {
+                    meter { min: "0", max: "{limit}", value: "{used.min(limit)}",
+                        aria_label: Message::SettingsUsage.text(),
+                    }
+                }
+                if used >= limit {
+                    p { class: "storage-full", role: "status", {Message::SettingsStorageFull.text()} }
+                }
+            }
+            dl { class: "storage-details",
+                div { dt { {Message::SettingsUsed.text()} } dd { "{bytes_label(used)}" } }
+                div { dt { {Message::SettingsQuota.text()} } dd {
+                    if let Some(limit) = quota { "{bytes_label(limit)}" } else { {Message::SettingsUnlimited.text()} }
+                } }
+                if let Some(limit) = quota {
+                    div { dt { {Message::SettingsRemaining.text()} } dd { "{bytes_label((limit - used).max(0))}" } }
+                }
+                div { dt { {Message::SettingsUploadLimit.text()} } dd { "{bytes_label(settings.viewer.max_upload_bytes as i64)}" } }
+            }
+            p { class: "section-description", {super::i18n::storage_attachment_limit()} }
         }
     }
 }
@@ -748,7 +615,7 @@ fn ChangePasswordForm(username: String) -> Element {
                             confirmation.set(String::new());
                             saved.set(true);
                         }
-                        Err(err) => error.set(Some(err.to_string())),
+                        Err(err) => error.set(Some(request_error_message(&err, Message::SettingsSaveFailed))),
                     }
                     busy.set(false);
                 });
@@ -790,13 +657,13 @@ fn ChangePasswordForm(username: String) -> Element {
 
 #[component]
 fn SessionSettings(account: Account) -> Element {
-    let data = use_resource(api::settings::settings);
+    let state = use_context::<AppState>();
     rsx! {
         div { class: "settings-card session-card",
             div { h3 { "로그인한 계정" } p { "@{account.username}" } }
             super::shared::LogoutButton {}
         }
-        if data.read().as_ref().is_some_and(|result| result.as_ref().is_ok_and(|settings| settings.federation_enabled)) {
+        if (state.federation_enabled)() {
             RemoteProfileLookup {}
         }
     }
@@ -1082,30 +949,29 @@ fn ProfileImageField(slot: ProfileImage) -> Element {
 }
 
 #[component]
-fn FollowApprovalSetting(initial_locked: bool) -> Element {
+fn FollowApprovalSetting(account_id: String) -> Element {
     let mut state = use_context::<AppState>();
-    let mut busy = use_signal(|| false);
+    let busy = state.follow_locked_write.pending();
     let mut error = use_signal(|| None::<String>);
-    let mut value = use_signal(|| initial_locked);
-    let locked = value();
+    let locked = (state.follow_locked)();
     rsx! {
         section { class: "settings-card",
             div { class: "follow-approval-heading",
                 h3 { UserRound {} "팔로우 승인" }
-                button { class: "button button-small follow-approval-switch", r#type: "button", role: "switch", aria_label: "팔로우 승인", aria_checked: locked, aria_describedby: "follow-approval-description", disabled: busy(),
+                button { class: "button button-small follow-approval-switch", r#type: "button", role: "switch", aria_label: "팔로우 승인", aria_checked: locked, aria_describedby: "follow-approval-description", disabled: busy,
                     onclick: move |_| {
-                        busy.set(true);
                         error.set(None);
-                        spawn(async move {
-                            match api::relationships::set_follow_locked(!locked).await {
-                                Ok(locked) => {
-                                    value.set(locked);
-                                    state.follow_locked.set(locked);
+                        state.follow_locked_write.save(
+                            api::relationships::set_follow_locked(!locked, Some(account_id.clone())),
+                            move |result| match result {
+                                Ok(locked) => state.follow_locked.set(locked),
+                                Err(err) => {
+                                    if let Ok(mut error) = error.try_write() {
+                                        *error = Some(request_error_message(&err, Message::SettingsSaveFailed));
+                                    }
                                 }
-                                Err(err) => error.set(Some(err.to_string())),
-                            }
-                            busy.set(false);
-                        });
+                            },
+                        );
                     }, if locked { "승인 필요" } else { "자동 승인" }
                 }
             }

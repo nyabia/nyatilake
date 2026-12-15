@@ -12,15 +12,16 @@ use crate::models::{
     membership::AccountMediaQuota,
     note::Visibility,
     preferences::{
-        Appearance, ColorTheme, DisplayMode, FontSize, Notice, UpdateSettings, UserSettings,
+        Appearance, AppearanceFields, ColorTheme, DisplayMode, FontSize, Notice, UpdateSettings,
+        UserSettings, ViewerSettings,
     },
 };
 use diesel::{prelude::*, OptionalExtension};
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 
 pub async fn effective_quota(
-    conn: &mut diesel_async::AsyncPgConnection,
+    conn: &mut AsyncPgConnection,
     user: &UserRow,
 ) -> Result<Option<i64>, ServerFnError> {
     if user.media_quota_unlimited || user.media_quota_bytes.is_some() {
@@ -36,7 +37,7 @@ pub async fn effective_quota(
 }
 
 pub async fn used_bytes(
-    conn: &mut diesel_async::AsyncPgConnection,
+    conn: &mut AsyncPgConnection,
     owner_id: &str,
 ) -> Result<i64, ServerFnError> {
     use diesel::sql_types::{BigInt, Nullable, Numeric};
@@ -61,23 +62,43 @@ pub async fn used_bytes(
 
 pub(crate) async fn for_user(user: &UserRow) -> Result<UserSettings, ServerFnError> {
     let mut conn = db::connection().await?;
-    let quota = effective_quota(&mut conn, user).await?;
-    let used = used_bytes(&mut conn, &user.id).await?;
-    let follow_locked = super::relationships::follow_approval_required(&mut conn, &user.id)
+    read_user_settings(&mut conn, user).await
+}
+
+pub(crate) async fn viewer_for_user(user: &UserRow) -> Result<ViewerSettings, ServerFnError> {
+    let mut conn = db::connection().await?;
+    read_viewer_settings(&mut conn, user).await
+}
+
+async fn read_user_settings(
+    conn: &mut AsyncPgConnection,
+    user: &UserRow,
+) -> Result<UserSettings, ServerFnError> {
+    Ok(UserSettings {
+        viewer: read_viewer_settings(conn, user).await?,
+        media_used_bytes: used_bytes(conn, &user.id).await?,
+        media_quota_bytes: effective_quota(conn, user).await?,
+    })
+}
+
+async fn read_viewer_settings(
+    conn: &mut AsyncPgConnection,
+    user: &UserRow,
+) -> Result<ViewerSettings, ServerFnError> {
+    let follow_locked = super::relationships::follow_approval_required(conn, &user.id)
         .await
         .map_err(db::internal)?;
-    let preferences = read_preferences(&mut conn, &user.id).await?;
-    Ok(UserSettings {
+    let preferences = read_preferences(conn, &user.id).await?;
+    let config = super::config();
+    Ok(ViewerSettings {
         follow_locked,
-        federation_enabled: super::config().federation_enabled,
+        federation_enabled: config.federation_enabled,
         appearance: preferences.appearance,
         account: user.account(false),
         display_mode: user.display_mode(),
         mobile_primary_feed: preferences.mobile_primary_feed,
         dismissed_notices: preferences.dismissed_notices,
-        media_used_bytes: used,
-        media_quota_bytes: quota,
-        max_upload_bytes: super::config().upload_limit_bytes,
+        max_upload_bytes: config.upload_limit_bytes,
         default_visibility: preferences.default_visibility,
     })
 }
@@ -115,7 +136,9 @@ pub async fn update_profile(
 pub async fn update_display(
     user: UserRow,
     display_mode: DisplayMode,
+    expected_account_id: Option<&str>,
 ) -> Result<DisplayMode, ServerFnError> {
+    auth::require_expected_account(&user.id, expected_account_id)?;
     Ok(update_fields(user, None, Some(display_mode), None)
         .await?
         .display_mode())
@@ -146,7 +169,7 @@ pub async fn dismiss_notice(
 }
 
 async fn store_dismissal(
-    conn: &mut diesel_async::AsyncPgConnection,
+    conn: &mut AsyncPgConnection,
     account_id: &str,
     notice: Notice,
 ) -> Result<i16, ServerFnError> {
@@ -198,7 +221,7 @@ pub async fn update_mobile_primary_feed(
 }
 
 async fn store_mobile_primary_feed(
-    conn: &mut diesel_async::AsyncPgConnection,
+    conn: &mut AsyncPgConnection,
     account_id: &str,
     feed: FeedKind,
 ) -> Result<(), ServerFnError> {
@@ -242,17 +265,18 @@ async fn store_mobile_primary_feed(
 pub async fn update_default_visibility(
     user: &UserRow,
     default_visibility: Option<Visibility>,
+    expected_account_id: Option<&str>,
 ) -> Result<UserSettings, ServerFnError> {
+    auth::require_expected_account(&user.id, expected_account_id)?;
     let stored = default_visibility.map(visibility_name);
 
     let mut conn = db::connection().await?;
     store_default_visibility(&mut conn, &user.id, stored).await?;
-    drop(conn);
-    for_user(user).await
+    read_user_settings(&mut conn, user).await
 }
 
 async fn store_default_visibility(
-    conn: &mut diesel_async::AsyncPgConnection,
+    conn: &mut AsyncPgConnection,
     account_id: &str,
     stored: Option<&str>,
 ) -> Result<(), ServerFnError> {
@@ -263,9 +287,6 @@ async fn store_default_visibility(
             diesel::insert_into(account_appearance::table)
                 .values((
                     account_appearance::account_id.eq(account_id),
-                    account_appearance::theme.eq("light"),
-                    account_appearance::accent_color.eq(None::<String>),
-                    account_appearance::font_size.eq("normal"),
                     account_appearance::default_visibility.eq(stored),
                 ))
                 .on_conflict(account_appearance::account_id)
@@ -310,17 +331,34 @@ fn visibility_name(value: Visibility) -> &'static str {
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = account_appearance)]
-struct StoredPreferences {
+struct StoredAppearance {
     theme: String,
     accent_color: Option<String>,
     font_size: String,
+}
+
+impl From<StoredAppearance> for Appearance {
+    fn from(row: StoredAppearance) -> Self {
+        Self {
+            theme: theme_from_db(&row.theme),
+            accent_color: row.accent_color,
+            font_size: font_size_from_db(&row.font_size),
+        }
+    }
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = account_appearance)]
+struct StoredPreferences {
+    #[diesel(embed)]
+    appearance: StoredAppearance,
     default_visibility: Option<String>,
     mobile_primary_feed: String,
     dismissed_notices: i16,
 }
 
 async fn read_preferences(
-    conn: &mut diesel_async::AsyncPgConnection,
+    conn: &mut AsyncPgConnection,
     user_id: &str,
 ) -> Result<AccountPreferences, ServerFnError> {
     let row = account_appearance::table
@@ -335,11 +373,7 @@ async fn read_preferences(
         return Ok(AccountPreferences::default());
     };
     Ok(AccountPreferences {
-        appearance: Appearance {
-            theme: theme_from_db(&row.theme),
-            accent_color: row.accent_color,
-            font_size: font_size_from_db(&row.font_size),
-        },
+        appearance: row.appearance.into(),
         default_visibility: row.default_visibility.as_deref().map(parse_visibility),
         dismissed_notices: row.dismissed_notices,
         mobile_primary_feed: match row.mobile_primary_feed.as_str() {
@@ -354,61 +388,70 @@ async fn read_preferences(
 pub async fn update_appearance(
     viewer: &str,
     input: Appearance,
+    fields: Option<AppearanceFields>,
+    expected_account_id: Option<&str>,
 ) -> Result<Appearance, ServerFnError> {
-    let accent_color = input
-        .accent_color
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(validate_accent_color)
-        .transpose()?;
-    let theme = theme_to_db(input.theme);
-    let font_size = font_size_to_db(input.font_size);
-
+    auth::require_expected_account(viewer, expected_account_id)?;
+    let changes = AppearanceChanges::from_input(input, fields)?;
     let mut conn = db::connection().await?;
-    let (theme, accent_color, font_size) =
-        store_appearance(&mut conn, viewer, theme, accent_color, font_size).await?;
+    store_appearance(&mut conn, viewer, changes).await
+}
 
-    Ok(Appearance {
-        theme: theme_from_db(&theme),
-        font_size: font_size_from_db(&font_size),
-        accent_color,
-    })
+#[derive(Insertable, AsChangeset)]
+#[diesel(table_name = account_appearance)]
+struct AppearanceChanges {
+    theme: Option<&'static str>,
+    // Omitted leaves the column alone; Some(None) clears the accent.
+    accent_color: Option<Option<String>>,
+    font_size: Option<&'static str>,
+}
+
+impl AppearanceChanges {
+    fn from_input(
+        input: Appearance,
+        fields: Option<AppearanceFields>,
+    ) -> Result<Self, ServerFnError> {
+        let writes_theme = fields != Some(AppearanceFields::FontSize);
+        let accent_color = if writes_theme {
+            Some(
+                input
+                    .accent_color
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(validate_accent_color)
+                    .transpose()?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            theme: writes_theme.then(|| theme_to_db(input.theme)),
+            accent_color,
+            font_size: (fields != Some(AppearanceFields::Theme))
+                .then(|| font_size_to_db(input.font_size)),
+        })
+    }
 }
 
 /// Budget check, upsert and outbox event commit together: a rejected event
 /// must not leave the new appearance stored.
 async fn store_appearance(
-    conn: &mut diesel_async::AsyncPgConnection,
+    conn: &mut AsyncPgConnection,
     account_id: &str,
-    theme: &str,
-    accent_color: Option<String>,
-    font_size: &str,
-) -> Result<(String, Option<String>, String), ServerFnError> {
+    changes: AppearanceChanges,
+) -> Result<Appearance, ServerFnError> {
     (*conn)
-        .transaction::<(String, Option<String>, String), db::TransactionError, _>(async |conn| {
+        .transaction::<_, db::TransactionError, _>(async |conn| {
             super::outbox::ensure_outbox_budget(conn).await?;
 
             let stored = diesel::insert_into(account_appearance::table)
-                .values((
-                    account_appearance::account_id.eq(account_id),
-                    account_appearance::theme.eq(theme),
-                    account_appearance::accent_color.eq(accent_color.as_deref()),
-                    account_appearance::font_size.eq(font_size),
-                ))
+                .values((account_appearance::account_id.eq(account_id), &changes))
                 .on_conflict(account_appearance::account_id)
                 .do_update()
-                .set((
-                    account_appearance::theme.eq(theme),
-                    account_appearance::accent_color.eq(accent_color.as_deref()),
-                    account_appearance::font_size.eq(font_size),
-                ))
-                .returning((
-                    account_appearance::theme,
-                    account_appearance::accent_color,
-                    account_appearance::font_size,
-                ))
-                .get_result::<(String, Option<String>, String)>(conn)
+                .set(&changes)
+                .returning(StoredAppearance::as_returning())
+                .get_result::<StoredAppearance>(conn)
                 .await
                 .map_err(db::internal)?;
 
@@ -421,14 +464,13 @@ async fn store_appearance(
             )
             .await?;
 
-            Ok(stored)
+            Ok(stored.into())
         })
         .await
         .map_err(|error| error.0)
 }
 
-fn validate_accent_color(input: &str) -> Result<String, ServerFnError> {
-    let value = input.trim();
+fn validate_accent_color(value: &str) -> Result<String, ServerFnError> {
     let valid = value.len() == 7
         && value.starts_with('#')
         && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -605,27 +647,47 @@ mod tests {
         schema::{account_appearance, accounts, outbox},
     };
     use clap::Parser;
-    use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+    use diesel_async::{AsyncConnection, RunQueryDsl};
 
-    #[tokio::test]
-    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
-    async fn quota_counts_both_objects_but_attachment_size_is_the_download() {
+    async fn test_connection() -> AsyncPgConnection {
         crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(url.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
         conn.begin_test_transaction().await.unwrap();
-        let owner = "rendition_quota";
+        conn
+    }
+
+    async fn insert_account(conn: &mut AsyncPgConnection, id: &str) -> UserRow {
         diesel::insert_into(accounts::table)
             .values((
-                accounts::id.eq(owner),
-                accounts::username.eq(owner),
-                accounts::display_name.eq(owner),
+                accounts::id.eq(id),
+                accounts::username.eq(id),
+                accounts::display_name.eq(id),
                 accounts::password_hash.eq("!"),
             ))
-            .execute(&mut conn)
+            .returning(UserRow::as_returning())
+            .get_result(conn)
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn settings_event_count(conn: &mut AsyncPgConnection, id: &str) -> i64 {
+        outbox::table
+            .filter(outbox::object_id.eq(id))
+            .filter(outbox::event_type.eq("settings.updated"))
+            .count()
+            .get_result(conn)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn quota_counts_both_objects_but_attachment_size_is_the_download() {
+        let mut conn = test_connection().await;
+        let owner = "rendition_quota";
+        let user = insert_account(&mut conn, owner).await;
 
         for (id, size, preview) in [
             ("large_image", 103_i64, Some(21_i64)),
@@ -647,78 +709,45 @@ mod tests {
                 .unwrap();
             assert_eq!(row.attachment().unwrap().size_bytes, Some(size));
         }
-        assert_eq!(used_bytes(&mut conn, owner).await.unwrap(), 171);
+        let full = read_user_settings(&mut conn, &user).await.unwrap();
+        assert_eq!(full.media_used_bytes, 171);
+        assert_eq!(
+            full.viewer,
+            read_viewer_settings(&mut conn, &user).await.unwrap()
+        );
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn appearance_update_commits_with_its_event_or_not_at_all() {
-        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
-        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
-        db::migrate(url.clone(), None).await.unwrap();
-        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
-        conn.begin_test_transaction().await.unwrap();
-
-        diesel::insert_into(accounts::table)
-            .values((
-                accounts::id.eq("appearance_owner"),
-                accounts::username.eq("appearance_owner"),
-                accounts::display_name.eq("Owner"),
-                accounts::password_hash.eq("!"),
-            ))
-            .execute(&mut conn)
-            .await
-            .unwrap();
+        let mut conn = test_connection().await;
+        let owner = "appearance_owner";
+        insert_account(&mut conn, owner).await;
         diesel::insert_into(account_appearance::table)
-            .values((
-                account_appearance::account_id.eq("appearance_owner"),
-                account_appearance::theme.eq("light"),
-                account_appearance::font_size.eq("normal"),
-            ))
+            .values(account_appearance::account_id.eq(owner))
             .execute(&mut conn)
             .await
             .unwrap();
 
-        let stored = store_appearance(
-            &mut conn,
-            "appearance_owner",
-            "dark",
-            Some("#aabbcc".to_owned()),
-            "large",
-        )
-        .await
-        .unwrap();
+        let initial = Appearance {
+            theme: ColorTheme::Dark,
+            accent_color: Some(" #AABBCC ".to_owned()),
+            font_size: FontSize::Large,
+        };
+        let expected = Appearance {
+            theme: ColorTheme::Dark,
+            accent_color: Some("#aabbcc".to_owned()),
+            font_size: FontSize::Large,
+        };
+
+        let changes = AppearanceChanges::from_input(initial, None).unwrap();
+        let stored = store_appearance(&mut conn, owner, changes).await.unwrap();
+        assert_eq!(stored, expected);
         assert_eq!(
-            stored,
-            (
-                "dark".to_owned(),
-                Some("#aabbcc".to_owned()),
-                "large".to_owned()
-            )
+            read_preferences(&mut conn, owner).await.unwrap().appearance,
+            expected
         );
-        assert_eq!(
-            account_appearance::table
-                .find("appearance_owner")
-                .select((
-                    account_appearance::theme,
-                    account_appearance::accent_color,
-                    account_appearance::font_size,
-                ))
-                .first::<(String, Option<String>, String)>(&mut conn)
-                .await
-                .unwrap(),
-            stored,
-        );
-        assert_eq!(
-            outbox::table
-                .filter(outbox::object_id.eq("appearance_owner"))
-                .filter(outbox::event_type.eq("settings.updated"))
-                .count()
-                .get_result::<i64>(&mut conn)
-                .await
-                .unwrap(),
-            1,
-        );
+        assert_eq!(settings_event_count(&mut conn, owner).await, 1);
 
         // Saturate the outbox so the budget check rejects the next write; the
         // appearance must keep its committed value and gain no event.
@@ -747,155 +776,163 @@ mod tests {
             .await
             .unwrap();
 
-        let rejected =
-            store_appearance(&mut conn, "appearance_owner", "light", None, "small").await;
+        let changes =
+            AppearanceChanges::from_input(Appearance::default(), Some(AppearanceFields::Theme))
+                .unwrap();
+        let rejected = store_appearance(&mut conn, owner, changes).await;
         assert!(matches!(
             rejected,
             Err(ServerFnError::ServerError { code: 503, .. })
         ));
         assert_eq!(
-            account_appearance::table
-                .find("appearance_owner")
-                .select((
-                    account_appearance::theme,
-                    account_appearance::accent_color,
-                    account_appearance::font_size,
-                ))
-                .first::<(String, Option<String>, String)>(&mut conn)
-                .await
-                .unwrap(),
-            stored,
+            read_preferences(&mut conn, owner).await.unwrap().appearance,
+            expected
         );
-        assert_eq!(
-            outbox::table
-                .filter(outbox::object_id.eq("appearance_owner"))
-                .filter(outbox::event_type.eq("settings.updated"))
-                .count()
-                .get_result::<i64>(&mut conn)
-                .await
-                .unwrap(),
-            1,
-        );
+        assert_eq!(settings_event_count(&mut conn, owner).await, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn scoped_appearance_saves_preserve_settings_from_stale_payloads() {
+        let mut conn = test_connection().await;
+        let owner = "scoped_appearance_owner";
+        insert_account(&mut conn, owner).await;
+
+        let font = Appearance {
+            theme: ColorTheme::Dark,
+            accent_color: Some("ignored even if invalid".to_owned()),
+            font_size: FontSize::Large,
+        };
+        let theme = Appearance {
+            theme: ColorTheme::Dark,
+            accent_color: Some("#aabbcc".to_owned()),
+            font_size: FontSize::Normal,
+        };
+        for (scope, input, expected) in [
+            (
+                AppearanceFields::FontSize,
+                font,
+                Appearance {
+                    font_size: FontSize::Large,
+                    ..Appearance::default()
+                },
+            ),
+            (
+                AppearanceFields::Theme,
+                theme,
+                Appearance {
+                    theme: ColorTheme::Dark,
+                    accent_color: Some("#aabbcc".to_owned()),
+                    font_size: FontSize::Large,
+                },
+            ),
+            (
+                AppearanceFields::FontSize,
+                Appearance {
+                    font_size: FontSize::Small,
+                    ..Appearance::default()
+                },
+                Appearance {
+                    theme: ColorTheme::Dark,
+                    accent_color: Some("#aabbcc".to_owned()),
+                    font_size: FontSize::Small,
+                },
+            ),
+            (
+                AppearanceFields::Theme,
+                Appearance::default(),
+                Appearance {
+                    font_size: FontSize::Small,
+                    ..Appearance::default()
+                },
+            ),
+        ] {
+            let changes = AppearanceChanges::from_input(input, Some(scope)).unwrap();
+            assert_eq!(
+                store_appearance(&mut conn, owner, changes).await.unwrap(),
+                expected
+            );
+            assert_eq!(
+                read_preferences(&mut conn, owner).await.unwrap().appearance,
+                expected
+            );
+        }
+        assert_eq!(settings_event_count(&mut conn, owner).await, 4);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn settings_mutations_reject_stale_accounts() {
+        let mut conn = test_connection().await;
+        let user = insert_account(&mut conn, "active_settings_account").await;
+        let stale = Some("previous_settings_account");
+
+        let display = update_display(user.clone(), DisplayMode::Deck, stale).await;
+        let appearance = update_appearance(
+            &user.id,
+            Appearance {
+                accent_color: Some("also invalid".to_owned()),
+                ..Appearance::default()
+            },
+            Some(AppearanceFields::Theme),
+            stale,
+        )
+        .await;
+        let visibility = update_default_visibility(&user, Some(Visibility::Followers), stale).await;
+        for result in [
+            display.map(|_| ()),
+            appearance.map(|_| ()),
+            visibility.map(|_| ()),
+        ] {
+            assert!(matches!(
+                result,
+                Err(ServerFnError::ServerError { code: 412, .. })
+            ));
+        }
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn default_visibility_changes_alone_and_keeps_appearance() {
-        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
-        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
-        db::migrate(url.clone(), None).await.unwrap();
-        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
-        conn.begin_test_transaction().await.unwrap();
-
-        diesel::insert_into(accounts::table)
-            .values((
-                accounts::id.eq("visibility_owner"),
-                accounts::username.eq("visibility_owner"),
-                accounts::display_name.eq("Owner"),
-                accounts::password_hash.eq("!"),
-            ))
-            .execute(&mut conn)
-            .await
-            .unwrap();
+        let mut conn = test_connection().await;
+        let owner = "visibility_owner";
+        let user = insert_account(&mut conn, owner).await;
+        let appearance = Appearance {
+            theme: ColorTheme::Dark,
+            accent_color: Some("#aabbcc".to_owned()),
+            font_size: FontSize::Large,
+        };
         diesel::insert_into(account_appearance::table)
             .values((
-                account_appearance::account_id.eq("visibility_owner"),
+                account_appearance::account_id.eq(owner),
                 account_appearance::theme.eq("dark"),
-                account_appearance::accent_color.eq(Some("#aabbcc".to_owned())),
+                account_appearance::accent_color.eq("#aabbcc"),
                 account_appearance::font_size.eq("large"),
-                account_appearance::default_visibility.eq(Some("home".to_owned())),
+                account_appearance::default_visibility.eq("home"),
             ))
             .execute(&mut conn)
             .await
             .unwrap();
 
-        store_default_visibility(&mut conn, "visibility_owner", Some("followers"))
-            .await
-            .unwrap();
-        assert_eq!(
-            account_appearance::table
-                .find("visibility_owner")
-                .select((
-                    account_appearance::theme,
-                    account_appearance::accent_color,
-                    account_appearance::font_size,
-                    account_appearance::default_visibility,
-                ))
-                .first::<(String, Option<String>, String, Option<String>)>(&mut conn)
+        for visibility in [Some(Visibility::Followers), None] {
+            store_default_visibility(&mut conn, owner, visibility.map(visibility_name))
                 .await
-                .unwrap(),
-            (
-                "dark".to_owned(),
-                Some("#aabbcc".to_owned()),
-                "large".to_owned(),
-                Some("followers".to_owned()),
-            ),
-        );
-
-        // "last used" clears only the preference; the rest stays committed.
-        store_default_visibility(&mut conn, "visibility_owner", None)
-            .await
-            .unwrap();
-        assert_eq!(
-            read_preferences(&mut conn, "visibility_owner")
-                .await
-                .unwrap()
-                .default_visibility,
-            None,
-        );
-        assert_eq!(
-            account_appearance::table
-                .find("visibility_owner")
-                .select((
-                    account_appearance::theme,
-                    account_appearance::accent_color,
-                    account_appearance::font_size,
-                    account_appearance::default_visibility,
-                ))
-                .first::<(String, Option<String>, String, Option<String>)>(&mut conn)
-                .await
-                .unwrap(),
-            (
-                "dark".to_owned(),
-                Some("#aabbcc".to_owned()),
-                "large".to_owned(),
-                None,
-            ),
-        );
-        assert_eq!(
-            outbox::table
-                .filter(outbox::object_id.eq("visibility_owner"))
-                .filter(outbox::event_type.eq("settings.updated"))
-                .count()
-                .get_result::<i64>(&mut conn)
-                .await
-                .unwrap(),
-            2,
-        );
+                .unwrap();
+            let saved = read_user_settings(&mut conn, &user).await.unwrap();
+            assert_eq!(saved.viewer.appearance, appearance);
+            assert_eq!(saved.viewer.default_visibility, visibility);
+        }
+        assert_eq!(settings_event_count(&mut conn, owner).await, 2);
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
     async fn mobile_primary_feed_is_per_account_and_survives_unrelated_writes() {
-        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
-        let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
-        db::migrate(url.clone(), None).await.unwrap();
-        let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
-        conn.begin_test_transaction().await.unwrap();
-
+        let mut conn = test_connection().await;
         let owner = "mobile_feed_owner";
         let other = "mobile_feed_other";
         for id in [owner, other] {
-            diesel::insert_into(accounts::table)
-                .values((
-                    accounts::id.eq(id),
-                    accounts::username.eq(id),
-                    accounts::display_name.eq(id),
-                    accounts::password_hash.eq("!"),
-                ))
-                .execute(&mut conn)
-                .await
-                .unwrap();
+            insert_account(&mut conn, id).await;
         }
         assert_eq!(
             read_preferences(&mut conn, owner)
@@ -922,9 +959,16 @@ mod tests {
         store_mobile_primary_feed(&mut conn, owner, FeedKind::Local)
             .await
             .unwrap();
-        store_appearance(&mut conn, owner, "dark", None, "large")
-            .await
-            .unwrap();
+        let changes = AppearanceChanges::from_input(
+            Appearance {
+                theme: ColorTheme::Dark,
+                font_size: FontSize::Large,
+                accent_color: None,
+            },
+            None,
+        )
+        .unwrap();
+        store_appearance(&mut conn, owner, changes).await.unwrap();
         store_default_visibility(&mut conn, owner, Some("followers"))
             .await
             .unwrap();

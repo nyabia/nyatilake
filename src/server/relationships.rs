@@ -200,7 +200,12 @@ pub async fn set_as(
     get_as(&current.id, &target).await
 }
 
-pub async fn set_locked(user: &UserRow, locked: bool) -> Result<bool, ServerFnError> {
+pub async fn set_locked(
+    user: &UserRow,
+    locked: bool,
+    expected_account_id: Option<&str>,
+) -> Result<bool, ServerFnError> {
+    super::auth::require_expected_account(&user.id, expected_account_id)?;
     let mut conn = db::connection().await?;
     (*conn)
         .transaction::<_, db::TransactionError, _>(async |conn| {

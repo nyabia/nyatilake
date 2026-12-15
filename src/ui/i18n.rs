@@ -616,6 +616,13 @@ messages! {
     NoticeClose => "notice-close",
     NoticeSaveFailed => "notice-save-failed",
     SearchScopeHint => "search-scope-hint",
+    SearchAccountsGuide => "search-accounts-guide",
+    SearchNotesGuide => "search-notes-guide",
+    SearchRetry => "search-retry",
+    SearchFailed => "search-failed",
+    ProfileLoadFailed => "profile-load-failed",
+    SearchMoreLoading => "search-more-loading",
+    SearchRemoteOffer => "search-remote-offer",
     DirectRedraftKeep => "direct-redraft-keep",
     DirectRedraftMentions => "direct-redraft-mentions",
     DirectReplyManual => "direct-reply-manual",
@@ -917,6 +924,21 @@ messages! {
     EmojiPrevious => "emoji-previous",
     EmojiNext => "emoji-next",
     SettingsHeading => "settings-heading",
+    SettingsSaved => "settings-saved",
+    SettingsSaving => "settings-saving",
+    SettingsSave => "settings-save",
+    SettingsRetry => "settings-retry",
+    SettingsSaveFailed => "settings-save-failed",
+    SettingsLoadFailed => "settings-load-failed",
+    SettingsAccountChanged => "settings-account-changed",
+    SettingsUsage => "settings-usage",
+    SettingsRefresh => "settings-refresh",
+    SettingsStorageFull => "settings-storage-full",
+    SettingsUsed => "settings-used",
+    SettingsQuota => "settings-quota",
+    SettingsUnlimited => "settings-unlimited",
+    SettingsRemaining => "settings-remaining",
+    SettingsUploadLimit => "settings-upload-limit",
     SettingsBack => "settings-back",
     SettingsSections => "settings-sections",
     SettingsClose => "settings-close",
@@ -930,6 +952,9 @@ messages! {
     SettingsThemeLightHint => "settings-theme-light-hint",
     SettingsThemeDark => "settings-theme-dark",
     SettingsThemeDarkHint => "settings-theme-dark-hint",
+    SettingsThemePreview => "settings-theme-preview",
+    SettingsThemePreviewTitle => "settings-theme-preview-title",
+    SettingsThemePreviewSample => "settings-theme-preview-sample",
     SettingsAccentCustom => "settings-accent-custom",
     SettingsAccent => "settings-accent",
     SettingsAccentDefault => "settings-accent-default",
@@ -955,6 +980,8 @@ messages! {
     SettingsFontSizeLarge => "settings-font-size-large",
     SettingsFontSizeVeryLarge => "settings-font-size-very-large",
     SettingsFontSizeHint => "settings-font-size-hint",
+    SettingsFontSizePreview => "settings-font-size-preview",
+    SettingsFontSizeSample => "settings-font-size-sample",
     SettingsMobilePrimaryFeed => "settings-mobile-primary-feed",
     SettingsMobilePrimaryFeedHint => "settings-mobile-primary-feed-hint",
     SettingsDefaultVisibility => "settings-default-visibility",
@@ -969,6 +996,12 @@ messages! {
     SettingsDefaultVisibilitySpecified => "settings-default-visibility-specified",
     SettingsDefaultVisibilitySpecifiedHint => "settings-default-visibility-specified-hint",
     SettingsDefaultVisibilityHint => "settings-default-visibility-hint",
+}
+
+pub(super) fn storage_attachment_limit() -> String {
+    let mut args = FluentArgs::new();
+    args.set("count", crate::models::compose::MAX_ATTACHMENTS as i64);
+    format_message("settings-storage-attachments", Some(&args))
 }
 
 pub(super) fn signup_quiz_remaining(count: u16) -> String {

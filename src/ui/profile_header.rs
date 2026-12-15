@@ -16,11 +16,7 @@ use dioxus::prelude::*;
 use lucide_dioxus::{MessageCircle, WavesHorizontal};
 
 pub(crate) fn profile_error_message(error: &ServerFnError) -> String {
-    match error {
-        ServerFnError::ServerError { message, .. } if !message.trim().is_empty() => message.clone(),
-        ServerFnError::Request(_) => "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.".into(),
-        _ => "프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.".into(),
-    }
+    super::shared::request_error_message(error, Message::ProfileLoadFailed)
 }
 
 #[component]

@@ -273,6 +273,7 @@ fn AppWorkspace() -> Element {
     let route = use_route::<Route>();
     let state = use_context::<AppState>();
     let deck = (state.mode)() == crate::models::preferences::DisplayMode::Deck;
+    let viewer = (state.viewer_revision)();
     let placement = current_placement();
     let note_id = match &route {
         Route::AppNote { id } => Some(id.clone()),
@@ -288,6 +289,7 @@ fn AppWorkspace() -> Element {
             .as_ref()
             .map_or(Workspace::Timeline, |place| place.from.clone()),
     };
+
     let detail = note_id.is_some();
     let show_timeline = detail || source == Workspace::Timeline;
     let timeline_initialized = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
@@ -301,7 +303,7 @@ fn AppWorkspace() -> Element {
         if let Workspace::Search(query) = &source {
             // Reconcile query changes as keyed fragments, not as props on a mounted search.
             for query in [query] {
-                div { key: "{query}", hidden: detail, AppSearch { query: query.clone() } }
+                div { key: "{viewer}:{query}", hidden: detail, AppSearch { query: query.clone() } }
             }
         }
         if let Workspace::Bookmarks(folder) = &source {

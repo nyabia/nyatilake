@@ -5,7 +5,9 @@ use crate::models::{
     feed::FeedKind,
     membership::AccountMediaQuota,
     note::Visibility,
-    preferences::{Appearance, DisplayMode, Notice, UserSettings},
+    preferences::{
+        Appearance, AppearanceFields, DisplayMode, Notice, UserSettings, ViewerSettings,
+    },
 };
 #[cfg(feature = "server")]
 use crate::server::auth::request::{AdminMutation, Member, MemberMutation};
@@ -14,6 +16,11 @@ use dioxus::prelude::*;
 #[get("/api/settings", member: Member)]
 pub async fn settings() -> Result<UserSettings, ServerFnError> {
     crate::server::settings::for_user(member.user()).await
+}
+
+#[get("/api/settings/preferences", member: Member)]
+pub async fn preferences() -> Result<ViewerSettings, ServerFnError> {
+    crate::server::settings::viewer_for_user(member.user()).await
 }
 
 #[cfg(feature = "server")]
@@ -25,8 +32,14 @@ pub async fn update_settings(input: UpdateSettings) -> Result<UserSettings, Serv
 #[post("/api/settings/display", member: MemberMutation)]
 pub async fn update_display_settings(
     display_mode: DisplayMode,
+    expected_account_id: Option<String>,
 ) -> Result<DisplayMode, ServerFnError> {
-    crate::server::settings::update_display(member.into_user(), display_mode).await
+    crate::server::settings::update_display(
+        member.into_user(),
+        display_mode,
+        expected_account_id.as_deref(),
+    )
+    .await
 }
 
 #[post("/api/settings/mobile-primary-feed", member: MemberMutation)]
@@ -73,15 +86,29 @@ pub async fn save_deck_layout(
 #[post("/api/settings/appearance", member: MemberMutation)]
 pub async fn update_appearance_settings(
     appearance: Appearance,
+    fields: Option<AppearanceFields>,
+    expected_account_id: Option<String>,
 ) -> Result<Appearance, ServerFnError> {
-    crate::server::settings::update_appearance(&member.user().id, appearance).await
+    crate::server::settings::update_appearance(
+        &member.user().id,
+        appearance,
+        fields,
+        expected_account_id.as_deref(),
+    )
+    .await
 }
 
 #[post("/api/settings/default-visibility", member: MemberMutation)]
 pub async fn update_default_visibility(
     default_visibility: Option<Visibility>,
+    expected_account_id: Option<String>,
 ) -> Result<UserSettings, ServerFnError> {
-    crate::server::settings::update_default_visibility(member.user(), default_visibility).await
+    crate::server::settings::update_default_visibility(
+        member.user(),
+        default_visibility,
+        expected_account_id.as_deref(),
+    )
+    .await
 }
 
 #[post("/api/settings/media-quota", admin: AdminMutation)]

@@ -107,7 +107,7 @@ pub fn AccountForm(joining: bool) -> Element {
         let viewer_revision = *state.viewer_revision.peek();
         let settings_epochs = state.settings_epochs();
         spawn(async move {
-            if let Ok(settings) = api::settings::settings().await {
+            if let Ok(settings) = api::settings::preferences().await {
                 if settings.account.id == account_id
                     && viewer_revision == *state.viewer_revision.peek()
                 {

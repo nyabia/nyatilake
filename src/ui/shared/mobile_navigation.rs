@@ -262,7 +262,7 @@ pub(super) fn ConnectionStatus() -> Element {
 pub(super) fn ModeSwitch(change_mode: EventHandler<DisplayMode>) -> Element {
     let state = use_context::<AppState>();
     let mode = (state.mode)();
-    let mode_busy = (state.mode_saving)();
+    let mode_busy = state.mode_write.pending();
     let (next, switch_label) = match mode {
         DisplayMode::Deck => (DisplayMode::Single, Message::SwitchToSingle.text()),
         DisplayMode::Single => (DisplayMode::Deck, Message::SwitchToDeck.text()),

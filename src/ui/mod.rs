@@ -1,8 +1,10 @@
 mod admin;
 mod app {
     pub(super) mod live;
+    pub(super) mod preferences;
     pub(super) mod session;
 }
+use app::preferences::PreferenceWrite;
 use app::session::{SessionConnection, SessionView};
 mod app_profile;
 mod appearance;
@@ -45,7 +47,7 @@ use crate::models::{
     feed::FeedKind,
     note::{Note, Visibility},
     note_id::{app_db_id, app_path_id},
-    preferences::{Appearance, DisplayMode, UserSettings},
+    preferences::{Appearance, DisplayMode},
 };
 use areas::*;
 use composer::publishing::PublicationOrigin;
@@ -299,12 +301,6 @@ impl QuoteSettingsLoad {
     }
 }
 
-struct SettingsEpochs {
-    appearance: u64,
-    default_visibility: u64,
-    mobile_primary_feed: u64,
-}
-
 #[derive(Clone, Copy)]
 pub struct AppState {
     pub interactive: Signal<bool>,
@@ -323,20 +319,20 @@ pub struct AppState {
     pub notifications_incoming: Signal<u64>,
     unread_notifications: Signal<bool>,
     pub follow_requests_incoming: Signal<u64>,
-    pub follow_locked: Signal<bool>,
+    federation_enabled: Signal<bool>,
+    follow_locked: Signal<bool>,
+    follow_locked_write: PreferenceWrite,
     pub visible_notes: Signal<HashMap<String, usize>>,
     pub mode: Signal<DisplayMode>,
-    pub mode_saving: Signal<bool>,
+    mode_write: PreferenceWrite,
     pub mobile_primary_feed: Signal<FeedKind>,
-    mobile_primary_feed_saving: Signal<bool>,
-    mobile_primary_feed_epoch: Signal<u64>,
+    mobile_primary_feed_write: PreferenceWrite,
     pub appearance: Signal<Appearance>,
-    appearance_epoch: Signal<u64>,
-    appearance_saving: Signal<bool>,
+    appearance_write: PreferenceWrite,
     /// The viewer's fixed default composer scope; `None` means "last used".
     pub default_visibility: Signal<Option<Visibility>>,
     default_visibility_ready: Signal<bool>,
-    default_visibility_epoch: Signal<u64>,
+    default_visibility_write: PreferenceWrite,
     last_published: Signal<Option<Visibility>>,
     quote_settings: Signal<QuoteSettingsLoad>,
     quote_settings_epoch: Signal<u64>,
@@ -393,8 +389,6 @@ impl AppState {
             #[cfg(all(feature = "web", target_arch = "wasm32"))]
             self.display.invalidate();
             self.viewer_revision += 1;
-            self.appearance_epoch += 1;
-            self.appearance_saving.set(false);
             self.bookmark_actions.clear();
             self.quote_notice_saving.set(false);
             self.changed_notes.write().clear();
@@ -404,28 +398,24 @@ impl AppState {
                 appearance::apply_account_background(None);
                 self.unread_notifications.set(false);
                 self.clear_publications();
-                self.default_visibility.set(None);
-                self.default_visibility_ready.set(false);
-                self.default_visibility_epoch += 1;
+                self.reset_preferences();
                 self.quote_settings.set(QuoteSettingsLoad::Unloaded);
                 self.quote_settings_epoch += 1;
                 self.quote_notice_error.set(false);
                 self.notices.set(notices::NoticeState::default());
-                self.mobile_primary_feed.set(FeedKind::Home);
-                self.mobile_primary_feed_saving.set(false);
-                self.mobile_primary_feed_epoch += 1;
+
                 self.last_published.set(
                     account
                         .as_ref()
                         .and_then(|user| composer::last_scope(&user.id)),
                 );
-                self.appearance.set(Appearance::default());
                 self.composer_draft.clear();
                 self.reply_draft.clear();
                 self.reply_draft_target.set(None);
                 self.reply_drafts.write().clear();
                 self.composer_edit.set(None);
                 self.edit_sessions.write().clear();
+
                 self.redraft.set(None);
                 self.composer_redraft.set(false);
                 self.redraft_draft.clear();
@@ -437,7 +427,9 @@ impl AppState {
                 self.composer_open.set(false);
             }
         }
-        self.account.set(account);
+        if *self.account.peek() != account {
+            self.account.set(account);
+        }
         if *self.session_status.peek() != SessionStatus::Ready {
             self.session_status.set(SessionStatus::Ready);
         }
@@ -514,9 +506,11 @@ impl AppState {
 
     fn set_default_visibility(mut self, value: Option<Visibility>) {
         let was_ready = *self.default_visibility_ready.peek();
+        if was_ready && *self.default_visibility.peek() == value {
+            return;
+        }
         self.default_visibility.set(value);
         self.default_visibility_ready.set(true);
-        self.default_visibility_epoch += 1;
         self.sync_standalone_default(!was_ready);
     }
 
@@ -557,33 +551,6 @@ impl AppState {
             .is_some_and(|account| account.id == account_id)
         {
             self.last_published.set(Some(visibility));
-        }
-    }
-
-    fn settings_epochs(self) -> SettingsEpochs {
-        SettingsEpochs {
-            appearance: *self.appearance_epoch.peek(),
-            default_visibility: *self.default_visibility_epoch.peek(),
-            mobile_primary_feed: *self.mobile_primary_feed_epoch.peek(),
-        }
-    }
-
-    fn apply_settings(mut self, settings: UserSettings, epochs: SettingsEpochs) {
-        self.follow_locked.set(settings.follow_locked);
-        self.set_account(Some(settings.account));
-        self.mode.set(settings.display_mode);
-        if *self.appearance_epoch.peek() == epochs.appearance && !*self.appearance_saving.peek() {
-            self.appearance.set(settings.appearance);
-        }
-        self.notices.write().dismissed |= settings.dismissed_notices;
-        self.max_upload_bytes.set(settings.max_upload_bytes);
-        if *self.default_visibility_epoch.peek() == epochs.default_visibility {
-            self.set_default_visibility(settings.default_visibility);
-        }
-        if *self.mobile_primary_feed_epoch.peek() == epochs.mobile_primary_feed
-            && *self.mobile_primary_feed.peek() != settings.mobile_primary_feed
-        {
-            self.mobile_primary_feed.set(settings.mobile_primary_feed);
         }
     }
 
@@ -1136,27 +1103,27 @@ pub fn App() -> Element {
         notifications_incoming: Signal::new(0),
         unread_notifications: Signal::new(session.as_ref().is_some_and(|s| s.unread_notifications)),
         follow_requests_incoming: Signal::new(0),
+        federation_enabled: Signal::new(session.as_ref().is_some_and(|s| s.federation_enabled)),
         follow_locked: Signal::new(false),
+        follow_locked_write: PreferenceWrite::new(),
 
         visible_notes: Signal::new(HashMap::new()),
         mode: Signal::new(session.as_ref().map(|s| s.display_mode).unwrap_or_default()),
-        mode_saving: Signal::new(false),
+        mode_write: PreferenceWrite::new(),
         mobile_primary_feed: Signal::new(
             session
                 .as_ref()
                 .map(|s| s.mobile_primary_feed)
                 .unwrap_or_default(),
         ),
-        mobile_primary_feed_saving: Signal::new(false),
-        mobile_primary_feed_epoch: Signal::new(0),
+        mobile_primary_feed_write: PreferenceWrite::new(),
         appearance: Signal::new(state_appearance.clone()),
-        appearance_epoch: Signal::new(0),
-        appearance_saving: Signal::new(false),
+        appearance_write: PreferenceWrite::new(),
         default_visibility: Signal::new(session.as_ref().and_then(|s| s.default_visibility)),
         default_visibility_ready: Signal::new(
             session.as_ref().is_some_and(|s| s.default_visibility_ready),
         ),
-        default_visibility_epoch: Signal::new(0),
+        default_visibility_write: PreferenceWrite::new(),
         last_published: Signal::new(
             session
                 .as_ref()

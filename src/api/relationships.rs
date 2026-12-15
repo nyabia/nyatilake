@@ -25,8 +25,12 @@ pub async fn respond_follow_request(
 }
 
 #[post("/api/settings/follow-approval", member: MemberMutation)]
-pub async fn set_follow_locked(locked: bool) -> Result<bool, ServerFnError> {
-    crate::server::relationships::set_locked(member.user(), locked).await
+pub async fn set_follow_locked(
+    locked: bool,
+    expected_account_id: Option<String>,
+) -> Result<bool, ServerFnError> {
+    crate::server::relationships::set_locked(member.user(), locked, expected_account_id.as_deref())
+        .await
 }
 
 #[get("/api/relationships/{user_id}", member: Member)]

@@ -745,7 +745,7 @@ pub fn PublicFooter(site: SiteInfo) -> Element {
 
 #[component]
 pub fn AppShell(#[props(default)] active: String, children: Element) -> Element {
-    let mut state = use_context::<AppState>();
+    let state = use_context::<AppState>();
     let account = (state.account)();
     let site = use_site_info();
     let site = site.read();
@@ -774,7 +774,8 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
             "false" => Some(false),
             _ => None,
         }) {
-            state.sidebar_expanded.set(Some(expanded));
+            let mut sidebar_expanded = state.sidebar_expanded;
+            sidebar_expanded.set(Some(expanded));
         }
     });
 
@@ -801,42 +802,13 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
         }
     };
 
-    let mut mode_busy = state.mode_saving;
     let mut mode_error = use_signal(|| None::<String>);
-
     let change_mode = use_callback(move |mode: DisplayMode| {
-        if mode_busy() || (state.mode)() == mode {
-            return;
-        }
-        let Some(account) = (state.account)() else {
-            return;
-        };
-
-        let previous = (state.mode)();
-        mode_busy.set(true);
         mode_error.set(None);
-        state.mode.set(mode);
-
-        dioxus::core::spawn_forever(async move {
-            let result = api::settings::update_display_settings(mode).await;
-            mode_busy.set(false);
-
-            if !state
-                .account
-                .peek()
-                .as_ref()
-                .is_some_and(|current| current.id == account.id)
-            {
-                return;
-            }
-
-            match result {
-                Ok(mode) => state.mode.set(mode),
-                Err(err) => {
-                    state.mode.set(previous);
-                    if let Ok(mut error) = mode_error.try_write() {
-                        *error = Some(format!("화면 설정을 저장하지 못했어요. {err}"));
-                    }
+        state.save_display_mode(mode, move |result| {
+            if let Err(err) = result {
+                if let Ok(mut error) = mode_error.try_write() {
+                    *error = Some(request_error_message(&err, Message::SettingsSaveFailed));
                 }
             }
         });
@@ -897,6 +869,17 @@ pub fn AppShell(#[props(default)] active: String, children: Element) -> Element 
 #[component]
 pub fn Loading(#[props(default = "불러오는 중".to_string())] label: String) -> Element {
     rsx! { div { class: "loading-state", role: "status", LoaderCircle { class: "loading-icon" } span { "{label}" } } }
+}
+
+pub(super) fn request_error_message(error: &ServerFnError, fallback: Message) -> String {
+    match error {
+        ServerFnError::ServerError {
+            code: 400..=499,
+            message,
+            ..
+        } if !message.trim().is_empty() => message.clone(),
+        _ => fallback.text(),
+    }
 }
 
 #[component]
