@@ -19,14 +19,23 @@ pub(super) enum DraftRecipients {
 impl DraftRecipients {
     pub(super) fn from_seed(seed: &CreateNote, visibility: Visibility) -> Self {
         if visibility == Visibility::Specified {
-            Self::Direct(seed.recipient_handles.clone())
-        } else {
-            seed.reply_recipient_handles
-                .as_ref()
-                .map_or(Self::Automatic, |handles| {
-                    Self::ReplyOverride(handles.clone())
-                })
+            return if visibility == seed.visibility {
+                Self::Direct(seed.recipient_handles.clone())
+            } else {
+                Self::Automatic
+            };
         }
+
+        seed.reply_recipient_handles
+            .as_ref()
+            .map_or(Self::Automatic, |handles| {
+                // Don't keep the previous audience's recipients or re-enable automatic replies.
+                Self::ReplyOverride(if visibility == seed.visibility {
+                    handles.clone()
+                } else {
+                    Vec::new()
+                })
+            })
     }
 
     pub(super) fn apply(self, request: &mut CreateNote) {
@@ -111,9 +120,14 @@ pub struct DraftValues {
 }
 
 impl DraftValues {
-    fn for_reply(values: Option<Self>, note: &Note, account: &Account) -> Self {
+    fn for_reply(
+        values: Option<Self>,
+        note: &Note,
+        account: &Account,
+        local_domain: impl FnOnce() -> String,
+    ) -> Self {
         values.unwrap_or_else(|| {
-            let reply = ReplyDraft::for_note(note, account);
+            let reply = ReplyDraft::for_note(note, account, local_domain());
             Self {
                 text: reply.prefix.clone(),
                 reply,
@@ -197,7 +211,7 @@ pub(super) struct ReplyDraft {
 }
 
 impl ReplyDraft {
-    fn for_note(note: &Note, account: &Account) -> Self {
+    fn for_note(note: &Note, account: &Account, local_domain: String) -> Self {
         let mut author = note.author.handle();
         let mut viewer = account.handle();
         author.make_ascii_lowercase();
@@ -230,7 +244,7 @@ impl ReplyDraft {
         Self {
             focus_end: !prefix.is_empty(),
             sender: viewer,
-            local_domain: super::super::local_domain(),
+            local_domain,
             prefix,
             ..Self::default()
         }
@@ -395,7 +409,7 @@ impl DraftState {
     }
 
     pub fn load_reply(self, values: Option<DraftValues>, note: &Note, account: &Account) {
-        let values = DraftValues::for_reply(values, note, account);
+        let values = DraftValues::for_reply(values, note, account, super::super::local_domain);
         self.load(Some(values), note.visibility, Some(account.id.clone()));
     }
 
@@ -469,6 +483,10 @@ mod tests {
     use super::{CreateNote, DraftRecipients, DraftValues, ReplyDraft};
     use crate::models::note::Visibility;
 
+    fn reply_values(saved: Option<DraftValues>, note: &crate::models::note::Note) -> DraftValues {
+        DraftValues::for_reply(saved, note, &note.author, || "lake.example".into())
+    }
+
     fn reply_note(cw: Option<&str>) -> crate::models::note::Note {
         serde_json::from_value(serde_json::json!({
             "id": "1", "public_id": "1",
@@ -482,18 +500,18 @@ mod tests {
     #[test]
     fn fresh_reply_inherits_only_its_target_warning() {
         let note = reply_note(Some("original warning"));
-        let draft = DraftValues::for_reply(None, &note, &note.author);
+        let draft = reply_values(None, &note);
         assert_eq!(draft.cw, "original warning");
         assert!(draft.cw_open);
         assert_eq!(draft.visibility, Visibility::Home);
 
         let empty_warning = reply_note(Some(""));
-        let draft = DraftValues::for_reply(None, &empty_warning, &empty_warning.author);
+        let draft = reply_values(None, &empty_warning);
         assert!(draft.cw.is_empty());
         assert!(draft.cw_open);
 
         let no_warning = reply_note(None);
-        let draft = DraftValues::for_reply(None, &no_warning, &no_warning.author);
+        let draft = reply_values(None, &no_warning);
         assert!(draft.cw.is_empty());
         assert!(!draft.cw_open);
     }
@@ -509,7 +527,7 @@ mod tests {
         };
         assert!(saved.has_content());
         let note = reply_note(Some("original warning"));
-        let draft = DraftValues::for_reply(Some(saved), &note, &note.author);
+        let draft = reply_values(Some(saved), &note);
         assert!(draft.cw.is_empty());
         assert!(!draft.cw_open);
     }
@@ -523,7 +541,7 @@ mod tests {
                 cw_open,
                 ..Default::default()
             };
-            let draft = DraftValues::for_reply(Some(saved), &note, &note.author);
+            let draft = reply_values(Some(saved), &note);
             assert_eq!(draft.cw, cw);
             assert_eq!(draft.cw_open, cw_open);
         }
@@ -638,6 +656,38 @@ mod tests {
         assert_eq!(
             draft.publication_recipients(Visibility::Specified, false),
             Some(DraftRecipients::Automatic),
+        );
+    }
+
+    #[test]
+    fn redraft_does_not_reuse_explicit_recipients_after_a_scope_change() {
+        let mut seed = CreateNote {
+            visibility: Visibility::Specified,
+            recipient_handles: vec!["direct".into()],
+            ..Default::default()
+        };
+        let mut public = CreateNote::default();
+        DraftRecipients::from_seed(&seed, Visibility::Public).apply(&mut public);
+        assert!(public.recipient_handles.is_empty());
+        assert_eq!(public.reply_recipient_handles, None);
+
+        seed.visibility = Visibility::Followers;
+        seed.recipient_handles.clear();
+        seed.reply_to = Some("parent".into());
+        seed.reply_recipient_handles = Some(vec!["old-reply-recipient".into()]);
+        let mut public_reply = CreateNote {
+            reply_to: seed.reply_to.clone(),
+            ..Default::default()
+        };
+        DraftRecipients::from_seed(&seed, Visibility::Public).apply(&mut public_reply);
+        assert_eq!(public_reply.reply_recipient_handles, Some(Vec::new()));
+
+        let mut unchanged = seed.clone();
+        unchanged.reply_recipient_handles = None;
+        DraftRecipients::from_seed(&seed, seed.visibility).apply(&mut unchanged);
+        assert_eq!(
+            unchanged.reply_recipient_handles,
+            seed.reply_recipient_handles
         );
     }
 

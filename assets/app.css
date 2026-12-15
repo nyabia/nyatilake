@@ -5967,6 +5967,9 @@ html[data-theme="dark"] .avatar[data-tone="4"] {
 .deck-server-status h3 {
   margin: 0 0 0.4rem;
 }
+.deck-widget-edit-preview .deck-server-status h3 {
+  display: none;
+}
 .deck-server-status dl {
   display: grid;
   gap: 0.28rem;
