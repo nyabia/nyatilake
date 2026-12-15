@@ -1164,6 +1164,9 @@ pub fn App() -> Element {
         ),
         quote_settings: Signal::new(QuoteSettingsLoad::default()),
         quote_settings_epoch: Signal::new(0),
+        notices: Signal::new(notices::NoticeState::new(
+            session.as_ref().map_or(0, |s| s.dismissed_notices),
+        )),
         quote_notice_saving: Signal::new(false),
         quote_notice_error: Signal::new(false),
 
