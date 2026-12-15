@@ -1,6 +1,6 @@
 use crate::{
     api,
-    models::{note_id::note_path_id, reports::ReportAccount},
+    models::reports::ReportAccount,
     ui::{
         i18n::Message,
         shared::{ErrorNotice, Loading},
@@ -152,7 +152,7 @@ fn ReportDetails(id: i64, on_change: EventHandler<()>) -> Element {
                     }
                     if let Some(note_id) = data.report.note_id {
                         if data.readable_note {
-                            p { Link { to: Route::AppNote { id: note_path_id(&note_id) }, {Message::ReportViewNote.text()} } }
+                            p { Link { to: Route::AppNote { id: note_id }, {Message::ReportViewNote.text()} } }
                         } else { p { {Message::ReportNoteUnavailable.text()} } }
                     }
                     if data.report.status == "open" {

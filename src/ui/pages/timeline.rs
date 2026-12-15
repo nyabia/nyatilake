@@ -332,6 +332,8 @@ pub(in crate::ui) fn TimelineNote(
 ) -> Element {
     let nav = navigator();
     let can_pop = placement.is_some();
+    let mut interacted = use_signal(|| false);
+    use_context_provider(|| super::super::note_navigation::NoteScrollInteracted(interacted));
     rsx! {
         div { class: "feed-slot-detail",
             section { class: "feed-column app-note-column", aria_label: "노트",
@@ -343,11 +345,15 @@ pub(in crate::ui) fn TimelineNote(
                         ArrowLeft {} span { "노트" } span { class: "app-note-origin", ColumnIcon { column } "{column.label()}" }
                     }
                 }
-                for placement in [placement] {
+                for (id, placement) in [(id, placement)] {
                     div { key: "{id}-{placement:?}", class: "feed-scroll app-note-scroll",
+                        onmounted: move |_| interacted.set(false),
+                        onwheel: move |_| interacted.set(true),
+                        ontouchmove: move |_| interacted.set(true),
+                        onkeydown: move |_| interacted.set(true),
                         TransferStatus { origin: origin.clone() }
                         SuspenseBoundary { fallback: |_| rsx! { Loading {} },
-                            AppNoteDetail { id: note_db_id(&id), placement: placement.unwrap_or_default(), origin: origin.clone() }
+                            AppNoteDetail { id, placement: placement.unwrap_or_default(), origin: origin.clone() }
                         }
                     }
                 }

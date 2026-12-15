@@ -34,6 +34,14 @@ pub struct LiveEvent {
 }
 
 impl LiveEvent {
+    #[cfg(any(
+        all(test, feature = "server"),
+        all(feature = "web", target_arch = "wasm32")
+    ))]
+    pub(crate) fn invalidates_bookmarks(&self) -> bool {
+        self.bookmarks || self.reset || !self.deleted_ids.is_empty()
+    }
+
     #[cfg(any(feature = "web", test))]
     pub fn changed_since(&self, previous: &mut Option<u64>) -> bool {
         match self.kind.as_str() {

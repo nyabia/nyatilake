@@ -203,16 +203,20 @@ impl AppState {
                     {
                         self.close_composer();
                     }
-                    // Editing can transform source or mentions on the server.
-                    // Clear stale overlays and fetch the authoritative note,
-                    // including in views that do not subscribe to `revision`.
+                    // Use the authoritative note without invalidating the saved list.
                     self.note_version += 1;
-                    self.changed_notes.write().remove(&id);
-                    self.refresh();
-                    self.bookmark_revision += 1;
-                    if let Some(note) = lookup_note(id, generation, viewer).await {
-                        self.note_changed(note);
+                    let access = *self.viewer_revision.peek();
+                    let ids = super::super::bookmarks::edit_lookup_ids(self, id);
+                    let notes = api::notes::lookup_notes(ids).await;
+                    if *generation.peek() != viewer || *self.viewer_revision.peek() != access {
+                        return;
                     }
+                    if let Ok(notes) = notes {
+                        for note in notes {
+                            self.note_changed(note);
+                        }
+                    }
+                    self.refresh();
                 }
                 Err(err) => self.update_edit(&id, |session| {
                     session.working = false;

@@ -50,6 +50,38 @@ mod tests {
     }
 
     #[test]
+    fn app_note_links_open_the_same_note_in_old_and_short_formats() {
+        let id = "01955ac1-3470-7000-8000-000000000000";
+        let route = Route::AppNote { id: id.into() };
+        let short = "/app/note/02zFLV6xkuqRbWkmkkYkoS";
+        assert_eq!(route.to_string(), short);
+        assert_eq!(short.parse::<Route>().unwrap(), route);
+        assert_eq!(format!("/app/note/{id}").parse::<Route>().unwrap(), route);
+
+        for imported in ["/notes/a1b2c3d4ef", "/app/note/a1b2c3d4ef"] {
+            assert_eq!(imported.parse::<Route>().unwrap().to_string(), imported);
+        }
+    }
+
+    #[test]
+    fn admin_member_urls_preserve_the_selected_raw_account_id() {
+        let id = "01955ac1-3470-7000-8000-000000000000";
+        let route = super::super::admin::member_route(id);
+        let short = "/admin?section=members&member=02zFLV6xkuqRbWkmkkYkoS";
+        assert_eq!(route.to_string(), short);
+        assert_eq!(short.parse::<Route>().unwrap(), route);
+        assert_eq!(
+            format!("/admin?section=members&member={id}")
+                .parse::<Route>()
+                .unwrap(),
+            route
+        );
+
+        let opaque = "/admin?section=members&member=imported-user-1";
+        assert_eq!(opaque.parse::<Route>().unwrap().to_string(), opaque);
+    }
+
+    #[test]
     fn note_search_url_survives_query_parsing_past_the_keyword_limit() {
         let url = format!(
             "https://social.example/notes/{}?p=a%26b&index=2",

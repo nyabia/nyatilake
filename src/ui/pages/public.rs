@@ -132,6 +132,9 @@ pub(super) fn NoteDetail(id: String) -> Element {
         return rsx! { Loading {} };
     };
     let standalone = try_use_context::<NotePlacement>().is_none();
+    let jump = super::super::note_navigation::notification_jump();
+    let interacted = try_use_context::<super::super::note_navigation::NoteScrollInteracted>()
+        .map(|state| state.0);
 
     match result {
         Err(error) => {
@@ -178,7 +181,27 @@ pub(super) fn NoteDetail(id: String) -> Element {
                     for note in thread.ancestors {
                         PublicNoteCard { key: "{note.id}", note, thread_card: true }
                     }
-                    div { class: "thread-note", aria_current: "location", PublicNoteCard { note: thread.note, expanded: true, thread_card: true } }
+                    div { class: "thread-note", aria_current: "location",
+                        onmounted: move |event: MountedEvent| {
+                            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                            if let Some(target) = event.data().downcast::<web_sys::Element>() {
+                                if let Ok(Some(container)) = target.closest(".app-note-scroll") {
+                                    if target.get_bounding_client_rect().width() > 0.0
+                                        && jump()
+                                        && interacted.is_none_or(|state| !*state.peek())
+                                        && container.scroll_top() == 0
+                                    {
+                                        let top = target.get_bounding_client_rect().top()
+                                            - container.get_bounding_client_rect().top();
+                                        container.set_scroll_top(container.scroll_top() + top as i32);
+                                    }
+                                }
+                            }
+                            #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+                            let _ = (&event, &jump, &interacted);
+                        },
+                        PublicNoteCard { note: thread.note, expanded: true, thread_card: true }
+                    }
                     if let Some((note_id, reply_count, remote)) = conversation {
                         section { class: "thread-replies", aria_labelledby: "replies-heading",
                             h2 { id: "replies-heading", class: "replies-heading detail-section-heading", "답글" }

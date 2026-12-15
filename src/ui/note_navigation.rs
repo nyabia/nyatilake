@@ -121,9 +121,7 @@ pub(super) fn use_note_link(id: String, public_id: String) -> (Route, EventHandl
         .as_ref()
         .is_some_and(|placement| *placement != current_placement().unwrap_or_default());
     let route = match &placement {
-        Some(_) => Route::AppNote {
-            id: note_path_id(&id),
-        },
+        Some(_) => Route::AppNote { id },
         None => Route::NotePage { id: public_id },
     };
     let nav = navigator();
@@ -141,6 +139,22 @@ pub(super) fn use_note_link(id: String, public_id: String) -> (Route, EventHandl
     });
     (route, open)
 }
+
+/// Capture the history entry now, but consume its jump only when the target mounts.
+pub(super) fn notification_jump() -> impl Fn() -> bool + Clone {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let history = try_use_context::<std::rc::Rc<browser::NoteHistory>>();
+    move || {
+        #[cfg(all(feature = "web", target_arch = "wasm32"))]
+        if let Some(history) = &history {
+            return history.take_notification_jump();
+        }
+        false
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct NoteScrollInteracted(pub Signal<bool>);
 
 pub(super) fn current_placement() -> Option<NotePlacement> {
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -201,6 +215,7 @@ mod browser {
         window: Window,
         session: f64,
         pub pending: Cell<Option<NotePlacement>>,
+        notification_jump: std::cell::RefCell<Option<String>>,
     }
 
     impl NoteHistory {
@@ -210,6 +225,7 @@ mod browser {
                 window: web_sys::window().expect("browser window"),
                 session: js_sys::Math::random(),
                 pending: Cell::new(None),
+                notification_jump: std::cell::RefCell::new(None),
             }
         }
 
@@ -220,6 +236,16 @@ mod browser {
                 .ok()
                 .filter(js_sys::Array::is_array)
                 .map_or_else(js_sys::Array::new, |state| js_sys::Array::from(&state))
+        }
+
+        pub(super) fn take_notification_jump(&self) -> bool {
+            let mut jump = self.notification_jump.borrow_mut();
+            if jump.as_deref() == Some(self.inner.current_route().as_str()) {
+                jump.take();
+                true
+            } else {
+                false
+            }
         }
 
         pub(super) fn settings_from_app(&self) -> bool {
@@ -308,10 +334,12 @@ mod browser {
         }
 
         fn go_back(&self) {
+            self.notification_jump.borrow_mut().take();
             self.inner.go_back();
         }
 
         fn go_forward(&self) {
+            self.notification_jump.borrow_mut().take();
             self.inner.go_forward();
         }
 
@@ -324,6 +352,7 @@ mod browser {
         }
 
         fn replace(&self, path: String) {
+            self.notification_jump.borrow_mut().take();
             let _ = self.pending.take();
             let keep_origin = is_settings(&path) && self.settings_from_app();
             self.inner.replace(path);
@@ -354,6 +383,10 @@ mod browser {
             {
                 return;
             }
+            *self.notification_jump.borrow_mut() = placement
+                .as_ref()
+                .filter(|place| place.timeline_column() == Some(Column::Notifications))
+                .map(|_| path.clone());
             let settings_from_app = to_settings && is_app(&current);
             let preserving_settings_entry = is_settings(&current) && self.settings_from_app();
             if !settings_from_app
@@ -372,6 +405,7 @@ mod browser {
             previous.set(0, JsValue::from(self.window.scroll_x().unwrap_or_default()));
             previous.set(1, JsValue::from(self.window.scroll_y().unwrap_or_default()));
             let _ = history.replace_state_with_url(&previous, "", None);
+
             let next = js_sys::Array::of2(&JsValue::from(0), &JsValue::from(0));
             self.append_placement(&next, placement);
             if settings_from_app {

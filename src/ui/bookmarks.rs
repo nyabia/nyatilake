@@ -8,8 +8,11 @@ use super::{
     shared::{EmptyState, ErrorNotice, Loading},
     AppState, Route,
 };
-use crate::{api::bookmarks, models::bookmark_folders::BookmarkFolder};
-use dioxus::prelude::*;
+use crate::{
+    api::bookmarks,
+    models::{bookmark_folders::BookmarkFolder, feed::FeedPage, note::Note},
+};
+use dioxus::{core::ScopeId, prelude::*};
 use lucide_dioxus::{FolderCog, FolderPlus};
 use std::rc::Rc;
 
@@ -57,9 +60,10 @@ impl FolderSelection {
 pub(super) fn SavedNotes(folder: Option<String>) -> Element {
     let state = use_context::<AppState>();
     let account = state.account.read();
+    let viewer = (state.viewer_revision)();
     rsx! {
         for owner in account.iter().map(|account| &account.id) {
-            SavedByOwner { key: "{owner}", owner: owner.clone(), folder: folder.clone() }
+            SavedByOwner { key: "{owner}:{viewer}", owner: owner.clone(), folder: folder.clone() }
         }
     }
 }
@@ -73,6 +77,7 @@ fn SavedByOwner(owner: String, folder: Option<String>) -> Element {
         let revision = (state.bookmark_revision)();
         FolderSnapshot::load(revision, load_owner.clone(), None)
     });
+
     let result = folders.read();
     let revision = (state.bookmark_revision)();
     let snapshot = result.as_ref();
@@ -157,8 +162,47 @@ fn SavedByOwner(owner: String, folder: Option<String>) -> Element {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MountedPage {
+    scope: ScopeId,
+    cursors: Signal<Vec<String>>,
+    page: Resource<(Option<String>, Result<FeedPage, ServerFnError>)>,
+}
+
+pub(super) fn edit_lookup_ids(state: AppState, id: String) -> Vec<String> {
+    let Some(mounted) = *state.bookmark_page.peek() else {
+        return vec![id];
+    };
+    let cursors = mounted.cursors.peek();
+    let snapshot = mounted.page.peek();
+    let page = snapshot
+        .as_ref()
+        .filter(|(before, _)| before.as_ref() == cursors.last());
+    let mut ids = Vec::new();
+    if let Some((_, Ok(page))) = page {
+        add_related_cards(&id, &page.items, &mut ids);
+    }
+    ids.push(id);
+    ids
+}
+
+fn add_related_cards(edited: &str, cards: &[Note], ids: &mut Vec<String>) {
+    for card in cards {
+        let card = card.renote_target.as_deref().unwrap_or(card);
+        let related = card.renote.as_ref().is_some_and(|quote| quote.id == edited)
+            || card
+                .reply_parent
+                .as_ref()
+                .is_some_and(|parent| parent.id == edited);
+        if related && card.id != edited && !ids.contains(&card.id) {
+            ids.push(card.id.clone());
+        }
+    }
+}
+
 #[component]
 fn SavedPage(owner: String, folder: Option<String>) -> Element {
+    let state = use_context::<AppState>();
     use_context_provider(|| NotePlacement {
         from: Workspace::Bookmarks(folder.clone()),
         ..Default::default()
@@ -169,6 +213,22 @@ fn SavedPage(owner: String, folder: Option<String>) -> Element {
         let request = bookmarks::page(owner.clone(), folder.clone(), before.clone());
         async move { (before, request.await) }
     });
+
+    let scope = dioxus::core::current_scope_id();
+    let mut mounted = state.bookmark_page;
+    use_effect(move || {
+        mounted.set(Some(MountedPage {
+            scope,
+            cursors,
+            page,
+        }))
+    });
+    use_drop(move || {
+        if mounted.peek().is_some_and(|page| page.scope == scope) {
+            mounted.set(None);
+        }
+    });
+
     let current = cursors.read();
     let depth = current.len();
     let loaded = page.read();
@@ -214,7 +274,40 @@ fn SavedPage(owner: String, folder: Option<String>) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{FolderSelection, FolderSnapshot, Route};
+    use super::{add_related_cards, FolderSelection, FolderSnapshot, Note, Route};
+    use serde_json::json;
+
+    fn note(id: &str) -> Note {
+        serde_json::from_value(json!({
+            "id": id, "public_id": id,
+            "author": {"id": "user", "username": "test", "display_name": "test", "bio": "", "is_admin": false, "following": false},
+            "text": "text", "visibility": "public", "created_at": "2026-11-20T11:41:00Z",
+            "attachments": [], "reactions": [], "reply_count": 0, "is_mine": false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_saved_quote_of_the_edited_note_refreshes_but_other_cards_do_not() {
+        let mut quote = note("quote");
+        quote.renote = Some(
+            serde_json::from_value(json!({
+                "id": "edited", "public_id": "edited", "author": "test", "excerpt": "old text"
+            }))
+            .unwrap(),
+        );
+        let mut boost = note("boost");
+        boost.pure_renote = true;
+        boost.renote_target = Some(Box::new(quote.clone()));
+
+        let mut ids = Vec::new();
+        add_related_cards(
+            "edited",
+            &[boost, quote, note("unrelated"), note("edited")],
+            &mut ids,
+        );
+        assert_eq!(ids, ["quote"]);
+    }
 
     #[test]
     fn only_a_current_successful_folder_list_can_prove_a_folder_missing() {
@@ -233,21 +326,32 @@ mod tests {
     }
 
     #[test]
-    fn bookmark_urls_distinguish_all_and_two_folders() {
+    fn bookmark_urls_resolve_to_raw_folder_ids_in_old_and_short_formats() {
         let all = "/bookmarks";
         assert_eq!(all.parse::<Route>().unwrap(), Route::Bookmarks {});
         assert_eq!(Route::Bookmarks {}.to_string(), all);
 
-        for folder_id in [
-            "0198d211-8137-7e30-8d7b-a74f68ed103a",
-            "0198d211-8137-7e30-8d7b-a74f68ed103b",
+        for (folder_id, expected) in [
+            (
+                "01955ac1-3470-7000-8000-000000000000",
+                "02zFLV6xkuqRbWkmkkYkoS",
+            ),
+            (
+                "01955ac1-3470-7000-8000-000000000001",
+                "02zFLV6xkuqRbWkmkkYkoT",
+            ),
         ] {
-            let url = format!("{all}/{folder_id}");
+            let old = format!("{all}/{folder_id}");
             let route = Route::BookmarkFolder {
                 folder_id: folder_id.to_owned(),
             };
-            assert_eq!(url.parse::<Route>().unwrap(), route);
-            assert_eq!(route.to_string(), url);
+            let short = route.to_string();
+            assert_eq!(short, format!("{all}/{expected}"));
+            assert_eq!(short.parse::<Route>().unwrap(), route);
+            assert_eq!(old.parse::<Route>().unwrap(), route);
         }
+
+        let opaque = "/bookmarks/imported-folder-1";
+        assert_eq!(opaque.parse::<Route>().unwrap().to_string(), opaque);
     }
 }

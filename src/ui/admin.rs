@@ -11,6 +11,7 @@ use crate::{
     api,
     models::{
         membership::AccountMediaQuota,
+        note_id::{app_db_id, app_path_id},
         site::{
             display_site_short_name, SiteInfo, SiteSettings, SiteSettingsGroup,
             DEFAULT_DISPLAY_TIMEZONE, DEFAULT_SITE_SHORT_NAME, DEFAULT_SOFTWARE_URL,
@@ -134,7 +135,7 @@ impl From<&str> for AdminQuery {
             if key == "section" {
                 result.section = value.parse().unwrap_or_default();
             } else if key == "member" {
-                result.member = value.into_owned();
+                result.member = app_db_id(value).into_owned();
             } else if key == "addin" {
                 result.addin = value.into_owned();
             } else {
@@ -160,12 +161,13 @@ impl From<&str> for AdminQuery {
 impl std::fmt::Display for AdminQuery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let [tab, q, group] = self.emoji.fields();
+        let member = app_path_id(&self.member);
         route_query::write_pairs(
             f,
             [
                 ("section", self.section.slug()),
                 ("addin", self.addin.as_str()),
-                ("member", self.member.as_str()),
+                ("member", member.as_ref()),
                 ("tab", tab),
                 ("q", q),
                 ("group", group),

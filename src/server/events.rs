@@ -893,15 +893,38 @@ mod tests {
         };
         let interests = super::Interests::default();
         let owner = super::scoped(&change, "owner", &interests);
-        assert!(owner.bookmarks);
+        assert!(owner.invalidates_bookmarks());
         assert_eq!(owner.note_ids, ["note"]);
         assert!(!owner.notifications && !owner.home && !owner.local);
         let other = super::scoped(&change, "author", &interests);
-        assert!(!other.bookmarks && other.note_ids.is_empty());
+        assert!(!other.invalidates_bookmarks() && other.note_ids.is_empty());
         assert!(!other.notifications && !other.home && !other.local && !other.reset);
     }
 
     use super::*;
+
+    #[test]
+    fn note_edit_echo_targets_the_note_without_reloading_bookmarks() {
+        let mut change = Change {
+            kind: "note.edited".into(),
+            note_id: "note".into(),
+            author_id: "author".into(),
+            visibility: "public".into(),
+            ..Default::default()
+        };
+        for viewer in ["author", "bookmark-owner"] {
+            let event = scoped(&change, viewer, &Interests::default());
+            assert_eq!(event.note_ids, ["note"]);
+            assert!(!event.invalidates_bookmarks());
+        }
+
+        change.kind = "note.deleted".into();
+        assert!(scoped(&change, "author", &Interests::default()).invalidates_bookmarks());
+
+        change.kind = "relationship.changed".into();
+        change.account_id = "bookmark-owner".into();
+        assert!(scoped(&change, "bookmark-owner", &Interests::default()).invalidates_bookmarks());
+    }
 
     #[test]
     fn pending_follow_events_refresh_both_participants() {

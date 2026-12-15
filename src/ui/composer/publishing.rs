@@ -1,10 +1,7 @@
 use super::{api, server_status, AppState, CreateNote, PendingFile, PendingSource};
 use crate::{
     media_api::UploadRejection,
-    models::{
-        note::Note,
-        note_id::{note_db_id, note_path_id},
-    },
+    models::note::Note,
     ui::{
         i18n::{publish_upload, Message},
         note_navigation::Column,
@@ -652,11 +649,9 @@ impl AppState {
                 self.finish_redraft(&id);
                 if !*self.composer_open.peek() {
                     let replacement = match router.current::<Route>() {
-                        Route::AppNote { id: route_id } if note_db_id(&route_id) == id => {
-                            Some(Route::AppNote {
-                                id: note_path_id(&note.id),
-                            })
-                        }
+                        Route::AppNote { id: route_id } if route_id == id => Some(Route::AppNote {
+                            id: note.id.clone(),
+                        }),
                         Route::NotePage { id: route_id } if route_id == public_id => {
                             Some(Route::NotePage {
                                 id: note.public_id.clone(),

@@ -43,6 +43,7 @@ use crate::models::{
     compose::{QuoteComposerSettings, RedraftSeed},
     feed::FeedKind,
     note::{Note, Visibility},
+    note_id::{app_db_id, app_path_id},
     preferences::{Appearance, DisplayMode, UserSettings},
 };
 use areas::*;
@@ -132,6 +133,12 @@ impl std::str::FromStr for Route {
             DioxusRoute::Admin { .. } => Self::Admin {
                 query: query.into(),
             },
+            DioxusRoute::AppNote { id } => Self::AppNote {
+                id: app_db_id(id.into()).into_owned(),
+            },
+            DioxusRoute::BookmarkFolder { folder_id } => Self::BookmarkFolder {
+                folder_id: app_db_id(folder_id.into()).into_owned(),
+            },
             DioxusRoute::RevisionPage { id, .. } => Self::RevisionPage {
                 id,
                 before: route_query::pairs(query)
@@ -145,10 +152,19 @@ impl std::str::FromStr for Route {
 
 impl std::fmt::Display for Route {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Self::RevisionPage { id, before: None } = self {
-            return write!(f, "{}/history", DioxusRoute::NotePage { id: id.clone() });
-        }
-        std::fmt::Display::fmt(&DioxusRoute::from(self), f)
+        let route = match self {
+            Self::AppNote { id } => DioxusRoute::AppNote {
+                id: app_path_id(id).into_owned(),
+            },
+            Self::BookmarkFolder { folder_id } => DioxusRoute::BookmarkFolder {
+                folder_id: app_path_id(folder_id).into_owned(),
+            },
+            Self::RevisionPage { id, before: None } => {
+                return write!(f, "{}/history", DioxusRoute::NotePage { id: id.clone() });
+            }
+            _ => DioxusRoute::from(self),
+        };
+        std::fmt::Display::fmt(&route, f)
     }
 }
 
@@ -353,6 +369,7 @@ pub struct AppState {
     pub changed_notes: Signal<HashMap<String, Note>>,
     pub note_version: Signal<u64>,
     pub bookmark_revision: Signal<u64>,
+    bookmark_page: Signal<Option<bookmarks::MountedPage>>,
     bookmark_actions: bookmarks::actions::Actions,
     pub deleted_notes: Signal<HashSet<String>>,
 }
@@ -1045,12 +1062,15 @@ impl AppState {
     }
 
     pub fn note_changed(mut self, note: Note) {
+        if self.changed_notes.peek().get(&note.id) == Some(&note) {
+            return;
+        }
         self.note_version += 1;
-        // This small overlay synchronizes reactions in every visible column.
-        // Feed pages remain authoritative and are fetched again on invalidation.
         let mut changed = self.changed_notes.write();
-        if changed.len() >= 200 {
-            changed.clear();
+        if changed.len() >= 200 && !changed.contains_key(&note.id) {
+            // Mounted cards can keep their original page snapshots after an edit.
+            let visible = self.visible_notes.peek();
+            changed.retain(|id, _| visible.contains_key(id));
         }
         changed.insert(note.id.clone(), note);
     }
@@ -1157,6 +1177,7 @@ pub fn App() -> Element {
         changed_notes: Signal::new(HashMap::new()),
         note_version: Signal::new(0),
         bookmark_revision: Signal::new(0),
+        bookmark_page: Signal::new(None),
         bookmark_actions: bookmarks::actions::Actions::new(),
         deleted_notes: Signal::new(HashSet::new()),
     });

@@ -13,7 +13,6 @@ use crate::{
     api,
     models::{
         feed::{FeedKind, FeedPage},
-        note_id::note_db_id,
         site::ShareMetadata,
     },
 };

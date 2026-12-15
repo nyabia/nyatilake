@@ -99,7 +99,7 @@ async fn receive_live_updates(
         if event.notifications || event.reset || !event.deleted_ids.is_empty() {
             state.notifications_incoming += 1;
         }
-        if event.bookmarks || event.reset || !event.deleted_ids.is_empty() {
+        if event.invalidates_bookmarks() {
             state.bookmark_revision += 1;
         }
 
