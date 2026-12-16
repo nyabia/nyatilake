@@ -23,6 +23,7 @@
   let animation = false;
   let recoverySlot;
   let recoveryKey;
+  let recentKey;
   let releaseSlot;
   let closeEvent;
   let timer;
@@ -103,9 +104,20 @@
   }
   function initialize(config) {
     state = "initializing";
-    sendEditor("init", recoveryKey ? { config, recoveryKey } : { config });
+    const message = { config };
+    if (recoveryKey) message.recoveryKey = recoveryKey;
+    if (recentKey) message.recentKey = recentKey;
+    sendEditor("init", message);
   }
-  async function initializeRecovery(config) {
+  function persistentKey(slot) {
+    let key = localStorage.getItem(slot);
+    if (key === null) {
+      key = crypto.randomUUID().replaceAll("-", "");
+      localStorage.setItem(slot, key);
+    }
+    return key.length === 32 && /^[0-9a-f]{32}$/.test(key) ? key : undefined;
+  }
+  async function initializeRecovery(config, supportsRecent) {
     state = "acquiring";
     recoverySlot = `nyatilake:attachment-recovery:${JSON.stringify([accountId, actionId, editor.origin])}`;
     try {
@@ -115,12 +127,12 @@
           close("recovery-busy");
           return;
         }
-        let key = localStorage.getItem(recoverySlot);
-        if (key === null) {
-          key = crypto.randomUUID().replaceAll("-", "");
-          localStorage.setItem(recoverySlot, key);
+        recoveryKey = persistentKey(recoverySlot);
+        if (recoveryKey && supportsRecent) {
+          try {
+            recentKey = persistentKey(`${recoverySlot}:recent`);
+          } catch { /* The existing draft can still be recovered. */ }
         }
-        if (/^[0-9a-f]{32}$/.test(key) && key.length === 32) recoveryKey = key;
         initialize(config);
         if (recoveryKey) await new Promise(resolve => { releaseSlot = resolve; });
       });
@@ -204,10 +216,16 @@
         config.preset = { background: "white", drawingLayer: "transparent" };
       }
       if (data.supportsRecovery === true && hostConfirmsUpload && accountId && actionId) {
-        void initializeRecovery(config);
+        void initializeRecovery(config, data.supportsRecentProjects === true);
       } else {
         initialize(config);
       }
+    } else if (state === "initializing" && recentKey && type === "choosing-project") {
+      clearTimeout(timer);
+      state = "choosing";
+    } else if (state === "choosing" && type === "project-chosen") {
+      state = "initializing";
+      timer = setTimeout(() => close("unavailable"), 60000);
     } else if (state === "initializing" && type === "initialized") {
       clearTimeout(timer);
       state = "active";
@@ -219,7 +237,7 @@
         pngCopy: capabilities.includes("png-copy"),
         recovery: !!recoveryKey,
       });
-    } else if ((state === "starting" || state === "initializing") && type === "error") {
+    } else if (["starting", "initializing", "choosing"].includes(state) && type === "error") {
       close("unavailable");
     } else if (state === "active" && type === "error" && typeof data.message === "string") {
       sendHost("result-error", { message: data.message.slice(0, 500) });

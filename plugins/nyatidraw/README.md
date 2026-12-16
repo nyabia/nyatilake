@@ -105,6 +105,21 @@ preserves the last checkpoint. Without recovery, the image stays local until
 post submission; save the project before closing. Escape or a click outside
 the drawing does not discard it.
 
+An editor advertising `ready.supportsRecentProjects: true` can also receive
+`init.recentKey` alongside `recoveryKey`. This independent 32-digit random hex
+key stays local to this browser, account, action and editor origin across
+completed drawings. Neither key goes in a URL. Only a successful final
+checkpoint and `ack { attached: true }` allow the editor to add the layered
+project to its recent list. NyatiLake never receives the project bytes.
+
+A compatible NyatiDraw offers **새 그림** and **최근 프로젝트** on the next
+launch without an unfinished draft. Selecting a recent item opens an editable
+copy. The editor sends `choosing-project` and `project-chosen` during startup
+so the host does not time out a person choosing a project. Up to two completed
+projects remain for up to 30 days, subject to browser quota, storage partitioning
+and eviction. This requires both the new broker and a supporting editor;
+older installations retain the unfinished-draft behavior only.
+
 Reconnecting to NyatiLake refreshes the approved actions without reloading the
 drawing. **완료** becomes available again when the same action is confirmed for
 the same account and draft. If the check fails, use **다시 확인**. A disabled or
