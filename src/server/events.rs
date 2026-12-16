@@ -579,13 +579,26 @@ async fn dispatch() -> anyhow::Result<Option<bool>> {
             }
 
             if !delivered.is_empty() {
-                diesel::update(outbox::table.filter(outbox::id.eq_any(delivered)))
-                    .set(outbox::delivered_at.eq(Some(chrono::Utc::now())))
-                    .execute(conn)
-                    .await?;
+                mark_delivered(conn, &delivered).await?;
             }
             Ok(unconfirmed)
         })
+        .await
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Diesel cannot feed UPDATE RETURNING into a grouped second update in one round trip"
+)]
+async fn mark_delivered(
+    conn: &mut diesel_async::AsyncPgConnection,
+    ids: &[String],
+) -> QueryResult<usize> {
+    use diesel::sql_types::{Array, Text};
+
+    diesel::sql_query(include_str!("events/mark_delivered.sql"))
+        .bind::<Array<Text>, _>(ids)
+        .execute(conn)
         .await
 }
 

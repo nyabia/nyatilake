@@ -162,7 +162,7 @@ pub(super) async fn like(
         conn,
         "reaction.changed",
         &id,
-        json!({"note_id":id,"actor_id":actor.account_id}),
+        json!({"note_id":id,"actor_id":actor.account_id,"reaction_active":true}),
     )
     .await
 }

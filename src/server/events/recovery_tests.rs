@@ -2,6 +2,113 @@ use super::*;
 use crate::server::schema::{accounts, misskey_note_recipients as recipients, notes};
 use diesel_async::RunQueryDsl;
 
+#[tokio::test]
+#[ignore = "requires isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn delivered_interactions_coalesce_without_tracking_undo_or_replay() {
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    db::migrate(url.clone(), None).await.unwrap();
+    db::init_pool(&url, 3).await.unwrap();
+    let mut conn = db::connection().await.unwrap();
+    let owner = uuid::Uuid::now_v7().to_string();
+    let username = format!("author{}", &owner[24..]);
+    diesel::insert_into(accounts::table)
+        .values((
+            accounts::id.eq(&owner),
+            accounts::username.eq(&username),
+            accounts::display_name.eq("Interaction"),
+            accounts::password_hash.eq("!"),
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+    let parent = uuid::Uuid::now_v7().to_string();
+    let quote = uuid::Uuid::now_v7().to_string();
+    let reply = uuid::Uuid::now_v7().to_string();
+    for (id, reply_to, quoted) in [
+        (&parent, None, None),
+        (&quote, None, None),
+        (&reply, Some(&parent), Some(&quote)),
+    ] {
+        diesel::insert_into(notes::table)
+            .values((
+                notes::id.eq(id),
+                notes::author_id.eq(&owner),
+                notes::audience_id.eq(&owner),
+                notes::text.eq("test"),
+                notes::visibility.eq("public"),
+                notes::reply_to.eq(reply_to),
+                notes::renote_of.eq(quoted),
+                notes::request_id.eq(id),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    let at = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let mut ids = Vec::new();
+    for (seconds, kind, subject, payload) in [
+        (1, "note.created", &reply, serde_json::json!({})),
+        (
+            2,
+            "reaction.changed",
+            &parent,
+            serde_json::json!({"reaction_active":true}),
+        ),
+        (
+            3,
+            "reaction.changed",
+            &parent,
+            serde_json::json!({"reaction_active":false}),
+        ),
+        (4, "note.deleted", &reply, serde_json::json!({})),
+        (
+            0,
+            "reaction.changed",
+            &parent,
+            serde_json::json!({"reaction_active":true}),
+        ),
+    ] {
+        let id = uuid::Uuid::now_v7().to_string();
+        diesel::insert_into(outbox::table)
+            .values((
+                outbox::id.eq(&id),
+                outbox::object_id.eq(subject),
+                outbox::object_version.eq(1),
+                outbox::event_type.eq(kind),
+                outbox::payload.eq(payload),
+                outbox::created_at.eq(at + chrono::Duration::seconds(seconds)),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+
+    assert_eq!(mark_delivered(&mut conn, &ids[..4]).await.unwrap(), 2);
+    assert_eq!(mark_delivered(&mut conn, &ids).await.unwrap(), 0);
+    for (id, offset) in [(parent, Some(2)), (quote, Some(1)), (reply, None)] {
+        let recorded = notes::table
+            .find(id)
+            .select(notes::last_interacted_at)
+            .first::<Option<chrono::DateTime<chrono::Utc>>>(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(recorded, offset.map(|s| at + chrono::Duration::seconds(s)));
+    }
+    assert_eq!(
+        outbox::table
+            .filter(outbox::id.eq_any(ids))
+            .filter(outbox::delivered_at.is_not_null())
+            .count()
+            .get_result::<i64>(&mut conn)
+            .await
+            .unwrap(),
+        5
+    );
+}
+
 #[test]
 fn oversized_metadata_retains_only_a_reset() {
     let mut change = Change {

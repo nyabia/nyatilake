@@ -82,6 +82,7 @@ diesel::table! {
         local_author -> Bool,
         reference_only -> Bool,
         reply_recipient_ids -> Nullable<Array<Text>>,
+        last_interacted_at -> Nullable<Timestamptz>,
     }
 }
 diesel::table! {

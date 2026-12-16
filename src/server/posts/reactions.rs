@@ -137,15 +137,23 @@ pub async fn react_as(
                 .execute(conn)
                 .await
                 .map_err(db::internal)?;
-            let author_local = accounts::table.find(&note.author_id)
-                .select(accounts::host.is_null()).first::<bool>(conn).await.map_err(db::internal)?;
+            let author_local = accounts::table
+                .find(&note.author_id)
+                .select(accounts::host.is_null())
+                .first::<bool>(conn)
+                .await
+                .map_err(db::internal)?;
             emit_event(
                 conn,
                 "reaction.changed",
                 &id,
                 note.version + 1,
-                json!({"note_id":id,"author_id":note.author_id,"actor_id":actor_id,
-                    "audience_id":note.audience_id,"visibility":note.visibility,"reply_to":note.reply_to,"author_local":author_local}),
+                json!({
+                    "note_id": id, "author_id": note.author_id, "actor_id": actor_id,
+                    "audience_id": note.audience_id, "visibility": note.visibility,
+                    "reply_to": note.reply_to, "author_local": author_local,
+                    "reaction_active": emoji.is_some(),
+                }),
             )
             .await?;
 
