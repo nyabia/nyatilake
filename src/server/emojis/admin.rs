@@ -24,6 +24,7 @@ use diesel::{
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::{prelude::ServerFnError, server::axum::http::HeaderMap};
+use tokio::sync::OwnedSemaphorePermit;
 
 const EMOJI_CATEGORY_BATCH_LIMIT: usize = 200;
 
@@ -238,6 +239,7 @@ pub(super) async fn import_image(
     }
     let metadata = import_metadata(&input)?;
     let limit = (config().upload_limit_bytes as usize).min(network_media::ICON_BYTES);
+    let permit = media::upload_permit()?;
     let (bytes, _http) = network_media::download(
         url,
         HeaderMap::new(),
@@ -246,8 +248,10 @@ pub(super) async fn import_image(
     )
     .await
     .map_err(|status| auth::error(status.as_u16(), "원격 이모지 이미지를 받지 못했습니다."))?;
-    let mime = media::emoji_mime(&bytes)?;
+    let (bytes, mime, permit) = validate_upload(bytes, permit).await?;
     install_new(&input.name, metadata, bytes, mime).await?;
+    drop(permit);
+
     let mut conn = db::connection().await?;
     metadata_for(&mut conn, &input.name)
         .await
@@ -554,18 +558,39 @@ pub async fn upload(
             .transpose()?,
     };
     let (bytes, permit) = media::read_upload(file).await?;
-    let (bytes, mime, _permit) = tokio::task::spawn_blocking(move || {
+    let (bytes, mime, _permit) = validate_upload(bytes, permit).await?;
+    install(&name, metadata, bytes, mime).await
+}
+
+async fn validate_upload(
+    bytes: Vec<u8>,
+    permit: OwnedSemaphorePermit,
+) -> Result<(Vec<u8>, &'static str, OwnedSemaphorePermit), ServerFnError> {
+    tokio::task::spawn_blocking(move || {
         let mime = media::emoji_mime(&bytes)?;
-        Ok::<_, ServerFnError>((bytes, mime, permit))
+        Ok((bytes, mime, permit))
     })
     .await
-    .map_err(db::internal)??;
-    install(&name, metadata, bytes, mime).await
+    .map_err(db::internal)?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn emoji_validation_keeps_original_and_slot_for_install() {
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let original = include_bytes!("../../../assets/pwa/icon-192.png");
+        let permit = slots.clone().try_acquire_owned().unwrap();
+        let (bytes, mime, permit) = validate_upload(original.to_vec(), permit).await.unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes.as_slice(), original);
+        assert!(slots.try_acquire().is_err());
+
+        assert!(validate_upload(Vec::new(), permit).await.is_err());
+        assert_eq!(slots.available_permits(), 1);
+    }
 
     #[test]
     fn metadata_normalization_keeps_limits_and_deduplicates() {

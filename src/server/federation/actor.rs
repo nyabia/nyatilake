@@ -2,7 +2,7 @@ use super::super::note_access::profile_media_visible;
 use super::super::schema::{
     accounts, federation_actors, federation_local_keys, federation_site_profiles,
 };
-use super::super::{config, remote_cache};
+use super::super::{config, media, remote_cache};
 use super::{db, identity, instance, network, policy, public_key};
 use crate::models::{
     account::{ProfileImage, MAX_BIO_CHARS},
@@ -583,15 +583,12 @@ pub(in crate::server) async fn cached_avatar_urls(
         .collect())
 }
 
-static PROFILE_FETCHES: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
-    std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
-
 async fn fetch_profile_image(
     url: &Url,
     actor_uri: &str,
     declared: &'static str,
-    permit: tokio::sync::OwnedSemaphorePermit,
-) -> Result<super::super::media::Upload, StatusCode> {
+) -> Result<media::Upload, StatusCode> {
+    let permit = media::remote_media_permit(Duration::from_secs(12)).await?;
     let mut headers = HeaderMap::new();
     // Same-origin signing only: images off the actor origin stay unsigned GETs.
     if Url::parse(actor_uri).is_ok_and(|actor| actor.origin() == url.origin()) {
@@ -611,8 +608,7 @@ async fn fetch_profile_image(
         network::media::ICON_BYTES,
     )
     .await?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    media::process_with_permit(permit, move || {
         super::attachment_format::sanitize_image(
             bytes,
             declared,
@@ -622,7 +618,6 @@ async fn fetch_profile_image(
         )
     })
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
 }
 
 pub(in crate::server) async fn profile_media(
@@ -683,15 +678,7 @@ async fn profile_media_response(
     // The permit is taken inside the fill future so a cache hit never
     // spends a fetch slot; the shared validator decides from the bytes.
     let fill = async {
-        let Ok(Ok(permit)) = tokio::time::timeout(
-            Duration::from_secs(12),
-            PROFILE_FETCHES.clone().acquire_owned(),
-        )
-        .await
-        else {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
-        };
-        let upload = fetch_profile_image(&url, &actor_uri, "image/*", permit).await?;
+        let upload = fetch_profile_image(&url, &actor_uri, "image/*").await?;
         // Publishing a fill must not resurrect a replaced slot or a source
         // the instance can no longer contact.
         let unavailable = StatusCode::SERVICE_UNAVAILABLE;

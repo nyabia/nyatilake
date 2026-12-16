@@ -1,5 +1,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod limits;
+use limits::Limits;
 mod smtp;
 pub(super) use smtp::bare_address;
 use smtp::SmtpConfig;
@@ -35,6 +37,8 @@ pub struct Config {
     pub role: Role,
     #[arg(long, env = "DB_POOL_SIZE", default_value_t = 8)]
     pub db_pool_size: usize,
+    #[command(flatten)]
+    pub(super) limits: Limits,
     #[arg(long, env = "STORAGE", default_value = "s3")]
     pub storage: String,
     #[arg(long, env = "S3_BUCKET")]
@@ -205,10 +209,14 @@ impl Config {
         if let Some(widget) = &self.captcha_widget_origin {
             super::signup_captcha::validate_origin(&public, widget)?;
         }
+        // PostgreSQL 18 MAX_BACKENDS (storage/procnumber.h); deadpool preallocates slots.
+        const MAX_BACKENDS: usize = (1 << 18) - 1;
         anyhow::ensure!(
-            (1..=30).contains(&self.db_pool_size),
-            "DB_POOL_SIZE must be between 1 and 30"
+            (1..=MAX_BACKENDS).contains(&self.db_pool_size),
+            "DB_POOL_SIZE must be between 1 and {MAX_BACKENDS}"
         );
+        self.limits.validate()?;
+
         anyhow::ensure!(
             (1024..=64 * 1024 * 1024).contains(&self.upload_limit_bytes),
             "MAX_UPLOAD_BYTES must be between 1 KiB and 64 MiB"
@@ -286,11 +294,11 @@ mod tests {
     fn db_pool_size_accepts_only_configured_range() {
         use clap::Parser;
 
-        for size in ["1", "30"] {
+        for size in ["1", "30", "31", "128", "262143"] {
             let config = super::Config::parse_from(["test", "--db-pool-size", size]);
             assert!(config.validate().is_ok(), "rejected {size}");
         }
-        for size in ["0", "31"] {
+        for size in ["0", "262144"] {
             let config = super::Config::parse_from(["test", "--db-pool-size", size]);
             assert!(config.validate().is_err(), "accepted {size}");
         }

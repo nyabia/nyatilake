@@ -1,0 +1,14 @@
+services:
+  app:
+    depends_on:
+      init-bucket: !reset null
+    environment:
+      S3_BUCKET: ${RIVER_S3_BUCKET:?Set the external bucket}
+      S3_REGION: ${RIVER_S3_REGION:?Set the external storage region}
+      S3_ENDPOINT: ${RIVER_S3_ENDPOINT:?Set the external storage endpoint}
+      S3_ACCESS_KEY_ID: ${RIVER_S3_ACCESS_KEY_ID:?Set the external storage access key}
+      S3_SECRET_ACCESS_KEY: ${RIVER_S3_SECRET_ACCESS_KEY:?Set the external storage secret}
+  silo: !reset null
+  init-bucket: !reset null
+volumes:
+  objects: !reset null

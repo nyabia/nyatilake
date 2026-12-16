@@ -272,19 +272,19 @@ async fn vetted_icon_upload(
 }
 
 async fn fetch_icon(client: &ClientWithMiddleware, url: Url) -> Result<media::Upload, StatusCode> {
+    let permit = media::remote_media_permit(Duration::from_secs(12)).await?;
     let bytes = read(client, url, SiteResource::Icon)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     // The icon policy is process_image itself: only a re-encoded still WebP,
     // so an animated container that would pass through process_upload intact
     // is refused here.
-    tokio::task::spawn_blocking(move || {
+    media::process_with_permit(permit, move || {
         media::process_image(&bytes, 64, SITE_ICON_MAX_BYTES)
             .map(|(bytes, w, h)| media::Upload::webp(bytes, Some((w, h))))
+            .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE)
     })
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE)
 }
 
 fn peer_url(base: &Url, path: &str) -> Option<Url> {
@@ -591,6 +591,8 @@ struct ActiveSite {
 async fn schedule_active_sites(conn: &mut AsyncPgConnection) -> QueryResult<usize> {
     use federation_site_profiles as site;
 
+    let capacity = i64::from(crate::server::config().limits.remote_site_icon_limit);
+    let active = (capacity / 2).clamp(1, ACTIVE_SITES);
     // Peer traffic is a bounded recent index scan, not a sweep of historical actors.
     #[expect(
         clippy::disallowed_methods,
@@ -621,10 +623,11 @@ async fn schedule_active_sites(conn: &mut AsyncPgConnection) -> QueryResult<usiz
            AND (s.next_attempt <= now() OR s.next_attempt > now() + interval '1 day')))
            AND federation_contact_allowed(recent.authority, false)",
     )
-    .bind::<BigInt, _>(2 * ACTIVE_SITES)
-    .bind::<BigInt, _>(ACTIVE_SITES)
+    .bind::<BigInt, _>(2 * active)
+    .bind::<BigInt, _>(active)
     .load::<ActiveSite>(conn)
     .await?;
+
     let rows: Vec<_> = rows
         .into_iter()
         .map(|row| {
@@ -910,7 +913,9 @@ mod tests {
 
     #[tokio::test]
     async fn site_icon_fill_re_encodes_stills_and_refuses_animation() {
+        use clap::Parser;
         use image::{codecs::gif::GifEncoder, Frame, RgbaImage};
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
 
         let mut cursor = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgba8(8, 8)

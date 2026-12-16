@@ -65,8 +65,8 @@ async fn link_card_shared_cache_denies_repeat_fetch_and_expires() {
     let mut conn = AsyncPgConnection::establish(&db).await.unwrap();
     conn.begin_test_transaction().await.unwrap();
     let url = "https://cache.example.org/story";
-    assert!(store::reserve(&mut conn, url).await.unwrap());
-    assert!(!store::reserve(&mut conn, url).await.unwrap());
+    assert!(store::reserve(&mut conn, url, 1).await.unwrap());
+    assert!(!store::reserve(&mut conn, url, 1).await.unwrap());
     assert!(store::load(&mut conn, vec![url]).await.unwrap().is_empty());
     store::save(
         &mut conn,
@@ -79,17 +79,57 @@ async fn link_card_shared_cache_denies_repeat_fetch_and_expires() {
     )
     .await
     .unwrap();
+
+    let next = "https://cache.example.org/next";
+    assert!(!store::reserve(&mut conn, next, 0).await.unwrap());
     assert_eq!(
         store::load(&mut conn, vec![url]).await.unwrap()[url].title,
         "Cached"
     );
+
+    let expires = chrono::Utc::now() + chrono::Duration::hours(1);
+    let rows: Vec<_> = (0..1024)
+        .map(|i| {
+            (
+                c::url.eq(format!("https://cache.example.org/{i}")),
+                c::expires_at.eq(expires),
+            )
+        })
+        .collect();
+    diesel::insert_into(c::table)
+        .values(&rows)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert!(store::reserve(&mut conn, next, 50_000).await.unwrap());
+    assert_eq!(
+        c::table.count().get_result::<i64>(&mut conn).await.unwrap(),
+        1026
+    );
+
+    let newest = "https://cache.example.org/newest";
+    assert!(store::reserve(&mut conn, newest, 2).await.unwrap());
+    assert_eq!(
+        c::table.count().get_result::<i64>(&mut conn).await.unwrap(),
+        2
+    );
+    assert!(!store::reserve(&mut conn, newest, 2).await.unwrap());
+    assert_eq!(
+        store::load(&mut conn, vec![url]).await.unwrap()[url].title,
+        "Cached"
+    );
+
     diesel::update(c::table.find(url))
         .set(c::expires_at.eq(chrono::Utc::now() - chrono::Duration::minutes(1)))
         .execute(&mut conn)
         .await
         .unwrap();
     assert!(store::load(&mut conn, vec![url]).await.unwrap().is_empty());
-    assert!(store::reserve(&mut conn, url).await.unwrap());
+    assert!(store::reserve(&mut conn, url, 1).await.unwrap());
+    assert_eq!(
+        c::table.count().get_result::<i64>(&mut conn).await.unwrap(),
+        1
+    );
 }
 
 #[test]

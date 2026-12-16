@@ -160,6 +160,12 @@ fn guest_notes() -> notes::BoxedQuery<'static, Pg> {
 
 /// Note reads cannot enqueue work.
 pub(super) fn published(id: &str) {
+    if super::CONFIG
+        .get()
+        .is_none_or(|cfg| cfg.limits.link_card_cache_entries == 0)
+    {
+        return;
+    }
     static QUEUE: LazyLock<mpsc::Sender<String>> = LazyLock::new(|| {
         let (tx, mut rx) = mpsc::channel::<String>(64);
         tokio::spawn(async move {
@@ -211,9 +217,13 @@ async fn fill(id: &str) -> Result<(), ServerFnError> {
     {
         return Ok(());
     }
-    if !store::reserve(&mut conn, url.as_str())
-        .await
-        .map_err(db::internal)?
+    if !store::reserve(
+        &mut conn,
+        url.as_str(),
+        config().limits.link_card_cache_entries,
+    )
+    .await
+    .map_err(db::internal)?
     {
         return Ok(());
     }

@@ -18,17 +18,12 @@ use dioxus::{
         response::Response,
     },
 };
-use std::{
-    collections::HashMap,
-    net::IpAddr,
-    sync::{Arc, LazyLock},
-    time::Duration,
-};
+use std::{collections::HashMap, net::IpAddr, sync::LazyLock, time::Duration};
 use tokio::sync::Semaphore;
 use url::Url;
 
-static FETCHES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
-static WAITERS: Semaphore = Semaphore::const_new(32);
+static WAITERS: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(config().limits.media_waiters()));
 
 /// Public HTTPS URL check for a stored peer media address before this
 /// server fetches it itself. Shared by the profile-image and name-emoji
@@ -215,14 +210,10 @@ async fn download(source: &Source) -> Result<(Vec<u8>, String), StatusCode> {
 /// storage. The stored URL can include a peer-issued credential, and only
 /// same-origin requests are signed, as the instance actor.
 async fn fetch(source: &Source) -> Result<ProcessedNoteAttachment, StatusCode> {
-    let permit = tokio::time::timeout(Duration::from_secs(12), FETCHES.clone().acquire_owned())
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let permit = media::remote_media_permit(Duration::from_secs(12)).await?;
     let (input, http) = download(source).await?;
     let declared = source.declared_mime.clone();
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    media::process_with_permit(permit, move || {
         let cfg = config();
         attachment_format::sanitize(
             input,
@@ -235,7 +226,6 @@ async fn fetch(source: &Source) -> Result<ProcessedNoteAttachment, StatusCode> {
         )
     })
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
 }
 
 pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Response, StatusCode> {
@@ -456,7 +446,10 @@ mod tests {
         use serde_json::json;
         use std::{
             io::Cursor,
-            sync::atomic::{AtomicUsize, Ordering},
+            sync::{
+                atomic::{AtomicUsize, Ordering},
+                Arc,
+            },
         };
         use uuid::Uuid;
 

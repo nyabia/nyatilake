@@ -20,10 +20,15 @@ diesel::table! {
     }
 }
 
-const CAPACITY: i64 = 1024;
-
-pub(super) async fn reserve(conn: &mut AsyncPgConnection, url: &str) -> QueryResult<bool> {
+pub(super) async fn reserve(
+    conn: &mut AsyncPgConnection,
+    url: &str,
+    capacity: i64,
+) -> QueryResult<bool> {
     use link_cards as c;
+    if capacity <= 0 {
+        return Ok(false);
+    }
     conn.transaction(async |conn| {
         // Serialize admission across replicas. Never hold the lock over a fetch.
         db::advisory_lock(conn, 0x4c494e4b43415244).await?;
@@ -36,13 +41,17 @@ pub(super) async fn reserve(conn: &mut AsyncPgConnection, url: &str) -> QueryRes
         diesel::delete(c::table.filter(c::expires_at.le(now)))
             .execute(conn)
             .await?;
-        let oldest = c::table
-            .order((c::expires_at.desc(), c::url.asc()))
-            .offset(CAPACITY - 1)
-            .select(c::url)
-            .load::<String>(conn)
-            .await?;
-        if !oldest.is_empty() {
+        let size = c::table.count().get_result::<i64>(conn).await?;
+        if size >= capacity {
+            // Normally this needs just the first row of the expiry index.
+            let entries = diesel::alias!(c as eviction_candidate);
+            let oldest = entries
+                .order((
+                    entries.field(c::expires_at).asc(),
+                    entries.field(c::url).desc(),
+                ))
+                .limit(size - capacity + 1)
+                .select(entries.field(c::url));
             diesel::delete(c::table.filter(c::url.eq_any(oldest)))
                 .execute(conn)
                 .await?;

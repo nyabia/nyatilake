@@ -253,10 +253,12 @@ pub(in crate::server) async fn cleanup_objects() -> Result<(), ServerFnError> {
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
         let rows = delete_due(conn).await?;
-        for storage_key in rows {
+        if !rows.is_empty() {
+            // OpenDAL's S3 deleter batches multiple keys and reports per-key
+            // errors; a failure rolls back every claim for an idempotent retry.
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                media::storage().delete(&storage_key),
+                media::storage().delete_iter(rows.iter().map(String::as_str)),
             )
             .await
             .map_err(db::internal)?
@@ -276,7 +278,7 @@ async fn delete_due(conn: &mut AsyncPgConnection) -> QueryResult<Vec<String>> {
         .filter(remove_after.le(now))
         .order(remove_after.asc())
         .select(candidate.field(c::storage_key))
-        .limit(8)
+        .limit(100)
         .for_update()
         .skip_locked();
     diesel::delete(c::table.filter(c::storage_key.eq_any(due)))
@@ -391,14 +393,98 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL and S3 test bucket via S3_*; run alone"]
+    async fn cleanup_batches_s3_deletes_and_preserves_locked_and_future_objects() {
+        use clap::Parser;
+        use emoji_object_cleanup as c;
+
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        let config =
+            crate::server::config::Config::parse_from(["test", "--database-url", &database]);
+        let db_url = url::Url::parse(&database).unwrap();
+        let endpoint = url::Url::parse(config.s3_endpoint.as_deref().unwrap()).unwrap();
+        for url in [&db_url, &endpoint] {
+            assert!(matches!(
+                url.host_str(),
+                Some("localhost" | "127.0.0.1" | "[::1]")
+            ));
+        }
+        assert!(db_url.path().contains("_test"));
+        assert!(crate::server::CONFIG.set(config).is_ok());
+
+        db::migrate(database.clone(), None).await.unwrap();
+        db::init_pool(&database, 4).await.unwrap();
+        media::initialize().await.unwrap();
+
+        let prefix = format!("tests/emoji-cleanup/{}/", uuid::Uuid::new_v4());
+        let keys: Vec<_> = (0..4).map(|i| format!("{prefix}{i}")).collect();
+        for key in &keys {
+            media::storage().write(key, vec![1_u8]).await.unwrap();
+        }
+        let mut conn = db::connection().await.unwrap();
+        let rows: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                (
+                    c::storage_key.eq(key),
+                    c::remove_after.eq(chrono::Utc::now()
+                        + if i == 3 {
+                            chrono::Duration::hours(1)
+                        } else {
+                            chrono::Duration::hours(-1)
+                        }),
+                )
+            })
+            .collect();
+        diesel::insert_into(c::table)
+            .values(rows)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        let mut locker = AsyncPgConnection::establish(&database).await.unwrap();
+        locker.begin_test_transaction().await.unwrap();
+        c::table
+            .find(&keys[0])
+            .select(c::storage_key)
+            .for_update()
+            .get_result::<String>(&mut locker)
+            .await
+            .unwrap();
+
+        cleanup_objects().await.unwrap();
+        for (i, key) in keys.iter().enumerate() {
+            let expected = i == 0 || i == 3;
+            assert_eq!(media::storage().exists(key).await.unwrap(), expected);
+            assert_eq!(
+                diesel::select(diesel::dsl::exists(c::table.find(key)))
+                    .get_result::<bool>(&mut conn)
+                    .await
+                    .unwrap(),
+                expected,
+            );
+        }
+        drop(locker);
+        cleanup_objects().await.unwrap();
+        assert!(!media::storage().exists(&keys[0]).await.unwrap());
+        assert!(media::storage().exists(&keys[3]).await.unwrap());
+        diesel::delete(c::table.find(&keys[3]))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        media::storage().delete(&keys[3]).await.unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
-    async fn cleanup_claims_eight_due_objects_and_skips_locked_rows() {
+    async fn cleanup_claims_one_hundred_due_objects_and_skips_locked_rows() {
         use emoji_object_cleanup as c;
         let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
         db::migrate(database.clone(), None).await.unwrap();
         let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
         let mut locker = AsyncPgConnection::establish(&database).await.unwrap();
-        let names: Vec<_> = (0..=10).map(|i| format!("cleanup_case_{i:02}")).collect();
+        let names: Vec<_> = (0..=102).map(|i| format!("cleanup_case_{i:03}")).collect();
         let clock = chrono::Utc::now();
         let rows: Vec<_> = names
             .iter()
@@ -406,7 +492,7 @@ mod tests {
             .map(|(i, key)| {
                 (
                     c::storage_key.eq(key),
-                    c::remove_after.eq(clock + chrono::Duration::minutes(i as i64 - 9)
+                    c::remove_after.eq(clock + chrono::Duration::minutes(i as i64 - 101)
                         - chrono::Duration::seconds(30)),
                 )
             })
@@ -416,6 +502,7 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
+
         locker.begin_test_transaction().await.unwrap();
         c::table
             .find(&names[0])
@@ -430,12 +517,12 @@ mod tests {
                 .unwrap()
                 .unwrap();
         first.sort_unstable();
-        assert_eq!(first, names[1..9]);
-        assert_eq!(delete_due(&mut conn).await.unwrap(), [names[9].as_str()]);
+        assert_eq!(first, names[1..101]);
+        assert_eq!(delete_due(&mut conn).await.unwrap(), [names[101].as_str()]);
         drop(locker);
         assert_eq!(delete_due(&mut conn).await.unwrap(), [names[0].as_str()]);
         assert!(delete_due(&mut conn).await.unwrap().is_empty());
-        diesel::delete(c::table.find(&names[10]))
+        diesel::delete(c::table.find(&names[102]))
             .execute(&mut conn)
             .await
             .unwrap();

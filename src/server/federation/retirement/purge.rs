@@ -57,6 +57,7 @@ pub(super) async fn purge(
         ) ON COMMIT DROP",
     )
     .await?;
+    db::advisory_lock(conn, crate::server::remote_cache::QUOTA_LOCK).await?;
     diesel::sql_query(with_targets!(
         "
         INSERT INTO pg_temp.peer_cleanup_targets SELECT 'peer', $1

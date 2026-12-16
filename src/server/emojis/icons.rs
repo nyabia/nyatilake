@@ -12,6 +12,8 @@ use dioxus::server::axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use std::sync::{Arc, LazyLock};
+use tokio::sync::Semaphore;
 use url::Url;
 
 const FIXED_ICON_CACHE: &str = "public, max-age=300";
@@ -159,8 +161,7 @@ async fn load_legacy_image(
     still: bool,
     badge: bool,
 ) -> Result<media::Upload, StatusCode> {
-    static SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
-        std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+    static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(media::new_processing_slots);
     let permit = SLOTS
         .clone()
         .try_acquire_owned()
@@ -189,8 +190,7 @@ async fn load_legacy_image(
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
 
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    media::process_with_permit(permit, move || {
         let (bytes, mime) = legacy_image(&bytes, &mime, still, badge)?;
         Ok(media::Upload {
             bytes,
@@ -199,7 +199,6 @@ async fn load_legacy_image(
         })
     })
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
 }
 
 fn legacy_image(
@@ -387,23 +386,8 @@ pub async fn remote_icon(
 // bounded, for animation) copy — never raw sniffed bytes or peer metadata.
 pub(in crate::server) async fn fetch_remote_icon(url: Url) -> Result<media::Upload, StatusCode> {
     use federation::network::media::{download, ICON_BYTES};
-    use std::sync::{Arc, LazyLock};
-    use tokio::sync::Semaphore;
 
-    static REQUESTS: Semaphore = Semaphore::const_new(32);
-    static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
-
-    let _request = REQUESTS
-        .try_acquire()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-
-    let permit = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        SLOTS.clone().acquire_owned(),
-    )
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let permit = media::remote_media_permit(std::time::Duration::from_secs(10)).await?;
 
     let (bytes, http) = download(
         url,
@@ -414,12 +398,10 @@ pub(in crate::server) async fn fetch_remote_icon(url: Url) -> Result<media::Uplo
     .await?;
 
     let max_dimension = config().media_max_dimension;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    media::process_with_permit(permit, move || {
         sanitize_emoji(bytes, &http, max_dimension, ICON_BYTES)
     })
     .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
 }
 
 // Shared fill step behind every remote emoji proxy route: the peer's bytes

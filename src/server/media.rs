@@ -32,10 +32,10 @@ use opendal::{services, Operator};
 use row::MediaRow;
 use std::{
     io::Cursor,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
     time::Duration,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 diesel::allow_tables_to_appear_in_same_query!(misskey_note_attachments, notes);
@@ -45,7 +45,34 @@ diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, media);
 diesel::allow_tables_to_appear_in_same_query!(misskey_media_files, remote_attachments);
 
 static STORAGE: OnceLock<Operator> = OnceLock::new();
-static UPLOADS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static UPLOADS: LazyLock<Arc<Semaphore>> = LazyLock::new(new_processing_slots);
+static REMOTE_MEDIA: LazyLock<Arc<Semaphore>> = LazyLock::new(new_processing_slots);
+
+pub(super) fn new_processing_slots() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(super::config().limits.media_concurrency))
+}
+
+pub(super) async fn remote_media_permit(
+    wait: Duration,
+) -> Result<OwnedSemaphorePermit, StatusCode> {
+    tokio::time::timeout(wait, REMOTE_MEDIA.clone().acquire_owned())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+// Cancelling a cache fill releases its outer slot but cannot stop a running codec.
+pub(super) async fn process_with_permit<T: Send + 'static>(
+    permit: OwnedSemaphorePermit,
+    process: impl FnOnce() -> Result<T, StatusCode> + Send + 'static,
+) -> Result<T, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        process()
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+}
 
 pub async fn initialize() -> anyhow::Result<()> {
     if STORAGE.get().is_some() {
@@ -207,24 +234,27 @@ pub async fn append_imported(
     Ok(())
 }
 
+pub(super) fn upload_permit() -> Result<OwnedSemaphorePermit, ServerFnError> {
+    UPLOADS
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| auth::error(429, "첨부를 처리하고 있습니다. 잠시 후 다시 시도해 주세요."))
+}
+
 pub(super) async fn read_upload(
     file: FileStream,
-) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit), ServerFnError> {
+) -> Result<(Vec<u8>, OwnedSemaphorePermit), ServerFnError> {
     read_upload_bounded(file, super::config().upload_limit_bytes as usize).await
 }
 
 pub(super) async fn read_upload_bounded(
     mut file: FileStream,
     limit: usize,
-) -> Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit), ServerFnError> {
+) -> Result<(Vec<u8>, OwnedSemaphorePermit), ServerFnError> {
     if file.size().is_some_and(|size| size > limit as u64) {
         return Err(auth::error(413, "파일별 업로드 크기 제한을 초과했습니다."));
     }
-    let permit = UPLOADS
-        .get_or_init(|| Arc::new(Semaphore::new(2)))
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| auth::error(429, "첨부를 처리하고 있습니다. 잠시 후 다시 시도해 주세요."))?;
+    let permit = upload_permit()?;
     let bytes = tokio::time::timeout(Duration::from_secs(90), async {
         let mut bytes = Vec::new();
         while let Some(chunk) = file.next().await {
@@ -1072,6 +1102,29 @@ pub(super) fn emoji_mime(bytes: &[u8]) -> Result<&'static str, ServerFnError> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn cancelled_media_request_keeps_slot_until_codec_finishes() {
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = slots.clone().try_acquire_owned().unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, finish) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(process_with_permit(permit, move || {
+            started.send(()).unwrap();
+            finish.blocking_recv().unwrap();
+            Ok(())
+        }));
+
+        ready.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(slots.try_acquire().is_err());
+        release.send(()).unwrap();
+        let _permit = tokio::time::timeout(Duration::from_secs(5), slots.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn upload_preview_over_quota_has_distinct_wire_reason_from_oversize() {
         use dioxus::fullstack::{MakeAxumError, ServerFnDecoder};

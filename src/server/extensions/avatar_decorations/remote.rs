@@ -289,6 +289,7 @@ async fn mirror(
     client: ClientWithMiddleware,
     layers: Vec<Layer>,
 ) -> Result<media::Upload, StatusCode> {
+    let mut permit = media::remote_media_permit(WallTime::from_secs(12)).await?;
     let mut canvas = RgbaImage::new(raster::SIDE, raster::SIDE);
     for layer in layers {
         let response = client
@@ -299,7 +300,7 @@ async fn mirror(
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let declared = mime(&response).to_owned();
         let bytes = bounded(response, MAX_ASSET_BYTES).await?;
-        canvas = tokio::task::spawn_blocking(move || {
+        (canvas, permit) = tokio::task::spawn_blocking(move || {
             let format =
                 image::guess_format(&bytes).map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE)?;
             if !declared.is_empty()
@@ -309,14 +310,12 @@ async fn mirror(
                 return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
             }
             raster::composite(&mut canvas, &bytes, format, layer.transform)?;
-            Ok(canvas)
+            Ok((canvas, permit))
         })
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
     }
-    let bytes = tokio::task::spawn_blocking(move || raster::encode(canvas))
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+    let bytes = media::process_with_permit(permit, move || raster::encode(canvas)).await?;
     Ok(media::Upload::webp(
         bytes,
         Some((raster::SIDE, raster::SIDE)),
