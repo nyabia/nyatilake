@@ -1,6 +1,7 @@
 use super::public::NoteDetail;
 use super::*;
 use crate::ui::deck_order::SingleWidgets;
+use crate::ui::feed::{NotificationFeedScope, NotificationHeadingActions};
 use crate::ui::shared::{NotificationNavIcon, NOTIFICATION_UNREAD_DESCRIPTION};
 
 fn use_timeline_shortcuts() {
@@ -189,7 +190,7 @@ pub fn Timeline(
             div { class: "workspace notifications-mode",
                 div { class: "feed-columns",
                     div { class: "feed-slot",
-                        TimelineFeed { key: "{viewer}", column: Column::Notifications, active: true, shown, standalone: true }
+                        TimelineFeed { key: "{viewer}", column: Column::Notifications, active: true, shown }
                     }
                 }
             }
@@ -211,6 +212,7 @@ fn SingleTimeline(
     let route = use_route::<Route>();
     let nav = navigator();
     let feeds_shown = shown && !widgets_page;
+
     let detail = note_id.is_some();
     let target = placement
         .as_ref()
@@ -232,7 +234,7 @@ fn SingleTimeline(
     }
     let unread = !detail && (state.unread_notifications)();
 
-    rsx! {
+    let workspace = rsx! {
         div { class: "workspace single-mode", hidden: !shown,
             if !detail {
                 nav { class: "feed-tabs", aria_label: Message::SingleColumnNavigation.text(),
@@ -255,7 +257,11 @@ fn SingleTimeline(
                         LayoutGrid {} {Message::DeckWidget.text()}
                     }
                     if feeds_shown {
-                        ColumnInfo { key: "{active.key()}", label: active.label(), kind: ColumnInfoKind::Feed(active) }
+                        if active == Column::Notifications {
+                            NotificationHeadingActions {}
+                        } else {
+                            ColumnInfo { key: "{active.key()}", label: active.label(), kind: ColumnInfoKind::Feed(active) }
+                        }
                     }
                 }
             }
@@ -274,7 +280,8 @@ fn SingleTimeline(
             }
             SingleWidgets { shown: shown && widgets_page }
         }
-    }
+    };
+    rsx! { NotificationFeedScope { shown: feeds_shown && !detail && active == Column::Notifications, {workspace} } }
 }
 
 #[component]
@@ -296,7 +303,6 @@ pub(in crate::ui) fn TimelineFeed(
     active: bool,
     shown: bool,
     deck_cell: Option<String>,
-    #[props(default)] standalone: bool,
 ) -> Element {
     use_context_provider(|| {
         deck_cell
@@ -317,7 +323,7 @@ pub(in crate::ui) fn TimelineFeed(
                 Column::Local => rsx! { FeedColumn { active, shown, kind: FeedKind::Local } },
                 Column::Social => rsx! { FeedColumn { active, shown, kind: FeedKind::Social } },
                 Column::Global => rsx! { FeedColumn { active, shown, kind: FeedKind::Global } },
-                Column::Notifications => rsx! { NotificationsColumn { active, shown, standalone } },
+                Column::Notifications => rsx! { NotificationsColumn { active, shown } },
             }
         }
     }

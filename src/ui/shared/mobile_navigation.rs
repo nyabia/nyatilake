@@ -20,7 +20,7 @@ mod drawer_browser;
 const DRAWER_ID: &str = "mobile-drawer";
 pub(super) const TRIGGER_ID: &str = "mobile-menu-trigger";
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum MobileColumn {
     Feed(Column),
     Widget(String),
@@ -88,8 +88,8 @@ pub(super) fn MobileNavigation(active: String, short_name: String) -> Element {
                     aria_current: (active == "widgets").then_some("page"),
                     LayoutGrid {} span { {Message::DeckWidget.text()} }
                 }
-                MobilePrimary {}
                 MobileOtherColumns {}
+                MobilePrimary {}
                 NotificationsLink { active: active == "notifications" }
                 ComposeLauncher {}
                 if state.live.read().as_str() == crate::ui::app::live::LIVE_RECONNECTING {

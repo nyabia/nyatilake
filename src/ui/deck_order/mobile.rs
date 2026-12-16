@@ -121,6 +121,27 @@ fn mobile_feed(selected: &MobileColumn) -> Column {
     }
 }
 
+fn secondary_destination<'a>(
+    selected: &'a MobileColumn,
+    secondary: Option<&'a MobileColumn>,
+    shortcut: Column,
+    names: &BTreeMap<String, String>,
+    timeline: bool,
+) -> Option<&'a MobileColumn> {
+    let candidates = if timeline {
+        [Some(selected), secondary]
+    } else {
+        [secondary, Some(selected)]
+    };
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|target| match target {
+            MobileColumn::Feed(column) => *column != shortcut && *column != Column::Notifications,
+            MobileColumn::Widget(id) => names.contains_key(id),
+        })
+}
+
 #[component]
 pub(in crate::ui) fn DeckScope(
     viewer: Viewer,
@@ -250,7 +271,6 @@ fn MobileColumnPicker() -> Element {
     let DeckSession {
         viewer,
         widget_names,
-        sync,
         secondary,
         ..
     } = use_context::<DeckSession>();
@@ -261,27 +281,16 @@ fn MobileColumnPicker() -> Element {
 
     let selected = mobile.selected.read();
     let names = widget_names.read();
-    let other = match (timeline, &*selected) {
-        (true, MobileColumn::Feed(column)) if *column != shortcut => {
-            Some((Some(*column), column.label()))
-        }
-        (true, MobileColumn::Widget(id)) => names.get(id).map(|name| (None, name.as_str())),
-        _ => None,
-    };
-    let is_other = other.is_some();
+    let remembered = secondary.read();
+    let other = secondary_destination(&selected, remembered.as_ref(), shortcut, &names, timeline);
+    let active = timeline && other.is_some_and(|target| *target == *selected);
+    let display = other.map(|target| match target {
+        MobileColumn::Feed(column) => (Some(*column), column.label()),
+        MobileColumn::Widget(id) => (None, names[id].as_str()),
+    });
     let select = use_select_column(mobile, timeline);
 
-    let destination = secondary
-        .read()
-        .as_ref()
-        .filter(|target| match target {
-            MobileColumn::Feed(column) => *column != shortcut,
-            MobileColumn::Widget(id) => sync
-                .saved
-                .read()
-                .as_ref()
-                .is_some_and(|saved| widget_ids(&saved.layout, id).is_some()),
-        })
+    let destination = other
         .cloned()
         .unwrap_or(MobileColumn::Feed(if shortcut == Column::Local {
             Column::Home
@@ -307,13 +316,13 @@ fn MobileColumnPicker() -> Element {
     });
 
     let action = Message::MobileColumns.text();
-    let label = other.map_or_else(|| action.clone(), |(_, name)| format!("{action}: {name}"));
+    let label = display.map_or_else(|| action.clone(), |(_, name)| format!("{action}: {name}"));
     rsx! {
-        button { id: "mobile-other-columns", class: if other.is_some() { "nav-item active" } else { "nav-item" }, r#type: "button",
-            "data-has-selection": other.map(|_| ""), aria_current: other.map(|_| "page"), aria_label: label.clone(), title: label,
+        button { id: "mobile-other-columns", class: if active { "nav-item active" } else { "nav-item" }, r#type: "button",
+            "data-has-selection": display.map(|_| ""), aria_current: active.then_some("page"), aria_label: label.clone(), title: label,
             aria_expanded: open(), aria_controls: PICKER_ID, "popovertarget": PICKER_ID,
             onclick: move |event| {
-                if !is_other {
+                if !active {
                     event.prevent_default();
                     select.call(destination.clone());
                 } else if *open.peek() {
@@ -322,7 +331,7 @@ fn MobileColumnPicker() -> Element {
                     select.call(mobile.selected.peek().clone());
                 }
             },
-            if let Some((column, name)) = other {
+            if let Some((column, name)) = display {
                 ChevronUp { class: "mobile-column-caret" }
                 if let Some(column) = column { ColumnIcon { column } } else { LayoutGrid {} }
                 span { class: "mobile-column-trigger-label", "{name}" }
@@ -530,5 +539,50 @@ pub(in crate::ui) fn MobileWorkspace(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secondary_destination_tracks_selection_and_validity() {
+        let home = MobileColumn::Feed(Column::Home);
+        let local = MobileColumn::Feed(Column::Local);
+        let widget = MobileColumn::Widget("widget".into());
+        let notifications = MobileColumn::Feed(Column::Notifications);
+        let mut names = BTreeMap::from([("widget".into(), "위젯".into())]);
+
+        assert_eq!(
+            secondary_destination(&home, None, Column::Home, &names, true),
+            None
+        );
+        assert_eq!(
+            secondary_destination(&home, Some(&local), Column::Home, &names, true),
+            Some(&local)
+        );
+        assert_eq!(
+            secondary_destination(&local, Some(&widget), Column::Home, &names, true),
+            Some(&local)
+        );
+        assert_eq!(
+            secondary_destination(&local, Some(&widget), Column::Home, &names, false),
+            Some(&widget)
+        );
+
+        names.clear();
+        assert_eq!(
+            secondary_destination(&home, Some(&widget), Column::Home, &names, false),
+            None
+        );
+        assert_eq!(
+            secondary_destination(&home, Some(&local), Column::Local, &names, false),
+            Some(&home)
+        );
+        assert_eq!(
+            secondary_destination(&home, Some(&notifications), Column::Home, &names, false),
+            None
+        );
     }
 }

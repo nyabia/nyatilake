@@ -23,7 +23,8 @@ pub(super) use mobile::{
 use std::{borrow::Cow, cell::RefCell, cmp::Reverse, rc::Rc};
 use {
     super::composer::publishing::PublicationOrigin, super::composer::publishing::TransferStatus,
-    super::deck_widgets::WidgetView, super::i18n::deck_cell_label, super::i18n::deck_gear_label,
+    super::deck_widgets::WidgetView, super::feed::NotificationFeedScope,
+    super::feed::NotificationRefresh, super::i18n::deck_cell_label, super::i18n::deck_gear_label,
     super::i18n::Message, super::note_navigation::Column, super::note_navigation::NotePlacement,
     super::pages::timeline::ColumnIcon, super::pages::timeline::TimelineFeed,
     super::pages::timeline::TimelineNote, super::shared::ColumnInfo, super::shared::ColumnInfoKind,
@@ -358,6 +359,7 @@ fn DeckCard(
     let cell_label = deck_cell_label(&label, number);
     let column = column_for(&cell.kind);
     let origin = use_hook(|| PublicationOrigin::DeckCell(cell.id.as_str().into()));
+
     let mut style = String::new();
     let mut width_class = "";
     match cell.width {
@@ -381,7 +383,7 @@ fn DeckCard(
     let settings = rsx! {
         Gear { cell: cell.clone(), label: deck_gear_label(cell_label.clone()), editable, can_add, directions, on_change }
     };
-    rsx! {
+    let card = rsx! {
         section { id: "deck-cell-{cell.id}", class: "feed-slot deck-cell {height} {width_class}", style, "data-shortcut-key": "{cell.id}",
             onpointerdown: move |_| select.call(pointer_id.clone()), onfocusin: move |_| select.call(focus_id.clone()),
             "data-widget-column": matches!(&cell.kind, DeckKind::Widgets { .. }).then_some(cell.id.as_str()),
@@ -400,6 +402,9 @@ fn DeckCard(
                         {kind_icon(&cell.kind)}
                     }
                     div { class: "deck-cell-heading-actions",
+                        if shown && column == Some(Column::Notifications) && !opened {
+                            NotificationRefresh {}
+                        }
                         if shown {
                             ColumnInfo { key: "{rendering_key}", label: cell_label,
                                 kind: column.map_or(ColumnInfoKind::Empty, ColumnInfoKind::Feed),
@@ -423,6 +428,11 @@ fn DeckCard(
                 }
             }
         }
+    };
+    if column == Some(Column::Notifications) {
+        rsx! { NotificationFeedScope { shown: shown && !opened, {card} } }
+    } else {
+        card
     }
 }
 

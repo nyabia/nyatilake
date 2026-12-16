@@ -24,7 +24,7 @@ use dioxus::prelude::*;
 use lucide_dioxus::*;
 pub(super) use note_menu::NoteMenu;
 use note_menu::NoteMenuItem;
-use notification_stream::{use_stream, use_viewport, Load};
+use notification_stream::{use_stream, use_viewport, Load, Stream, Viewport};
 pub(super) use reaction_people::{reaction_people_id, ReactionPeople};
 use std::{cell::Cell, rc::Rc};
 
@@ -516,6 +516,13 @@ impl FeedScrollMemory {
         }
         scrolling
     }
+
+    fn reset_to_top(&self) {
+        if self.restoring.replace(false) {
+            self.generation.set(self.generation.get().wrapping_add(1));
+        }
+        self.offset.set(0.0);
+    }
 }
 
 fn use_feed_scroll(shown: bool) -> (EventHandler<MountedEvent>, Rc<FeedScrollMemory>) {
@@ -853,15 +860,125 @@ fn NotificationRows(page: Signal<Option<NotificationPage>>) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct NotificationFeed {
+    viewport: Viewport,
+    scroll: Rc<FeedScrollMemory>,
+    mount: EventHandler<MountedEvent>,
+    stream: Signal<Stream>,
+    data: Signal<Option<NotificationPage>>,
+    fetch: Callback<Load>,
+    recent: Callback<()>,
+    marking_read: Signal<bool>,
+    visible: Memo<bool>,
+}
+
 #[component]
-pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Element {
-    let shown = active && shown;
+pub(super) fn NotificationFeedScope(shown: bool, children: Element) -> Element {
     let (mount_scroll, scroll) = use_feed_scroll(shown);
     let (viewport, mount_viewport) = use_viewport();
+    let mount = use_callback(move |event: MountedEvent| {
+        mount_scroll.call(event.clone());
+        mount_viewport.call(event);
+    });
+    let state = use_context::<AppState>();
+    let visible = use_memo(use_reactive((&shown,), move |(shown,)| {
+        shown && (state.interactive)() && viewport.foreground()
+    }));
+    let marking_read = use_signal(|| false);
+    let (stream, data, fetch) = use_stream(viewport, scroll.clone(), shown, marking_read);
+
+    let recent_scroll = scroll.clone();
+    let recent = use_callback(move |()| {
+        if !visible() || *marking_read.peek() || stream.peek().loading.is_some() {
+            return;
+        }
+        viewport.jump_to_top(&recent_scroll);
+        fetch.call(Load::Recent);
+    });
+    use_context_provider(|| NotificationFeed {
+        viewport,
+        scroll,
+        mount,
+        stream,
+        data,
+        fetch,
+        recent,
+        marking_read,
+        visible,
+    });
+    children
+}
+
+#[component]
+pub(super) fn NotificationRefresh() -> Element {
+    let NotificationFeed {
+        stream,
+        data,
+        recent,
+        marking_read,
+        visible,
+        ..
+    } = use_context();
+    let loading = stream.read().loading;
+    let loading_recent = loading == Some(Load::Recent);
+    let label = Message::NotificationRecent.text();
+    rsx! {
+        button { class: "icon-button notification-refresh", r#type: "button",
+            aria_label: &label, title: label, aria_busy: loading_recent,
+            disabled: !visible() || loading.is_some() || marking_read(),
+            onclick: move |_| recent.call(()),
+            span { aria_hidden: "true",
+                if loading_recent && data.read().is_some() {
+                    LoaderCircle { class: "loading-icon" }
+                } else { RefreshCw {} }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn NotificationHeadingActions() -> Element {
+    rsx! {
+        div { class: "notification-heading-actions",
+            NotificationRefresh {}
+            ColumnInfo { label: Column::Notifications.label(), kind: ColumnInfoKind::Feed(Column::Notifications) }
+        }
+    }
+}
+
+#[component]
+pub(super) fn NotificationsColumn(active: bool, shown: bool) -> Element {
+    let shown = active && shown;
+    // Deck and tab headers share their scope with the body; other views own their header here.
+    if try_use_context::<NotificationFeed>().is_some() {
+        rsx! { NotificationsBody { active, shown, standalone: false } }
+    } else {
+        rsx! {
+            NotificationFeedScope { shown,
+                NotificationsBody { active, shown, standalone: true }
+            }
+        }
+    }
+}
+
+#[component]
+fn NotificationsBody(active: bool, shown: bool, standalone: bool) -> Element {
+    let NotificationFeed {
+        viewport,
+        scroll,
+        mount,
+        stream,
+        mut data,
+        fetch,
+        recent,
+        mut marking_read,
+        visible,
+    } = use_context();
     let state = use_context::<AppState>();
     let origin = use_publication_origin();
     let mut requests_before = use_signal(|| None::<String>);
-    let visible = shown && (state.interactive)() && viewport.foreground();
+    let visible = visible();
     let mut requests = use_resource(use_reactive((&visible,), move |(visible,)| {
         let query = visible.then(|| {
             (state.incoming)();
@@ -914,9 +1031,7 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
     let request_page = requests();
     let no_requests = matches!(&request_page, Some(Ok(page)) if page.items.is_empty());
 
-    let mut marking_read = use_signal(|| false);
     let mut mark_error = use_signal(|| None::<String>);
-    let (stream, mut data, fetch) = use_stream(viewport, scroll.clone(), shown, marking_read);
     let mark_read = use_callback(move |()| {
         if *marking_read.peek() || stream.peek().loading.is_some() {
             return;
@@ -961,11 +1076,6 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
 
     let measure_scroll = scroll.clone();
     let measure_content = scroll.clone();
-    let recent_scroll = scroll.clone();
-    let recent = use_callback(move |()| {
-        viewport.jump_to_top(&recent_scroll);
-        fetch.call(Load::Recent);
-    });
 
     let notification_stream = stream.read();
     let notification_page = data.read();
@@ -977,13 +1087,10 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
             if shown && standalone {
                 header { class: "column-heading",
                     ColumnTitle { label: Column::Notifications.label(), notifications: true, Bell {} }
-                    ColumnInfo { label: Column::Notifications.label(), kind: ColumnInfoKind::Feed(Column::Notifications) }
+                    NotificationHeadingActions {}
                 }
             }
-            div { class: "feed-scroll", tabindex: "0", onmounted: move |event| {
-                    mount_scroll.call(event.clone());
-                    mount_viewport.call(event);
-                },
+            div { class: "feed-scroll", tabindex: "0", onmounted: mount,
                 onscroll: move |event| {
                     if scroll.observe(event.scroll_top()) { viewport.observe(&scroll); }
                 },
@@ -991,15 +1098,8 @@ pub fn NotificationsColumn(active: bool, shown: bool, standalone: bool) -> Eleme
                 div { class: "notification-stream-content", onresize: move |_| viewport.observe(&measure_content),
                 if shown { TransferStatus { origin } }
 
-                div { class: "notification-controls",
-                    button { class: "text-button", r#type: "button", disabled: !visible || busy,
-                        onclick: move |_| recent.call(()),
-                        if loading == Some(Load::Recent) && notification_page.is_some() {
-                            LoaderCircle { class: "loading-icon" }
-                        } else { RefreshCw {} }
-                        {Message::NotificationRecent.text()}
-                    }
-                    if (state.unread_notifications)() {
+                if (state.unread_notifications)() {
+                    div { class: "notification-controls",
                         button { class: "text-button", r#type: "button", disabled: !visible || busy, onclick: move |_| mark_read.call(()),
                             CheckCheck {} {Message::NotificationMarkAll.text()}
                         }
@@ -1271,6 +1371,21 @@ mod tests {
                 ("01", "same body")
             ]
         );
+    }
+
+    #[test]
+    fn an_explicit_jump_overrides_pending_scroll_restoration() {
+        let scroll = FeedScrollMemory {
+            offset: Cell::new(750.0),
+            shown: Cell::new(true),
+            restoring: Cell::new(true),
+            ..FeedScrollMemory::default()
+        };
+
+        scroll.reset_to_top();
+
+        assert_eq!(scroll.offset.get(), 0.0);
+        assert!(scroll.observe(10.0));
     }
 
     #[test]

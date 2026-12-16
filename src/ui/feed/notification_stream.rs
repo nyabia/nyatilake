@@ -208,7 +208,7 @@ impl Viewport {
         if let Some(target) = self.mounted.peek().as_deref().and_then(browser::element) {
             target.set_scroll_top(0);
         }
-        scroll.observe(0.0);
+        scroll.reset_to_top();
         self.observe(scroll);
     }
 }
