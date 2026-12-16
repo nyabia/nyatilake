@@ -26,9 +26,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use url::Url;
 
-/// Accounts per page; a larger author set is truncated, which only costs the
-/// accounts past the limit their name images.
-const MAX_ACCOUNTS: usize = 200;
+/// Bound each read of account rows and remote actor tags, not the projection.
+const ACCOUNT_BATCH_SIZE: usize = 200;
 
 #[derive(Queryable)]
 struct NameRow {
@@ -39,17 +38,30 @@ struct NameRow {
     tags: Option<Value>,
 }
 
-/// Projection is limited to accounts the page has already made visible.
-/// Name emoji the given accounts may render, keyed by account. A name without
-/// any `:shortcode:` costs no lookup, so a plain page issues no query.
-pub(in crate::server) async fn for_accounts(
+/// Projects name emoji for accounts the caller has already made visible.
+async fn for_accounts(
     conn: &mut AsyncPgConnection,
     ids: &[&str],
 ) -> QueryResult<HashMap<String, Vec<NameEmoji>>> {
-    let ids = &ids[..ids.len().min(MAX_ACCOUNTS)];
+    let mut resolved = HashMap::new();
     if ids.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(resolved);
     }
+    let Ok(local) = Url::parse(&config().public_url) else {
+        return Ok(resolved);
+    };
+    for batch in ids.chunks(ACCOUNT_BATCH_SIZE) {
+        add_batch(conn, batch, &local, &mut resolved).await?;
+    }
+    Ok(resolved)
+}
+
+async fn add_batch(
+    conn: &mut AsyncPgConnection,
+    ids: &[&str],
+    local: &Url,
+    resolved: &mut HashMap<String, Vec<NameEmoji>>,
+) -> QueryResult<()> {
     let rows = accounts::table
         .left_join(federation_actors::table)
         .filter(accounts::id.eq_any(ids))
@@ -71,54 +83,50 @@ pub(in crate::server) async fn for_accounts(
         .load::<NameRow>(conn)
         .await?;
 
-    let local_names: Vec<&str> = rows
+    let mut local_names: Vec<&str> = rows
         .iter()
         .filter(|row| row.host.is_none() && row.display_name.contains(':'))
         .flat_map(|row| shortcodes(&row.display_name))
         .collect();
-    let registered: HashSet<String> = if local_names.is_empty() {
-        HashSet::new()
-    } else {
-        super::matching_names(conn, &local_names)
-            .await?
-            .into_iter()
-            .collect()
-    };
-    let Ok(local) = Url::parse(&config().public_url) else {
-        return Ok(HashMap::new());
-    };
-
-    Ok(rows
+    local_names.sort_unstable();
+    local_names.dedup();
+    let registered: HashSet<String> = super::matching_names(conn, &local_names)
+        .await?
         .into_iter()
-        .filter(|row| row.display_name.contains(':'))
-        .filter_map(|row| {
-            let icons = remote_icons(&row, &local);
-            let mut emojis: Vec<NameEmoji> = Vec::new();
-            for name in shortcodes(&row.display_name) {
-                if emojis.iter().any(|emoji| emoji.name == name) {
-                    continue;
+        .collect();
+
+    resolved.extend(
+        rows.into_iter()
+            .filter(|row| row.display_name.contains(':'))
+            .filter_map(|row| {
+                let icons = remote_icons(&row, local);
+                let mut emojis: Vec<NameEmoji> = Vec::new();
+                for name in shortcodes(&row.display_name) {
+                    if emojis.iter().any(|emoji| emoji.name == name) {
+                        continue;
+                    }
+                    let url = match &row.host {
+                        None if registered.contains(name) => Some(format!("/emoji-icons/{name}")),
+                        Some(_) => icons
+                            .get(name)
+                            .and_then(|icon| icon.as_ref())
+                            .map(|_| name_emoji_route(&row.id, name)),
+                        None => None,
+                    };
+                    if let Some(url) = url {
+                        emojis.push(NameEmoji {
+                            name: name.to_owned(),
+                            url,
+                        });
+                    }
                 }
-                let url = match &row.host {
-                    None if registered.contains(name) => Some(format!("/emoji-icons/{name}")),
-                    Some(_) => icons
-                        .get(name)
-                        .and_then(|icon| icon.as_ref())
-                        .map(|_| name_emoji_route(&row.id, name)),
-                    None => None,
-                };
-                if let Some(url) = url {
-                    emojis.push(NameEmoji {
-                        name: name.to_owned(),
-                        url,
-                    });
-                }
-            }
-            (!emojis.is_empty()).then_some((row.id, emojis))
-        })
-        .collect())
+                (!emojis.is_empty()).then_some((row.id, emojis))
+            }),
+    );
+    Ok(())
 }
 
-/// Assigns `name_emojis` on already-visible accounts in one batched pass.
+/// Assigns `name_emojis` on already-visible accounts, skipping names without a colon.
 pub(in crate::server) async fn apply<'a>(
     conn: &mut AsyncPgConnection,
     accounts: impl IntoIterator<Item = &'a mut Account>,
@@ -131,9 +139,6 @@ pub(in crate::server) async fn apply<'a>(
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    if ids.is_empty() {
-        return Ok(());
-    }
     let resolved = for_accounts(conn, &ids).await?;
     for account in accounts.iter_mut() {
         if let Some(emojis) = resolved.get(account.id.as_str()) {
@@ -390,6 +395,63 @@ mod tests {
             .await
             .unwrap()
             .contains_key(peer));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn name_emojis_cover_all_visible_accounts_across_batches() {
+        use crate::server::{accounts::AccountRow, schema::custom_emojis};
+        use clap::Parser;
+
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+
+        diesel::insert_into(custom_emojis::table)
+            .values((
+                custom_emojis::name.eq("name_batch_cat"),
+                custom_emojis::mime_type.eq("image/png"),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        let rows: Vec<_> = (0..201)
+            .map(|index| {
+                let id = format!("name_batch_{index:03}");
+                (
+                    accounts::username.eq(id.clone()),
+                    accounts::id.eq(id),
+                    accounts::display_name.eq(":name_batch_cat:"),
+                    accounts::password_hash.eq("!"),
+                )
+            })
+            .collect();
+        let mut accounts: Vec<_> = diesel::insert_into(accounts::table)
+            .values(rows)
+            .returning(AccountRow::as_returning())
+            .get_results::<AccountRow>(&mut conn)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.account(false))
+            .collect();
+        accounts.push(accounts[0].clone());
+
+        apply(&mut conn, &mut accounts).await.unwrap();
+        for account in accounts {
+            assert_eq!(
+                account.name_emojis,
+                [NameEmoji {
+                    name: "name_batch_cat".into(),
+                    url: "/emoji-icons/name_batch_cat".into(),
+                }],
+                "{}",
+                account.id
+            );
+        }
     }
 
     fn urls(names: &str) -> Vec<(usize, String)> {

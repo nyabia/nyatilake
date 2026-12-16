@@ -54,6 +54,36 @@ fn featured_references_keep_order_and_never_delegate_origin() {
     assert!(items(&json!({"totalItems":0})).unwrap().is_empty());
 }
 
+#[test]
+fn featured_references_skip_invalid_and_duplicate_entries_without_expanding_pin_count() {
+    let actor: Url = ACTOR.parse().unwrap();
+    let featured: Url = uri(ACTOR).parse().unwrap();
+    let first = "https://featured-pins.example/notes/first";
+    let mut entries = vec![json!(first)];
+    entries.extend(std::iter::repeat_n(json!(first), 4 * pins::LIMIT));
+    entries.extend(std::iter::repeat_n(
+        json!("https://unrelated.test/notes/foreign"),
+        4 * pins::LIMIT,
+    ));
+    for index in 1..=pins::LIMIT {
+        entries.push(json!(format!(
+            "https://featured-pins.example/notes/{index}"
+        )));
+    }
+
+    let found = references(&entries, &actor, &featured);
+    let expected: Vec<_> = std::iter::once("/notes/first".to_owned())
+        .chain((1..pins::LIMIT).map(|index| format!("/notes/{index}")))
+        .collect();
+    assert_eq!(
+        found
+            .iter()
+            .map(|url| url.path().to_owned())
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
 async fn featured_snapshots_and_signed_deltas_cannot_resurrect_stale_pins() {

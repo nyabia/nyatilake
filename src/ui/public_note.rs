@@ -2,8 +2,8 @@ use super::{
     feed::{reaction_people_id, NoteMenu, ReactionPeople},
     i18n::{view_reply_count, Message},
     shared::{
-        available_renote_target, ContentWarning, NoteBody, NoteHeading, NotePollView,
-        RenoteAttribution, ReplyParentContext, SharedNote, UnavailableRenote,
+        available_renote_target, use_note_snapshots, ContentWarning, NoteBody, NoteHeading,
+        NotePollView, RenoteAttribution, ReplyParentContext, SharedNote, UnavailableRenote,
     },
     Route,
 };
@@ -18,7 +18,15 @@ pub fn PublicNoteCard(
     #[props(default)] thread_card: bool,
 ) -> Element {
     let state = use_context::<super::AppState>();
-    if (state.account)().is_some() {
+    let signed_in = (state.account)().is_some();
+    let guest = (!signed_in).then_some(&note);
+    use_note_snapshots([
+        guest.map(|note| note.id.as_str()),
+        guest
+            .and_then(|note| note.renote_target.as_deref())
+            .map(|original| original.id.as_str()),
+    ]);
+    if signed_in {
         return rsx! { super::feed::NoteCard { note, expanded, thread_card } };
     }
     if state.deleted_notes.read().contains(&note.id) {

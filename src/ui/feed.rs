@@ -37,6 +37,12 @@ pub fn NoteCard(
     #[props(default)] thread_card: bool,
 ) -> Element {
     let state = use_context::<AppState>();
+    use_note_snapshots([
+        Some(note.id.as_str()),
+        note.renote_target
+            .as_deref()
+            .map(|original| original.id.as_str()),
+    ]);
     // Thread/profile results can beat the create response too. Never correlate by body.
     if let Some(key) = state.matching_publication(&note) {
         let saved = note.clone();
@@ -70,7 +76,7 @@ fn InteractiveNoteCard(
     global: bool,
     thread_card: bool,
 ) -> Element {
-    let mut state = use_context::<AppState>();
+    let state = use_context::<AppState>();
     let overlay = state
         .changed_notes
         .read()
@@ -347,7 +353,7 @@ fn InteractiveNoteCard(
                     button { class: "text-button", disabled: busy(), onclick: move |_| deleting.set(false), "취소" }
                     button { class: "text-button danger", disabled: busy(), onclick: move |_| {
                         let id = id.clone(); busy.set(true);
-                        spawn(async move { match api::notes::delete_note(id.clone()).await { Ok(()) => { deleted.set(true); state.changed_notes.write().remove(&id); if state.deleted_notes.peek().len() >= 200 { state.deleted_notes.write().clear(); } state.deleted_notes.write().insert(id); state.refresh(); }, Err(err) => error.set(Some(err.to_string())) } busy.set(false); });
+                        spawn(async move { match api::notes::delete_note(id.clone()).await { Ok(()) => { deleted.set(true); state.notes_deleted([id]); state.refresh(); }, Err(err) => error.set(Some(err.to_string())) } busy.set(false); });
                     }, "삭제" }
                 }
             }
@@ -1170,6 +1176,7 @@ fn NotificationRow(item: Notification, page: Signal<Option<NotificationPage>>) -
     let state = use_context::<AppState>();
     let page = page.read();
     let note_id = item.note_id.as_deref();
+    use_note_snapshots([note_id]);
     if note_id.is_some_and(|id| state.deleted_notes.read().contains(id)) {
         return rsx! {};
     }

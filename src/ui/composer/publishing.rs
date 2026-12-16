@@ -645,7 +645,7 @@ impl AppState {
                 self.sync_standalone_default(false);
             }
             Target::Redraft { id, public_id, .. } => {
-                self.mark_original_gone(&id);
+                self.notes_deleted([id.as_str()]);
                 self.finish_redraft(&id);
                 if !*self.composer_open.peek() {
                     let replacement = match router.current::<Route>() {

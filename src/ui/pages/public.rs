@@ -125,10 +125,19 @@ pub(super) fn NoteDetail(id: String) -> Element {
         }
     });
 
-    let Some((verified_revision, result)) = refreshed()
+    let projection = refreshed()
         .flatten()
-        .or_else(|| initial().map(|value| (initial_revision.0, value)))
-    else {
+        .or_else(|| initial().map(|value| (initial_revision.0, value)));
+    let note = projection
+        .as_ref()
+        .and_then(|(_, result)| result.as_ref().ok())
+        .map(|thread| &thread.note);
+    use_note_snapshots([
+        note.map(|note| note.id.as_str()),
+        note.and_then(|note| note.renote_target.as_deref())
+            .map(|original| original.id.as_str()),
+    ]);
+    let Some((verified_revision, result)) = projection else {
         return rsx! { Loading {} };
     };
     let standalone = try_use_context::<NotePlacement>().is_none();

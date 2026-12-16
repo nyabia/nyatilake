@@ -386,6 +386,43 @@ pub fn use_visible_note(mut state: AppState, note_id: String) {
     });
 }
 
+/// Keep a deletion marker while this component can still display the snapshot.
+/// This is independent of which note bodies subscribe to live refetches.
+pub(super) fn use_note_snapshots<const N: usize>(ids: [Option<&str>; N]) {
+    use std::{cell::RefCell, rc::Rc};
+
+    if !cfg!(all(feature = "web", target_arch = "wasm32")) {
+        return;
+    }
+    let state = try_use_context::<AppState>();
+    let mounted = use_hook(|| Rc::new(RefCell::new([const { None::<String> }; N])));
+    let on_drop = mounted.clone();
+    use_drop(move || {
+        if let Some(state) = state {
+            for id in on_drop.borrow().iter().flatten() {
+                state.unpin_note_snapshot(id);
+            }
+        }
+    });
+    if let Some(state) = state {
+        let mut mounted = mounted.borrow_mut();
+        // Add before removing, so moving an ID between slots never unpins it.
+        for (previous, id) in mounted.iter().zip(ids) {
+            if let Some(id) = id.filter(|id| previous.as_deref() != Some(*id)) {
+                state.pin_note_snapshot(id);
+            }
+        }
+        for (previous, id) in mounted.iter_mut().zip(ids) {
+            if previous.as_deref() != id {
+                if let Some(previous) = previous.take() {
+                    state.unpin_note_snapshot(&previous);
+                }
+                *previous = id.map(str::to_owned);
+            }
+        }
+    }
+}
+
 pub(super) fn available_renote_target(note: &Note, state: AppState) -> Option<&Note> {
     note.renote_target
         .as_deref()
@@ -537,6 +574,7 @@ fn poll_results(choices: &[PollChoice], total: i64) -> Element {
 #[component]
 pub fn SharedNote(preview: Option<RenotePreview>) -> Element {
     let state = try_use_context::<AppState>();
+    use_note_snapshots([preview.as_ref().map(|note| note.id.as_str())]);
     match preview
         .filter(|p| {
             !state

@@ -55,7 +55,10 @@ use composer::publishing::PublicationOrigin;
 use dioxus::prelude::*;
 use legal::PolicyLayout;
 pub use settings::SettingsSection;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    rc::Rc,
+};
 
 pub(crate) const PWA: Asset = asset!("/assets/pwa", AssetOptions::folder());
 const TAILWIND: Asset = asset!("/assets/tailwind.css");
@@ -302,6 +305,40 @@ impl QuoteSettingsLoad {
     }
 }
 
+const RECENT_NOTE_DELETIONS: usize = 200;
+
+#[derive(Default)]
+struct DeletedNotes {
+    // A bounded recent set plus older IDs still referenced by mounted snapshots.
+    ids: HashSet<Rc<str>>,
+    recent: VecDeque<Rc<str>>,
+}
+
+impl DeletedNotes {
+    fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    fn remember(&mut self, id: &str, mounted: &HashMap<String, usize>) {
+        if self.contains(id) {
+            return;
+        }
+        let id: Rc<str> = id.into();
+        self.ids.insert(id.clone());
+        self.recent.push_back(id);
+        if self.recent.len() > RECENT_NOTE_DELETIONS {
+            let oldest = self.recent.pop_front().unwrap();
+            if !mounted.contains_key(oldest.as_ref()) {
+                self.ids.remove(&oldest);
+            }
+        }
+    }
+
+    fn is_pinned(&self, id: &str) -> bool {
+        self.contains(id) && !self.recent.iter().any(|recent| recent.as_ref() == id)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct AppState {
     pub interactive: Signal<bool>,
@@ -324,6 +361,7 @@ pub struct AppState {
     follow_locked: Signal<bool>,
     follow_locked_write: PreferenceWrite,
     pub visible_notes: Signal<HashMap<String, usize>>,
+    mounted_note_snapshots: Signal<HashMap<String, usize>>,
     pub mode: Signal<DisplayMode>,
     mode_write: PreferenceWrite,
     pub mobile_primary_feed: Signal<FeedKind>,
@@ -373,7 +411,7 @@ pub struct AppState {
     pub bookmark_revision: Signal<u64>,
     bookmark_page: Signal<Option<bookmarks::MountedPage>>,
     bookmark_actions: bookmarks::actions::Actions,
-    pub deleted_notes: Signal<HashSet<String>>,
+    deleted_notes: Signal<DeletedNotes>,
 }
 
 impl AppState {
@@ -393,7 +431,7 @@ impl AppState {
             self.bookmark_actions.clear();
             self.quote_notice_saving.set(false);
             self.changed_notes.write().clear();
-            self.deleted_notes.write().clear();
+            self.deleted_notes.set(DeletedNotes::default());
             if viewer_changed {
                 #[cfg(all(feature = "web", target_arch = "wasm32"))]
                 appearance::apply_account_background(None);
@@ -710,21 +748,6 @@ impl AppState {
         self.close_composer();
     }
 
-    /// Hides the replaced original everywhere without treating it as a user
-    /// deletion of unrelated notes.
-    pub fn mark_original_gone(mut self, original_id: &str) {
-        let mut changed = self.changed_notes.write();
-        if changed.len() >= 200 {
-            changed.clear();
-        }
-        changed.remove(original_id);
-        let mut deleted = self.deleted_notes.write();
-        if deleted.len() >= 200 {
-            deleted.clear();
-        }
-        deleted.insert(original_id.to_owned());
-    }
-
     pub fn finish_redraft(mut self, original_id: &str) {
         self.redraft_saved.write().remove(original_id);
         // A publish can finish after the viewer switched to another note's
@@ -990,11 +1013,7 @@ impl AppState {
         }
         self.redraft_deleted
             .set(Some((original_id.to_owned(), request_id.to_owned())));
-        let mut deleted = self.deleted_notes.write();
-        if deleted.len() >= 200 {
-            deleted.clear();
-        }
-        deleted.insert(original_id.to_owned());
+        self.notes_deleted([original_id]);
     }
 
     pub fn redraft_already_deleted(&self, original_id: &str, request_id: &str) -> bool {
@@ -1043,18 +1062,81 @@ impl AppState {
         self.bookmark_revision += 1;
     }
 
+    fn pin_note_snapshot(mut self, id: &str) {
+        let mut mounted = self.mounted_note_snapshots.write();
+        if let Some(count) = mounted.get_mut(id) {
+            *count += 1;
+        } else {
+            mounted.insert(id.to_owned(), 1);
+        }
+    }
+
+    fn unpin_note_snapshot(mut self, id: &str) {
+        let mut mounted = self.mounted_note_snapshots.write();
+        if let Some(count) = mounted.get_mut(id) {
+            *count -= 1;
+            if *count == 0 {
+                mounted.remove(id);
+                if self.deleted_notes.peek().is_pinned(id) {
+                    self.deleted_notes.write().ids.remove(id);
+                }
+            }
+        }
+    }
+
+    fn notes_deleted(mut self, ids: impl IntoIterator<Item = impl AsRef<str>>) {
+        let mut ids = ids.into_iter().peekable();
+        if ids.peek().is_none() {
+            return;
+        }
+        let mounted = self.mounted_note_snapshots.peek();
+        let mut changed = self.changed_notes.write();
+        let mut deleted = self.deleted_notes.write();
+        for id in ids {
+            let id = id.as_ref();
+            changed.remove(id);
+            deleted.remember(id, &mounted);
+        }
+    }
+
     pub fn note_changed(mut self, note: Note) {
-        if self.changed_notes.peek().get(&note.id) == Some(&note) {
+        if self.deleted_notes.peek().contains(&note.id)
+            || self.changed_notes.peek().get(&note.id) == Some(&note)
+        {
             return;
         }
         self.note_version += 1;
         let mut changed = self.changed_notes.write();
         if changed.len() >= 200 && !changed.contains_key(&note.id) {
-            // Mounted cards can keep their original page snapshots after an edit.
+            // Mounted cards and previews can keep their original snapshots after an edit.
+            let mounted = self.mounted_note_snapshots.peek();
             let visible = self.visible_notes.peek();
-            changed.retain(|id, _| visible.contains_key(id));
+            changed.retain(|id, _| mounted.contains_key(id) || visible.contains_key(id));
         }
         changed.insert(note.id.clone(), note);
+    }
+}
+
+#[cfg(test)]
+mod note_deletion_tests {
+    use super::*;
+
+    #[test]
+    fn recent_deletion_churn_preserves_mounted_notes_and_previews() {
+        let mounted = HashMap::from([("open-note".to_owned(), 1), ("quoted-note".to_owned(), 2)]);
+        let mut deleted = DeletedNotes::default();
+        for id in mounted.keys().map(String::as_str).chain(["closed-note"]) {
+            deleted.remember(id, &mounted);
+        }
+        for index in 0..RECENT_NOTE_DELETIONS + 1 {
+            deleted.remember(&format!("deleted-{index}"), &mounted);
+        }
+
+        assert!(deleted.contains("open-note"));
+        assert!(deleted.contains("quoted-note"));
+        assert!(deleted.contains(&format!("deleted-{RECENT_NOTE_DELETIONS}")));
+        assert!(!deleted.contains("closed-note"));
+        assert!(!deleted.contains("deleted-0"));
     }
 }
 
@@ -1109,6 +1191,7 @@ pub fn App() -> Element {
         follow_locked_write: PreferenceWrite::new(),
 
         visible_notes: Signal::new(HashMap::new()),
+        mounted_note_snapshots: Signal::new(HashMap::new()),
         mode: Signal::new(session.as_ref().map(|s| s.display_mode).unwrap_or_default()),
         mode_write: PreferenceWrite::new(),
         mobile_primary_feed: Signal::new(
@@ -1167,7 +1250,7 @@ pub fn App() -> Element {
         bookmark_revision: Signal::new(0),
         bookmark_page: Signal::new(None),
         bookmark_actions: bookmarks::actions::Actions::new(),
-        deleted_notes: Signal::new(HashSet::new()),
+        deleted_notes: Signal::new(DeletedNotes::default()),
     });
     let state = use_context::<AppState>();
     composer::publishing::use_unload_warning(state);

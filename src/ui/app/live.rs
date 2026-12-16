@@ -2,9 +2,6 @@ use super::super::*;
 
 pub(crate) const LIVE_RECONNECTING: &str = "다시 연결 중";
 
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
-const MAX_CACHED_DELETED_NOTES: usize = 200;
-
 #[component]
 pub(super) fn LiveUpdates(account_id: String) -> Element {
     let state = use_context::<AppState>();
@@ -61,7 +58,7 @@ async fn receive_live_updates(
     };
 
     let mut revision = None;
-    while let Some(Ok(event)) = crate::live::receive_update(&mut events).await {
+    'stream: while let Some(Ok(event)) = crate::live::receive_update(&mut events).await {
         if viewer_revision != *state.viewer_revision.peek() {
             break;
         }
@@ -103,24 +100,10 @@ async fn receive_live_updates(
             state.bookmark_revision += 1;
         }
 
-        for id in event.deleted_ids {
-            state.changed_notes.write().remove(&id);
-            if state.deleted_notes.peek().len() >= MAX_CACHED_DELETED_NOTES {
-                state.deleted_notes.write().clear();
-            }
-            state.deleted_notes.write().insert(id);
-        }
+        state.notes_deleted(event.deleted_ids);
 
-        let ids: Vec<_> = {
-            let visible_notes = state.visible_notes.peek();
-            event
-                .note_ids
-                .into_iter()
-                .filter(|id| visible_notes.contains_key(id))
-                .take(crate::models::note::MAX_NOTE_LOOKUP_IDS)
-                .collect()
-        };
-        if !ids.is_empty() {
+        let batches = note_lookup_batches(event.note_ids, &state.visible_notes.peek());
+        for ids in batches {
             match api::notes::lookup_notes(ids).await {
                 Ok(notes) if viewer_revision == *state.viewer_revision.peek() => {
                     for note in notes {
@@ -128,7 +111,7 @@ async fn receive_live_updates(
                     }
                 }
                 // Reconnect performs a full synchronization after a failed targeted read.
-                _ => break,
+                _ => break 'stream,
             }
         }
 
@@ -147,4 +130,57 @@ async fn receive_live_updates(
         }
     }
     Continue(())
+}
+
+#[cfg(any(
+    all(test, feature = "server"),
+    all(feature = "web", target_arch = "wasm32")
+))]
+fn note_lookup_batches(
+    mut ids: Vec<String>,
+    visible: &HashMap<String, usize>,
+) -> impl Iterator<Item = Vec<String>> + use<> {
+    use crate::models::note::MAX_NOTE_LOOKUP_IDS;
+
+    ids.retain(|id| visible.contains_key(id));
+    // Keep the event's allocation in the usual single-request case.
+    std::iter::from_fn(move || {
+        if ids.is_empty() {
+            return None;
+        }
+        let mut batch = std::mem::take(&mut ids);
+        if batch.len() > MAX_NOTE_LOOKUP_IDS {
+            ids = batch.split_off(MAX_NOTE_LOOKUP_IDS);
+        }
+        Some(batch)
+    })
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::models::note::MAX_NOTE_LOOKUP_IDS;
+
+    #[test]
+    fn live_note_lookup_batches_preserve_later_visible_ids() {
+        // A burst of 128 reply edits can carry both the reply and parent IDs.
+        let ids: Vec<_> = (0..256).map(|index| format!("note-{index:03}")).collect();
+        let visible: HashMap<_, _> = ids
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| index % 8 != 0)
+            .map(|(_, id)| (id.clone(), 1))
+            .collect();
+        let expected: Vec<_> = ids
+            .iter()
+            .filter(|id| visible.contains_key(*id))
+            .cloned()
+            .collect();
+        let batches: Vec<_> = note_lookup_batches(ids, &visible).collect();
+
+        assert!(batches
+            .iter()
+            .all(|batch| batch.len() <= MAX_NOTE_LOOKUP_IDS));
+        assert_eq!(batches.into_iter().flatten().collect::<Vec<_>>(), expected);
+    }
 }

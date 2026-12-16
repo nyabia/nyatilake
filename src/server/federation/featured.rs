@@ -370,7 +370,7 @@ fn items(document: &Value) -> anyhow::Result<&[Value]> {
 
 fn references(items: &[Value], actor: &Url, collection: &Url) -> Vec<Url> {
     let mut urls = Vec::new();
-    for entry in items.iter().take(4 * pins::LIMIT) {
+    for entry in items {
         if let Some(url) = id(entry).and_then(|value| owned_url(value, actor)) {
             if &url != actor && &url != collection && !urls.contains(&url) {
                 urls.push(url);

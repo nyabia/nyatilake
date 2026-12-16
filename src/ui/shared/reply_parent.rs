@@ -1,7 +1,8 @@
 use super::{
     display_name::DisplayNameText,
     note_heading::{use_local_note_domain, use_note_time},
-    visibility_label, AvatarSize, AvatarView, EmojiText, Message, VisibilityIcon,
+    use_note_snapshots, visibility_label, AvatarSize, AvatarView, EmojiText, Message,
+    VisibilityIcon,
 };
 use crate::{
     mfm_view::ExcerptWithEmojis,
@@ -16,6 +17,7 @@ pub(in crate::ui) fn ReplyParentContext(
     #[props(default)] new_tab: bool,
 ) -> Element {
     let state = use_context::<AppState>();
+    use_note_snapshots([Some(note.id.as_str())]);
     let (label, full_time) = use_note_time(&note.created_at, false);
     let local_domain = use_local_note_domain();
     if state.deleted_notes.read().contains(&note.id) {

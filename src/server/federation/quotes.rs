@@ -220,17 +220,15 @@ pub(super) fn reference<'a>(note: &'a Value, fixture_origins: &[String]) -> Opti
         let tags = tags
             .as_array()
             .map_or_else(|| std::slice::from_ref(tags), Vec::as_slice);
-        let mut matching = tags.iter().take(256).filter(|tag| {
+        let mut matching = tags.iter().filter(|tag| {
             matches!(
                 tag["type"].as_str(),
                 Some("Link" | "https://www.w3.org/ns/activitystreams#Link")
             ) && tag.get("rel").is_some_and(|rel| {
                 rel.as_str().is_some_and(|rel| QUOTE_REL.contains(&rel))
                     || rel.as_array().is_some_and(|rel| {
-                        rel.len() <= 256
-                            && rel
-                                .iter()
-                                .any(|rel| rel.as_str().is_some_and(|rel| QUOTE_REL.contains(&rel)))
+                        rel.iter()
+                            .any(|rel| rel.as_str().is_some_and(|rel| QUOTE_REL.contains(&rel)))
                     })
             })
         });
@@ -805,6 +803,30 @@ mod tests {
             reference(&json!({"id":ORIGINAL,"quote":ORIGINAL}), &[]),
             None
         );
+    }
+
+    #[test]
+    fn quote_links_scan_all_tags_and_relations_for_conflicts() {
+        let relation = "https://misskey-hub.net/ns#_misskey_quote";
+        let mut tags = vec![json!({"type": "Hashtag"}); 256];
+        tags.push(json!({"type": "Link", "href": ORIGINAL, "rel": relation}));
+        assert_eq!(reference(&json!({"tag": tags}), &[]), Some(ORIGINAL));
+
+        let mut relations = vec![json!("alternate"); 256];
+        relations.push(json!(relation));
+        assert_eq!(
+            reference(
+                &json!({"tag": {"type": "Link", "href": ORIGINAL, "rel": relations}}),
+                &[]
+            ),
+            Some(ORIGINAL)
+        );
+        tags.push(json!({"type": "Link", "href": QUOTE_NOTE, "rel": relations}));
+        assert_eq!(reference(&json!({"tag": tags}), &[]), None);
+
+        tags.pop();
+        tags.push(json!({"type": "Link", "href": ORIGINAL, "rel": relations}));
+        assert_eq!(reference(&json!({"tag": tags}), &[]), Some(ORIGINAL));
     }
 
     #[test]
