@@ -33,6 +33,7 @@ struct Events {
 static EVENTS: OnceLock<Events> = OnceLock::new();
 static WORKER_STARTED: AtomicBool = AtomicBool::new(false);
 const REVISION_BYTES: usize = 1024;
+const DISPATCH_BATCH: i64 = 32;
 pub(super) const ACCOUNT_WITHDRAWN: &str = "account.withdrawn";
 
 fn err(error: impl std::fmt::Display) -> anyhow::Error {
@@ -41,6 +42,33 @@ fn err(error: impl std::fmt::Display) -> anyhow::Error {
 
 pub async fn initialize() -> anyhow::Result<()> {
     initialize_with(&super::config().nats_url).await
+}
+
+fn validate_jobs_stream(cfg: &jetstream::stream::Config) -> anyhow::Result<()> {
+    // The creation default is not a ceiling for operator-provisioned storage.
+    anyhow::ensure!(
+        cfg.retention == jetstream::stream::RetentionPolicy::WorkQueue
+            && cfg.discard == jetstream::stream::DiscardPolicy::New
+            && cfg.storage == jetstream::stream::StorageType::File
+            && cfg.max_age.is_zero()
+            && !cfg.no_ack
+            && cfg.subjects == ["nyatilake.jobs.>"]
+            && cfg.max_bytes > 0,
+        "NYATILAKE_JOBS configuration differs from the required durable queue policy"
+    );
+    Ok(())
+}
+
+fn validate_effects_consumer(cfg: &jetstream::consumer::Config) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        cfg.ack_policy == jetstream::consumer::AckPolicy::Explicit
+            && cfg.max_ack_pending > 0
+            && cfg.max_deliver <= 0
+            && cfg.filter_subject.is_empty()
+            && cfg.filter_subjects.is_empty(),
+        "effects consumer configuration differs from the required acknowledgement policy"
+    );
+    Ok(())
 }
 
 async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
@@ -86,18 +114,7 @@ async fn initialize_with(nats_url: &str) -> anyhow::Result<()> {
         .await
         .map_err(err)?;
 
-    let cfg = &stream.cached_info().config;
-    anyhow::ensure!(
-        cfg.retention == jetstream::stream::RetentionPolicy::WorkQueue
-            && cfg.discard == jetstream::stream::DiscardPolicy::New
-            && cfg.storage == jetstream::stream::StorageType::File
-            && cfg.max_age.is_zero()
-            && !cfg.no_ack
-            && cfg.subjects == ["nyatilake.jobs.>"]
-            && cfg.max_bytes > 0
-            && cfg.max_bytes <= 64 * 1024 * 1024,
-        "NYATILAKE_JOBS configuration differs from the required durable queue policy"
-    );
+    validate_jobs_stream(&stream.cached_info().config)?;
 
     let revision = match jetstream.get_key_value("NYATILAKE_RUNTIME").await {
         Ok(kv) => kv,
@@ -482,16 +499,21 @@ pub fn spawn_worker() {
         let mut last_publish_warning: Option<tokio::time::Instant> = None;
         loop {
             match dispatch().await {
-                Ok(Some(timed_out))
+                Ok(DispatchProgress::Unconfirmed { timed_out })
                     if last_publish_warning
                         .is_none_or(|last| last.elapsed() >= Duration::from_secs(30)) =>
                 {
                     tracing::warn!(timed_out, "Outbox publish unconfirmed; retrying");
                     last_publish_warning = Some(tokio::time::Instant::now());
                 }
-                Ok(None) => last_publish_warning = None,
+                Ok(DispatchProgress::FullBatch) => {
+                    last_publish_warning = None;
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                Ok(DispatchProgress::CaughtUp) => last_publish_warning = None,
                 Err(_) => tracing::warn!("Outbox delivery delayed; retrying"),
-                Ok(Some(_)) => {}
+                Ok(DispatchProgress::Unconfirmed { .. }) => {}
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -532,26 +554,36 @@ pub fn spawn_worker() {
     });
 }
 
-async fn dispatch() -> anyhow::Result<Option<bool>> {
+enum DispatchProgress {
+    CaughtUp,
+    FullBatch,
+    Unconfirmed { timed_out: bool },
+}
+
+async fn dispatch() -> anyhow::Result<DispatchProgress> {
     let events = EVENTS.get().expect("events initialized");
     let mut conn = db::connection().await.map_err(err)?;
     // Shared workers claim disjoint batches. Holding the row locks until the
     // publish acknowledgements and delivered markers commit closes the claim gap.
 
     (*conn)
-        .transaction::<Option<bool>, anyhow::Error, _>(async move |conn| {
+        .transaction::<DispatchProgress, anyhow::Error, _>(async move |conn| {
             let rows: Vec<(String, String, serde_json::Value)> = outbox::table
                 .filter(outbox::delivered_at.is_null())
                 .order(outbox::created_at.asc())
-                .limit(32)
+                .limit(DISPATCH_BATCH)
                 .for_update()
                 .skip_locked()
                 .select((outbox::id, outbox::event_type, outbox::payload))
                 .load(conn)
                 .await?;
 
-            let mut delivered = Vec::new();
-            let mut unconfirmed = None;
+            let mut progress = if rows.len() == DISPATCH_BATCH as usize {
+                DispatchProgress::FullBatch
+            } else {
+                DispatchProgress::CaughtUp
+            };
+            let mut delivered = Vec::with_capacity(rows.len());
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
 
             for (id, kind, payload) in rows {
@@ -572,7 +604,9 @@ async fn dispatch() -> anyhow::Result<Option<bool>> {
                 })
                 .await;
                 if !matches!(published, Ok(Ok(_))) {
-                    unconfirmed = Some(published.is_err());
+                    progress = DispatchProgress::Unconfirmed {
+                        timed_out: published.is_err(),
+                    };
                     break;
                 }
                 delivered.push(id);
@@ -581,7 +615,7 @@ async fn dispatch() -> anyhow::Result<Option<bool>> {
             if !delivered.is_empty() {
                 mark_delivered(conn, &delivered).await?;
             }
-            Ok(unconfirmed)
+            Ok(progress)
         })
         .await
 }
@@ -623,15 +657,7 @@ async fn consume() -> anyhow::Result<()> {
         .await
         .map_err(err)?;
 
-    let cfg = &consumer.cached_info().config;
-    anyhow::ensure!(
-        cfg.ack_policy == jetstream::consumer::AckPolicy::Explicit
-            && cfg.max_ack_pending > 0
-            && cfg.max_ack_pending <= 64
-            && cfg.max_deliver <= 0
-            && cfg.filter_subject.is_empty(),
-        "effects consumer configuration differs from the required acknowledgement policy"
-    );
+    validate_effects_consumer(&consumer.cached_info().config)?;
 
     let mut messages = consumer
         .stream()
@@ -916,6 +942,61 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn jetstream_jobs_stream_admits_larger_bounded_storage() {
+        use jetstream::stream::{Config, DiscardPolicy, RetentionPolicy, StorageType};
+
+        let mut cfg = Config {
+            subjects: vec!["nyatilake.jobs.>".into()],
+            retention: RetentionPolicy::WorkQueue,
+            discard: DiscardPolicy::New,
+            storage: StorageType::File,
+            max_bytes: 256 * 1024 * 1024,
+            // Existing streams may rely on the broker's payload limit.
+            max_message_size: -1,
+            ..Default::default()
+        };
+        validate_jobs_stream(&cfg).unwrap();
+
+        for max_bytes in [0, -1] {
+            assert!(validate_jobs_stream(&Config {
+                max_bytes,
+                ..cfg.clone()
+            })
+            .is_err());
+        }
+        assert!(validate_jobs_stream(&Config {
+            storage: StorageType::Memory,
+            ..cfg.clone()
+        })
+        .is_err());
+        cfg.max_age = Duration::from_secs(3600);
+        assert!(validate_jobs_stream(&cfg).is_err());
+    }
+
+    #[test]
+    fn jetstream_effects_consumer_admits_larger_ack_capacity() {
+        use jetstream::consumer::{AckPolicy, Config};
+
+        let mut cfg = Config {
+            ack_policy: AckPolicy::Explicit,
+            max_ack_pending: 256,
+            max_deliver: -1,
+            ..Default::default()
+        };
+        validate_effects_consumer(&cfg).unwrap();
+
+        for max_ack_pending in [0, -1] {
+            assert!(validate_effects_consumer(&Config {
+                max_ack_pending,
+                ..cfg.clone()
+            })
+            .is_err());
+        }
+        cfg.filter_subjects = vec!["nyatilake.jobs.media.delete".into()];
+        assert!(validate_effects_consumer(&cfg).is_err());
+    }
 
     #[test]
     fn note_edit_echo_targets_the_note_without_reloading_bookmarks() {

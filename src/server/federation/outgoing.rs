@@ -53,20 +53,28 @@ async fn budget(conn: &mut AsyncPgConnection, requested: usize) -> Result<(), Se
     if requested == 0 {
         return Ok(());
     }
+    let queue_full = || auth::error(503, "연합 전송 대기열이 가득 찼습니다.");
+    let requested = i64::try_from(requested).map_err(|_| queue_full())?;
+    let max_pending = super::super::config().outbox_limit - requested;
+    if max_pending < 0 {
+        return Err(queue_full());
+    }
     db::advisory_lock(conn, 564365314525310)
         .await
         .map_err(internal)?;
-    let pending: i64 = federation_deliveries::table
-        .filter(federation_deliveries::delivered_at.is_null())
-        .filter(federation_deliveries::failed_at.is_null())
-        .count()
-        .get_result(conn)
-        .await
-        .map_err(internal)?;
-    let requested = i64::try_from(requested)
-        .map_err(|_| auth::error(503, "연합 전송 대기열이 가득 찼습니다."))?;
-    if pending.saturating_add(requested) > super::super::config().outbox_limit {
-        return Err(auth::error(503, "연합 전송 대기열이 가득 찼습니다."));
+    let over_budget: bool = diesel::select(exists(
+        federation_deliveries::table
+            .filter(federation_deliveries::delivered_at.is_null())
+            .filter(federation_deliveries::failed_at.is_null())
+            .select(federation_deliveries::id)
+            .offset(max_pending)
+            .limit(1),
+    ))
+    .get_result(conn)
+    .await
+    .map_err(internal)?;
+    if over_budget {
+        return Err(queue_full());
     }
     Ok(())
 }

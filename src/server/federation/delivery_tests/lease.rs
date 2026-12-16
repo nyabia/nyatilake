@@ -107,7 +107,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     let server =
         tokio::spawn(async move { dioxus::server::axum::serve(listener, app).await.unwrap() });
 
-    let config = super::super::super::super::config::Config::parse_from([
+    let mut config = super::super::super::super::config::Config::parse_from([
         "test",
         "--database-url",
         &database,
@@ -119,6 +119,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
         "--federation-test-origins",
         &origins,
     ]);
+    config.limits.delivery_concurrency = 5;
     config.validate().unwrap();
     assert!(super::super::super::super::CONFIG.set(config).is_ok());
     db::migrate(database.clone(), None).await.unwrap();
@@ -323,10 +324,10 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     message.double_ack().await.unwrap();
     assert_eq!(calls.as_ref().load(Ordering::SeqCst), 4);
 
-    // Three slow destinations must not block a fourth fast destination. The
-    // process still admits no more than four HTTP attempts simultaneously.
+    // Four slow destinations must not block a fifth fast destination. The
+    // process still admits no more than the configured five HTTP attempts.
     let delete = serde_json::json!({"type":"Delete","object":"https://local.example/note"});
-    for index in 0..3 {
+    for index in 0..4 {
         enqueue(
             &format!("parallel_slow_{index}"),
             &format!("{origin}/slow/{index}"),
@@ -339,9 +340,9 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     let consuming_consumer = consumer.clone();
     let consuming =
         tokio::spawn(async move { consume(&consuming_client, consuming_consumer).await });
-    assert_eq!(dispatch_ready(&js).await.unwrap(), 3);
+    assert_eq!(dispatch_ready(&js).await.unwrap(), 4);
     tokio::time::timeout(Duration::from_secs(2), async {
-        while active.as_ref().load(Ordering::SeqCst) < 3 {
+        while active.as_ref().load(Ordering::SeqCst) < 4 {
             started.notified().await;
         }
     })
@@ -358,9 +359,9 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     tokio::time::timeout(Duration::from_secs(2), fast_done.notified())
         .await
         .unwrap();
-    assert_eq!(active.as_ref().load(Ordering::SeqCst), 3);
+    assert_eq!(active.as_ref().load(Ordering::SeqCst), 4);
 
-    for index in 3..5 {
+    for index in 4..6 {
         enqueue(
             &format!("parallel_slow_{index}"),
             &format!("{origin}/slow/{index}"),
@@ -370,15 +371,15 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     }
     assert_eq!(dispatch_ready(&js).await.unwrap(), 2);
     tokio::time::timeout(Duration::from_secs(2), async {
-        while active.as_ref().load(Ordering::SeqCst) < 4 {
+        while active.as_ref().load(Ordering::SeqCst) < 5 {
             started.notified().await;
         }
     })
     .await
     .unwrap();
-    assert_eq!(peak.as_ref().load(Ordering::SeqCst), 4);
+    assert_eq!(peak.as_ref().load(Ordering::SeqCst), 5);
 
-    release.add_permits(5);
+    release.add_permits(6);
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let mut conn = db::connection().await.unwrap();
@@ -389,7 +390,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
                 .get_result::<i64>(&mut conn)
                 .await
                 .unwrap();
-            if delivered == 6 {
+            if delivered == 7 {
                 break;
             }
             drop(conn);
@@ -398,7 +399,7 @@ async fn dispatch_crash_retry_order_and_ack_recovery() {
     })
     .await
     .unwrap();
-    assert_eq!(peak.as_ref().load(Ordering::SeqCst), 4);
+    assert_eq!(peak.as_ref().load(Ordering::SeqCst), 5);
     consuming.abort();
 
     // GC removes payload history, leaving current domain state independent.

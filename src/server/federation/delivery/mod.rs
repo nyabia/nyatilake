@@ -60,8 +60,10 @@ pub fn spawn_worker() {
 
 const SUBJECT: &str = "nyatilake.federation.deliver";
 const STREAM: &str = "NYATILAKE_FEDERATION";
-// MVP per-process HTTP execution budget; PG still serializes each actor/inbox.
-const MAX_IN_FLIGHT: usize = 4;
+const DISPATCH_MESSAGE_BYTES: i32 = 1024;
+const ACK_WAIT: Duration = Duration::from_secs(90);
+const DISPATCH_BATCH: i64 = 32;
+const CLEANUP_BATCH: i64 = 256;
 
 fn err(error: impl std::fmt::Display) -> anyhow::Error {
     anyhow!(error.to_string())
@@ -73,6 +75,36 @@ struct Dispatch {
     id: String,
     #[diesel(column_name = dispatch_generation)]
     generation: i64,
+}
+
+fn validate_delivery_stream(cfg: &jetstream::stream::Config) -> anyhow::Result<()> {
+    // Keep token size bounded independently of total capacity on the broker.
+    anyhow::ensure!(
+        cfg.subjects == [SUBJECT]
+            && cfg.retention == jetstream::stream::RetentionPolicy::WorkQueue
+            && cfg.discard == jetstream::stream::DiscardPolicy::New
+            && cfg.storage == jetstream::stream::StorageType::File
+            && cfg.max_age.is_zero()
+            && !cfg.no_ack
+            && cfg.max_messages > 0
+            && cfg.max_bytes > 0
+            && (1..=DISPATCH_MESSAGE_BYTES).contains(&cfg.max_message_size),
+        "federation stream policy mismatch"
+    );
+    Ok(())
+}
+
+fn validate_delivery_consumer(cfg: &jetstream::consumer::Config) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        cfg.ack_policy == jetstream::consumer::AckPolicy::Explicit
+            && cfg.filter_subject == SUBJECT
+            && cfg.filter_subjects.is_empty()
+            && cfg.max_deliver <= 0
+            && cfg.ack_wait == ACK_WAIT
+            && cfg.max_ack_pending > 0,
+        "federation consumer policy mismatch"
+    );
+    Ok(())
 }
 
 async fn queue() -> anyhow::Result<(jetstream::Context, PullConsumer)> {
@@ -92,25 +124,13 @@ async fn queue() -> anyhow::Result<(jetstream::Context, PullConsumer)> {
             storage: jetstream::stream::StorageType::File,
             max_messages: 20_000,
             max_bytes: 8 * 1024 * 1024,
-            max_message_size: 1024,
+            max_message_size: DISPATCH_MESSAGE_BYTES,
             duplicate_window: Duration::from_secs(120),
             ..Default::default()
         })
         .await
         .map_err(err)?;
-    let cfg = &stream.cached_info().config;
-    anyhow::ensure!(
-        cfg.subjects == [SUBJECT]
-            && cfg.retention == jetstream::stream::RetentionPolicy::WorkQueue
-            && cfg.discard == jetstream::stream::DiscardPolicy::New
-            && cfg.storage == jetstream::stream::StorageType::File
-            && cfg.max_age.is_zero()
-            && !cfg.no_ack
-            && (1..=20_000).contains(&cfg.max_messages)
-            && (1..=8 * 1024 * 1024).contains(&cfg.max_bytes)
-            && (1..=1024).contains(&cfg.max_message_size),
-        "federation stream policy mismatch"
-    );
+    validate_delivery_stream(&stream.cached_info().config)?;
 
     let consumer: PullConsumer = stream
         .get_or_create_consumer(
@@ -119,7 +139,7 @@ async fn queue() -> anyhow::Result<(jetstream::Context, PullConsumer)> {
                 durable_name: Some("deliveries".into()),
                 filter_subject: SUBJECT.into(),
                 ack_policy: jetstream::consumer::AckPolicy::Explicit,
-                ack_wait: Duration::from_secs(90),
+                ack_wait: ACK_WAIT,
                 max_ack_pending: 16,
                 max_deliver: -1,
                 ..Default::default()
@@ -127,15 +147,7 @@ async fn queue() -> anyhow::Result<(jetstream::Context, PullConsumer)> {
         )
         .await
         .map_err(err)?;
-    let cfg = &consumer.cached_info().config;
-    anyhow::ensure!(
-        cfg.ack_policy == jetstream::consumer::AckPolicy::Explicit
-            && cfg.filter_subject == SUBJECT
-            && cfg.max_deliver <= 0
-            && cfg.ack_wait == Duration::from_secs(90)
-            && (1..=16).contains(&cfg.max_ack_pending),
-        "federation consumer policy mismatch"
-    );
+    validate_delivery_consumer(&consumer.cached_info().config)?;
     Ok((js, consumer))
 }
 
@@ -157,17 +169,22 @@ async fn run() -> anyhow::Result<()> {
 }
 
 async fn relay(js: &jetstream::Context) -> anyhow::Result<()> {
-    let mut cleaned = None::<tokio::time::Instant>;
+    let mut next_cleanup = tokio::time::Instant::now();
     loop {
-        if cleaned.is_none_or(|last| last.elapsed() >= Duration::from_secs(60)) {
-            cleanup().await?;
-            cleaned = Some(tokio::time::Instant::now());
+        let mut cleanup_backlog = false;
+        if tokio::time::Instant::now() >= next_cleanup {
+            cleanup_backlog = cleanup().await?;
+            if !cleanup_backlog {
+                next_cleanup = tokio::time::Instant::now() + Duration::from_secs(60);
+            }
         }
         let count = dispatch_ready(js).await?;
-        if count < 32 {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        } else {
+        // Interleave full cleanup and dispatch batches so expiry stays caught up
+        // without monopolizing the relay or increasing either batch size.
+        if cleanup_backlog || count == DISPATCH_BATCH as usize {
             tokio::task::yield_now().await;
+        } else {
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
 }
@@ -210,7 +227,7 @@ async fn dispatch_ready(js: &jetstream::Context) -> anyhow::Result<usize> {
                 .select(prior.field(d::id)),
         )))
         .order(ready.field(d::sequence))
-        .limit(32)
+        .limit(DISPATCH_BATCH)
         .for_update()
         .skip_locked();
     let rows = diesel::update(d::table.filter(d::id.eq_any(eligible)))
@@ -244,7 +261,7 @@ async fn dispatch_ready(js: &jetstream::Context) -> anyhow::Result<usize> {
     Ok(count)
 }
 
-async fn cleanup() -> anyhow::Result<()> {
+async fn cleanup() -> anyhow::Result<bool> {
     use crate::server::schema::federation_receipts as r;
     use diesel::sql_types::Nullable;
     use federation_deliveries as d;
@@ -267,10 +284,10 @@ async fn cleanup() -> anyhow::Result<()> {
                 .lt(now.into_sql::<Timestamptz>() - 30.days()),
         )
         .order(receipt.field(r::received_at))
-        .limit(256)
+        .limit(CLEANUP_BATCH)
         .for_update()
         .skip_locked();
-    diesel::delete(r::table.filter(r::activity_uri.eq_any(receipts)))
+    let receipts_removed = diesel::delete(r::table.filter(r::activity_uri.eq_any(receipts)))
         .execute(&mut conn)
         .await?;
 
@@ -289,17 +306,17 @@ async fn cleanup() -> anyhow::Result<()> {
         )
         .filter(terminal.lt((now.into_sql::<Timestamptz>() - 7.days()).nullable()))
         .order((terminal, delivery.field(d::id)))
-        .limit(256)
+        .limit(CLEANUP_BATCH)
         .for_update()
         .skip_locked();
-    diesel::delete(d::table.filter(d::id.eq_any(deliveries)))
+    let deliveries_removed = diesel::delete(d::table.filter(d::id.eq_any(deliveries)))
         .execute(&mut conn)
         .await?;
     actor::expire_lookup_handles(&mut conn).await?;
     diesel::select(peer::federation_peer_prune())
         .get_result::<i64>(&mut conn)
         .await?;
-    Ok(())
+    Ok(receipts_removed == CLEANUP_BATCH as usize || deliveries_removed == CLEANUP_BATCH as usize)
 }
 
 async fn consume(
@@ -312,6 +329,7 @@ async fn consume(
         .messages()
         .await
         .map_err(err)?;
+    let max_in_flight = crate::server::config().limits.delivery_concurrency;
     let mut tasks = tokio::task::JoinSet::new();
     let mut ended = false;
 
@@ -320,7 +338,7 @@ async fn consume(
             anyhow::bail!("federation consumer ended");
         }
         tokio::select! {
-            message = messages.next(), if !ended && tasks.len() < MAX_IN_FLIGHT => {
+            message = messages.next(), if !ended && tasks.len() < max_in_flight => {
                 if let Some(Ok(message)) = message {
                     let client = client.clone();
                     tasks.spawn(async move {

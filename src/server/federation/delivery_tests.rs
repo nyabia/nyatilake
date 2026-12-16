@@ -12,6 +12,70 @@ mod lease;
 #[path = "delivery/peer_tests.rs"]
 mod peer_traffic;
 
+#[test]
+fn jetstream_federation_stream_admits_larger_storage_and_message_count() {
+    use jetstream::stream::{Config, DiscardPolicy, RetentionPolicy, StorageType};
+
+    let mut cfg = Config {
+        subjects: vec![SUBJECT.into()],
+        retention: RetentionPolicy::WorkQueue,
+        discard: DiscardPolicy::New,
+        storage: StorageType::File,
+        max_messages: 100_000,
+        max_bytes: 64 * 1024 * 1024,
+        max_message_size: 1024,
+        ..Default::default()
+    };
+    validate_delivery_stream(&cfg).unwrap();
+
+    for unbounded in [0, -1] {
+        assert!(validate_delivery_stream(&Config {
+            max_messages: unbounded,
+            ..cfg.clone()
+        })
+        .is_err());
+        assert!(validate_delivery_stream(&Config {
+            max_bytes: unbounded,
+            ..cfg.clone()
+        })
+        .is_err());
+    }
+    for max_message_size in [0, -1, 1025] {
+        assert!(validate_delivery_stream(&Config {
+            max_message_size,
+            ..cfg.clone()
+        })
+        .is_err());
+    }
+    cfg.discard = DiscardPolicy::Old;
+    assert!(validate_delivery_stream(&cfg).is_err());
+}
+
+#[test]
+fn jetstream_deliveries_consumer_admits_larger_ack_capacity() {
+    use jetstream::consumer::{AckPolicy, Config};
+
+    let mut cfg = Config {
+        ack_policy: AckPolicy::Explicit,
+        filter_subject: SUBJECT.into(),
+        ack_wait: Duration::from_secs(90),
+        max_deliver: -1,
+        max_ack_pending: 256,
+        ..Default::default()
+    };
+    validate_delivery_consumer(&cfg).unwrap();
+
+    for max_ack_pending in [0, -1] {
+        assert!(validate_delivery_consumer(&Config {
+            max_ack_pending,
+            ..cfg.clone()
+        })
+        .is_err());
+    }
+    cfg.max_deliver = 1;
+    assert!(validate_delivery_consumer(&cfg).is_err());
+}
+
 /// Inserts one delivery intent for the synthetic `sender` account.
 async fn enqueue(id: &str, inbox: &str, payload: Value) {
     let mut conn = db::connection().await.unwrap();

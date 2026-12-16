@@ -78,7 +78,10 @@ impl Authority {
 
 #[cfg(test)]
 pub(super) fn slots_full(peer: &Authority) -> bool {
-    ACTIVE.lock().unwrap().get(&peer.0) == Some(&PEER_SLOTS)
+    ACTIVE.lock().unwrap().get(&peer.0)
+        == Some(&peer_slots(
+            crate::server::config().limits.inbox_concurrency,
+        ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -131,8 +134,9 @@ pub(super) async fn sent(
 }
 
 // Only verified requests enter this map. Empty entries are removed on every exit, including timeout.
-pub(super) const GLOBAL_SLOTS: usize = 16;
-const PEER_SLOTS: usize = GLOBAL_SLOTS / 4;
+fn peer_slots(global: usize) -> usize {
+    (global / 4).max(1)
+}
 static ACTIVE: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Mutex::default);
 pub(super) struct Admission<'a>(&'a Authority);
 
@@ -140,7 +144,7 @@ impl<'a> Admission<'a> {
     pub(super) fn acquire(peer: &'a Authority) -> Option<Self> {
         let mut active = ACTIVE.lock().expect("peer admission lock");
         if let Some(count) = active.get_mut(&peer.0) {
-            if *count >= PEER_SLOTS {
+            if *count >= peer_slots(crate::server::config().limits.inbox_concurrency) {
                 return None;
             }
             *count += 1;
@@ -219,7 +223,7 @@ pub(super) async fn received(peer: Authority, status: StatusCode) {
         row.last_status = status.as_u16();
         full
     };
-    // Distinct-authority bursts drain under the existing 16-request budget, never spawn extra tasks.
+    // Distinct-authority bursts drain under the inbox admission budget, never spawn extra tasks.
     if let Some(batch) = full {
         flush(batch).await;
     }
@@ -278,10 +282,20 @@ mod tests {
     }
 
     #[test]
+    fn peer_capacity_scales_with_global_capacity() {
+        assert_eq!(peer_slots(1), 1);
+        assert_eq!(peer_slots(3), 1);
+        assert_eq!(peer_slots(16), 4);
+        assert_eq!(peer_slots(100), 25);
+    }
+
+    #[test]
     fn verified_peer_admission_leaves_other_senders_capacity() {
+        use clap::Parser;
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
         let a = Authority("sender-a.example".into());
         let b = Authority("sender-b.example".into());
-        let mut permits = (0..PEER_SLOTS)
+        let mut permits = (0..peer_slots(crate::server::config().limits.inbox_concurrency))
             .map(|_| Admission::acquire(&a).unwrap())
             .collect::<Vec<_>>();
         assert!(Admission::acquire(&a).is_none());

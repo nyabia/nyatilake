@@ -18,7 +18,8 @@ use std::sync::LazyLock;
 use tokio::sync::Semaphore;
 use url::Url;
 
-static ADMISSION: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(peer::GLOBAL_SLOTS));
+static ADMISSION: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(crate::server::config().limits.inbox_concurrency));
 #[derive(Debug)]
 pub(crate) struct Retryable;
 impl std::fmt::Display for Retryable {

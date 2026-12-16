@@ -1,17 +1,22 @@
 use super::{auth, db, schema::outbox};
-use diesel::prelude::*;
+use diesel::{dsl::exists, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
 use uuid::Uuid;
 
 pub async fn ensure_outbox_budget(conn: &mut AsyncPgConnection) -> Result<(), ServerFnError> {
-    let pending: i64 = outbox::table
-        .filter(outbox::delivered_at.is_null())
-        .count()
-        .get_result(conn)
-        .await
-        .map_err(db::internal)?;
-    if pending >= super::config().outbox_limit {
+    // Only the row at the capacity boundary matters; no need to count the backlog.
+    let full: bool = diesel::select(exists(
+        outbox::table
+            .filter(outbox::delivered_at.is_null())
+            .select(outbox::id)
+            .offset(super::config().outbox_limit - 1)
+            .limit(1),
+    ))
+    .get_result(conn)
+    .await
+    .map_err(db::internal)?;
+    if full {
         return Err(auth::error(
             503,
             "후속 처리가 밀려 있습니다. 잠시 후 다시 시도해 주세요.",
