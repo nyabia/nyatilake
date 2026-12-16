@@ -2,8 +2,9 @@ use super::{client, Url};
 use dioxus::server::axum::http::{header, HeaderMap, StatusCode};
 use std::time::Duration;
 
-pub(in crate::server) const ATTACHMENT_BYTES: usize = 40 * 1024 * 1024;
-pub(in crate::server) const ICON_BYTES: usize = 12 * 1024 * 1024;
+pub(in crate::server) const ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
+pub(in crate::server) const AV_BYTES: usize = 128 * 1024 * 1024;
+pub(in crate::server) const ICON_BYTES: usize = 16 * 1024 * 1024;
 
 pub(in crate::server) async fn download_same_origin(
     url: Url,
@@ -41,10 +42,15 @@ async fn fetch(
         .get(url)
         .headers(headers)
         .header(header::ACCEPT, accept);
-    let end = tokio::time::Instant::now() + Duration::from_secs(20);
+    let timeout = match limit {
+        AV_BYTES => Duration::from_secs(90),
+        ATTACHMENT_BYTES => Duration::from_secs(45),
+        _ => Duration::from_secs(20),
+    };
+    let end = tokio::time::Instant::now() + timeout;
 
     for hop in 0..=3 {
-        let mut response = tokio::time::timeout_at(end, request.send())
+        let mut response = tokio::time::timeout_at(end, request.timeout(timeout).send())
             .await
             .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
@@ -107,6 +113,10 @@ async fn body(
     {
         if chunk.len() > limit - bytes.len() {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        // Don't let Vec's geometric growth nearly double the per-file memory budget.
+        if bytes.len() + chunk.len() > bytes.capacity() && bytes.capacity() > limit / 2 {
+            bytes.reserve_exact(limit - bytes.len());
         }
         bytes.extend_from_slice(&chunk);
     }

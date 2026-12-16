@@ -1,10 +1,2 @@
-DROP FUNCTION remote_cache_trim(boolean, bigint, bigint, text);
-DROP INDEX remote_cache_viewer_key, remote_cache_preview_key, remote_cache_oldest;
+DROP INDEX remote_cache_viewer_key, remote_cache_preview_key;
 CREATE INDEX remote_cache_lru ON remote_cache(stored_at);
-DROP TRIGGER remote_cache_added ON remote_cache;
-DROP TRIGGER remote_cache_removed ON remote_cache;
-DROP TRIGGER remote_cache_replaced ON remote_cache;
-DROP TRIGGER remote_cache_emptied ON remote_cache;
-DROP FUNCTION remote_cache_account();
-DROP FUNCTION remote_cache_is_icon(text);
-DROP TABLE remote_cache_usage;

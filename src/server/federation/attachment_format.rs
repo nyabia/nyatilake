@@ -231,23 +231,14 @@ pub(in crate::server) fn sanitize_image(
         return Err(invalid);
     }
     let format = image_format(head, declared, http)?;
-    if let Some(upload) = note_attachment::animated_webp::encode(
+    note_attachment::process_peer_icon(
         &bytes,
         format,
-        media::image_limits(),
+        declared == "image/apng",
         max_dimension,
         limit,
     )
-    .map_err(|_| invalid)?
-    {
-        return Ok(upload);
-    }
-    if declared == "image/apng" {
-        return Err(invalid);
-    }
-    let (bytes, width, height) =
-        media::process_image(&bytes, max_dimension, limit).map_err(|_| invalid)?;
-    Ok(media::Upload::webp(bytes, Some((width, height))))
+    .map_err(|_| invalid)
 }
 
 #[cfg(test)]
@@ -445,6 +436,81 @@ mod tests {
     }
 
     #[test]
+    fn peer_viewer_and_icon_shrink_an_inflating_animation_without_flattening_it() {
+        let (width, height) = (96, 64);
+        let first = noisy_pixels(width, height);
+        let mut second = first.clone();
+        for pixel in second.pixels_mut() {
+            pixel.0 = pixel.0.map(|component| 255 - component);
+        }
+
+        let mut config = webp::WebPConfig::new().unwrap();
+        config.quality = 35.0;
+        let mut encoder = webp::AnimEncoder::new(width, height, &config);
+        encoder.set_loop_count(3);
+        encoder.add_frame(webp::AnimFrame::from_rgb(first.as_raw(), width, height, 0));
+        encoder.add_frame(webp::AnimFrame::from_rgb(
+            second.as_raw(),
+            width,
+            height,
+            110,
+        ));
+        let source = encoder.encode().to_vec();
+
+        let full = sanitize_image(source.clone(), "image/webp", "", 4096, 1 << 20).unwrap();
+        assert_eq!(full.dimensions, Some((width, height)));
+        let cap = full.bytes.len() - 1;
+        assert!(source.len() <= cap, "only the re-encode exceeds the cap");
+
+        let note = sanitize(source.clone(), "image/webp", "", 4096, cap, 4096, cap).unwrap();
+        let icon = sanitize_image(source, "image/webp", "image/webp", 4096, cap).unwrap();
+        for (bytes, dimensions) in [
+            (note.viewer.bytes, note.viewer.dimensions),
+            (icon.bytes, icon.dimensions),
+        ] {
+            assert!(bytes.len() <= cap);
+            let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).unwrap();
+            assert!(matches!(
+                decoder.loop_count(),
+                image::metadata::LoopCount::Finite(count) if count.get() == 3
+            ));
+
+            let frames = decoder.into_frames().collect_frames().unwrap();
+            assert_eq!(frames.len(), 2);
+            let shrunk = frames[0].buffer().dimensions();
+            assert_eq!(dimensions, Some(shrunk));
+            assert!(shrunk.0 < width && shrunk.1 < height);
+            assert_eq!(frames[0].delay().numer_denom_ms(), (110, 1));
+            assert_ne!(frames[0].buffer(), frames[1].buffer());
+        }
+    }
+
+    #[test]
+    fn peer_icon_preserves_normal_pixels_and_shrinks_when_only_the_re_encode_overflows() {
+        let (width, height) = (128, 96);
+        let pixels = noisy_pixels(width, height);
+        let source = webp::Encoder::from_rgb(pixels.as_raw(), width, height)
+            .encode_simple(false, 35.0)
+            .unwrap()
+            .to_vec();
+        let full = sanitize_image(source.clone(), "image/*", "image/webp", 4096, 1 << 20).unwrap();
+        assert_eq!(full.dimensions, Some((width, height)));
+        assert_eq!(
+            image::load_from_memory(&full.bytes).unwrap().into_rgba8(),
+            image::load_from_memory(&source).unwrap().into_rgba8()
+        );
+        let cap = full.bytes.len() - 1;
+        assert!(source.len() <= cap, "only the re-encode exceeds the cap");
+
+        let shrunk = sanitize_image(source, "image/*", "image/webp", 4096, cap).unwrap();
+        assert_eq!(shrunk.mime, "image/webp");
+        assert!(shrunk.bytes.len() <= cap);
+        let decoded = image::load_from_memory(&shrunk.bytes).unwrap();
+        assert_eq!(shrunk.dimensions, Some((decoded.width(), decoded.height())));
+        assert!(decoded.width() < width && decoded.height() < height);
+    }
+
+    #[test]
     fn preview_is_bounded_by_edge_and_bytes_independently() {
         let mut png = Cursor::new(Vec::new());
         DynamicImage::ImageRgb8(noisy_pixels(256, 192))
@@ -502,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn image_sanitizer_rejects_av_and_oversized_re_encodes() {
+    fn image_sanitizer_rejects_av_mime_mismatches_and_impossible_output_caps() {
         assert_eq!(
             sanitize_image(
                 b"\x00\x00\x00\x18ftypisom".to_vec(),
@@ -514,19 +580,21 @@ mod tests {
             .err(),
             Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
         );
-        let noise = image::RgbaImage::from_fn(200, 200, |x, y| {
-            image::Rgba([(x * 7 + y * 13) as u8, (x * 31) as u8, (y * 17) as u8, 255])
-        });
         let mut png = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(noise)
+        DynamicImage::new_rgba8(4, 4)
             .write_to(&mut png, ImageFormat::Png)
             .unwrap();
-        // No WebP of this image fits a 64-byte budget.
-        assert_eq!(
-            sanitize_image(png.into_inner(), "image/png", "", 256, 64).err(),
-            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
-        );
-        // The same cap refuses an oversized animation re-encode, not only stills.
+        for (declared, http, cap) in [
+            ("image/jpeg", "", 4096),
+            ("image/png", "image/gif", 4096),
+            ("image/apng", "image/png", 4096),
+            ("image/png", "", 20),
+        ] {
+            assert_eq!(
+                sanitize_image(png.get_ref().clone(), declared, http, 256, cap).err(),
+                Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+            );
+        }
         assert_eq!(
             sanitize_image(animated_gif(4), "image/gif", "", 256, 64).err(),
             Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)

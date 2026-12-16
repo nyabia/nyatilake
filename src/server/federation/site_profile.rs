@@ -7,6 +7,7 @@ use crate::server::{
     sql::federation_contact_allowed,
 };
 use anyhow::ensure;
+use chrono::{DateTime, Utc};
 use diesel::{
     dsl::{case_when, now, IntervalDsl},
     prelude::*,
@@ -342,7 +343,10 @@ async fn read(
     let (accept, limit) = match resource {
         SiteResource::Homepage => ("text/html", 64 * 1024),
         SiteResource::Json => ("application/json,application/manifest+json", 64 * 1024),
-        SiteResource::Icon => ("image/png,image/webp,image/jpeg", 512 * 1024),
+        SiteResource::Icon => (
+            "image/png,image/webp,image/jpeg",
+            network::media::ICON_BYTES,
+        ),
     };
     let mut res = client
         .get(url)
@@ -584,52 +588,73 @@ async fn discover(client: &ClientWithMiddleware, base: &Url) -> (Option<String>,
 struct ActiveSite {
     #[diesel(sql_type = Text)]
     host: String,
+    #[diesel(sql_type = Text)]
+    direction: String,
+    #[diesel(sql_type = Timestamptz)]
+    last_attempt_at: DateTime<Utc>,
     #[diesel(sql_type = Nullable<Text>)]
     icon_source: Option<String>,
+    #[diesel(sql_type = Bool)]
+    eligible: bool,
 }
 
-async fn schedule_active_sites(conn: &mut AsyncPgConnection) -> QueryResult<usize> {
+struct TrafficCursor {
+    last_attempt_at: DateTime<Utc>,
+    host: String,
+    direction: String,
+}
+
+async fn schedule_active_sites(
+    conn: &mut AsyncPgConnection,
+    cursor: &mut Option<TrafficCursor>,
+) -> QueryResult<usize> {
     use federation_site_profiles as site;
 
-    let capacity = i64::from(crate::server::config().limits.remote_site_icon_limit);
-    let active = (capacity / 2).clamp(1, ACTIVE_SITES);
-    // Peer traffic is a bounded recent index scan, not a sweep of historical actors.
+    // Advance over traffic rows even when their profiles are fresh or blocked.
     #[expect(
         clippy::disallowed_methods,
         reason = "Limit indexed traffic before grouping distinct authorities and joining site profiles"
     )]
     let rows = diesel::sql_query(
-        "SELECT recent.authority AS host,
+        "SELECT traffic.authority AS host, traffic.direction, traffic.last_attempt_at,
                 CASE WHEN federation_contact_allowed(federation_peer_uri_authority(s.icon_source), false)
-                     THEN s.icon_source END AS icon_source
+                     THEN s.icon_source END AS icon_source,
+                (traffic.last_success_at > now() - interval '7 days'
+                 AND (s.host IS NULL OR (NOT s.pending
+                   AND (s.next_attempt <= now() OR s.next_attempt > now() + interval '1 day')))
+                 AND federation_contact_allowed(traffic.authority, false)) IS TRUE AS eligible
          FROM (
-             SELECT authority FROM (
-                 SELECT authority, last_attempt_at, last_success_at
-                 FROM federation_peer_traffic
-                 WHERE last_attempt_at > now() - interval '7 days'
-                 ORDER BY last_attempt_at DESC, authority, direction
-                 LIMIT $1
-             ) traffic
-             WHERE last_success_at > now() - interval '7 days'
-             GROUP BY authority
-             ORDER BY max(last_attempt_at) DESC, authority
-             LIMIT $2
-         ) recent
-         LEFT JOIN LATERAL (
-             SELECT host, icon_source, pending, next_attempt FROM federation_site_profiles
-             WHERE host = recent.authority LIMIT 1
-         ) s ON true
-         WHERE (s.host IS NULL OR (NOT s.pending
-           AND (s.next_attempt <= now() OR s.next_attempt > now() + interval '1 day')))
-           AND federation_contact_allowed(recent.authority, false)",
+             SELECT authority, direction, last_attempt_at, last_success_at
+             FROM federation_peer_traffic
+             WHERE last_attempt_at > now() - interval '7 days'
+               AND last_attempt_at <= COALESCE($1, now())
+               AND ($1 IS NULL OR last_attempt_at < $1
+                    OR (last_attempt_at = $1 AND (authority, direction) > ($2, $3)))
+             ORDER BY last_attempt_at DESC, authority, direction
+             LIMIT $4
+         ) traffic
+         LEFT JOIN federation_site_profiles s ON s.host = traffic.authority
+         ORDER BY traffic.last_attempt_at DESC, traffic.authority, traffic.direction",
     )
-    .bind::<BigInt, _>(2 * active)
-    .bind::<BigInt, _>(active)
+    .bind::<Nullable<Timestamptz>, _>(cursor.as_ref().map(|c| c.last_attempt_at))
+    .bind::<Nullable<Text>, _>(cursor.as_ref().map(|c| c.host.as_str()))
+    .bind::<Nullable<Text>, _>(cursor.as_ref().map(|c| c.direction.as_str()))
+    .bind::<BigInt, _>(ACTIVE_SITES)
     .load::<ActiveSite>(conn)
     .await?;
 
+    *cursor = if rows.len() == ACTIVE_SITES as usize {
+        rows.last().map(|row| TrafficCursor {
+            last_attempt_at: row.last_attempt_at,
+            host: row.host.clone(),
+            direction: row.direction.clone(),
+        })
+    } else {
+        None
+    };
     let rows: Vec<_> = rows
         .into_iter()
+        .filter(|row| row.eligible)
         .map(|row| {
             (
                 row.host,
@@ -650,6 +675,7 @@ async fn schedule_active_sites(conn: &mut AsyncPgConnection) -> QueryResult<usiz
         return Ok(0);
     }
     hosts.sort_unstable();
+    hosts.dedup();
     conn.transaction(async |conn| {
         let mut pending = Vec::with_capacity(hosts.len());
         for host in hosts {
@@ -703,7 +729,11 @@ async fn claim_site(conn: &mut AsyncPgConnection) -> QueryResult<Option<(String,
         .optional()
 }
 
-async fn next_site(client: &ClientWithMiddleware, reschedule: bool) -> anyhow::Result<bool> {
+async fn next_site(
+    client: &ClientWithMiddleware,
+    reschedule: bool,
+    cursor: &mut Option<TrafficCursor>,
+) -> anyhow::Result<bool> {
     use federation_site_profiles as site;
 
     diesel::define_sql_function! {
@@ -713,7 +743,7 @@ async fn next_site(client: &ClientWithMiddleware, reschedule: bool) -> anyhow::R
 
     let mut conn = db::connection().await?;
     if reschedule {
-        schedule_active_sites(&mut conn).await?;
+        schedule_active_sites(&mut conn, cursor).await?;
     }
     let Some((host, previous)) = claim_site(&mut conn).await? else {
         return Ok(false);
@@ -804,12 +834,13 @@ pub(super) async fn worker() {
         return;
     };
     let mut next_poll = Instant::now();
+    let mut cursor = None;
     loop {
         let reschedule = Instant::now() >= next_poll;
         if reschedule {
             next_poll = Instant::now() + ACTIVE_POLL;
         }
-        let seconds = match next_site(&client, reschedule).await {
+        let seconds = match next_site(&client, reschedule, &mut cursor).await {
             Ok(true) => 2,
             Ok(false) => 20,
             Err(error) => {
@@ -983,12 +1014,24 @@ mod tests {
             Arc,
         };
 
+        let mut state = 0x1234_5678_u32;
+        let image = image::RgbaImage::from_fn(512, 512, |_, _| {
+            let mut channel = || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            };
+            image::Rgba([channel(), channel(), channel(), 255])
+        });
         let mut cursor = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(8, 8)
+        image::DynamicImage::ImageRgba8(image)
             .write_to(&mut cursor, image::ImageFormat::Png)
             .unwrap();
         let png = cursor.into_inner();
+        assert!(png.len() > 512 * 1024);
         let (expected, _, _) = media::process_image(&png, 64, SITE_ICON_MAX_BYTES).unwrap();
+
         let requests = Arc::new(AtomicUsize::new(0));
         let traffic = requests.clone();
         let app = Router::new()
@@ -1068,8 +1111,9 @@ mod tests {
 
         drop(conn);
 
-        assert!(next_site(&client, true).await.unwrap());
-        assert!(!next_site(&client, true).await.unwrap());
+        let mut cursor = None;
+        assert!(next_site(&client, true, &mut cursor).await.unwrap());
+        assert!(!next_site(&client, true, &mut cursor).await.unwrap());
         let mut conn = db::connection().await.unwrap();
         let hosts = [host.as_str(), cold, legacy];
         let labels_after = labels(&mut conn, &hosts).await.unwrap();
@@ -1094,6 +1138,28 @@ mod tests {
         let request_count = || requests.as_ref().load(Ordering::Relaxed);
         let warmed_requests = request_count();
         assert_eq!(warmed_requests, 3);
+
+        diesel::update(site::table.find(&host))
+            .set((
+                site::pending.eq(true),
+                site::next_attempt.eq(stamp - 1.hours()),
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(next_site(&client, false, &mut cursor).await.unwrap());
+        assert_eq!(
+            request_count(),
+            warmed_requests,
+            "a fresh 30-day icon must not be fetched again"
+        );
+        diesel::update(site::table.find(&host))
+            .set(site::next_attempt.eq(stamp - 1.hours()))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(!next_site(&client, true, &mut cursor).await.unwrap());
+        assert_eq!(request_count(), warmed_requests);
 
         let missed = cached_icon(Path(cold.to_owned()), HeaderMap::new()).await;
         assert_eq!(missed.status(), StatusCode::NOT_FOUND);
@@ -1135,6 +1201,11 @@ mod tests {
         }
         assert_eq!(request_count(), warmed_requests);
 
+        diesel::update(site::table.find(&host))
+            .set(site::next_attempt.eq(stamp + 12.hours()))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         diesel::update(cache::table.find(cache_id(&new_source)))
             .set(cache::refresh_after.eq(stamp + 12.hours()))
             .execute(&mut conn)
@@ -1149,7 +1220,7 @@ mod tests {
             }
         );
         assert!(
-            !next_site(&client, true).await.unwrap(),
+            !next_site(&client, true, &mut cursor).await.unwrap(),
             "an unexpired retry cooldown must hold"
         );
         diesel::update(site::table.find(&host))
@@ -1157,7 +1228,7 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        assert!(next_site(&client, true).await.unwrap());
+        assert!(next_site(&client, true, &mut cursor).await.unwrap());
         assert_eq!(request_count(), warmed_requests + 3);
 
         diesel::insert_into(federation_domain_rules::table)
@@ -1177,11 +1248,30 @@ mod tests {
 
         let unprofiled = "known-active-site.example";
         record_success(&mut conn, unprofiled).await;
-        assert_eq!(schedule_active_sites(&mut conn).await.unwrap(), 1);
+        assert_eq!(
+            schedule_active_sites(&mut conn, &mut cursor).await.unwrap(),
+            1
+        );
         assert_eq!(
             claim_site(&mut conn).await.unwrap(),
             Some((unprofiled.to_owned(), None))
         );
+
+        for index in 0..40 {
+            let peer = format!("batch-{index:02}.example");
+            record_success(&mut conn, &peer).await;
+        }
+        cursor = None;
+        schedule_active_sites(&mut conn, &mut cursor).await.unwrap();
+        schedule_active_sites(&mut conn, &mut cursor).await.unwrap();
+        let scheduled: i64 = site::table
+            .filter(site::host.like("batch-%.example"))
+            .filter(site::pending)
+            .count()
+            .get_result(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(scheduled, 40, "later traffic pages must also be scheduled");
         server.abort();
     }
 

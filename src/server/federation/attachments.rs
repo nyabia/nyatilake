@@ -191,7 +191,16 @@ async fn signing_headers(url: &Url, actor: &Url) -> Result<HeaderMap, StatusCode
     Ok(headers)
 }
 
-async fn download(source: &Source) -> Result<(Vec<u8>, String), StatusCode> {
+fn attachment_byte_limit(declared: &str) -> usize {
+    let mime = attachment_format::normalized(declared);
+    if mime.starts_with("audio/") || mime.starts_with("video/") {
+        network::media::AV_BYTES
+    } else {
+        network::media::ATTACHMENT_BYTES
+    }
+}
+
+async fn download(source: &Source, limit: usize) -> Result<(Vec<u8>, String), StatusCode> {
     let url = Url::parse(&source.source_url).map_err(|_| StatusCode::BAD_GATEWAY)?;
     let actor = Url::parse(&source.actor_uri).map_err(|_| StatusCode::BAD_GATEWAY)?;
     let headers = signing_headers(&url, &actor).await?;
@@ -200,7 +209,7 @@ async fn download(source: &Source) -> Result<(Vec<u8>, String), StatusCode> {
         url,
         headers,
         attachment_format::accept(&source.declared_mime),
-        network::media::ATTACHMENT_BYTES,
+        limit,
     )
     .await
 }
@@ -211,7 +220,8 @@ async fn download(source: &Source) -> Result<(Vec<u8>, String), StatusCode> {
 /// same-origin requests are signed, as the instance actor.
 async fn fetch(source: &Source) -> Result<ProcessedNoteAttachment, StatusCode> {
     let permit = media::remote_media_permit(Duration::from_secs(12)).await?;
-    let (input, http) = download(source).await?;
+    let limit = attachment_byte_limit(&source.declared_mime);
+    let (input, http) = download(source, limit).await?;
     let declared = source.declared_mime.clone();
     media::process_with_permit(permit, move || {
         let cfg = config();
@@ -220,7 +230,7 @@ async fn fetch(source: &Source) -> Result<ProcessedNoteAttachment, StatusCode> {
             &declared,
             &http,
             cfg.media_max_dimension,
-            network::media::ATTACHMENT_BYTES,
+            limit,
             cfg.note_attachment_preview_edge,
             cfg.note_attachment_preview_max_bytes as usize,
         )
@@ -282,7 +292,7 @@ async fn response(
     }
 }
 
-pub async fn cleanup() -> anyhow::Result<()> {
+pub(in crate::server) async fn cleanup_metadata() -> anyhow::Result<()> {
     let doomed = remote_attachments::table
         .select(remote_attachments::id)
         .filter(remote_attachments::source_url.is_null())
@@ -292,7 +302,7 @@ pub async fn cleanup() -> anyhow::Result<()> {
     diesel::delete(remote_attachments::table.filter(remote_attachments::id.eq_any(doomed)))
         .execute(&mut db::connection().await?)
         .await?;
-    remote_cache::cleanup().await
+    Ok(())
 }
 
 // No current writer uses this prefix. Stop listing once the old cache is empty.
@@ -357,6 +367,21 @@ async fn drain_legacy_batch() -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_declared_audio_and_video_get_the_larger_byte_limit() {
+        for mime in [
+            "audio/*",
+            "video/mp4",
+            "application/ogg",
+            "application/x-matroska",
+        ] {
+            assert_eq!(attachment_byte_limit(mime), 128 * 1024 * 1024, "{mime}");
+        }
+        for mime in ["image/*", "image/webp", "application/octet-stream"] {
+            assert_eq!(attachment_byte_limit(mime), 64 * 1024 * 1024, "{mime}");
+        }
+    }
 
     #[test]
     fn source_urls_stay_public_https() {

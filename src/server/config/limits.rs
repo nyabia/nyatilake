@@ -18,15 +18,10 @@ pub(in crate::server) struct Limits {
         default_value_t = 4
     )]
     pub delivery_concurrency: usize,
-    #[arg(long, env = "REMOTE_CACHE_MAX_BYTES", default_value_t = 512 * 1024 * 1024)]
-    pub remote_cache_max_bytes: i64,
-    /// Includes distinct preview objects. Site icons have a separate budget.
-    #[arg(long, env = "REMOTE_CACHE_MAX_OBJECTS", default_value_t = 16_384)]
-    pub remote_cache_max_objects: i64,
-    #[arg(long, env = "REMOTE_SITE_ICON_LIMIT", default_value_t = 64)]
-    pub remote_site_icon_limit: u32,
     #[arg(long, env = "REMOTE_CACHE_DAYS", default_value_t = 7)]
     pub remote_cache_days: u16,
+    #[arg(long, env = "REMOTE_SITE_ICON_DAYS", default_value_t = 30)]
+    pub remote_site_icon_days: u16,
     /// Zero stops collecting new link cards.
     #[arg(long, env = "LINK_CARD_CACHE_ENTRIES", default_value_t = 1024)]
     pub link_card_cache_entries: i64,
@@ -51,16 +46,8 @@ impl Limits {
             );
         }
         anyhow::ensure!(
-            self.remote_cache_max_bytes > 0,
-            "REMOTE_CACHE_MAX_BYTES must be positive"
-        );
-        anyhow::ensure!(
-            self.remote_cache_max_objects >= 2,
-            "REMOTE_CACHE_MAX_OBJECTS must fit a viewer and preview (at least 2)"
-        );
-        anyhow::ensure!(
-            self.remote_site_icon_limit > 0,
-            "REMOTE_SITE_ICON_LIMIT must be positive"
+            self.remote_site_icon_days > 0,
+            "REMOTE_SITE_ICON_DAYS must be positive"
         );
         anyhow::ensure!(
             self.remote_cache_days > 0,
@@ -94,18 +81,14 @@ mod tests {
         );
         assert_eq!(
             (
-                l.remote_cache_max_bytes,
-                l.remote_cache_max_objects,
-                l.remote_site_icon_limit,
                 l.remote_cache_days,
+                l.remote_site_icon_days,
                 l.link_card_cache_entries
             ),
-            (512 << 20, 16_384, 64, 7, 1024)
+            (7, 30, 1024)
         );
-        for (slots, bytes, objects, days, icons, cards) in [
-            ("1", "67108864", "2", "1", "1", "0"),
-            ("128", "1099511627776", "1000000", "90", "4096", "50000"),
-        ] {
+        for (slots, days, icon_days, cards) in [("1", "1", "7", "0"), ("128", "90", "365", "50000")]
+        {
             let config = Config::parse_from([
                 "test",
                 "--media-concurrency",
@@ -114,14 +97,10 @@ mod tests {
                 slots,
                 "--federation-delivery-concurrency",
                 slots,
-                "--remote-cache-max-bytes",
-                bytes,
-                "--remote-cache-max-objects",
-                objects,
                 "--remote-cache-days",
                 days,
-                "--remote-site-icon-limit",
-                icons,
+                "--remote-site-icon-days",
+                icon_days,
                 "--link-card-cache-entries",
                 cards,
             ]);
@@ -140,12 +119,10 @@ mod tests {
             ("federation-inbox-concurrency", "0"),
             ("federation-delivery-concurrency", "0"),
             ("media-concurrency", "18446744073709551615"),
-            ("remote-cache-max-bytes", "0"),
-            ("remote-cache-max-bytes", "9223372036854775808"),
-            ("remote-cache-max-objects", "1"),
             ("remote-cache-days", "0"),
             ("remote-cache-days", "65536"),
-            ("remote-site-icon-limit", "0"),
+            ("remote-site-icon-days", "0"),
+            ("remote-site-icon-days", "65536"),
             ("link-card-cache-entries", "-1"),
         ] {
             if let Ok(config) = Config::try_parse_from(["test", &format!("--{key}={value}")]) {

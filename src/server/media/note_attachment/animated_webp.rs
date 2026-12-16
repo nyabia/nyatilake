@@ -14,23 +14,33 @@ pub(in crate::server) enum Error {
     Output,
 }
 
-struct Animation<'a> {
+pub(super) enum Source<'a> {
+    Still(Box<dyn ImageDecoder + 'a>),
+    Animated(Animation<'a>),
+}
+
+pub(super) struct Animation<'a> {
+    bytes: &'a [u8],
+    format: ImageFormat,
+    limits: image::Limits,
     dimensions: (u32, u32),
     loops: u16,
     frames: image::Frames<'a>,
 }
 
-fn decode(
+pub(super) fn decode(
     bytes: &[u8],
     format: ImageFormat,
     limits: image::Limits,
-) -> Result<Option<Animation<'_>>, Error> {
+) -> Result<Source<'_>, Error> {
     let cursor = Cursor::new(bytes);
     let (dimensions, loops, frames) = match format {
         ImageFormat::Gif => {
             let mut decoder =
                 image::codecs::gif::GifDecoder::new(cursor).map_err(|_| Error::Invalid)?;
-            decoder.set_limits(limits).map_err(|_| Error::Bounds)?;
+            decoder
+                .set_limits(limits.clone())
+                .map_err(|_| Error::Bounds)?;
             (
                 decoder.dimensions(),
                 decoder.loop_count(),
@@ -38,10 +48,10 @@ fn decode(
             )
         }
         ImageFormat::Png => {
-            let decoder = image::codecs::png::PngDecoder::with_limits(cursor, limits)
+            let decoder = image::codecs::png::PngDecoder::with_limits(cursor, limits.clone())
                 .map_err(|_| Error::Invalid)?;
             if !decoder.is_apng().map_err(|_| Error::Invalid)? {
-                return Ok(None);
+                return Ok(Source::Still(Box::new(decoder)));
             }
             let dimensions = decoder.dimensions();
             let apng = decoder.apng().map_err(|_| Error::Invalid)?;
@@ -50,9 +60,11 @@ fn decode(
         ImageFormat::WebP => {
             let mut decoder =
                 image::codecs::webp::WebPDecoder::new(cursor).map_err(|_| Error::Invalid)?;
-            decoder.set_limits(limits).map_err(|_| Error::Bounds)?;
+            decoder
+                .set_limits(limits.clone())
+                .map_err(|_| Error::Bounds)?;
             if !decoder.has_animation() {
-                return Ok(None);
+                return Ok(Source::Still(Box::new(decoder)));
             }
             (
                 decoder.dimensions(),
@@ -60,7 +72,13 @@ fn decode(
                 decoder.into_frames(),
             )
         }
-        _ => return Ok(None),
+        ImageFormat::Jpeg => {
+            let mut decoder =
+                image::codecs::jpeg::JpegDecoder::new(cursor).map_err(|_| Error::Invalid)?;
+            decoder.set_limits(limits).map_err(|_| Error::Invalid)?;
+            return Ok(Source::Still(Box::new(decoder)));
+        }
+        _ => return Err(Error::Invalid),
     };
 
     let pixels = u64::from(dimensions.0) * u64::from(dimensions.1);
@@ -73,11 +91,25 @@ fn decode(
             u16::try_from(count.get()).map_err(|_| Error::Invalid)?
         }
     };
-    Ok(Some(Animation {
+    Ok(Source::Animated(Animation {
+        bytes,
+        format,
+        limits,
         dimensions,
         loops,
         frames,
     }))
+}
+
+pub(super) fn decode_animation(
+    bytes: &[u8],
+    format: ImageFormat,
+    bounds: image::Limits,
+) -> Result<Animation<'_>, Error> {
+    match decode(bytes, format, bounds)? {
+        Source::Animated(animation) => Ok(animation),
+        Source::Still(_) => Err(Error::Invalid),
+    }
 }
 
 pub(super) fn first_frame(
@@ -85,7 +117,7 @@ pub(super) fn first_frame(
     format: ImageFormat,
     bounds: image::Limits,
 ) -> Result<DynamicImage, Error> {
-    let mut animation = decode(bytes, format, bounds)?.ok_or(Error::Invalid)?;
+    let mut animation = decode_animation(bytes, format, bounds)?;
     let frame = animation
         .frames
         .next()
@@ -98,21 +130,13 @@ fn u24(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes()[..3]);
 }
 
-pub(in crate::server) fn encode(
-    bytes: &[u8],
-    format: ImageFormat,
-    bounds: image::Limits,
-    edge: u32,
-    byte_cap: usize,
-) -> Result<Option<Upload>, Error> {
-    let Some(Animation {
+fn encode(animation: Animation<'_>, edge: u32, byte_cap: usize) -> Result<Upload, Error> {
+    let Animation {
         dimensions: (source_w, source_h),
         loops,
         frames,
-    }) = decode(bytes, format, bounds)?
-    else {
-        return Ok(None);
-    };
+        ..
+    } = animation;
     let pixels = u64::from(source_w) * u64::from(source_h);
     let (width, height) = fit(source_w, source_h, edge, MAX_FRAME_PIXELS);
     let mut output = Vec::new();
@@ -180,28 +204,28 @@ pub(in crate::server) fn encode(
     }
     let size = u32::try_from(output.len() - 8).map_err(|_| Error::Output)?;
     output[4..8].copy_from_slice(&size.to_le_bytes());
-    Ok(Some(Upload::webp(output, Some((width, height)))))
+    Ok(Upload::webp(output, Some((width, height))))
 }
 
-pub(super) fn encode_capped(
-    bytes: &[u8],
-    format: ImageFormat,
-    bounds: image::Limits,
-    mut edge: u32,
-    byte_cap: usize,
-) -> Result<Option<Upload>, Error> {
-    for _ in 0..ANIMATION_ATTEMPTS {
-        match encode(bytes, format, bounds.clone(), edge, byte_cap) {
-            Err(Error::Output) => {}
-            result => return result,
+impl Animation<'_> {
+    pub(super) fn encode_capped(mut self, edge: u32, byte_cap: usize) -> Result<Upload, Error> {
+        let (bytes, format, limits) = (self.bytes, self.format, self.limits.clone());
+        let mut edge = edge.min(self.dimensions.0.max(self.dimensions.1)).max(1);
+        for attempt in 1..=ANIMATION_ATTEMPTS {
+            match encode(self, edge, byte_cap) {
+                Err(Error::Output) => {}
+                result => return result,
+            }
+
+            let next = (edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
+            if next == edge || attempt == ANIMATION_ATTEMPTS {
+                break;
+            }
+            edge = next;
+            self = decode_animation(bytes, format, limits.clone())?;
         }
-        let next = (edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
-        if next == edge {
-            break;
-        }
-        edge = next;
+        Err(Error::Output)
     }
-    Err(Error::Output)
 }
 
 #[cfg(test)]

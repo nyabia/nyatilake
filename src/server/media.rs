@@ -862,13 +862,11 @@ pub(super) fn collectible_note_media() -> _ {
 }
 
 pub async fn cleanup() -> Result<(), ServerFnError> {
-    super::emojis::cleanup_objects().await?;
-
     super::media_restore::cleanup()
         .await
         .map_err(db::internal)?;
 
-    super::federation::attachments::cleanup()
+    super::federation::attachments::cleanup_metadata()
         .await
         .map_err(db::internal)?;
 

@@ -5,6 +5,7 @@
 
 use super::{
     db,
+    federation::network::media::{ATTACHMENT_BYTES, AV_BYTES},
     media::{
         self,
         note_attachment::{AttachmentRendition, ProcessedNoteAttachment},
@@ -15,9 +16,9 @@ use crate::models::note::download_name;
 use diesel::{
     dsl::{now, IntervalDsl},
     prelude::*,
-    sql_types::{BigInt, Bool, Interval, Nullable, Text, Timestamptz},
+    sql_types::{BigInt, Interval, Nullable, Text, Timestamptz},
 };
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use dioxus::server::axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -36,7 +37,7 @@ pub(in crate::server) const SITE_ICON_SCOPE: &str = "site-icons";
 pub(in crate::server) const SITE_ICON_MAX_BYTES: usize = 32768;
 const EXPIRY_BATCH_SIZE: i64 = 50;
 const RECLAIM_GRACE_HOURS: i32 = 1;
-pub(super) const QUOTA_LOCK: i64 = 0x4e59_4341_4348_4501;
+const PUBLICATION_LOCK_SEED: i64 = 0x6361_6368_655f_6964;
 
 static WAITERS: LazyLock<Semaphore> =
     LazyLock::new(|| Semaphore::new(super::config().limits.media_waiters()));
@@ -78,6 +79,10 @@ impl Drop for Flight {
     }
 }
 
+fn is_site_icon_scope(scope: &str) -> bool {
+    scope.split('/').next() == Some(SITE_ICON_SCOPE)
+}
+
 fn site_refresh_hours(days: u16) -> i32 {
     (i32::from(days) * 12).min(48)
 }
@@ -103,7 +108,14 @@ impl Object {
         if rendition.bytes.is_empty() {
             return Err(StatusCode::BAD_GATEWAY);
         }
-        if rendition.bytes.len() > super::federation::network::media::ATTACHMENT_BYTES {
+        let max_bytes = if is_site_icon_scope(scope) {
+            SITE_ICON_MAX_BYTES
+        } else if rendition.mime.starts_with("audio/") || rendition.mime.starts_with("video/") {
+            AV_BYTES
+        } else {
+            ATTACHMENT_BYTES
+        };
+        if rendition.bytes.len() > max_bytes {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
         Ok(Self {
@@ -124,29 +136,6 @@ impl Object {
 }
 
 impl Cached {
-    fn quota(&self) -> (bool, i64, i64) {
-        let limits = &super::config().limits;
-        if self.viewer.key.starts_with(SITE_ICON_PREFIX) {
-            let icons = i64::from(limits.remote_site_icon_limit);
-            (true, icons, icons * SITE_ICON_MAX_BYTES as i64)
-        } else {
-            (
-                false,
-                limits.remote_cache_max_objects,
-                limits.remote_cache_max_bytes,
-            )
-        }
-    }
-
-    fn check_quota(&self) -> Result<(), StatusCode> {
-        let (_, max_objects, max_bytes) = self.quota();
-        let bytes = self.viewer.size + self.preview.as_ref().map_or(0, |p| p.size);
-        if bytes > max_bytes || self.keys().count() as i64 > max_objects {
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
-        }
-        Ok(())
-    }
-
     fn keys(&self) -> impl Iterator<Item = &str> {
         std::iter::once(&self.viewer)
             .chain(&self.preview)
@@ -231,7 +220,7 @@ pub(in crate::server) async fn current_site_icon_ids(
     fresh_ids_at(
         conn,
         ids,
-        site_refresh_hours(super::config().limits.remote_cache_days),
+        site_refresh_hours(super::config().limits.remote_site_icon_days),
     )
     .await
 }
@@ -298,7 +287,7 @@ pub(in crate::server) async fn refresh_site_icon(
         SITE_ICON_SCOPE,
         source,
         Some(peer),
-        site_refresh_hours(super::config().limits.remote_cache_days),
+        site_refresh_hours(super::config().limits.remote_site_icon_days),
         single(fill),
     )
     .await
@@ -365,7 +354,10 @@ async fn get_or_fill_with_margin(
 
     // On an ambiguous commit the marker stays as the write put it; deleting a
     // possibly-referenced key here would be worse than a late reclaim.
-    commit(&id, &cached, (scope, source, site_peer))
+    let mut conn = db::connection()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    commit(&mut conn, &id, &cached, (scope, source, site_peer))
         .await
         .map_err(|error| {
             tracing::warn!(%error, "remote cache commit failed");
@@ -399,30 +391,31 @@ async fn fresh_hit(
     Ok(Some(entry.into()))
 }
 
-/// Retire entries past their horizon into the cleanup outbox.
-pub(in crate::server) async fn cleanup() -> anyhow::Result<()> {
+/// Retire a bounded expiry batch into the outbox. A full batch may have more work behind it.
+pub(in crate::server) async fn cleanup() -> anyhow::Result<bool> {
     let mut conn = db::connection().await?;
-    #[expect(clippy::disallowed_methods, reason = "Take the quota lock before deleting a bounded expiry batch and transferring the keys atomically")]
-    diesel::sql_query(
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Atomically claim and delete an indexed expiry batch and enqueue its viewers"
+    )]
+    let retired = diesel::sql_query(
         "WITH due AS MATERIALIZED (
-             SELECT id FROM remote_cache WHERE now() >= refresh_after ORDER BY refresh_after LIMIT $1
-         ), claim AS MATERIALIZED (
-             SELECT pg_try_advisory_xact_lock($3) AS acquired WHERE EXISTS (SELECT FROM due)
+             SELECT id FROM remote_cache WHERE refresh_after <= now()
+             ORDER BY refresh_after LIMIT $1 FOR UPDATE SKIP LOCKED
          ), gone AS (
-             DELETE FROM remote_cache
-             WHERE (SELECT acquired FROM claim) AND now() >= refresh_after AND id IN (SELECT id FROM due)
+             DELETE FROM remote_cache USING due
+             WHERE remote_cache.id = due.id
              RETURNING storage_key
          )
          INSERT INTO emoji_object_cleanup(storage_key, remove_after)
          SELECT storage_key, now()+$2 FROM gone
-         ON CONFLICT (storage_key) DO UPDATE SET remove_after=now()+$2",
+         ON CONFLICT (storage_key) DO UPDATE SET remove_after=EXCLUDED.remove_after",
     )
     .bind::<BigInt, _>(EXPIRY_BATCH_SIZE)
     .bind::<Interval, _>(RECLAIM_GRACE_HOURS.hours())
-    .bind::<BigInt, _>(QUOTA_LOCK)
     .execute(&mut conn)
     .await?;
-    Ok(())
+    Ok(retired == EXPIRY_BATCH_SIZE as usize)
 }
 
 fn identity(scope: &str, source: &str) -> [u8; 32] {
@@ -491,7 +484,6 @@ async fn load(id: &str, margin_hours: i32) -> Result<Option<EntryRow>, StatusCod
 
 /// Stage both objects before either write, including on a cancelled fill.
 async fn stage(cached: &Cached) -> Result<(), StatusCode> {
-    cached.check_quota()?;
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -576,26 +568,23 @@ async fn register_owner(
     Ok(())
 }
 
-diesel::define_sql_function! {
-    fn remote_cache_trim(site_icon: Bool, max_objects: BigInt, max_bytes: BigInt, keep_id: Text) -> BigInt;
-}
-
-/// Viewer keys are retired here; remote_cache_retire_preview does the same
-/// for companions, including deletes and replacements by older workers.
+/// Viewer keys are retired here; the preview trigger does the same for companions.
 async fn commit(
+    conn: &mut AsyncPgConnection,
     id: &str,
     cached: &Cached,
     (scope, source, site_peer): (&str, &str, Option<&str>),
 ) -> anyhow::Result<()> {
-    let mut conn = db::connection().await?;
     conn.transaction::<_, anyhow::Error, _>(async |conn| {
         let owner = permitted_owner(conn, scope, source, site_peer).await?;
-        db::advisory_lock(conn, QUOTA_LOCK).await?;
+        // Serialize concurrent inserts even when there is no row to lock yet.
+        db::advisory_name_lock(conn, id, PUBLICATION_LOCK_SEED).await?;
 
         let due = now.into_sql::<Timestamptz>() + RECLAIM_GRACE_HOURS.hours();
         remote_cache::table
             .find(id)
             .select((remote_cache::storage_key, due))
+            .for_no_key_update()
             .insert_into(emoji_object_cleanup::table)
             .into_columns((
                 emoji_object_cleanup::storage_key,
@@ -607,8 +596,14 @@ async fn commit(
             .execute(conn)
             .await?;
 
+        let limits = &super::config().limits;
+        let days = if is_site_icon_scope(scope) {
+            limits.remote_site_icon_days
+        } else {
+            limits.remote_cache_days
+        };
         let stamp = now.into_sql::<Timestamptz>();
-        let fresh = stamp + i32::from(super::config().limits.remote_cache_days).days();
+        let fresh = stamp + i32::from(days).days();
         let version = (
             remote_cache::storage_key.eq(&cached.viewer.key),
             remote_cache::mime.eq(&cached.mime),
@@ -626,10 +621,6 @@ async fn commit(
             .execute(conn)
             .await?;
 
-        let (site_icon, max_objects, max_bytes) = cached.quota();
-        diesel::select(remote_cache_trim(site_icon, max_objects, max_bytes, id))
-            .execute(conn)
-            .await?;
         register_owner(conn, id, owner.as_deref()).await?;
         let released = diesel::delete(
             emoji_object_cleanup::table
@@ -729,6 +720,7 @@ mod tests {
         for (scope, prefix) in [
             ("profile/1", PUBLIC_PREFIX),
             (SITE_ICON_SCOPE, SITE_ICON_PREFIX),
+            ("site-icons/legacy.example", PUBLIC_PREFIX),
         ] {
             let key = object_key(scope, "image/webp");
             let uuid = key
@@ -740,6 +732,26 @@ mod tests {
             assert_eq!(Uuid::parse_str(uuid).unwrap().get_version_num(), 4);
             assert_ne!(key, object_key(scope, "image/webp"));
         }
+    }
+
+    #[test]
+    fn site_icon_output_guard_applies_to_both_scopes() {
+        let mut rendition = AttachmentRendition {
+            bytes: vec![0; SITE_ICON_MAX_BYTES],
+            mime: "image/webp",
+            dimensions: None,
+        };
+        for scope in [SITE_ICON_SCOPE, "site-icons/legacy.example"] {
+            assert!(Object::new(scope, &rendition).is_ok());
+        }
+        rendition.bytes.push(0);
+        for scope in [SITE_ICON_SCOPE, "site-icons/legacy.example"] {
+            assert!(matches!(
+                Object::new(scope, &rendition),
+                Err(StatusCode::PAYLOAD_TOO_LARGE)
+            ));
+        }
+        assert!(Object::new("cache-test", &rendition).is_ok());
     }
 
     fn fixture(scope: &str, size: i64, preview_size: Option<i64>) -> Cached {
@@ -754,9 +766,11 @@ mod tests {
         }
     }
 
-    async fn publish(id: &str, entry: &Cached) {
+    async fn publish(conn: &mut AsyncPgConnection, id: &str, entry: &Cached) {
         stage(entry).await.unwrap();
-        commit(id, entry, ("quota", "", None)).await.unwrap();
+        commit(conn, id, entry, ("cache-test", "", None))
+            .await
+            .unwrap();
     }
 
     async fn isolated_cache_with(args: &[&str]) -> db::ConnectionHandle {
@@ -779,105 +793,60 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
-    async fn site_icon_quota_does_not_evict_general_media_or_vice_versa() {
-        const MAX_OBJECTS: i64 = 8;
-        const MAX_SITE_ICONS: i64 = 3;
-        let mut conn = isolated_cache_with(&[
-            "--remote-cache-max-objects",
-            &MAX_OBJECTS.to_string(),
-            "--remote-site-icon-limit",
-            &MAX_SITE_ICONS.to_string(),
-        ])
-        .await;
-
-        for (tag, prefix, max) in [
-            ("ordinary", PUBLIC_PREFIX, MAX_OBJECTS),
-            ("site", SITE_ICON_PREFIX, MAX_SITE_ICONS),
+    async fn fresh_cache_keeps_entries_above_former_count_and_byte_caps() {
+        let mut conn = isolated_cache_with(&[]).await;
+        let run = Uuid::new_v4().simple().to_string();
+        for (scope, prefix, count) in [
+            ("cache-test", PUBLIC_PREFIX, 16_385),
+            (SITE_ICON_SCOPE, SITE_ICON_PREFIX, 65),
         ] {
-            #[expect(clippy::disallowed_methods, reason = "Seed two at-capacity quota cohorts without writing object data")]
+            let id_prefix = format!("{run}-{scope}-");
+            #[expect(clippy::disallowed_methods, reason = "Seed cache metadata in one query without writing hundreds of MiB of media")]
             diesel::sql_query(
                 "INSERT INTO remote_cache (id, storage_key, mime, size_bytes, stored_at, refresh_after)
-                 SELECT $1 || n, $2 || $1 || n, 'image/webp', 1,
-                        now() - n * interval '1 minute', now() + interval '1 day'
+                 SELECT $1 || n, $2 || $1 || n, 'image/webp', 32768,
+                        now() - interval '1 day', now() + interval '1 day'
                  FROM generate_series(1::bigint, $3) AS n",
             )
-            .bind::<Text, _>(tag)
+            .bind::<Text, _>(&id_prefix)
             .bind::<Text, _>(prefix)
-            .bind::<BigInt, _>(max)
+            .bind::<BigInt, _>(count)
             .execute(&mut conn)
             .await
             .unwrap();
-        }
-        let ordinary_oldest = format!("ordinary{MAX_OBJECTS}");
-        let site_oldest = format!("site{MAX_SITE_ICONS}");
-        let site_survivor = format!("site{}", MAX_SITE_ICONS - 1);
 
-        let site = fixture(SITE_ICON_SCOPE, 1, None);
-        stage(&site).await.unwrap();
-        commit(
-            "site-new",
-            &site,
-            (
-                SITE_ICON_SCOPE,
-                "https://quota.example/icon",
-                Some("quota.example"),
-            ),
-        )
-        .await
-        .unwrap();
-        assert!(present(&mut conn, &ordinary_oldest).await);
-        assert!(!present(&mut conn, &site_oldest).await);
-        assert!(present(&mut conn, &site_survivor).await);
-
-        let pair = fixture("quota", 2, Some(1));
-        publish("ordinary-new", &pair).await;
-        assert!(!present(&mut conn, &ordinary_oldest).await);
-        assert!(!present(&mut conn, &format!("ordinary{}", MAX_OBJECTS - 1)).await);
-        let oldest = format!("ordinary{}", MAX_OBJECTS - 2);
-        assert!(present(&mut conn, &oldest).await);
-        publish("single", &fixture("quota", 1, None)).await;
-        assert!(!present(&mut conn, &oldest).await);
-
-        diesel::update(remote_cache::table.find("ordinary-new"))
-            .set(remote_cache::stored_at.eq(now.into_sql::<Timestamptz>() - 1.days()))
-            .execute(&mut conn)
+            let entry = fixture(scope, 1, None);
+            stage(&entry).await.unwrap();
+            commit(
+                &mut conn,
+                &format!("{id_prefix}new"),
+                &entry,
+                (scope, "", None),
+            )
             .await
             .unwrap();
-        publish("another", &fixture("quota", 1, None)).await;
-        assert!(!present(&mut conn, "ordinary-new").await);
-        for key in pair.keys() {
-            assert!(outboxed(&mut conn, key).await);
-        }
-        assert!(present(&mut conn, &site_survivor).await);
-    }
+            let _ = cleanup().await.unwrap();
 
-    #[tokio::test]
-    #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
-    async fn attachment_quota_counts_both_new_and_existing_preview_bytes() {
-        let mut conn = isolated_cache_with(&[]).await;
-        let mib = 1024 * 1024;
-        publish("oldest", &fixture("quota", 28 * mib, None)).await;
-        for n in 0..12 {
-            publish(&format!("large{n}"), &fixture("quota", 40 * mib, None)).await;
+            let kept = remote_cache::table
+                .filter(remote_cache::id.like(format!("{id_prefix}%")))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(kept, count + 1);
+            assert!(!outboxed(&mut conn, &format!("{prefix}{id_prefix}1")).await);
         }
-
-        // 508 MiB + a 4 MiB viewer fits exactly; its companion tips the balance.
-        publish("pair", &fixture("quota", 4 * mib, Some(mib))).await;
-        assert!(!present(&mut conn, "oldest").await);
-        assert!(present(&mut conn, "large0").await);
-        publish("recent", &fixture("quota", 28 * mib, None)).await;
-        assert!(!present(&mut conn, "large0").await);
-        assert!(present(&mut conn, "large1").await);
     }
 
     #[tokio::test]
     #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
     async fn attachment_pairs_publish_replace_and_expire_together() {
         let mut conn = isolated_cache_with(&[]).await;
-        let id = public_id("quota", "");
-        let hit = || get_or_fill_attachment("quota", "", async { panic!("unexpected refetch") });
-        let first = fixture("quota", 2, Some(1));
-        publish(&id, &first).await;
+        let scope = "cache-test";
+        let id = public_id(scope, "");
+        let hit = || get_or_fill_attachment(scope, "", async { panic!("unexpected refetch") });
+        let first = fixture(scope, 2, Some(1));
+        publish(&mut conn, &id, &first).await;
         let loaded = hit().await.unwrap();
         assert!(loaded.keys().eq(first.keys()));
         for key in first.keys() {
@@ -885,7 +854,7 @@ mod tests {
         }
 
         // A lost staging marker must not publish the remaining half.
-        let aborted = fixture("quota", 3, Some(2));
+        let aborted = fixture(scope, 3, Some(2));
         stage(&aborted).await.unwrap();
         for key in aborted.keys() {
             assert!(outboxed(&mut conn, key).await);
@@ -894,12 +863,14 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
-        assert!(commit(&id, &aborted, ("quota", "", None)).await.is_err());
+        assert!(commit(&mut conn, &id, &aborted, (scope, "", None))
+            .await
+            .is_err());
         assert!(outboxed(&mut conn, &aborted.viewer.key).await);
         assert_eq!(hit().await.unwrap().viewer.key, first.viewer.key);
 
-        let single = fixture("quota", 2, None);
-        publish(&id, &single).await;
+        let single = fixture(scope, 2, None);
+        publish(&mut conn, &id, &single).await;
         for key in first.keys() {
             assert!(outboxed(&mut conn, key).await);
         }
@@ -908,8 +879,8 @@ mod tests {
         assert_eq!(loaded.viewer.key, single.viewer.key);
 
         // A legacy writer replaces just the viewer.
-        let next = fixture("quota", 4, Some(2));
-        publish(&id, &next).await;
+        let next = fixture(scope, 4, Some(2));
+        publish(&mut conn, &id, &next).await;
         let legacy = format!("{PUBLIC_PREFIX}{id}/{}.webp", Uuid::new_v4().simple());
         diesel::update(remote_cache::table.find(&id))
             .set(remote_cache::storage_key.eq(&legacy))
@@ -921,8 +892,8 @@ mod tests {
         assert!(loaded.preview.is_none());
         assert!(outboxed(&mut conn, &next.preview.unwrap().key).await);
 
-        let expired = fixture("quota", 5, Some(3));
-        publish(&id, &expired).await;
+        let expired = fixture(scope, 5, Some(3));
+        publish(&mut conn, &id, &expired).await;
         assert!(outboxed(&mut conn, &legacy).await);
         diesel::update(remote_cache::table.find(&id))
             .set(remote_cache::refresh_after.eq(now.into_sql::<Timestamptz>() - 1.minute()))
@@ -960,43 +931,171 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
-    async fn cache_budget_rejects_before_staging_and_accounts_for_replacement_and_expiry() {
-        let mut conn = isolated_cache_with(&[
-            "--remote-cache-days",
-            "1",
-            "--remote-cache-max-bytes",
-            "10",
-            "--remote-cache-max-objects",
-            "3",
-        ])
-        .await;
-        let oversized = fixture("quota", 10, Some(1));
-        assert_eq!(stage(&oversized).await, Err(StatusCode::PAYLOAD_TOO_LARGE));
-        for key in oversized.keys() {
-            assert!(!outboxed(&mut conn, key).await);
+    async fn site_icons_use_custom_lifetime_without_refreshing_on_direct_hits() {
+        let mut conn =
+            isolated_cache_with(&["--remote-cache-days", "1", "--remote-site-icon-days", "5"])
+                .await;
+
+        let legacy = "site-icons/legacy-cache.example";
+        let source = "https://cdn.example/icon.webp";
+        for (scope, days) in [("cache-test", 1), (SITE_ICON_SCOPE, 5), (legacy, 5)] {
+            let id = public_id(scope, source);
+            let entry = fixture(scope, 1, None);
+            stage(&entry).await.unwrap();
+            commit(&mut conn, &id, &entry, (scope, source, None))
+                .await
+                .unwrap();
+            let (stored, expires) = lifetime(&mut conn, &id).await;
+            assert_eq!(expires - stored, chrono::Duration::days(days));
+
+            if days == 5 {
+                diesel::update(remote_cache::table.find(&id))
+                    .set((
+                        remote_cache::stored_at.eq(now.into_sql::<Timestamptz>() - 4.days()),
+                        remote_cache::refresh_after.eq(now.into_sql::<Timestamptz>() + 1.days()),
+                    ))
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                let original = lifetime(&mut conn, &id).await;
+                assert!(fresh_ids(&mut conn, &[&id]).await.unwrap().contains(&id));
+                assert!(current_site_icon_ids(&mut conn, &[&id])
+                    .await
+                    .unwrap()
+                    .is_empty());
+
+                let hit = get_or_fill(scope, source, async { panic!("unexpected refetch") })
+                    .await
+                    .unwrap();
+                assert_eq!(hit.viewer.key, entry.viewer.key);
+                assert_eq!(lifetime(&mut conn, &id).await, original);
+            }
         }
+    }
 
-        publish("keep", &fixture("quota", 5, None)).await;
-        publish("expire", &fixture("quota", 5, None)).await;
-        diesel::update(remote_cache::table.find("expire"))
-            .set(remote_cache::refresh_after.eq(now.into_sql::<Timestamptz>() - 1.minute()))
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        publish("recent", &fixture("quota", 2, Some(3))).await;
-        assert!(present(&mut conn, "keep").await);
-        assert!(!present(&mut conn, "expire").await);
-
-        publish("recent", &fixture("quota", 1, None)).await;
-        publish("more", &fixture("quota", 4, None)).await;
-        assert!(present(&mut conn, "keep").await);
-        let (stored, expires) = remote_cache::table
-            .find("more")
+    async fn lifetime(
+        conn: &mut AsyncPgConnection,
+        id: &str,
+    ) -> (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) {
+        remote_cache::table
+            .find(id)
             .select((remote_cache::stored_at, remote_cache::refresh_after))
-            .first::<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>(&mut conn)
+            .first(conn)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
+    async fn expiry_skips_locked_rows_and_signals_full_batches() {
+        let mut conn = isolated_cache_with(&[]).await;
+        let run = Uuid::new_v4().simple().to_string();
+        #[expect(clippy::disallowed_methods, reason = "Seed a full expired batch and both fresh cohorts without media uploads")]
+        diesel::sql_query(
+            "INSERT INTO remote_cache (id, storage_key, mime, size_bytes, stored_at, refresh_after)
+             SELECT $1 || '-' || n, 'remote-cache/public/' ||
+                        CASE WHEN n % 2 = 0 THEN 'site-icons/' ELSE '' END || $1 || '-' || n,
+                    'image/webp', 1, now() - interval '40 days',
+                    CASE WHEN n <= $2 THEN now() - n * interval '1 minute' ELSE now() + interval '1 day' END
+             FROM generate_series(1::bigint, $2 + 2) AS n",
+        )
+        .bind::<Text, _>(&run)
+        .bind::<BigInt, _>(EXPIRY_BATCH_SIZE + 2)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+        let locked = format!("{run}-{}", EXPIRY_BATCH_SIZE + 2);
+        let last = format!("{run}-1");
+        conn.transaction::<_, diesel::result::Error, _>(async |conn| {
+            remote_cache::table
+                .find(&locked)
+                .select(remote_cache::id)
+                .for_update()
+                .first::<String>(conn)
+                .await?;
+            tokio::time::timeout(Duration::from_secs(4), async {
+                assert!(cleanup().await.unwrap());
+                assert!(present(conn, &last).await);
+                assert!(!cleanup().await.unwrap());
+                assert!(!present(conn, &last).await);
+            })
             .await
             .unwrap();
-        assert_eq!(expires - stored, chrono::Duration::days(1));
+            assert!(present(conn, &locked).await);
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        assert!(!cleanup().await.unwrap());
+        assert!(!present(&mut conn, &locked).await);
+        assert!(outboxed(&mut conn, &format!("{SITE_ICON_PREFIX}{locked}")).await);
+        assert!(outboxed(&mut conn, &format!("{PUBLIC_PREFIX}{last}")).await);
+        for n in [EXPIRY_BATCH_SIZE + 3, EXPIRY_BATCH_SIZE + 4] {
+            assert!(present(&mut conn, &format!("{run}-{n}")).await);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
+    async fn concurrent_initial_publications_reclaim_the_superseded_pair() {
+        use diesel::sql_types::Integer;
+
+        diesel::define_sql_function! { fn pg_backend_pid() -> Integer; }
+        diesel::define_sql_function! { fn pg_blocking_pids(pid: Integer) -> Array<Integer>; }
+
+        let mut writer = isolated_cache_with(&[]).await;
+        let scope = "cache-test";
+        let id = Uuid::new_v4().simple().to_string();
+        let first = fixture(scope, 2, Some(1));
+        let second = fixture(scope, 3, Some(2));
+        stage(&first).await.unwrap();
+        stage(&second).await.unwrap();
+
+        let mut replica = db::connection().await.unwrap();
+        let replica_pid = diesel::select(pg_backend_pid())
+            .get_result::<i32>(&mut replica)
+            .await
+            .unwrap();
+        let (ready, start) = tokio::sync::oneshot::channel();
+        let first_write = writer.transaction::<_, anyhow::Error, _>(async |conn| {
+            commit(conn, &id, &first, (scope, "", None)).await?;
+            ready.send(()).unwrap();
+            // Keep the first row uncommitted until the second writer is blocked in PostgreSQL.
+            tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    if !diesel::select(pg_blocking_pids(replica_pid))
+                        .get_result::<Vec<i32>>(conn)
+                        .await?
+                        .is_empty()
+                    {
+                        return Ok::<_, diesel::result::Error>(());
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await??;
+            Ok(())
+        });
+        let second_write = async {
+            start.await.unwrap();
+            commit(&mut replica, &id, &second, (scope, "", None))
+                .await
+                .unwrap();
+        };
+        let (committed, ()) = tokio::join!(first_write, second_write);
+        committed.unwrap();
+        drop(replica);
+
+        let current = load(&id, 0).await.unwrap().unwrap();
+        assert!(Cached::from(current).keys().eq(second.keys()));
+        for key in first.keys() {
+            assert!(outboxed(&mut writer, key).await);
+        }
+        for key in second.keys() {
+            assert!(!outboxed(&mut writer, key).await);
+        }
     }
 
     async fn present(conn: &mut diesel_async::AsyncPgConnection, id: &str) -> bool {
@@ -1065,8 +1164,10 @@ mod tests {
         legacy.mime = "image/gif".into();
         legacy.viewer.key = format!("{PUBLIC_PREFIX}{id}/{}.gif", Uuid::new_v4().simple());
         stage(&legacy).await.unwrap();
-        commit(&id, &legacy, (scope, &source, None)).await.unwrap();
         let mut conn = db::connection().await.unwrap();
+        commit(&mut conn, &id, &legacy, (scope, &source, None))
+            .await
+            .unwrap();
         assert!(fresh_ids(&mut conn, &[&id]).await.unwrap().is_empty());
         drop(conn);
         assert_eq!(
@@ -1092,6 +1193,9 @@ mod tests {
             expected
         );
 
+        let mut conn = db::connection().await.unwrap();
+        let initial_lifetime = lifetime(&mut conn, &id).await;
+        drop(conn);
         let response = respond_public_cached(scope, &source, &HeaderMap::new()).await;
         let download = entry.download(&HeaderMap::new(), "file").await.unwrap();
         assert_eq!(download.status(), response.status());
@@ -1150,6 +1254,7 @@ mod tests {
         }
 
         let mut conn = db::connection().await.unwrap();
+        assert_eq!(lifetime(&mut conn, &id).await, initial_lifetime);
         diesel::update(remote_cache::table.find(&id))
             .set((
                 remote_cache::stored_at.eq(now.into_sql::<Timestamptz>() - 3.days()),

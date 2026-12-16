@@ -122,16 +122,16 @@ COMMIT;
 |---|---|
 | 원격 글 첨부 `/remote-media/…` | 연합 설정과 원본 도메인 정책을 확인한다. 재사용할 사본이 없으면 요청 중에 원격 바이트를 검증하고 저장한다. 다운로드도 같은 사본을 쓴다. [수신 첨부](../src/server/federation/attachments.rs) |
 | 원격 프로필 사진·배너 `/profile-media/…`와 원격 이모지 `/remote-…-icons/…` | 연합 설정, 원격 문서의 이미지·이모지 선언을 확인한다. 일반 경로는 유효한 사본이 없으면 필요에 따라 원격에서 다시 받는다. 멘션·계정 추천의 `/profile-media/{account}/avatar/cached`는 사본이 없거나 재검사 시점이 지나면 원격에 요청하지 않는다. [프로필](../src/server/federation/actor.rs) · [이모지](../src/server/emojis.rs) |
-| 원격 서버 아이콘 `/site-icons/…` | 워커는 홈페이지의 아이콘을 우선하며 매니페스트도 확인한다. 기동 시와 약 1분마다 최근 7일 내 연합에 성공한 서버 중 아이콘 예산의 절반(내림, 최소 1곳·최대 32곳)을 골라 사본이 없거나 만료가 가까우면 갱신을 예약한다. 갱신 기준은 만료 이틀 전과 유효 기간의 절반 중 더 짧은 쪽이다. 화면을 열어도 외부에 요청하지 않는다. 사본을 읽을 수 없으면 대체 아이콘을, 이름이 없으면 호스트 이름을 쓴다. [사이트 정보 워커](../src/server/federation/site_profile.rs) |
+| 원격 서버 아이콘 `/site-icons/…` | 워커는 홈페이지의 아이콘을 우선하며 매니페스트도 확인한다. 기동 시와 약 1분마다 최근 7일의 통신 기록을 32행씩 순회하며 연합에 성공한 서버의 사본이 없거나 만료가 가까우면 갱신을 예약한다. 갱신 기준은 만료 이틀 전과 유효 기간의 절반 중 더 짧은 쪽이다. 화면을 열어도 외부에 요청하지 않는다. 사본을 읽을 수 없으면 대체 아이콘을, 이름이 없으면 호스트 이름을 쓴다. [사이트 정보 워커](../src/server/federation/site_profile.rs) |
 | 로컬 첨부 업로드·`/media/…` 읽기 | 업로드마다 이미지를 검증하고 저장을 한 번 실행하며, 저장에 60초 제한이 있다. 실패가 반복되면 S3 연결·권한·용량을 확인한 다음 다시 올린다. 실패한 DB 예약은 즉시 정리 대상으로 넘기거나 24시간 후 미게시 첨부 정리에서 회수한다. 404라면 원본과 미리보기 각각의 메타데이터와 S3 객체를 확인한다. [로컬 첨부](../src/server/media.rs) |
 | 미게시·삭제 첨부 정리 | 정리 작업은 매 실행 뒤 5초 대기한다. 내구성 있는 `media.delete` 작업은 삭제 성공 뒤 ACK하며, 삭제 오류나 ACK 유실이면 JetStream이 미확인 작업을 다시 전달한다. 자동 종료 횟수 제한은 없다. 반복 실패 시 S3를 먼저 복구하고 `effects.awaiting_ack`와 최고령이 줄어드는지 확인한다. [첨부 정리](../src/server/media.rs) · [작업 소비자](../src/server/events.rs) |
 | 이관 파일·기존 연합 링크 | 이관 파일은 원본과 대상 파일을 확인한 뒤 복원 CLI를 다시 실행할 수 있다. `/ap/media/`는 `/media/`와 같은 파일을 제공한다. [기존 주소 검사와 복원](cutover-media.md#기존-주소-유지) |
 
-검증한 원격 사본과 직접 제공용 레거시 이모지 파생본은 `remote-cache/`에 둔다. 유효 기간은 저장 시점부터 `REMOTE_CACHE_DAYS`(기본 7일)다. 앱 프록시와 S3 직접 제공 모두 조회로 연장하지 않는다. 워커가 저장한 사이트 아이콘(`public/site-icons/`, 기본 64개·2 MiB)과 나머지 사본(기본 16,384개·512 MiB)의 한도는 별개다. 뷰어와 별도 미리보기는 파일 두 개로 세되 함께 교체·회수한다. 한 쌍만으로 예산을 넘으면 S3에 쓰기 전에 413으로 거절한다.
+검증한 원격 사본과 직접 제공용 레거시 이모지 파생본은 `remote-cache/`에 둔다. 유효 기간은 저장 시점부터 서버 아이콘은 `REMOTE_SITE_ICON_DAYS`(기본 30일), 나머지는 `REMOTE_CACHE_DAYS`(기본 7일)다. 앱 프록시와 S3 직접 제공 모두 조회로 연장하지 않는다.
 
-예산을 낮추면 해당 종류의 다음 저장 때 만료된 항목부터, 그다음 저장 시각이 오래된 순서로 회수한다. 회수한 파일은 한 시간 유예 후 최대 100개씩 삭제한다. 대기 중인 파일과 아직 게시하지 않은 파일 때문에 버킷의 실제 사용량은 아래 집계보다 클 수 있다. URL 자체에 만료 기한이 생기는 것은 아니다. 로컬 글의 `attachments/`와 로컬 이모지 원본의 `emojis/`는 이 캐시 정리 대상이 아니다. [보존 기간의 근거](decisions/20261113-02-remote-retention.md)
+워커는 만료된 행을 50건씩 회수하고 뷰어와 별도 미리보기를 함께 삭제 대기열로 보낸다. 객체 삭제는 한 시간 유예 후 최대 100개씩 진행한다. 두 작업은 각각 한 묶음을 가득 처리하면 다음 묶음을 바로 확인하고, 나머지 경우에는 5초 후 다시 확인한다. URL 자체에 만료 기한이 생기는 것은 아니다. 로컬 글의 `attachments/`와 로컬 이모지 원본의 `emojis/`는 이 캐시 정리 대상이 아니다. [보존 기간의 근거](decisions/20261113-02-remote-retention.md)
 
 ```sql
-SELECT site_icon, objects, bytes AS indexed_bytes FROM remote_cache_usage;
+SELECT min(refresh_after) AS oldest_expired FROM remote_cache WHERE refresh_after <= now();
 SELECT count(*) AS pending_deletes FROM emoji_object_cleanup WHERE storage_key LIKE 'remote-cache/%';
 ```

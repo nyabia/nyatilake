@@ -112,11 +112,11 @@
 | 첨부 다운로드 | `Attachment.download_url`, `GET /media/{id}/download`, `GET /remote-media/{id}/download` | 프록시에서는 `Content-Disposition: attachment`로 전달한다. 직접 제공에서는 객체 URL을 사용하며 응답 헤더는 저장소나 CDN이 정한다. 업로드 당시 파일 이름은 보관하지 않는다. |
 | 첨부 크기 | `Attachment.size_bytes` | `url`로 받는 뷰어 파일의 바이트 수다. 계정 저장 용량은 여기에 별도로 저장한 미리보기의 바이트 수도 더한다. 크기를 모르는 원격 첨부에는 값이 없을 수 있다. |
 | 민감 첨부의 색 미리보기 | `Attachment.blurhash` | 선택적 BlurHash 문자열이다. `sensitive`가 참이면 사용자가 열기 전까지 `url`·`preview_url`을 요청하지 않고 이 값으로만 그린다. 해시가 없거나 유효하지 않으면 중립색을 쓴다. |
-| 수신한 원격 첨부 | `GET /remote-media/{id}` | 원본을 최대 40 MiB까지 가져와 검증한 사본을 제공한다. 팔로워 한정·지정 공개 첨부도 같은 캐시를 사용한다. 새로 만든 뷰어와 별도 미리보기의 합계만으로 [캐시 용량](trial-instance.md#자원-예산)을 넘으면 뷰어·미리보기·다운로드 모두 `413`을 반환한다. |
+| 수신한 원격 첨부 | `GET /remote-media/{id}` | 원본은 그림 64 MiB, 동영상·오디오 128 MiB까지 받는다. 파일 크기를 넘으면 `413`이다. 그림은 한 변 16,384px, 정지 화면·애니메이션 한 프레임 3,200만 화소, 애니메이션 전체 6,400만 화소·600프레임 이내에서 디코더 메모리 제한을 적용한다. 그림은 재인코딩하고 동영상·오디오는 형식을 검증한다. 팔로워 한정·지정 공개 첨부도 같은 캐시를 사용한다. |
 | 기존 연합 첨부 주소 | `GET /ap/media/{id}` | `/media/{id}`와 같은 응답이다. 예전 `recipient`와 `proof`는 읽지 않는다. |
 | 프로필 사진·배너 | `POST /api/settings/profile-media`, `GET /avatar/@사용자` | 로그인한 사용자가 자신의 업로드 ID를 `slot`(avatar 또는 banner)과 `media_id`로 지정한다. null로 제거한다. 아바타는 로컬 전체 핸들로도 조회할 수 있다. 기본 아바타 계정은 `/identicon/계정@호스트`에서 PNG를 제공한다. |
 | 새 글의 기본 공개 범위 | `GET /api/settings/preferences`, `POST /api/settings/default-visibility` | 로그인한 로컬 계정의 개인 설정이다. `default_visibility`는 `public`, `home`, `followers`, `specified` 중 하나이며 `null`로 보내면 마지막 사용 모드로 되돌린다. 읽을 때 필드가 없어도 마지막 사용으로 해석한다. `expected_account_id`를 보냈는데 현재 로그인한 계정과 다르면 `412`다. 저장 응답은 `GET /api/settings`와 같은 전체 설정이다. 이 값은 새 작성창의 기본 선택이지 다른 클라이언트가 보내는 글의 공개 범위를 덮어쓰는 서버 정책이 아니다. |
-| 원격 프로필 사진·배너 | `GET /profile-media/{계정ID}/{slot}` | `slot`은 `avatar` 또는 `banner`다. 원격 프로필 이미지·커스텀 이모지는 최대 12 MiB까지 받는다. `avatar/cached`는 유효한 사본만 제공하며 원본을 요청하지 않는다. |
+| 원격 프로필 사진·배너 | `GET /profile-media/{계정ID}/{slot}` | `slot`은 `avatar` 또는 `banner`다. 원격 프로필 이미지·커스텀 이모지·서버 아이콘은 최대 16 MiB까지 받는다. `avatar/cached`는 유효한 사본만 제공하며 원본을 요청하지 않는다. |
 | 표시 이름 이모지 | `Account.name_emojis`, `GET /remote-name-emoji-icons/{계정ID}/{이름}` | 등록된 로컬 이모지나 계정 문서의 Emoji 태그에 일치하는 `:이름:`만 `{name,url}`로 제공한다. 원격 이름에는 계정별 로컬 경로를 쓰며 프로필·피드·검색·알림에서 같은 컴포넌트로 표시한다. 짝이 없으면 원래 텍스트를 유지한다. |
 | 이모지 외부 주소 | `GET /emoji-icons/{name}`, `GET /emojis/{name}`, `GET /emoji/{name}.webp` | `/emoji-icons/`는 실제 형식의 원본 이미지를 제공한다. 연합을 활성화하면 공개 로컬 이모지의 ActivityPub 객체도 제공한다. 기존 웹 이미지 경로는 `{name}.webp`·`{name}@..webp`·`{name}@.webp`를 받는다. `?static`과 `?badge`는 이미지 형태를 고르며 전달 모드를 고르지 않는다. |
 | 첨부 한도 | `POST /api/admin/site`, `POST /api/settings/media-quota` | 관리자만 서버 기본값과 로컬 계정별 한도를 설정한다. 관리 화면의 단위 선택은 바이트로 환산한다. 서버 기본값 `null`은 무제한이고 사용자별 값은 상속·무제한·지정 바이트를 구분한다. |

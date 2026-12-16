@@ -44,15 +44,16 @@ dc up -d --wait
 | `FEDERATION_INBOX_CONCURRENCY` | 16 | 웹 프로세스당 연합 수신. 서명 확인 뒤 발신 서버별로 이 값의 1/4까지 허용한다(내림, 최소 1). |
 | `FEDERATION_DELIVERY_CONCURRENCY` | 4 | 워커 프로세스당 연합 HTTP 발송. 공유 소비자의 미확인 한도와 목적지별 혼잡 제어도 적용된다. |
 | `OUTBOX_LIMIT` | 10000 | 미발행 이벤트와 미완료 연합 발송의 적체를 각각 검사하는 DB 기준값. |
-| `REMOTE_CACHE_MAX_BYTES` | 536870912 | 사이트 아이콘을 제외한 원격 캐시의 실제 파일 크기 합계(512 MiB). |
-| `REMOTE_CACHE_MAX_OBJECTS` | 16384 | 같은 캐시의 파일 수. 별도 미리보기도 포함하므로 최소 2. |
-| `REMOTE_SITE_ICON_LIMIT` | 64 | 별도 사이트 아이콘 캐시의 개수. 용량은 개수 × 32 KiB. |
-| `REMOTE_CACHE_DAYS` | 7 | 새로 저장하는 사본의 유효 일수(1~65,535). 기존 사본은 저장 당시의 만료 시각을 유지한다. |
+| `REMOTE_CACHE_DAYS` | 7 | 새로 저장하는 일반 원격 사본의 유효 일수(1~65,535). |
+| `REMOTE_SITE_ICON_DAYS` | 30 | 원격 서버 아이콘의 유효 일수(1~65,535). |
+| `MAX_UPLOAD_BYTES` | 12582912 | 로컬 업로드 한 건의 한도. 1 KiB~64 MiB. 원격 파일 수신 한도와 별개다. |
 | `LINK_CARD_CACHE_ENTRIES` | 1024 | DB 공유 링크 카드 수. 0이면 새 외부 수집을 끈다. |
 
 작업 수와 예산은 별도 표시가 없으면 양의 정수다. 캐시와 대기열 설정은 같은 DB를 쓰는 모든 프로세스에서 맞춘다. `all`은 웹과 워커가 한 풀을 공유한다. 웹과 워커를 나누면 각 풀의 상한에 복제본 수를 곱해 합산하고 CLI·마이그레이션·관리 접속 여유를 남긴다.
 
-개인 서버에서 메모리가 빠듯하면 `RIVER_MEDIA_CONCURRENCY=1`, `RIVER_FEDERATION_INBOX_CONCURRENCY=4`, `RIVER_FEDERATION_DELIVERY_CONCURRENCY=1`, `RIVER_DB_POOL_SIZE=4`부터 시험한다. 링크 미리보기가 필요 없다면 `RIVER_LINK_CARD_CACHE_ENTRIES=0`으로 둔다. 캐시 상한만 줄이면 같은 파일을 더 자주 내려받아 변환하고 S3에 쓸 수 있다. 저장량과 요청 비용을 함께 본다.
+개인 서버에서 메모리가 빠듯하면 `RIVER_MEDIA_CONCURRENCY=1`, `RIVER_FEDERATION_INBOX_CONCURRENCY=4`, `RIVER_FEDERATION_DELIVERY_CONCURRENCY=1`, `RIVER_DB_POOL_SIZE=4`부터 시험한다. 링크 미리보기가 필요 없다면 `RIVER_LINK_CARD_CACHE_ENTRIES=0`으로 둔다.
+
+원격 미디어 캐시에는 총량·개수 설정이 없다. 기간을 바꿔도 기존 사본은 저장 당시의 만료 시각을 유지한다. 앱은 첨부 파일시스템을 운영하지 않는다. Silo를 같은 호스트에 두는 시험 구성이라면 Silo의 볼륨과 여유 공간은 운영자가 관리한다. 여러 노드는 같은 S3 버킷과 접두사를 사용한다.
 
 회원 수만으로 동시 작업 수를 정하지 않는다. [작업 모니터링](queue-monitoring.md)에서 가장 오래된 대기 시간, 재시도, DB 풀 대기를 비교한다. DB가 이미 밀리면 워커만 늘리지 않는다. 새 JetStream 소비자 `deliveries`는 기본 미확인 한도가 전체 16건이다. 더 높은 병렬성이 필요하면 브로커의 `max_ack_pending`도 맞춘다. 앱은 기존 스트림·소비자의 용량을 덮어쓰지 않는다.
 

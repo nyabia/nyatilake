@@ -8,7 +8,7 @@ pub(in crate::server) mod animated_webp;
 use super::super::auth;
 use super::{image_limits, Upload, MAX_IMAGE_SIDE, MAX_STILL_IMAGE_PIXELS};
 use dioxus::prelude::ServerFnError;
-use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat};
 use std::io::Cursor;
 
 /// Absolute input decode bound: larger still images are rejected before the
@@ -147,6 +147,31 @@ pub(in crate::server) fn process_peer_image(
     )
 }
 
+pub(in crate::server) fn process_peer_icon(
+    bytes: &[u8],
+    format: ImageFormat,
+    must_animate: bool,
+    max_edge: u32,
+    byte_cap: usize,
+) -> Result<Upload, ServerFnError> {
+    let source = ImageSource::Peer;
+    let bounds = source.decode_limits();
+    match animated_webp::decode(bytes, format, bounds.clone()).map_err(animation_error)? {
+        animated_webp::Source::Animated(animation) => animation
+            .encode_capped(max_edge, byte_cap)
+            .map_err(animation_error),
+        animated_webp::Source::Still(decoder) => {
+            if must_animate {
+                return Err(invalid());
+            }
+            let image = decode_still(decoder, source, bounds.max_alloc)?;
+            let (bytes, width, height) =
+                encode_capped(&image, max_edge, MAX_STILL_IMAGE_PIXELS, byte_cap, None)?;
+            Ok(Upload::webp(bytes, Some((width, height))))
+        }
+    }
+}
+
 fn process_image(
     bytes: &[u8],
     format: ImageFormat,
@@ -168,27 +193,25 @@ fn process_image(
 
     let preview_edge = preview_edge.min(limits.edge);
     let bounds = source.decode_limits();
-    let animated = match source {
-        ImageSource::Local => {
-            animated_webp::encode_capped(bytes, format, bounds.clone(), limits.edge, limits.bytes)
+    match animated_webp::decode(bytes, format, bounds.clone()).map_err(animation_error)? {
+        animated_webp::Source::Animated(animated) => {
+            let upload = animated
+                .encode_capped(limits.edge, limits.bytes)
+                .map_err(animation_error)?;
+            let first = matches!(source, ImageSource::Local)
+                .then(|| animated_webp::first_frame(bytes, format, bounds.clone()))
+                .transpose()
+                .map_err(animation_error)?;
+            animation(upload, first.as_ref(), preview_edge, preview_bytes, bounds)
         }
-        ImageSource::Peer => {
-            animated_webp::encode(bytes, format, bounds.clone(), limits.edge, limits.bytes)
+        animated_webp::Source::Still(decoder) => {
+            if must_animate {
+                return Err(invalid());
+            }
+            let image = decode_still(decoder, source, bounds.max_alloc)?;
+            still(&image, &limits, preview_edge, preview_bytes, source)
         }
-    };
-    if let Some(upload) = animated.map_err(animation_error)? {
-        let first = matches!(source, ImageSource::Local)
-            .then(|| animated_webp::first_frame(bytes, format, bounds.clone()))
-            .transpose()
-            .map_err(animation_error)?;
-        return animation(upload, first.as_ref(), preview_edge, preview_bytes, bounds);
     }
-    if must_animate {
-        return Err(invalid());
-    }
-
-    let image = decode_still(bytes, format, source, bounds)?;
-    still(&image, &limits, preview_edge, preview_bytes, source)
 }
 
 fn viewer_limits(quality: NoteAttachmentQuality, input_cap: usize) -> ViewerLimits {
@@ -236,15 +259,10 @@ fn check_bounds(width: u32, height: u32, source: ImageSource) -> Result<(), Serv
 }
 
 fn decode_still(
-    bytes: &[u8],
-    format: ImageFormat,
+    mut decoder: impl ImageDecoder,
     source: ImageSource,
-    bounds: image::Limits,
+    max_alloc: Option<u64>,
 ) -> Result<DynamicImage, ServerFnError> {
-    let max_alloc = bounds.max_alloc;
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(bounds);
-    let mut decoder = reader.into_decoder().map_err(|_| invalid())?;
     let (width, height) = decoder.dimensions();
     check_bounds(width, height, source)?;
     if max_alloc.is_some_and(|cap| decoder.total_bytes() > cap) {
@@ -319,14 +337,11 @@ fn animation(
         None
     } else {
         let edge = preview_edge.min(w.max(h));
-        let preview = match animated_webp::encode_capped(
-            &upload.bytes,
-            ImageFormat::WebP,
-            bounds.clone(),
-            edge,
-            preview_bytes,
-        ) {
-            Ok(Some(rendered)) => AttachmentRendition {
+        let rendered =
+            animated_webp::decode_animation(&upload.bytes, ImageFormat::WebP, bounds.clone())
+                .and_then(|animation| animation.encode_capped(edge, preview_bytes));
+        let preview = match rendered {
+            Ok(rendered) => AttachmentRendition {
                 bytes: rendered.bytes,
                 mime: rendered.mime,
                 dimensions: rendered.dimensions,
@@ -348,7 +363,6 @@ fn animation(
                     dimensions: Some((w, h)),
                 }
             }
-            Ok(None) => return Err(invalid()),
             Err(error) => return Err(animation_error(error)),
         };
         Some(preview)
@@ -437,8 +451,9 @@ fn encode_capped(
                 return Ok((output.into_inner(), width, height));
             }
         }
-        let next = (edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
-        if next == edge {
+        let fitted_edge = width.max(height);
+        let next = (fitted_edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
+        if next == fitted_edge {
             break;
         }
         edge = next;

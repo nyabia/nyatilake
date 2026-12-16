@@ -16,6 +16,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, OnceLock,
@@ -538,6 +539,11 @@ pub fn spawn_worker() {
     });
 
     tokio::spawn(super::federation::attachments::drain_legacy_cache());
+    tokio::spawn(drain_cleanup("remote cache", super::remote_cache::cleanup));
+    tokio::spawn(drain_cleanup(
+        "stored objects",
+        super::emojis::cleanup_objects,
+    ));
     tokio::spawn(async {
         loop {
             if super::media::cleanup().await.is_err() {
@@ -552,6 +558,23 @@ pub fn spawn_worker() {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
+}
+
+async fn drain_cleanup<F, E>(queue: &'static str, batch: impl Fn() -> F)
+where
+    F: Future<Output = Result<bool, E>>,
+{
+    loop {
+        match batch().await {
+            Ok(true) => {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            Ok(false) => {}
+            Err(_) => tracing::warn!(queue, "Cleanup will retry"),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
 }
 
 enum DispatchProgress {

@@ -249,7 +249,9 @@ pub(super) async fn upsert(
     Ok(())
 }
 
-pub(in crate::server) async fn cleanup_objects() -> Result<(), ServerFnError> {
+const CLEANUP_BATCH: i64 = 100;
+
+pub(in crate::server) async fn cleanup_objects() -> Result<bool, ServerFnError> {
     let mut conn = db::connection().await?;
     conn.transaction::<_, db::TransactionError, _>(async |conn| {
         let rows = delete_due(conn).await?;
@@ -264,7 +266,7 @@ pub(in crate::server) async fn cleanup_objects() -> Result<(), ServerFnError> {
             .map_err(db::internal)?
             .map_err(db::internal)?;
         }
-        Ok(())
+        Ok(rows.len() == CLEANUP_BATCH as usize)
     })
     .await
     .map_err(|e| e.0)
@@ -278,7 +280,7 @@ async fn delete_due(conn: &mut AsyncPgConnection) -> QueryResult<Vec<String>> {
         .filter(remove_after.le(now))
         .order(remove_after.asc())
         .select(candidate.field(c::storage_key))
-        .limit(100)
+        .limit(CLEANUP_BATCH)
         .for_update()
         .skip_locked();
     diesel::delete(c::table.filter(c::storage_key.eq_any(due)))
@@ -417,8 +419,12 @@ mod tests {
         media::initialize().await.unwrap();
 
         let prefix = format!("tests/emoji-cleanup/{}/", uuid::Uuid::new_v4());
-        let keys: Vec<_> = (0..4).map(|i| format!("{prefix}{i}")).collect();
-        for key in &keys {
+        // Missing objects model idempotent retries; only four real writes are needed.
+        let keys: Vec<_> = (0..CLEANUP_BATCH + 2)
+            .map(|i| format!("{prefix}{i}"))
+            .collect();
+        let objects = &keys[..4];
+        for key in objects {
             media::storage().write(key, vec![1_u8]).await.unwrap();
         }
         let mut conn = db::connection().await.unwrap();
@@ -453,8 +459,8 @@ mod tests {
             .await
             .unwrap();
 
-        cleanup_objects().await.unwrap();
-        for (i, key) in keys.iter().enumerate() {
+        assert!(cleanup_objects().await.unwrap());
+        for (i, key) in objects.iter().enumerate() {
             let expected = i == 0 || i == 3;
             assert_eq!(media::storage().exists(key).await.unwrap(), expected);
             assert_eq!(
@@ -466,7 +472,7 @@ mod tests {
             );
         }
         drop(locker);
-        cleanup_objects().await.unwrap();
+        assert!(!cleanup_objects().await.unwrap());
         assert!(!media::storage().exists(&keys[0]).await.unwrap());
         assert!(media::storage().exists(&keys[3]).await.unwrap());
         diesel::delete(c::table.find(&keys[3]))
