@@ -1,7 +1,10 @@
 use super::super::{config, db, media, remote_cache};
 use super::{attachment_format, instance::InstanceActor, network};
 use crate::models::{media_blurhash::valid_media_blurhash, note::Attachment};
-use crate::server::schema::{federation_actors, notes as note_rows, remote_attachments};
+use crate::server::{
+    media::{note_attachment::ProcessedNoteAttachment, Rendition},
+    schema::{federation_actors, notes as note_rows, remote_attachments},
+};
 use diesel::{
     prelude::*,
     sql_types::{Array, Bool, Nullable, Text},
@@ -101,6 +104,8 @@ pub async fn append(
     let public_media = cfg.uses_public_media();
     for row in rows {
         let url = format!("/remote-media/{}", row.id);
+        let mime = attachment_format::normalized(&row.declared_mime);
+        let preview_url = mime.starts_with("image/").then(|| format!("{url}/preview"));
         let download_url = if public_media {
             url.clone()
         } else {
@@ -109,9 +114,9 @@ pub async fn append(
         notes.entry(row.note_id).or_default().push(Attachment {
             url,
             download_url: Some(download_url),
-            preview_url: None,
+            preview_url,
             id: row.id,
-            mime_type: attachment_format::normalized(&row.declared_mime).to_owned(),
+            mime_type: mime.to_owned(),
             sensitive: row.sensitive,
             size_bytes: None,
             width: None,
@@ -209,7 +214,7 @@ async fn download(source: &Source) -> Result<(Vec<u8>, String), StatusCode> {
 /// only our own re-encode (or a structurally parsed AV container) reaches
 /// storage. The stored URL can include a peer-issued credential, and only
 /// same-origin requests are signed, as the instance actor.
-async fn fetch(source: &Source) -> Result<media::Upload, StatusCode> {
+async fn fetch(source: &Source) -> Result<ProcessedNoteAttachment, StatusCode> {
     let permit = tokio::time::timeout(Duration::from_secs(12), FETCHES.clone().acquire_owned())
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -218,12 +223,15 @@ async fn fetch(source: &Source) -> Result<media::Upload, StatusCode> {
     let declared = source.declared_mime.clone();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        let cfg = config();
         attachment_format::sanitize(
             input,
             &declared,
             &http,
-            config().media_max_dimension,
+            cfg.media_max_dimension,
             network::media::ATTACHMENT_BYTES,
+            cfg.note_attachment_preview_edge,
+            cfg.note_attachment_preview_max_bytes as usize,
         )
     })
     .await
@@ -231,17 +239,28 @@ async fn fetch(source: &Source) -> Result<media::Upload, StatusCode> {
 }
 
 pub async fn serve(Path(id): Path<String>, headers: HeaderMap) -> Result<Response, StatusCode> {
-    response(id, headers, false).await
+    response(id, headers, Rendition::Viewer).await
+}
+
+pub async fn serve_preview(
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    response(id, headers, Rendition::Preview).await
 }
 
 pub async fn serve_download(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    response(id, headers, true).await
+    response(id, headers, Rendition::Download).await
 }
 
-async fn response(id: String, headers: HeaderMap, download: bool) -> Result<Response, StatusCode> {
+async fn response(
+    id: String,
+    headers: HeaderMap,
+    rendition: Rendition,
+) -> Result<Response, StatusCode> {
     if !config().federation_enabled || !media::valid_media_id(&id) {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -249,19 +268,27 @@ async fn response(id: String, headers: HeaderMap, download: bool) -> Result<Resp
         .try_acquire()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let source = live_source(&id).await?;
+    if matches!(rendition, Rendition::Preview) && !source.declared_mime.starts_with("image/") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     let fill = async {
         let upload = fetch(&source).await?;
         require_current(&id, &source).await?;
         Ok(upload)
     };
-    let cached =
-        remote_cache::get_or_fill(&format!("attachments/{id}"), &source.source_url, fill).await?;
+    let cached = remote_cache::get_or_fill_attachment(
+        &format!("attachments/{id}"),
+        &source.source_url,
+        fill,
+    )
+    .await?;
     // The note or its source may have changed while reading or filling the cache.
     require_current(&id, &source).await?;
-    if download {
-        cached.download(&headers, &id).await
-    } else {
-        cached.respond(&headers).await
+    match rendition {
+        Rendition::Viewer => cached.respond(&headers).await,
+        Rendition::Preview => cached.respond_preview(&headers).await,
+        Rendition::Download => cached.download(&headers, &id).await,
     }
 }
 
@@ -275,51 +302,66 @@ pub async fn cleanup() -> anyhow::Result<()> {
     diesel::delete(remote_attachments::table.filter(remote_attachments::id.eq_any(doomed)))
         .execute(&mut db::connection().await?)
         .await?;
-    // Drain the per-attachment proxy objects the old inline cache wrote,
-    // including orphans whose rows are already gone, capped per run.
-    let listing = tokio::time::timeout(
-        Duration::from_secs(10),
-        media::storage().list("remote-attachments/"),
-    )
+    remote_cache::cleanup().await
+}
+
+// No current writer uses this prefix. Stop listing once the old cache is empty.
+pub(in crate::server) async fn drain_legacy_cache() {
+    loop {
+        let retry = match drain_legacy_batch().await {
+            Ok(true) => return,
+            Ok(false) => Duration::from_secs(5),
+            Err(_) => {
+                tracing::warn!("Legacy attachment cleanup will retry");
+                Duration::from_secs(60)
+            }
+        };
+        tokio::time::sleep(retry).await;
+    }
+}
+
+async fn drain_legacy_batch() -> anyhow::Result<bool> {
+    use futures_util::{StreamExt, TryStreamExt};
+    const BATCH: usize = 100;
+
+    let files = tokio::time::timeout(Duration::from_secs(10), async {
+        media::storage()
+            .lister_with("remote-attachments/")
+            .limit(BATCH)
+            .await?
+            .try_filter(|entry| std::future::ready(entry.metadata().is_file()))
+            .take(BATCH)
+            .try_collect::<Vec<_>>()
+            .await
+    })
     .await??;
-    let mut drained = 0usize;
-    let mut undrained = false;
-    for entry in listing {
-        if !entry.metadata().is_file() {
-            continue;
-        }
-        if drained >= 100 {
-            undrained = true;
-            break;
-        }
+    for entry in &files {
         tokio::time::timeout(
             Duration::from_secs(5),
             media::storage().delete(entry.path()),
         )
         .await??;
-        drained += 1;
     }
-    if !undrained {
-        // Legacy rows stopped being cache authorities the moment the shared
-        // remote cache took over; once no old object survives, erase their
-        // reservations and bookkeeping so nothing half-written resurfaces.
-        diesel::update(
-            remote_attachments::table.filter(
-                remote_attachments::cache_reserved_at
-                    .is_not_null()
-                    .or(remote_attachments::cached_mime.is_not_null())
-                    .or(remote_attachments::cache_bytes.ne(0_i64)),
-            ),
-        )
-        .set((
-            remote_attachments::cache_reserved_at.eq(None::<chrono::DateTime<chrono::Utc>>),
-            remote_attachments::cache_bytes.eq(0_i64),
-            remote_attachments::cached_mime.eq(None::<String>),
-        ))
-        .execute(&mut db::connection().await?)
-        .await?;
+    if files.len() == BATCH {
+        return Ok(false);
     }
-    remote_cache::cleanup().await
+
+    diesel::update(
+        remote_attachments::table.filter(
+            remote_attachments::cache_reserved_at
+                .is_not_null()
+                .or(remote_attachments::cached_mime.is_not_null())
+                .or(remote_attachments::cache_bytes.ne(0_i64)),
+        ),
+    )
+    .set((
+        remote_attachments::cache_reserved_at.eq(None::<chrono::DateTime<chrono::Utc>>),
+        remote_attachments::cache_bytes.eq(0_i64),
+        remote_attachments::cached_mime.eq(None::<String>),
+    ))
+    .execute(&mut db::connection().await?)
+    .await?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -430,6 +472,12 @@ mod tests {
             &database,
             "--public-url",
             INSTANCE,
+            "--s3-prefix",
+            &format!("test-attachments-{}", Uuid::new_v4()),
+            "--note-attachment-preview-edge",
+            "64",
+            "--media-max-dimension",
+            "256",
             "--federation-enabled",
             "--federation-test-origins",
             &peer,
@@ -442,8 +490,13 @@ mod tests {
         db::init_pool(&database, 4).await.unwrap();
         media::initialize().await.unwrap();
 
+        let legacy = format!("remote-attachments/{}.webp", Uuid::new_v4());
+        media::storage().write(&legacy, vec![1_u8]).await.unwrap();
+        drain_legacy_cache().await;
+        assert!(!media::storage().exists(&legacy).await.unwrap());
+
         let mut png = Cursor::new(Vec::new());
-        DynamicImage::ImageRgb8(RgbImage::from_pixel(3, 2, image::Rgb([1, 2, 3])))
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(128, 64, image::Rgb([1, 2, 3])))
             .write_to(&mut png, ImageFormat::Png)
             .unwrap();
         let png = Bytes::from(png.into_inner());
@@ -477,6 +530,36 @@ mod tests {
                 .await
                 .unwrap();
         });
+
+        async fn image_bytes(response: Response, public: Option<&Url>, peer: &str) -> Bytes {
+            let Some(base) = public else {
+                assert_eq!(response.status(), StatusCode::OK);
+                assert!(!response.headers().contains_key(header::LOCATION));
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
+                return to_bytes(response.into_body(), 4096).await.unwrap();
+            };
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+            let location = response.headers()[header::LOCATION].to_str().unwrap();
+            let url = Url::parse(location).unwrap();
+            assert!(location.starts_with(&format!("{}/", base.as_str().trim_end_matches('/'))));
+            assert!(url.query().is_none());
+            assert!(!location.contains(peer) && !location.contains("fixture-peer-only-token"));
+            let name = url.path().rsplit_once("/remote-cache/public/").unwrap().1;
+            assert_eq!(name.len(), 32 + ".webp".len());
+            assert!(!name.contains('/'));
+
+            let object = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap()
+                .get(url)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(object.status(), StatusCode::OK);
+            assert_eq!(object.headers()[header::CONTENT_TYPE], "image/webp");
+            object.bytes().await.unwrap()
+        }
 
         let source = format!("{peer}/protected.png?{PROOF}");
         let author = Uuid::new_v4().simple().to_string();
@@ -552,6 +635,7 @@ mod tests {
             };
             assert!(!file.unavailable);
             assert_eq!(file.url, format!("/remote-media/{}", file.id));
+            assert_eq!(file.preview_url, Some(format!("{}/preview", file.url)));
             let download_url = if public.is_some() {
                 file.url.clone()
             } else {
@@ -565,61 +649,55 @@ mod tests {
                 header::AUTHORIZATION,
                 "Bearer browser-only".parse().unwrap(),
             );
-            let first = serve(Path(file.id.clone()), headers).await.unwrap();
-            let cached = serve(Path(file.id.clone()), HeaderMap::new())
+            let previous_hits = AtomicUsize::load(&hits, Ordering::Relaxed);
+            let preview = serve_preview(Path(file.id.clone()), headers).await.unwrap();
+            let viewer = serve(Path(file.id.clone()), HeaderMap::new())
                 .await
                 .unwrap();
-            let bytes = if let Some(base) = &public {
-                assert_eq!(first.status(), StatusCode::TEMPORARY_REDIRECT);
-                assert_eq!(cached.status(), StatusCode::TEMPORARY_REDIRECT);
-                assert_eq!(
-                    cached.headers()[header::LOCATION],
-                    first.headers()[header::LOCATION]
+            let download = serve_download(Path(file.id.clone()), HeaderMap::new())
+                .await
+                .unwrap();
+
+            assert_eq!(
+                AtomicUsize::load(&hits, Ordering::Relaxed),
+                previous_hits + 1
+            );
+            if public.is_some() {
+                assert_ne!(
+                    preview.headers()[header::LOCATION],
+                    viewer.headers()[header::LOCATION]
                 );
-                let location = first.headers()[header::LOCATION].to_str().unwrap();
-                let url = Url::parse(location).unwrap();
-                assert!(location.starts_with(&format!("{}/", base.as_str().trim_end_matches('/'))));
-                assert!(url.query().is_none());
-                assert!(!location.contains(&peer) && !location.contains("fixture-peer-only-token"));
-
-                let download = serve_download(Path(file.id.clone()), HeaderMap::new())
-                    .await
-                    .unwrap();
-                assert_eq!(download.status(), StatusCode::TEMPORARY_REDIRECT);
-                assert_eq!(download.headers()[header::LOCATION], location);
-
-                let object = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .unwrap()
-                    .get(url)
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(object.status(), StatusCode::OK);
-                assert_eq!(object.headers()[header::CONTENT_TYPE], "image/webp");
-                object.bytes().await.unwrap()
+                assert_eq!(
+                    download.headers()[header::LOCATION],
+                    viewer.headers()[header::LOCATION]
+                );
             } else {
-                for response in [&first, &cached] {
-                    assert_eq!(response.status(), StatusCode::OK);
-                    assert!(!response.headers().contains_key(header::LOCATION));
-                    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
-                }
-                let downloaded = serve_download(Path(file.id.clone()), HeaderMap::new())
+                let preview_tag = &preview.headers()[header::ETAG];
+                assert_ne!(preview_tag, &viewer.headers()[header::ETAG]);
+                let mut conditional = HeaderMap::new();
+                conditional.insert(header::IF_NONE_MATCH, preview_tag.clone());
+                let unchanged = serve_preview(Path(file.id.clone()), conditional)
                     .await
                     .unwrap();
-                assert_eq!(downloaded.status(), StatusCode::OK);
-                assert!(downloaded.headers()[header::CONTENT_DISPOSITION]
+                assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+                assert_eq!(
+                    AtomicUsize::load(&hits, Ordering::Relaxed),
+                    previous_hits + 1
+                );
+                assert!(download.headers()[header::CONTENT_DISPOSITION]
                     .to_str()
                     .unwrap()
                     .starts_with("attachment;"));
-                let bytes = to_bytes(cached.into_body(), 4096).await.unwrap();
-                assert_eq!(bytes, to_bytes(first.into_body(), 4096).await.unwrap());
-                assert_eq!(bytes, to_bytes(downloaded.into_body(), 4096).await.unwrap());
-                bytes
-            };
-            let decoded = image::load_from_memory_with_format(&bytes, ImageFormat::WebP).unwrap();
-            assert_eq!((decoded.width(), decoded.height()), (3, 2));
+            }
+
+            let small = image_bytes(preview, public.as_ref(), &peer).await;
+            let full = image_bytes(viewer, public.as_ref(), &peer).await;
+            assert_eq!(full, image_bytes(download, public.as_ref(), &peer).await);
+            for (bytes, size) in [(small, (64, 32)), (full, (128, 64))] {
+                let decoded =
+                    image::load_from_memory_with_format(&bytes, ImageFormat::WebP).unwrap();
+                assert_eq!((decoded.width(), decoded.height()), size);
+            }
 
             if visibility == "followers" {
                 diesel::update(remote_attachments::table.find(&file.id))
@@ -634,18 +712,15 @@ mod tests {
                     .await
                     .unwrap();
             }
-            assert_eq!(
-                serve(Path(file.id.clone()), HeaderMap::new())
-                    .await
-                    .unwrap_err(),
-                StatusCode::NOT_FOUND
-            );
+            for rendition in [Rendition::Preview, Rendition::Viewer, Rendition::Download] {
+                assert_eq!(
+                    response(file.id.clone(), HeaderMap::new(), rendition)
+                        .await
+                        .unwrap_err(),
+                    StatusCode::NOT_FOUND
+                );
+            }
         }
-        assert_eq!(
-            AtomicUsize::load(&hits, Ordering::Relaxed),
-            2,
-            "cached reads refetched the peer"
-        );
         server.abort();
     }
 }

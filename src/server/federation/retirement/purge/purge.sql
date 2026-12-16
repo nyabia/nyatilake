@@ -51,6 +51,7 @@ UPDATE media m SET owner_id = coalesce((SELECT author_id FROM notes WHERE id = m
     (SELECT min(a.id) FROM accounts a WHERE (a.avatar_media_id = m.id OR a.banner_media_id = m.id) AND a.id NOT IN (SELECT id FROM pg_temp.retire_accounts)))
 WHERE owner_id IN (SELECT id FROM pg_temp.retire_accounts);
 UPDATE media SET note_id = NULL WHERE note_id IN (SELECT id FROM pg_temp.retire_notes);
+-- The remote_cache_retire_preview trigger queues deleted companions.
 WITH gone AS (DELETE FROM remote_cache WHERE id IN (SELECT id FROM pg_temp.peer_cleanup_targets WHERE kind = 'cache') RETURNING storage_key)
 INSERT INTO pg_temp.peer_cleanup_keys SELECT storage_key FROM gone WHERE starts_with(storage_key, 'remote-cache/') ON CONFLICT DO NOTHING;
 DELETE FROM remote_cache_peers WHERE authority = (SELECT id FROM pg_temp.retire_peer);
@@ -70,7 +71,7 @@ DELETE FROM accounts WHERE id IN (SELECT id FROM pg_temp.retire_accounts);
 -- The storage drainer runs after commit. Never queue a key still in use,
 -- including a surviving preview, local emoji, or imported original.
 INSERT INTO emoji_object_cleanup(storage_key)
-SELECT key FROM pg_temp.peer_cleanup_keys k WHERE NOT EXISTS (SELECT FROM remote_cache WHERE storage_key = k.key)
+SELECT key FROM pg_temp.peer_cleanup_keys k WHERE NOT EXISTS (SELECT FROM remote_cache WHERE k.key IN (storage_key, preview_storage_key))
     AND NOT EXISTS (SELECT FROM media WHERE storage_key = k.key OR preview_storage_key = k.key)
     AND NOT EXISTS (SELECT FROM custom_emojis WHERE storage_key = k.key)
     AND NOT EXISTS (SELECT FROM misskey_media_files WHERE k.key IN (object_key, thumbnail_key, webpublic_key))

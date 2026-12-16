@@ -738,6 +738,8 @@ diesel::table! {
         size_bytes -> BigInt,
         stored_at -> Timestamptz,
         refresh_after -> Timestamptz,
+        preview_storage_key -> Nullable<Text>,
+        preview_size_bytes -> Nullable<BigInt>,
     }
 }
 

@@ -126,6 +126,8 @@ async fn retirement_purge_reclaims_only_unshared_attributed_media() {
             ('ret-old-source','remote-cache/ret-old-source','image/webp',4,now()),
             (retirement_cache_id('site-icons','https://cdn.example/logo'),'remote-cache/ret-shared','image/webp',4,now()),
             ('ret-opaque','remote-cache/ret-opaque','image/webp',4,now());
+        UPDATE remote_cache SET preview_storage_key = storage_key || '-preview', preview_size_bytes = 2
+            WHERE id IN ('ret-old-source','ret-opaque');
         INSERT INTO remote_cache_peers VALUES ('ret-old-source','retired.example:8443'), (retirement_cache_id('site-icons','https://cdn.example/logo'),'retired.example:8443');").await.unwrap();
     let id =
         crate::server::remote_cache::public_id("attachments/ret-attach", "https://cdn.example/a");
@@ -138,8 +140,8 @@ async fn retirement_purge_reclaims_only_unshared_attributed_media() {
     assert!(found);
     assert_eq!(preview(&mut conn, PEER).await.unwrap().media, 3);
     purge(&mut conn, PEER).await.unwrap();
-    check(&mut conn, "SELECT (SELECT count(*) FROM emoji_object_cleanup WHERE storage_key IN ('remote-cache/ret-old-source','remote-cache/ret-legacy','attachments/ret-gone'))=3
-        AND NOT EXISTS (SELECT FROM emoji_object_cleanup WHERE storage_key IN ('remote-cache/ret-opaque','remote-cache/ret-shared','attachments/ret-keep','attachments/ret-local','attachments/ret-preview'))
+    check(&mut conn, "SELECT (SELECT count(*) FROM emoji_object_cleanup WHERE storage_key IN ('remote-cache/ret-old-source','remote-cache/ret-old-source-preview','remote-cache/ret-legacy','attachments/ret-gone'))=4
+        AND NOT EXISTS (SELECT FROM emoji_object_cleanup WHERE storage_key IN ('remote-cache/ret-opaque','remote-cache/ret-opaque-preview','remote-cache/ret-shared','attachments/ret-keep','attachments/ret-local','attachments/ret-preview'))
         AND EXISTS (SELECT FROM media WHERE id='ret-shared-media' AND owner_id='ret-local')
         AND EXISTS (SELECT FROM accounts WHERE id='ret-local' AND avatar_media_id='ret-shared-media')
         AND EXISTS (SELECT FROM remote_cache WHERE storage_key='remote-cache/ret-shared')

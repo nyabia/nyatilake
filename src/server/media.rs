@@ -412,10 +412,13 @@ pub async fn upload(
     row.attachment()
 }
 
-fn image_limits() -> image::Limits {
+const MAX_IMAGE_SIDE: u32 = 16_384;
+const MAX_STILL_IMAGE_PIXELS: u64 = 32_000_000;
+
+pub(super) fn image_limits() -> image::Limits {
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
     limits.max_alloc = Some(192 * 1024 * 1024);
     limits
 }
@@ -429,7 +432,7 @@ fn image_decoder(
     reader.limits(image_limits());
     let decoder = reader.into_decoder().map_err(fail)?;
     let (w, h) = decoder.dimensions();
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 32_000_000 {
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_STILL_IMAGE_PIXELS {
         return Err(auth::error(400, "이미지는 3,200만 픽셀 이내여야 합니다."));
     }
     Ok(decoder)
@@ -545,7 +548,7 @@ pub async fn serve_preview(Path(id): Path<String>, headers: HeaderMap) -> Respon
 }
 
 #[derive(Clone, Copy)]
-enum Rendition {
+pub(super) enum Rendition {
     Viewer,
     Download,
     Preview,

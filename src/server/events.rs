@@ -515,6 +515,7 @@ pub fn spawn_worker() {
         }
     });
 
+    tokio::spawn(super::federation::attachments::drain_legacy_cache());
     tokio::spawn(async {
         loop {
             if super::media::cleanup().await.is_err() {

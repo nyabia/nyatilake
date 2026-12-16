@@ -1,4 +1,4 @@
-use super::{decode_limits, fit, ViewerLimits, ANIMATION_ATTEMPTS, SHRINK_DEN, SHRINK_NUM};
+use super::{fit, ANIMATION_ATTEMPTS, SHRINK_DEN, SHRINK_NUM};
 use crate::server::media::Upload;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat};
 use std::{io::Cursor, time::Duration};
@@ -83,20 +83,15 @@ fn decode(
 pub(super) fn first_frame(
     bytes: &[u8],
     format: ImageFormat,
-) -> Result<Option<DynamicImage>, dioxus::prelude::ServerFnError> {
-    let Some(mut animation) = decode(bytes, format, decode_limits()).map_err(|err| match err {
-        Error::Bounds => super::too_large(),
-        _ => super::invalid(),
-    })?
-    else {
-        return Ok(None);
-    };
+    bounds: image::Limits,
+) -> Result<DynamicImage, Error> {
+    let mut animation = decode(bytes, format, bounds)?.ok_or(Error::Invalid)?;
     let frame = animation
         .frames
         .next()
-        .ok_or_else(super::invalid)?
-        .map_err(|_| super::invalid())?;
-    Ok(Some(DynamicImage::ImageRgba8(frame.into_buffer())))
+        .ok_or(Error::Invalid)?
+        .map_err(|_| Error::Invalid)?;
+    Ok(DynamicImage::ImageRgba8(frame.into_buffer()))
 }
 
 fn u24(out: &mut Vec<u8>, value: u32) {
@@ -188,18 +183,17 @@ pub(in crate::server) fn encode(
     Ok(Some(Upload::webp(output, Some((width, height)))))
 }
 
-pub(super) fn sanitize(
+pub(super) fn encode_capped(
     bytes: &[u8],
     format: ImageFormat,
-    limits: &ViewerLimits,
-) -> Result<Upload, dioxus::prelude::ServerFnError> {
-    let mut edge = limits.edge;
+    bounds: image::Limits,
+    mut edge: u32,
+    byte_cap: usize,
+) -> Result<Option<Upload>, Error> {
     for _ in 0..ANIMATION_ATTEMPTS {
-        match encode(bytes, format, decode_limits(), edge, limits.bytes) {
-            Ok(Some(upload)) => return Ok(upload),
-            Ok(None) | Err(Error::Invalid) => return Err(super::invalid()),
-            Err(Error::Bounds) => return Err(super::too_large()),
+        match encode(bytes, format, bounds.clone(), edge, byte_cap) {
             Err(Error::Output) => {}
+            result => return result,
         }
         let next = (edge.saturating_mul(SHRINK_NUM) / SHRINK_DEN).max(1);
         if next == edge {
@@ -207,7 +201,7 @@ pub(super) fn sanitize(
         }
         edge = next;
     }
-    Err(super::too_large())
+    Err(Error::Output)
 }
 
 #[cfg(test)]
@@ -252,16 +246,16 @@ mod tests {
             // A small, already sanitized animation is its own timeline preview.
             assert!(result.preview.is_none());
             // Force the separate preview path without a large input fixture.
-            let frame = first_frame(&result.viewer.bytes, ImageFormat::WebP)
-                .unwrap()
-                .unwrap();
-            let limited = super::super::animation(
+            let bounds = super::super::ImageSource::Local.decode_limits();
+            let frame = first_frame(&result.viewer.bytes, ImageFormat::WebP, bounds).unwrap();
+            let limited = super::super::process_image(
                 &result.viewer.bytes,
                 ImageFormat::WebP,
-                &frame,
-                &super::super::viewer_limits(NoteAttachmentQuality::Standard, 1024 * 1024),
+                super::super::viewer_limits(NoteAttachmentQuality::Standard, 1024 * 1024),
                 1,
                 4096,
+                super::super::ImageSource::Local,
+                true,
             )
             .unwrap();
             let preview = limited.preview.unwrap();

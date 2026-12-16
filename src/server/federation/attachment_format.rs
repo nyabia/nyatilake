@@ -1,3 +1,4 @@
+use crate::server::media::note_attachment::{self, AttachmentRendition, ProcessedNoteAttachment};
 use crate::server::{media, original_media};
 use dioxus::server::axum::http::StatusCode;
 
@@ -161,17 +162,14 @@ fn container(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
-/// Decode bounds for peer pixels; mirrors the local upload limits so a peer
-/// cannot spend more memory than a local account may spend on itself.
-fn decoder_limits() -> image::Limits {
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_ANIMATION_SIDE);
-    limits.max_image_height = Some(MAX_ANIMATION_SIDE);
-    limits.max_alloc = Some(192 * 1024 * 1024);
-    limits
+fn image_format(head: &[u8], declared: &str, http: &str) -> Result<image::ImageFormat, StatusCode> {
+    let invalid = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+    let format = image::guess_format(head).map_err(|_| invalid)?;
+    if !declared_matches(declared, http, format.to_mime_type()) {
+        return Err(invalid);
+    }
+    Ok(format)
 }
-
-const MAX_ANIMATION_SIDE: u32 = 16_384;
 
 /// Sanitizes remote bytes for storage as this instance's own copy.
 ///
@@ -183,7 +181,9 @@ pub(super) fn sanitize(
     http: &str,
     max_dimension: u32,
     limit: usize,
-) -> Result<media::Upload, StatusCode> {
+    preview_edge: u32,
+    preview_limit: usize,
+) -> Result<ProcessedNoteAttachment, StatusCode> {
     let invalid = StatusCode::UNSUPPORTED_MEDIA_TYPE;
     let head = &bytes[..bytes.len().min(128)];
     if let Some(mime) = original_media::audiovisual_type(head) {
@@ -193,18 +193,31 @@ pub(super) fn sanitize(
         {
             return Err(invalid);
         }
-        return Ok(media::Upload {
-            bytes,
-            mime,
-            dimensions: None,
+        return Ok(ProcessedNoteAttachment {
+            viewer: AttachmentRendition {
+                bytes,
+                mime,
+                dimensions: None,
+            },
+            preview: None,
+            blurhash: None,
         });
     }
-    sanitize_image(bytes, declared, http, max_dimension, limit)
+
+    let format = image_format(head, declared, http)?;
+    note_attachment::process_peer_image(
+        &bytes,
+        format,
+        declared == "image/apng",
+        max_dimension,
+        limit,
+        preview_edge,
+        preview_limit,
+    )
+    .map_err(|_| invalid)
 }
 
-/// Image half of [`sanitize`], shared with the profile-image and emoji
-/// workers. Non-images, including AV headers, are rejected; the served type
-/// is the returned `Upload.mime`, never the peer's claim.
+/// Image sanitization for profile images and emoji, without note previews.
 pub(in crate::server) fn sanitize_image(
     bytes: Vec<u8>,
     declared: &str,
@@ -217,14 +230,11 @@ pub(in crate::server) fn sanitize_image(
     if original_media::audiovisual_type(head).is_some() {
         return Err(invalid);
     }
-    let format = image::guess_format(head).map_err(|_| invalid)?;
-    if !declared_matches(declared, http, format.to_mime_type()) {
-        return Err(invalid);
-    }
-    if let Some(upload) = media::note_attachment::animated_webp::encode(
+    let format = image_format(head, declared, http)?;
+    if let Some(upload) = note_attachment::animated_webp::encode(
         &bytes,
         format,
-        decoder_limits(),
+        media::image_limits(),
         max_dimension,
         limit,
     )
@@ -249,10 +259,14 @@ mod tests {
     fn animated_gif(frames: usize) -> Vec<u8> {
         let mut gif = Vec::new();
         image::codecs::gif::GifEncoder::new(&mut gif)
-            .encode_frames(std::iter::repeat_n(
-                image::Frame::new(image::RgbaImage::new(8, 2)),
-                frames,
-            ))
+            .encode_frames((0..frames).map(|index| {
+                let rgb = if index == 0 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                };
+                image::Frame::new(image::RgbaImage::from_pixel(8, 2, image::Rgba(rgb)))
+            }))
             .unwrap();
         gif
     }
@@ -265,7 +279,7 @@ mod tests {
             ("audio/ogg", b"OggS\x00"),
             ("audio/mpeg", b"ID3"),
         ] {
-            assert!(sanitize(bytes.to_vec(), mime, mime, 256, 4096).is_err());
+            assert!(sanitize(bytes.to_vec(), mime, mime, 256, 4096, 64, 4096).is_err());
         }
     }
 
@@ -273,12 +287,31 @@ mod tests {
     fn m4v_alias_requires_mp4_boxes_and_serves_as_mp4() {
         let m4v = b"\0\0\0\x14ftypM4V \0\0\0\x01isom\0\0\0\x09moovx\0\0\0\x09mdatx";
         for (declared, http) in [("video/mp4", "video/x-m4v"), ("video/x-m4v", "video/mp4")] {
-            let upload = sanitize(m4v.to_vec(), declared, http, 256, 4096).unwrap();
-            assert_eq!(upload.mime, "video/mp4");
-            assert_eq!(upload.bytes, m4v);
+            let result = sanitize(m4v.to_vec(), declared, http, 256, 4096, 64, 4096).unwrap();
+            assert_eq!(result.viewer.mime, "video/mp4");
+            assert_eq!(result.viewer.bytes, m4v);
+            assert!(result.preview.is_none());
         }
-        assert!(sanitize(m4v[..20].to_vec(), "video/x-m4v", "video/x-m4v", 256, 4096).is_err());
-        assert!(sanitize(m4v.to_vec(), "video/x-m4v", "image/png", 256, 4096).is_err());
+        assert!(sanitize(
+            m4v[..20].to_vec(),
+            "video/x-m4v",
+            "video/x-m4v",
+            256,
+            4096,
+            64,
+            4096
+        )
+        .is_err());
+        assert!(sanitize(
+            m4v.to_vec(),
+            "video/x-m4v",
+            "image/png",
+            256,
+            4096,
+            64,
+            4096
+        )
+        .is_err());
     }
 
     #[test]
@@ -296,18 +329,17 @@ mod tests {
                 .chain([0x00]),
         );
         assert!(gif.windows(6).any(|w| w == b"spied!"));
-        let upload = sanitize(gif, "image/gif", "image/gif", 256, 1 << 20).unwrap();
-        assert_eq!(upload.mime, "image/webp");
-        assert_eq!(upload.dimensions, Some((8, 2)));
-        assert!(
-            !upload.bytes.windows(6).any(|w| w == b"spied!"),
-            "the peer's comment chunk survived the re-encode"
-        );
-        let decoded = image::codecs::webp::WebPDecoder::new(Cursor::new(&upload.bytes))
-            .unwrap()
-            .into_frames()
-            .count();
-        assert_eq!(decoded, 3, "every frame survives the re-encode");
+        let result = sanitize(gif, "image/gif", "image/gif", 256, 1 << 20, 4, 4096).unwrap();
+        assert_eq!(result.viewer.dimensions, Some((8, 2)));
+        let preview = result.preview.unwrap();
+        assert_eq!(preview.dimensions, Some((4, 1)));
+        for rendition in [result.viewer, preview] {
+            assert_eq!(rendition.mime, "image/webp");
+            assert!(!rendition.bytes.windows(6).any(|w| w == b"spied!"));
+            let decoder =
+                image::codecs::webp::WebPDecoder::new(Cursor::new(rendition.bytes)).unwrap();
+            assert_eq!(decoder.into_frames().collect_frames().unwrap().len(), 3);
+        }
     }
 
     #[test]
@@ -316,20 +348,39 @@ mod tests {
         DynamicImage::new_rgba8(400, 200)
             .write_to(&mut png, ImageFormat::Png)
             .unwrap();
-        let upload = sanitize(
+        let result = sanitize(
             png.get_ref().clone(),
             "image/png",
             "image/png",
             100,
             1 << 20,
+            128,
+            4096,
         )
         .unwrap();
-        assert_eq!(upload.mime, "image/webp");
-        assert_eq!(upload.dimensions, Some((100, 50)));
-        assert_eq!(
-            sanitize(png.into_inner(), "image/apng", "", 256, 1 << 20).err(),
-            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
-        );
+        assert_eq!(result.viewer.mime, "image/webp");
+        assert_eq!(result.viewer.dimensions, Some((100, 50)));
+        assert!(result.preview.is_none());
+
+        for (declared, http) in [
+            ("image/apng", ""),
+            ("image/jpeg", ""),
+            ("image/png", "image/gif"),
+        ] {
+            assert_eq!(
+                sanitize(
+                    png.get_ref().clone(),
+                    declared,
+                    http,
+                    256,
+                    1 << 20,
+                    128,
+                    4096
+                )
+                .err(),
+                Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+            );
+        }
     }
 
     #[test]
@@ -346,9 +397,11 @@ mod tests {
                 "AAAAAAEAGAAAkG74WgAAABVmZEFUAAAABHicY6h+zv+/+jm/LwAUkwQv6QxbwQAAAABJRU5ErkJggg=="
             ))
             .unwrap();
-        let upload = sanitize(png, "image/apng", "image/png", 256, 4096).unwrap();
-        assert_eq!(upload.mime, "image/webp");
-        let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(upload.bytes)).unwrap();
+        let result = sanitize(png, "image/apng", "image/png", 256, 4096, 128, 4096).unwrap();
+        assert_eq!(result.viewer.mime, "image/webp");
+        assert!(result.preview.is_none());
+        let decoder =
+            image::codecs::webp::WebPDecoder::new(Cursor::new(result.viewer.bytes)).unwrap();
         assert!(
             matches!(decoder.loop_count(), image::metadata::LoopCount::Finite(n) if n.get() == 3)
         );
@@ -364,6 +417,88 @@ mod tests {
                 assert_eq!(pixel.0, [123, 231, 15, expected]);
             }
         }
+    }
+
+    fn noisy_pixels(width: u32, height: u32) -> image::RgbImage {
+        let mut state = 0x1234_5678u32;
+        image::RgbImage::from_fn(width, height, |_, _| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgb([(state >> 24) as u8, (state >> 16) as u8, (state >> 8) as u8])
+        })
+    }
+
+    #[test]
+    fn lossy_peer_webp_is_reencoded_without_lossless_inflation() {
+        let pixels = noisy_pixels(320, 200);
+        let source = webp::Encoder::from_rgb(pixels.as_raw(), 320, 200)
+            .encode_simple(false, 68.0)
+            .unwrap()
+            .to_vec();
+        let source_len = source.len();
+        let result =
+            sanitize(source.clone(), "image/webp", "", 320, 1 << 20, 320, 1 << 20).unwrap();
+        let viewer = &result.viewer;
+        assert_eq!(viewer.dimensions, Some((320, 200)));
+        assert_ne!(viewer.bytes, source);
+        assert!(viewer.bytes.len() < 2 * source_len);
+        assert!(result.preview.is_none());
+    }
+
+    #[test]
+    fn preview_is_bounded_by_edge_and_bytes_independently() {
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(noisy_pixels(256, 192))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        for (edge, cap) in [(96, 1 << 20), (256, 1200)] {
+            let result = sanitize(
+                png.get_ref().clone(),
+                "image/png",
+                "",
+                256,
+                1 << 20,
+                edge,
+                cap,
+            )
+            .unwrap();
+            assert_eq!(result.viewer.dimensions, Some((256, 192)));
+            let preview = result.preview.expect("the viewer exceeds a preview limit");
+            let decoded =
+                image::load_from_memory_with_format(&preview.bytes, ImageFormat::WebP).unwrap();
+            assert_eq!(
+                preview.dimensions,
+                Some((decoded.width(), decoded.height()))
+            );
+            assert!(decoded.width().max(decoded.height()) <= edge);
+            assert!(preview.bytes.len() <= cap);
+        }
+    }
+
+    #[test]
+    fn animation_falls_back_to_a_still_preview_but_not_a_still_viewer() {
+        let gif = animated_gif(3);
+        let result = sanitize(gif.clone(), "image/gif", "", 256, 4096, 8, 128).unwrap();
+        let viewer =
+            image::codecs::webp::WebPDecoder::new(Cursor::new(result.viewer.bytes)).unwrap();
+        assert_eq!(viewer.into_frames().collect_frames().unwrap().len(), 3);
+        let preview = result.preview.unwrap();
+        assert!(preview.bytes.len() <= 128);
+        let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(preview.bytes)).unwrap();
+        assert!(!decoder.has_animation());
+        let first = DynamicImage::from_decoder(decoder).unwrap().into_rgba8();
+        let [red, _, blue, _] = first.get_pixel(0, 0).0;
+        assert!(red > blue, "preview must show the red first frame");
+
+        assert!(sanitize(gif, "image/gif", "", 256, 64, 8, 128).is_err());
+    }
+
+    #[test]
+    fn peer_animations_over_the_frame_budget_are_rejected() {
+        let gif = animated_gif(601);
+        assert_eq!(
+            sanitize(gif, "image/gif", "", 256, 1 << 20, 8, 4096).err(),
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
     }
 
     #[test]
@@ -407,10 +542,11 @@ mod tests {
         ogg.extend_from_slice(&[0u8; 21]);
         ogg.extend_from_slice(&[1, 8]);
         ogg.extend_from_slice(b"OpusHead");
-        let upload = sanitize(ogg.clone(), "audio/*", "audio/ogg", 256, 4096).unwrap();
-        assert_eq!(upload.mime, "audio/ogg");
-        assert_eq!(upload.bytes, ogg);
+        let result = sanitize(ogg.clone(), "audio/*", "audio/ogg", 256, 4096, 64, 4096).unwrap();
+        assert_eq!(result.viewer.mime, "audio/ogg");
+        assert_eq!(result.viewer.bytes, ogg);
+        assert!(result.preview.is_none());
         // Over the byte budget it is refused rather than stored oversized.
-        assert!(sanitize(ogg, "audio/*", "audio/ogg", 256, 8).is_err());
+        assert!(sanitize(ogg, "audio/*", "audio/ogg", 256, 8, 64, 4096).is_err());
     }
 }

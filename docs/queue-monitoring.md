@@ -129,6 +129,8 @@ COMMIT;
 검증한 원격 사본과 직접 제공용 레거시 이모지 파생본은 `remote-cache/`에 둔다. 사본은 저장 후 7일간 유효하다. 워커가 새로 저장하는 사이트 아이콘(`public/site-icons/`, 64개·2 MiB)과 나머지 사본(128개·512 MiB)은 각각 한도에 닿으면 만료됐거나 오래된 항목부터 정리한다. 객체 삭제는 별도 작업으로 진행되며 URL에 걸린 만료 기한이 아니다. 로컬 글의 `attachments/`와 로컬 이모지 원본의 `emojis/`는 이 캐시 정리 대상이 아니다. [보존 기간의 근거](decisions/20261113-02-remote-retention.md)
 
 ```sql
-SELECT count(*) AS objects, coalesce(sum(size_bytes), 0) AS indexed_bytes FROM remote_cache;
+SELECT count(*) + count(preview_storage_key) AS objects,
+       coalesce(sum(size_bytes + coalesce(preview_size_bytes, 0)), 0) AS indexed_bytes
+FROM remote_cache;
 SELECT count(*) AS pending_deletes FROM emoji_object_cleanup WHERE storage_key LIKE 'remote-cache/%';
 ```

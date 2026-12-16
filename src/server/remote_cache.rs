@@ -4,7 +4,11 @@
 //! new object for cleanup until the row pointing to it commits.
 
 use super::{
-    db, media,
+    db,
+    media::{
+        self,
+        note_attachment::{AttachmentRendition, ProcessedNoteAttachment},
+    },
     schema::{emoji_object_cleanup, remote_cache},
 };
 use crate::models::note::download_name;
@@ -44,27 +48,76 @@ const SITE_ICON_PREFIX: &str = "remote-cache/public/site-icons/";
 
 /// One readable cache entry, as of the call that returned it.
 pub(in crate::server) struct Cached {
-    key: String,
+    viewer: Object,
+    preview: Option<Object>,
     mime: String,
-    size: u64,
+}
+
+#[derive(Queryable)]
+struct Object {
+    key: String,
+    size: i64,
+}
+
+impl Object {
+    fn new(scope: &str, rendition: &AttachmentRendition) -> Result<Self, StatusCode> {
+        if rendition.bytes.is_empty() {
+            return Err(StatusCode::BAD_GATEWAY);
+        }
+        if rendition.bytes.len() > super::federation::network::media::ATTACHMENT_BYTES {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        Ok(Self {
+            key: object_key(scope, rendition.mime),
+            size: rendition.bytes.len() as i64,
+        })
+    }
+
+    async fn write(&self, rendition: AttachmentRendition) -> Result<(), StatusCode> {
+        media::storage()
+            .write_with(&self.key, rendition.bytes)
+            .content_type(rendition.mime)
+            .cache_control("public, max-age=300")
+            .await
+            .map(|_| ())
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
 }
 
 impl Cached {
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.viewer)
+            .chain(&self.preview)
+            .map(|object| object.key.as_str())
+    }
+
     pub(in crate::server) async fn respond(
         &self,
         headers: &HeaderMap,
     ) -> Result<Response, StatusCode> {
+        self.serve(&self.viewer, headers).await
+    }
+
+    pub(in crate::server) async fn respond_preview(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Response, StatusCode> {
+        self.serve(self.preview.as_ref().unwrap_or(&self.viewer), headers)
+            .await
+    }
+
+    async fn serve(&self, object: &Object, headers: &HeaderMap) -> Result<Response, StatusCode> {
         if let Some(response) =
-            media::direct_redirect(&self.key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            media::direct_redirect(&object.key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         {
             return Ok(response);
         }
         if self.mime.starts_with("image/") {
-            return media::revalidate::stored(&self.key, &self.mime, self.size, headers)
+            return media::revalidate::stored(&object.key, &self.mime, object.size as u64, headers)
                 .await
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
         }
-        media::stream_body(&self.key, &self.mime, self.size, headers)
+        media::stream_body(&object.key, &self.mime, object.size as u64, headers)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
@@ -143,7 +196,30 @@ pub(in crate::server) async fn get_or_fill(
     source: &str,
     fill: impl Future<Output = Result<media::Upload, StatusCode>>,
 ) -> Result<Cached, StatusCode> {
+    get_or_fill_with_margin(scope, source, None, 0, single(fill)).await
+}
+
+pub(in crate::server) async fn get_or_fill_attachment(
+    scope: &str,
+    source: &str,
+    fill: impl Future<Output = Result<ProcessedNoteAttachment, StatusCode>>,
+) -> Result<Cached, StatusCode> {
     get_or_fill_with_margin(scope, source, None, 0, fill).await
+}
+
+async fn single(
+    fill: impl Future<Output = Result<media::Upload, StatusCode>>,
+) -> Result<ProcessedNoteAttachment, StatusCode> {
+    let upload = fill.await?;
+    Ok(ProcessedNoteAttachment {
+        viewer: AttachmentRendition {
+            bytes: upload.bytes,
+            mime: upload.mime,
+            dimensions: upload.dimensions,
+        },
+        preview: None,
+        blurhash: None,
+    })
 }
 
 pub(in crate::server) async fn refresh_site_icon(
@@ -156,7 +232,7 @@ pub(in crate::server) async fn refresh_site_icon(
         source,
         Some(peer),
         SITE_ICON_REFRESH_HOURS,
-        fill,
+        single(fill),
     )
     .await
 }
@@ -166,7 +242,7 @@ async fn get_or_fill_with_margin(
     source: &str,
     site_peer: Option<&str>,
     margin_hours: i32,
-    fill: impl Future<Output = Result<media::Upload, StatusCode>>,
+    fill: impl Future<Output = Result<ProcessedNoteAttachment, StatusCode>>,
 ) -> Result<Cached, StatusCode> {
     let digest = identity(scope, source);
     let id = data_encoding::HEXLOWER.encode(&digest);
@@ -192,44 +268,43 @@ async fn get_or_fill_with_margin(
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let upload = fill.await?;
-    let mime = upload.mime.to_owned();
-    let size = upload.bytes.len() as i64;
-    if size == 0 || size > super::federation::network::media::ATTACHMENT_BYTES as i64 {
-        return Err(if size == 0 {
-            StatusCode::BAD_GATEWAY
-        } else {
-            StatusCode::PAYLOAD_TOO_LARGE
-        });
+    let ProcessedNoteAttachment {
+        viewer, preview, ..
+    } = fill.await?;
+    if preview
+        .as_ref()
+        .is_some_and(|p| p.mime != viewer.mime || p.mime != "image/webp")
+    {
+        return Err(StatusCode::BAD_GATEWAY);
     }
-
-    let key = object_key(scope, &id, &mime);
-    stage(&key).await?;
-    let written = tokio::time::timeout(
-        Duration::from_secs(30),
-        media::storage()
-            .write_with(&key, upload.bytes)
-            .content_type(&mime)
-            .cache_control("public, max-age=300"),
-    )
-    .await;
-    if !matches!(written, Ok(Ok(_))) {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
+    let cached = Cached {
+        viewer: Object::new(scope, &viewer)?,
+        preview: preview
+            .as_ref()
+            .map(|p| Object::new(scope, p))
+            .transpose()?,
+        mime: viewer.mime.to_owned(),
+    };
+    stage(&cached).await?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        cached.viewer.write(viewer).await?;
+        if let Some((object, rendition)) = cached.preview.as_ref().zip(preview) {
+            object.write(rendition).await?;
+        }
+        Ok::<_, StatusCode>(())
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
 
     // On an ambiguous commit the marker stays as the write put it; deleting a
     // possibly-referenced key here would be worse than a late reclaim.
-    commit(&id, &key, &mime, size, (scope, source, site_peer))
+    commit(&id, &cached, (scope, source, site_peer))
         .await
         .map_err(|error| {
             tracing::warn!(%error, "remote cache commit failed");
             StatusCode::SERVICE_UNAVAILABLE
         })?;
-    Ok(Cached {
-        key,
-        mime,
-        size: size as u64,
-    })
+    Ok(cached)
 }
 
 async fn fresh_hit(
@@ -264,7 +339,9 @@ pub(in crate::server) async fn cleanup() -> anyhow::Result<()> {
     diesel::sql_query(
         "WITH gone AS (
              DELETE FROM remote_cache
-             WHERE id IN (SELECT id FROM remote_cache WHERE now()>refresh_after ORDER BY refresh_after LIMIT $1)
+             WHERE now() >= refresh_after AND id IN (
+                 SELECT id FROM remote_cache WHERE now() >= refresh_after ORDER BY refresh_after LIMIT $1
+             )
              RETURNING storage_key
          )
          INSERT INTO emoji_object_cleanup(storage_key, remove_after)
@@ -289,30 +366,34 @@ fn identity(scope: &str, source: &str) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn object_key(scope: &str, id: &str, mime: &str) -> String {
+fn object_key(scope: &str, mime: &str) -> String {
     let prefix = if scope == SITE_ICON_SCOPE {
         SITE_ICON_PREFIX
     } else {
         PUBLIC_PREFIX
     };
     let name = download_name(&Uuid::new_v4().simple().to_string(), mime);
-    format!("{prefix}{id}/{name}")
+    format!("{prefix}{name}")
 }
 
 #[derive(Queryable)]
 struct EntryRow {
-    storage_key: String,
+    viewer: Object,
     mime: String,
-    size_bytes: i64,
+    preview_key: Option<String>,
+    preview_size: Option<i64>,
     fresh: bool,
 }
 
 impl From<EntryRow> for Cached {
     fn from(entry: EntryRow) -> Self {
         Cached {
-            key: entry.storage_key,
+            viewer: entry.viewer,
             mime: entry.mime,
-            size: entry.size_bytes as u64,
+            preview: entry
+                .preview_key
+                .zip(entry.preview_size)
+                .map(|(key, size)| Object { key, size }),
         }
     }
 }
@@ -326,9 +407,10 @@ async fn load(id: &str, margin_hours: i32) -> Result<Option<EntryRow>, StatusCod
         // Legacy GIF copies lost partial alpha. Only the peer source can restore it.
         .filter(remote_cache::mime.ne("image/gif"))
         .select((
-            remote_cache::storage_key,
+            (remote_cache::storage_key, remote_cache::size_bytes),
             remote_cache::mime,
-            remote_cache::size_bytes,
+            remote_cache::preview_storage_key,
+            remote_cache::preview_size_bytes,
             (now.into_sql::<Timestamptz>() + margin_hours.hours()).lt(remote_cache::refresh_after),
         ))
         .first::<EntryRow>(&mut conn)
@@ -337,18 +419,23 @@ async fn load(id: &str, margin_hours: i32) -> Result<Option<EntryRow>, StatusCod
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
-/// Register a key for reclaim before writing it, so a write that never
-/// publishes is still collected once its grace lapses.
-async fn stage(key: &str) -> Result<(), StatusCode> {
+/// Stage both objects before either write, including on a cancelled fill.
+async fn stage(cached: &Cached) -> Result<(), StatusCode> {
     let mut conn = db::connection()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let due = now.into_sql::<Timestamptz>() + RECLAIM_GRACE_HOURS.hours();
+    let markers = cached
+        .keys()
+        .map(|key| {
+            (
+                emoji_object_cleanup::storage_key.eq(key),
+                emoji_object_cleanup::remove_after.eq(due),
+            )
+        })
+        .collect::<Vec<_>>();
     diesel::insert_into(emoji_object_cleanup::table)
-        .values((
-            emoji_object_cleanup::storage_key.eq(key),
-            emoji_object_cleanup::remove_after.eq(due),
-        ))
+        .values(markers)
         .on_conflict(emoji_object_cleanup::storage_key)
         .do_update()
         .set(emoji_object_cleanup::remove_after.eq(due))
@@ -418,14 +505,11 @@ async fn register_owner(
     Ok(())
 }
 
-/// Point the row at the new version under a cluster-wide lock: the previous
-/// object is retired, quota is freed the same way, and the write-time marker
-/// is removed now that the object is durably referenced.
+/// Viewer keys are retired here; remote_cache_retire_preview does the same
+/// for companions, including deletes and replacements by older workers.
 async fn commit(
     id: &str,
-    key: &str,
-    mime: &str,
-    size: i64,
+    cached: &Cached,
     (scope, source, site_peer): (&str, &str, Option<&str>),
 ) -> anyhow::Result<()> {
     let mut conn = db::connection().await?;
@@ -445,7 +529,9 @@ async fn commit(
             .execute(conn)
             .await?;
 
-        let site_icon = key.starts_with(SITE_ICON_PREFIX);
+        let site_icon = cached.viewer.key.starts_with(SITE_ICON_PREFIX);
+        let objects = 1 + i64::from(cached.preview.is_some());
+        let bytes = cached.viewer.size + cached.preview.as_ref().map_or(0, |p| p.size);
         let (max_objects, max_bytes) = if site_icon {
             (MAX_SITE_ICONS, MAX_SITE_ICON_TOTAL_BYTES)
         } else {
@@ -457,13 +543,13 @@ async fn commit(
                  DELETE FROM remote_cache WHERE id IN (
                      SELECT id FROM (
                          SELECT id,
-                                row_number() OVER w AS rank,
-                                sum(size_bytes) OVER w AS ahead
+                                sum(1 + (preview_storage_key IS NOT NULL)::int) OVER w AS objects,
+                                sum(size_bytes + coalesce(preview_size_bytes, 0)) OVER w AS bytes
                          FROM remote_cache
                          WHERE id<>$1 AND starts_with(storage_key, $5)=$6
-                         WINDOW w AS (ORDER BY CASE WHEN now()<refresh_after THEN 0 ELSE 1 END, stored_at DESC)
+                         WINDOW w AS (ORDER BY CASE WHEN now()<refresh_after THEN 0 ELSE 1 END, stored_at DESC, id)
                      ) ranked
-                     WHERE rank>=$2 OR ahead>$3
+                     WHERE objects>$2 OR bytes>$3
                  ) RETURNING storage_key
              )
              INSERT INTO emoji_object_cleanup(storage_key, remove_after)
@@ -471,8 +557,8 @@ async fn commit(
              ON CONFLICT (storage_key) DO UPDATE SET remove_after=now()+$4",
         )
         .bind::<Text, _>(id)
-        .bind::<BigInt, _>(max_objects)
-        .bind::<BigInt, _>(max_bytes - size)
+        .bind::<BigInt, _>(max_objects - objects)
+        .bind::<BigInt, _>(max_bytes - bytes)
         .bind::<Interval, _>(RECLAIM_GRACE_HOURS.hours())
         .bind::<Text, _>(SITE_ICON_PREFIX)
         .bind::<Bool, _>(site_icon)
@@ -482,9 +568,11 @@ async fn commit(
         let stamp = now.into_sql::<Timestamptz>();
         let fresh = stamp + REFRESH_HORIZON_DAYS.days();
         let version = (
-            remote_cache::storage_key.eq(key),
-            remote_cache::mime.eq(mime),
-            remote_cache::size_bytes.eq(size),
+            remote_cache::storage_key.eq(&cached.viewer.key),
+            remote_cache::mime.eq(&cached.mime),
+            remote_cache::size_bytes.eq(cached.viewer.size),
+            remote_cache::preview_storage_key.eq(cached.preview.as_ref().map(|p| p.key.as_str())),
+            remote_cache::preview_size_bytes.eq(cached.preview.as_ref().map(|p| p.size)),
             remote_cache::stored_at.eq(stamp),
             remote_cache::refresh_after.eq(fresh),
         );
@@ -497,9 +585,12 @@ async fn commit(
             .await?;
 
         register_owner(conn, id, owner.as_deref()).await?;
-        diesel::delete(emoji_object_cleanup::table.find(key))
-            .execute(conn)
-            .await?;
+        let released = diesel::delete(emoji_object_cleanup::table.filter(
+            emoji_object_cleanup::storage_key.eq_any(cached.keys()),
+        ))
+        .execute(conn)
+        .await?;
+        anyhow::ensure!(released as i64 == objects, "cache staging marker expired");
         Ok(())
     })
     .await
@@ -585,21 +676,55 @@ mod tests {
 
     #[test]
     fn object_keys_are_immutable_and_leak_nothing() {
-        let id = public_id("profile/1", "https://secret.peer.example/private/path.png");
-        let key = object_key("profile/1", &id, "image/webp");
-        assert!(key.starts_with(&format!("remote-cache/public/{id}/")));
-        assert!(key.ends_with(".webp"));
-        assert_ne!(key, object_key("profile/1", &id, "image/webp"));
-        assert!(!key.contains("http") && !key.contains("peer.example"));
+        for (scope, prefix) in [
+            ("profile/1", PUBLIC_PREFIX),
+            (SITE_ICON_SCOPE, SITE_ICON_PREFIX),
+        ] {
+            let key = object_key(scope, "image/webp");
+            let uuid = key
+                .strip_prefix(prefix)
+                .unwrap()
+                .strip_suffix(".webp")
+                .unwrap();
+            assert_eq!(uuid.len(), 32);
+            assert_eq!(Uuid::parse_str(uuid).unwrap().get_version_num(), 4);
+            assert_ne!(key, object_key(scope, "image/webp"));
+        }
+    }
+
+    fn fixture(scope: &str, size: i64, preview_size: Option<i64>) -> Cached {
+        let object = |size| Object {
+            key: object_key(scope, "image/webp"),
+            size,
+        };
+        Cached {
+            viewer: object(size),
+            preview: preview_size.map(object),
+            mime: "image/webp".into(),
+        }
+    }
+
+    async fn publish(id: &str, entry: &Cached) {
+        stage(entry).await.unwrap();
+        commit(id, entry, ("quota", "", None)).await.unwrap();
+    }
+
+    async fn isolated_cache() -> db::ConnectionHandle {
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        let url = url::Url::parse(&database).unwrap();
+        assert!(
+            matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                && url.path().contains("_test")
+        );
+        db::migrate(database.clone(), None).await.unwrap();
+        db::init_pool(&database, 2).await.unwrap();
+        db::connection().await.unwrap()
     }
 
     #[tokio::test]
     #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
     async fn site_icon_quota_does_not_evict_general_media_or_vice_versa() {
-        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
-        db::migrate(database.clone(), None).await.unwrap();
-        db::init_pool(&database, 2).await.unwrap();
-        let mut conn = db::connection().await.unwrap();
+        let mut conn = isolated_cache().await;
 
         for (tag, prefix, max) in [
             ("ordinary", PUBLIC_PREFIX, MAX_OBJECTS),
@@ -623,11 +748,11 @@ mod tests {
         let site_oldest = format!("site{MAX_SITE_ICONS}");
         let site_survivor = format!("site{}", MAX_SITE_ICONS - 1);
 
+        let site = fixture(SITE_ICON_SCOPE, 1, None);
+        stage(&site).await.unwrap();
         commit(
             "site-new",
-            &format!("{SITE_ICON_PREFIX}new"),
-            "image/webp",
-            1,
+            &site,
             (
                 SITE_ICON_SCOPE,
                 "https://quota.example/icon",
@@ -639,17 +764,112 @@ mod tests {
         assert!(present(&mut conn, &ordinary_oldest).await);
         assert!(!present(&mut conn, &site_oldest).await);
         assert!(present(&mut conn, &site_survivor).await);
-        commit(
-            "ordinary-new",
-            &format!("{PUBLIC_PREFIX}new"),
-            "image/webp",
-            1,
-            ("quota", "", None),
-        )
-        .await
-        .unwrap();
+
+        let pair = fixture("quota", 2, Some(1));
+        publish("ordinary-new", &pair).await;
         assert!(!present(&mut conn, &ordinary_oldest).await);
+        assert!(!present(&mut conn, &format!("ordinary{}", MAX_OBJECTS - 1)).await);
+        let oldest = format!("ordinary{}", MAX_OBJECTS - 2);
+        assert!(present(&mut conn, &oldest).await);
+        publish("single", &fixture("quota", 1, None)).await;
+        assert!(!present(&mut conn, &oldest).await);
+
+        diesel::update(remote_cache::table.find("ordinary-new"))
+            .set(remote_cache::stored_at.eq(now.into_sql::<Timestamptz>() - 1.days()))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        publish("another", &fixture("quota", 1, None)).await;
+        assert!(!present(&mut conn, "ordinary-new").await);
+        for key in pair.keys() {
+            assert!(outboxed(&mut conn, key).await);
+        }
         assert!(present(&mut conn, &site_survivor).await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
+    async fn attachment_quota_counts_both_new_and_existing_preview_bytes() {
+        let mut conn = isolated_cache().await;
+        let mib = 1024 * 1024;
+        publish("oldest", &fixture("quota", 28 * mib, None)).await;
+        for n in 0..12 {
+            publish(&format!("large{n}"), &fixture("quota", 40 * mib, None)).await;
+        }
+
+        // 508 MiB + a 4 MiB viewer fits exactly; its companion tips the balance.
+        publish("pair", &fixture("quota", 4 * mib, Some(mib))).await;
+        assert!(!present(&mut conn, "oldest").await);
+        assert!(present(&mut conn, "large0").await);
+        publish("recent", &fixture("quota", 28 * mib, None)).await;
+        assert!(!present(&mut conn, "large0").await);
+        assert!(present(&mut conn, "large1").await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a fresh isolated NYATILAKE_TEST_DATABASE_URL; run alone"]
+    async fn attachment_pairs_publish_replace_and_expire_together() {
+        let mut conn = isolated_cache().await;
+        let id = public_id("quota", "");
+        let hit = || get_or_fill_attachment("quota", "", async { panic!("unexpected refetch") });
+        let first = fixture("quota", 2, Some(1));
+        publish(&id, &first).await;
+        let loaded = hit().await.unwrap();
+        assert!(loaded.keys().eq(first.keys()));
+        for key in first.keys() {
+            assert!(!outboxed(&mut conn, key).await);
+        }
+
+        // A lost staging marker must not publish the remaining half.
+        let aborted = fixture("quota", 3, Some(2));
+        stage(&aborted).await.unwrap();
+        for key in aborted.keys() {
+            assert!(outboxed(&mut conn, key).await);
+        }
+        diesel::delete(emoji_object_cleanup::table.find(&aborted.preview.as_ref().unwrap().key))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(commit(&id, &aborted, ("quota", "", None)).await.is_err());
+        assert!(outboxed(&mut conn, &aborted.viewer.key).await);
+        assert_eq!(hit().await.unwrap().viewer.key, first.viewer.key);
+
+        let single = fixture("quota", 2, None);
+        publish(&id, &single).await;
+        for key in first.keys() {
+            assert!(outboxed(&mut conn, key).await);
+        }
+        let loaded = hit().await.unwrap();
+        assert!(loaded.preview.is_none());
+        assert_eq!(loaded.viewer.key, single.viewer.key);
+
+        // A legacy writer replaces just the viewer.
+        let next = fixture("quota", 4, Some(2));
+        publish(&id, &next).await;
+        let legacy = format!("{PUBLIC_PREFIX}{id}/{}.webp", Uuid::new_v4().simple());
+        diesel::update(remote_cache::table.find(&id))
+            .set(remote_cache::storage_key.eq(&legacy))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let loaded = hit().await.unwrap();
+        assert_eq!(loaded.viewer.key, legacy);
+        assert!(loaded.preview.is_none());
+        assert!(outboxed(&mut conn, &next.preview.unwrap().key).await);
+
+        let expired = fixture("quota", 5, Some(3));
+        publish(&id, &expired).await;
+        assert!(outboxed(&mut conn, &legacy).await);
+        diesel::update(remote_cache::table.find(&id))
+            .set(remote_cache::refresh_after.eq(now.into_sql::<Timestamptz>() - 1.minute()))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        cleanup().await.unwrap();
+        assert!(!present(&mut conn, &id).await);
+        for key in expired.keys() {
+            assert!(outboxed(&mut conn, key).await);
+        }
     }
 
     async fn present(conn: &mut diesel_async::AsyncPgConnection, id: &str) -> bool {
@@ -714,10 +934,11 @@ mod tests {
 
         let scope = "cache-test";
         let id = public_id(scope, &source);
-        let legacy = object_key(scope, &id, "image/gif");
-        commit(&id, &legacy, "image/gif", 1, (scope, &source, None))
-            .await
-            .unwrap();
+        let mut legacy = fixture(scope, 1, None);
+        legacy.mime = "image/gif".into();
+        legacy.viewer.key = format!("{PUBLIC_PREFIX}{id}/{}.gif", Uuid::new_v4().simple());
+        stage(&legacy).await.unwrap();
+        commit(&id, &legacy, (scope, &source, None)).await.unwrap();
         let mut conn = db::connection().await.unwrap();
         assert!(fresh_ids(&mut conn, &[&id]).await.unwrap().is_empty());
         drop(conn);
@@ -731,12 +952,16 @@ mod tests {
         let entry = get_or_fill(scope, &source, fill(png)).await.unwrap();
         assert_eq!(entry.mime, "image/webp");
         let mut conn = db::connection().await.unwrap();
-        assert!(outboxed(&mut conn, &legacy).await);
+        assert!(outboxed(&mut conn, &legacy.viewer.key).await);
         assert!(fresh_ids(&mut conn, &[&id]).await.unwrap().contains(&id));
         drop(conn);
-        assert!(entry.key.starts_with("remote-cache/public/"));
+        assert!(entry.viewer.key.starts_with("remote-cache/public/"));
         assert_eq!(
-            media::storage().read(&entry.key).await.unwrap().to_vec(),
+            media::storage()
+                .read(&entry.viewer.key)
+                .await
+                .unwrap()
+                .to_vec(),
             expected
         );
 
@@ -767,6 +992,8 @@ mod tests {
             );
             let reused = entry.respond(&conditional).await.unwrap();
             assert_eq!(reused.status(), StatusCode::NOT_MODIFIED);
+            let preview = entry.respond_preview(&conditional).await.unwrap();
+            assert_eq!(preview.status(), StatusCode::NOT_MODIFIED);
         } else {
             let canonical = entry.respond(&HeaderMap::new()).await.unwrap();
             assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
@@ -774,6 +1001,8 @@ mod tests {
             assert!(!location.contains('?'), "{location}");
             assert!(location.starts_with(public_base.trim_end_matches('/')));
             assert_eq!(canonical.headers()[header::LOCATION], location);
+            let preview = entry.respond_preview(&HeaderMap::new()).await.unwrap();
+            assert_eq!(preview.headers()[header::LOCATION], location);
             assert_eq!(download.headers()[header::LOCATION], location);
             assert_eq!(
                 response.headers()[header::CACHE_CONTROL],
@@ -803,7 +1032,7 @@ mod tests {
             .await
             .unwrap();
         let reused = get_or_fill(scope, &source, poisoned()).await.unwrap();
-        assert_eq!(reused.key, entry.key);
+        assert_eq!(reused.viewer.key, entry.viewer.key);
 
         diesel::update(remote_cache::table.find(&id))
             .set((
@@ -818,15 +1047,15 @@ mod tests {
 
         cleanup().await.unwrap();
         assert!(!present(&mut conn, &id).await);
-        assert!(outboxed(&mut conn, &entry.key).await);
+        assert!(outboxed(&mut conn, &entry.viewer.key).await);
         assert!(!outboxed(&mut conn, &keep).await);
-        diesel::update(emoji_object_cleanup::table.find(&entry.key))
+        diesel::update(emoji_object_cleanup::table.find(&entry.viewer.key))
             .set(emoji_object_cleanup::remove_after.eq(now.into_sql::<Timestamptz>() - 1.minute()))
             .execute(&mut conn)
             .await
             .unwrap();
         super::super::emojis::cleanup_objects().await.unwrap();
-        assert!(!media::storage().exists(&entry.key).await.unwrap());
+        assert!(!media::storage().exists(&entry.viewer.key).await.unwrap());
         assert!(media::storage().exists(&keep).await.unwrap());
         media::storage().delete(&keep).await.unwrap();
     }

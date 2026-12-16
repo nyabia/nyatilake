@@ -131,6 +131,10 @@ pub fn launch() {
             )
             .route("/remote-media/{id}", get(federation::attachments::serve))
             .route(
+                "/remote-media/{id}/preview",
+                get(federation::attachments::serve_preview),
+            )
+            .route(
                 "/remote-media/{id}/download",
                 get(federation::attachments::serve_download),
             )

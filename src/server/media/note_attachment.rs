@@ -1,24 +1,22 @@
 //! Two-spec image processing for note attachments. Standard uploads keep the
 //! existing long-edge limit; the higher-quality viewer is a per-image opt-in.
-//! Both paths sanitize (decode and re-encode, EXIF orientation applied, source
-//! metadata dropped), never upscale, and share the timeline preview spec.
-//! Video, audio, remote media and emoji keep their own pipelines.
+//! Local and remote note images are decoded and re-encoded without source
+//! metadata, never upscaled, and share the timeline preview spec.
 
 pub(in crate::server) mod animated_webp;
 
 use super::super::auth;
+use super::{image_limits, Upload, MAX_IMAGE_SIDE, MAX_STILL_IMAGE_PIXELS};
 use dioxus::prelude::ServerFnError;
 use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader};
 use std::io::Cursor;
 
 /// Absolute input decode bound: larger still images are rejected before the
 /// full decode rather than shrunk, so one file cannot allocate unbounded.
-const ABSOLUTE_DECODE_PIXELS: u64 = 64_000_000;
-const ABSOLUTE_DECODE_SIDE: u32 = 16_384;
-const ABSOLUTE_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
+const LOCAL_DECODE_PIXELS: u64 = 64_000_000;
+const LOCAL_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
 
-/// High-quality viewer pixel cap.
-const HQ_MAX_PIXELS: u64 = 32_000_000;
+const VIEWER_MAX_PIXELS: u64 = 32_000_000;
 const ENCODE_ATTEMPTS: usize = 10;
 const ANIMATION_ATTEMPTS: usize = 6;
 const SHRINK_NUM: u32 = 3;
@@ -53,9 +51,41 @@ pub(in crate::server) struct ProcessedNoteAttachment {
 
 struct ViewerLimits {
     edge: u32,
-    pixels: u64,
     bytes: usize,
     lossy_quality: Option<f32>,
+}
+
+impl ViewerLimits {
+    fn standard(edge: u32, bytes: usize) -> Self {
+        Self {
+            edge,
+            bytes,
+            lossy_quality: Some(STANDARD_QUALITY),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ImageSource {
+    Local,
+    Peer,
+}
+
+impl ImageSource {
+    fn decode_limits(self) -> image::Limits {
+        let mut limits = image_limits();
+        if matches!(self, Self::Local) {
+            limits.max_alloc = Some(LOCAL_DECODE_ALLOC);
+        }
+        limits
+    }
+
+    fn max_still_pixels(self) -> u64 {
+        match self {
+            Self::Local => LOCAL_DECODE_PIXELS,
+            Self::Peer => MAX_STILL_IMAGE_PIXELS,
+        }
+    }
 }
 
 pub(in crate::server) fn process_note_attachment(
@@ -85,6 +115,47 @@ pub(in crate::server) fn process_note_attachment(
     }
     let format = image::guess_format(head)
         .map_err(|_| auth::error(400, "지원하는 이미지·동영상·오디오 파일을 선택해 주세요."))?;
+
+    process_image(
+        &bytes,
+        format,
+        viewer_limits(quality, input_cap),
+        config.note_attachment_preview_edge,
+        config.note_attachment_preview_max_bytes as usize,
+        ImageSource::Local,
+        false,
+    )
+}
+
+pub(in crate::server) fn process_peer_image(
+    bytes: &[u8],
+    format: ImageFormat,
+    must_animate: bool,
+    max_edge: u32,
+    byte_cap: usize,
+    preview_edge: u32,
+    preview_bytes: usize,
+) -> Result<ProcessedNoteAttachment, ServerFnError> {
+    process_image(
+        bytes,
+        format,
+        ViewerLimits::standard(max_edge, byte_cap),
+        preview_edge,
+        preview_bytes,
+        ImageSource::Peer,
+        must_animate,
+    )
+}
+
+fn process_image(
+    bytes: &[u8],
+    format: ImageFormat,
+    limits: ViewerLimits,
+    preview_edge: u32,
+    preview_bytes: usize,
+    source: ImageSource,
+    must_animate: bool,
+) -> Result<ProcessedNoteAttachment, ServerFnError> {
     if !matches!(
         format,
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif
@@ -95,42 +166,50 @@ pub(in crate::server) fn process_note_attachment(
         ));
     }
 
-    let limits = viewer_limits(quality, input_cap);
-    // The preview never exceeds the viewer's own long edge, so a deployment
-    // that lowered MEDIA_MAX_DIMENSION cannot produce a larger preview.
-    let preview_edge = config.note_attachment_preview_edge.min(limits.edge);
-    let preview_bytes = config.note_attachment_preview_max_bytes as usize;
-
-    if let Some(frame) = animated_webp::first_frame(&bytes, format)? {
-        return animation(&bytes, format, &frame, &limits, preview_edge, preview_bytes);
+    let preview_edge = preview_edge.min(limits.edge);
+    let bounds = source.decode_limits();
+    let animated = match source {
+        ImageSource::Local => {
+            animated_webp::encode_capped(bytes, format, bounds.clone(), limits.edge, limits.bytes)
+        }
+        ImageSource::Peer => {
+            animated_webp::encode(bytes, format, bounds.clone(), limits.edge, limits.bytes)
+        }
+    };
+    if let Some(upload) = animated.map_err(animation_error)? {
+        let first = matches!(source, ImageSource::Local)
+            .then(|| animated_webp::first_frame(bytes, format, bounds.clone()))
+            .transpose()
+            .map_err(animation_error)?;
+        return animation(upload, first.as_ref(), preview_edge, preview_bytes, bounds);
     }
-    still(&bytes, format, &limits, preview_edge, preview_bytes)
+    if must_animate {
+        return Err(invalid());
+    }
+
+    let image = decode_still(bytes, format, source, bounds)?;
+    still(&image, &limits, preview_edge, preview_bytes, source)
 }
 
 fn viewer_limits(quality: NoteAttachmentQuality, input_cap: usize) -> ViewerLimits {
     let config = super::super::config();
     match quality {
-        NoteAttachmentQuality::Standard => ViewerLimits {
-            edge: config.media_max_dimension,
-            pixels: HQ_MAX_PIXELS,
-            bytes: input_cap,
-            lossy_quality: Some(STANDARD_QUALITY),
-        },
+        NoteAttachmentQuality::Standard => {
+            ViewerLimits::standard(config.media_max_dimension, input_cap)
+        }
         NoteAttachmentQuality::High => ViewerLimits {
             edge: config.note_attachment_hq_max_edge,
-            pixels: HQ_MAX_PIXELS,
             bytes: (config.note_attachment_hq_max_bytes as usize).min(input_cap),
             lossy_quality: None,
         },
     }
 }
 
-fn decode_limits() -> image::Limits {
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(ABSOLUTE_DECODE_SIDE);
-    limits.max_image_height = Some(ABSOLUTE_DECODE_SIDE);
-    limits.max_alloc = Some(ABSOLUTE_DECODE_ALLOC);
-    limits
+fn animation_error(error: animated_webp::Error) -> ServerFnError {
+    match error {
+        animated_webp::Error::Invalid => invalid(),
+        animated_webp::Error::Bounds | animated_webp::Error::Output => too_large(),
+    }
 }
 
 fn invalid() -> ServerFnError {
@@ -143,43 +222,52 @@ fn too_large() -> ServerFnError {
 
 /// Header-only probe: reject inputs over the absolute decode bound before
 /// allocating a full pixel buffer.
-fn check_bounds(width: u32, height: u32) -> Result<(), ServerFnError> {
+fn check_bounds(width: u32, height: u32, source: ImageSource) -> Result<(), ServerFnError> {
     if width == 0 || height == 0 {
         return Err(invalid());
     }
-    if width > ABSOLUTE_DECODE_SIDE
-        || height > ABSOLUTE_DECODE_SIDE
-        || u64::from(width) * u64::from(height) > ABSOLUTE_DECODE_PIXELS
+    if width > MAX_IMAGE_SIDE
+        || height > MAX_IMAGE_SIDE
+        || u64::from(width) * u64::from(height) > source.max_still_pixels()
     {
         return Err(too_large());
     }
     Ok(())
 }
 
-fn still(
+fn decode_still(
     bytes: &[u8],
     format: ImageFormat,
-    limits: &ViewerLimits,
-    preview_edge: u32,
-    preview_bytes: usize,
-) -> Result<ProcessedNoteAttachment, ServerFnError> {
+    source: ImageSource,
+    bounds: image::Limits,
+) -> Result<DynamicImage, ServerFnError> {
+    let max_alloc = bounds.max_alloc;
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(decode_limits());
+    reader.limits(bounds);
     let mut decoder = reader.into_decoder().map_err(|_| invalid())?;
-    decoder.set_limits(decode_limits()).map_err(|_| invalid())?;
     let (width, height) = decoder.dimensions();
-    check_bounds(width, height)?;
+    check_bounds(width, height, source)?;
+    if max_alloc.is_some_and(|cap| decoder.total_bytes() > cap) {
+        return Err(too_large());
+    }
 
     let orientation = decoder.orientation().map_err(|_| invalid())?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| invalid())?;
-    // Apply EXIF orientation, then encode fresh WebP so the source metadata
-    // (including the orientation tag) never reaches a browser.
     image.apply_orientation(orientation);
+    Ok(image)
+}
 
+fn still(
+    image: &DynamicImage,
+    limits: &ViewerLimits,
+    preview_edge: u32,
+    preview_bytes: usize,
+    source: ImageSource,
+) -> Result<ProcessedNoteAttachment, ServerFnError> {
     let (viewer_bytes, viewer_w, viewer_h) = encode_capped(
-        &image,
+        image,
         limits.edge,
-        limits.pixels,
+        VIEWER_MAX_PIXELS,
         limits.bytes,
         limits.lossy_quality,
     )?;
@@ -196,7 +284,7 @@ fn still(
         None
     } else {
         let (bytes, width, height) = encode_capped(
-            &image,
+            image,
             preview_edge,
             u64::MAX,
             preview_bytes,
@@ -212,54 +300,58 @@ fn still(
     Ok(ProcessedNoteAttachment {
         viewer,
         preview,
-        blurhash: encode_blurhash(&image),
+        blurhash: match source {
+            ImageSource::Local => encode_blurhash(image),
+            ImageSource::Peer => None,
+        },
     })
 }
 
 fn animation(
-    bytes: &[u8],
-    format: ImageFormat,
-    frame: &DynamicImage,
-    limits: &ViewerLimits,
+    upload: Upload,
+    first_frame: Option<&DynamicImage>,
     preview_edge: u32,
     preview_bytes: usize,
+    bounds: image::Limits,
 ) -> Result<ProcessedNoteAttachment, ServerFnError> {
-    let upload = animated_webp::sanitize(bytes, format, limits)?;
-    let preview = if upload.bytes.len() <= preview_bytes
-        && upload
-            .dimensions
-            .is_some_and(|(w, h)| w.max(h) <= preview_edge)
-    {
+    let (w, h) = upload.dimensions.ok_or_else(invalid)?;
+    let preview = if upload.bytes.len() <= preview_bytes && w.max(h) <= preview_edge {
         None
     } else {
-        let (w, h) = upload.dimensions.ok_or_else(invalid)?;
-        let preview_limits = ViewerLimits {
-            edge: preview_edge.min(w.max(h)),
-            pixels: limits.pixels,
-            bytes: preview_bytes,
-            lossy_quality: None,
-        };
-        let animated = animated_webp::sanitize(&upload.bytes, ImageFormat::WebP, &preview_limits);
-        Some(if let Ok(rendered) = animated {
-            AttachmentRendition {
+        let edge = preview_edge.min(w.max(h));
+        let preview = match animated_webp::encode_capped(
+            &upload.bytes,
+            ImageFormat::WebP,
+            bounds.clone(),
+            edge,
+            preview_bytes,
+        ) {
+            Ok(Some(rendered)) => AttachmentRendition {
                 bytes: rendered.bytes,
                 mime: rendered.mime,
                 dimensions: rendered.dimensions,
+            },
+            Err(animated_webp::Error::Output) => {
+                let decoded;
+                let frame = if let Some(frame) = first_frame {
+                    frame
+                } else {
+                    decoded = animated_webp::first_frame(&upload.bytes, ImageFormat::WebP, bounds)
+                        .map_err(animation_error)?;
+                    &decoded
+                };
+                let (bytes, w, h) =
+                    encode_capped(frame, edge, u64::MAX, preview_bytes, Some(PREVIEW_QUALITY))?;
+                AttachmentRendition {
+                    bytes,
+                    mime: "image/webp",
+                    dimensions: Some((w, h)),
+                }
             }
-        } else {
-            let (bytes, w, h) = encode_capped(
-                frame,
-                preview_edge,
-                u64::MAX,
-                preview_bytes,
-                Some(PREVIEW_QUALITY),
-            )?;
-            AttachmentRendition {
-                bytes,
-                mime: "image/webp",
-                dimensions: Some((w, h)),
-            }
-        })
+            Ok(None) => return Err(invalid()),
+            Err(error) => return Err(animation_error(error)),
+        };
+        Some(preview)
     };
     Ok(ProcessedNoteAttachment {
         viewer: AttachmentRendition {
@@ -268,7 +360,7 @@ fn animation(
             dimensions: upload.dimensions,
         },
         preview,
-        blurhash: encode_blurhash(frame),
+        blurhash: first_frame.and_then(encode_blurhash),
     })
 }
 
@@ -670,14 +762,15 @@ mod tests {
         config();
         // A 1x1 PNG is valid; a header-declared size over the side bound is
         // rejected by the dimension check rather than allocated.
-        assert!(check_bounds(1, 1).is_ok());
-        assert_eq!(code(&check_bounds(0, 10).unwrap_err()), 400);
-        assert_eq!(
-            code(&check_bounds(ABSOLUTE_DECODE_SIDE + 1, 1).unwrap_err()),
-            413
-        );
-        assert_eq!(code(&check_bounds(10_000, 10_000).unwrap_err()), 413);
-        assert!(check_bounds(8_000, 8_000).is_ok());
+        let local = |w, h| check_bounds(w, h, ImageSource::Local);
+        let peer = |w, h| check_bounds(w, h, ImageSource::Peer);
+        assert!(local(1, 1).is_ok());
+        assert_eq!(code(&local(0, 10).unwrap_err()), 400);
+        assert_eq!(code(&local(MAX_IMAGE_SIDE + 1, 1).unwrap_err()), 413);
+        assert_eq!(code(&local(10_000, 10_000).unwrap_err()), 413);
+        assert!(local(8_000, 8_000).is_ok());
+        assert!(peer(8_000, 4_000).is_ok());
+        assert_eq!(code(&peer(8_000, 4_001).unwrap_err()), 413);
     }
 
     #[test]
