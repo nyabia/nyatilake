@@ -33,9 +33,39 @@ dc up -d --wait
 
 이미지에는 같은 빌드에서 나온 최적화 서버와 브라우저 자산이 들어간다. 첫 빌드는 Rust·Dioxus와 의존성을 내려받아 두 대상을 컴파일한다. 자원이 작은 운영 호스트에는 같은 CPU 아키텍처의 빌드 호스트에서 만든 이미지를 옮겨도 된다. 호스트 포트가 사용 중이면 `.env.river`에서 `RIVER_PORT`를 바꾸고 프록시 대상에도 반영한다. 비밀번호 파일은 처음 한 번 생성하고 볼륨과 함께 보관한다. PostgreSQL 최초 초기화에서 만든 앱 계정은 이 DB를 소유한다. 기본 Silo 구성의 앱은 `nyatilake` 버킷 하나를 사용한다.
 
-PostgreSQL 연결 풀의 기본 상한은 앱 프로세스당 8개다. 시험용 Compose에서는 `.env.river`에 `RIVER_DB_POOL_SIZE`를 1~30 사이로 지정하고 `dc up -d --wait`로 적용한다. 직접 실행할 때는 `DB_POOL_SIZE` 또는 `--db-pool-size`를 쓴다. `all`은 웹과 워커가 한 풀을 공유하지만 별도 `web`·`worker` 프로세스는 각각 풀을 쓴다. 복제본과 DB를 사용하는 CLI의 연결 수를 합산하고 마이그레이션용 연결과 다른 DB 클라이언트가 쓸 여유도 남긴다.
+### 자원 예산
 
-외부 S3/R2를 쓸 때는 하나의 `RIVER_S3_BUCKET`과 `RIVER_S3_REGION`(R2: `auto`), `RIVER_S3_ENDPOINT`, `RIVER_S3_ACCESS_KEY_ID`, `RIVER_S3_SECRET_ACCESS_KEY`를 설정한다. `RIVER_S3_ENDPOINT`는 앱의 읽기·쓰기용이다. 브라우저용 `RIVER_S3_PUBLIC_BASE_URL`은 서버의 `S3_PUBLIC_BASE_URL`에 전달된다.
+아래는 현재 소스 기준이다. 위의 구버전 이미지에는 새 설정이 적용되지 않는다. 직접 실행하면 표의 환경변수를 쓰고, Compose에서는 `.env.river`에 `RIVER_`를 붙여 지정한 뒤 `dc up -d --wait`로 적용한다. 설정이 없으면 기본값을 쓴다.
+
+| 환경변수 | 기본값 | 적용 범위 |
+|---|---:|---|
+| `DB_POOL_SIZE` | 8 | 프로세스당 PostgreSQL 연결 상한. 1 이상, PostgreSQL 18의 전체 백엔드 표현 한도 262,143 이하. 실제로는 DB의 `max_connections`와 남은 슬롯에 맞춘다. |
+| `MEDIA_CONCURRENCY` | 2 | 프로세스당 업로드와 원격 캐시 채우기에 각각 적용한다. 레거시 이모지 변환도 별도 슬롯을 쓴다. |
+| `FEDERATION_INBOX_CONCURRENCY` | 16 | 웹 프로세스당 연합 수신. 서명 확인 뒤 발신 서버별로 이 값의 1/4까지 허용한다(내림, 최소 1). |
+| `FEDERATION_DELIVERY_CONCURRENCY` | 4 | 워커 프로세스당 연합 HTTP 발송. 공유 소비자의 미확인 한도와 목적지별 혼잡 제어도 적용된다. |
+| `OUTBOX_LIMIT` | 10000 | 미발행 이벤트와 미완료 연합 발송의 적체를 각각 검사하는 DB 기준값. |
+| `REMOTE_CACHE_MAX_BYTES` | 536870912 | 사이트 아이콘을 제외한 원격 캐시의 실제 파일 크기 합계(512 MiB). |
+| `REMOTE_CACHE_MAX_OBJECTS` | 16384 | 같은 캐시의 파일 수. 별도 미리보기도 포함하므로 최소 2. |
+| `REMOTE_SITE_ICON_LIMIT` | 64 | 별도 사이트 아이콘 캐시의 개수. 용량은 개수 × 32 KiB. |
+| `REMOTE_CACHE_DAYS` | 7 | 새로 저장하는 사본의 유효 일수(1~65,535). 기존 사본은 저장 당시의 만료 시각을 유지한다. |
+| `LINK_CARD_CACHE_ENTRIES` | 1024 | DB 공유 링크 카드 수. 0이면 새 외부 수집을 끈다. |
+
+작업 수와 예산은 별도 표시가 없으면 양의 정수다. 캐시와 대기열 설정은 같은 DB를 쓰는 모든 프로세스에서 맞춘다. `all`은 웹과 워커가 한 풀을 공유한다. 웹과 워커를 나누면 각 풀의 상한에 복제본 수를 곱해 합산하고 CLI·마이그레이션·관리 접속 여유를 남긴다.
+
+개인 서버에서 메모리가 빠듯하면 `RIVER_MEDIA_CONCURRENCY=1`, `RIVER_FEDERATION_INBOX_CONCURRENCY=4`, `RIVER_FEDERATION_DELIVERY_CONCURRENCY=1`, `RIVER_DB_POOL_SIZE=4`부터 시험한다. 링크 미리보기가 필요 없다면 `RIVER_LINK_CARD_CACHE_ENTRIES=0`으로 둔다. 캐시 상한만 줄이면 같은 파일을 더 자주 내려받아 변환하고 S3에 쓸 수 있다. 저장량과 요청 비용을 함께 본다.
+
+회원 수만으로 동시 작업 수를 정하지 않는다. [작업 모니터링](queue-monitoring.md)에서 가장 오래된 대기 시간, 재시도, DB 풀 대기를 비교한다. DB가 이미 밀리면 워커만 늘리지 않는다. 새 JetStream 소비자 `deliveries`는 기본 미확인 한도가 전체 16건이다. 더 높은 병렬성이 필요하면 브로커의 `max_ack_pending`도 맞춘다. 앱은 기존 스트림·소비자의 용량을 덮어쓰지 않는다.
+
+### 외부 S3/R2만 사용하기
+
+새 인스턴스에 `RIVER_S3_BUCKET`, `RIVER_S3_REGION`(R2: `auto`), `RIVER_S3_ENDPOINT`, `RIVER_S3_ACCESS_KEY_ID`, `RIVER_S3_SECRET_ACCESS_KEY`를 지정한다. 기본 파일을 먼저 해석하므로 위에서 만든 Silo용 비밀번호 변수도 그대로 둔다. 첫 기동 전부터 다음 [Compose 오버레이](../deploy/compose.external-s3.yaml)를 함께 쓰면 Silo와 버킷 초기화 컨테이너를 띄우지 않는다. `!reset`을 지원하는 Compose v2가 필요하다.
+
+```bash
+dc() { docker compose --env-file .env.river -f deploy/compose.yaml -f deploy/compose.external-s3.yaml "$@"; }
+dc config --services  # app, postgres, nats
+```
+
+`RIVER_S3_ENDPOINT`는 앱의 읽기·쓰기용이다. 브라우저용 `RIVER_S3_PUBLIC_BASE_URL`은 서버의 `S3_PUBLIC_BASE_URL`에 전달된다. 기존 서버의 객체 이관이나 이미 실행 중인 Silo 중지는 자동으로 수행하지 않는다.
 
 ### 이메일 연동
 

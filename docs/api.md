@@ -112,7 +112,7 @@
 | 첨부 다운로드 | `Attachment.download_url`, `GET /media/{id}/download`, `GET /remote-media/{id}/download` | 프록시에서는 `Content-Disposition: attachment`로 전달한다. 직접 제공에서는 객체 URL을 사용하며 응답 헤더는 저장소나 CDN이 정한다. 업로드 당시 파일 이름은 보관하지 않는다. |
 | 첨부 크기 | `Attachment.size_bytes` | `url`로 받는 뷰어 파일의 바이트 수다. 계정 저장 용량은 여기에 별도로 저장한 미리보기의 바이트 수도 더한다. 크기를 모르는 원격 첨부에는 값이 없을 수 있다. |
 | 민감 첨부의 색 미리보기 | `Attachment.blurhash` | 선택적 BlurHash 문자열이다. `sensitive`가 참이면 사용자가 열기 전까지 `url`·`preview_url`을 요청하지 않고 이 값으로만 그린다. 해시가 없거나 유효하지 않으면 중립색을 쓴다. |
-| 수신한 원격 첨부 | `GET /remote-media/{id}` | 원본을 최대 40 MiB까지 가져와 검증한 사본을 제공한다. 팔로워 한정·지정 공개 첨부도 같은 캐시를 사용한다. |
+| 수신한 원격 첨부 | `GET /remote-media/{id}` | 원본을 최대 40 MiB까지 가져와 검증한 사본을 제공한다. 팔로워 한정·지정 공개 첨부도 같은 캐시를 사용한다. 새로 만든 뷰어와 별도 미리보기의 합계만으로 [캐시 용량](trial-instance.md#자원-예산)을 넘으면 뷰어·미리보기·다운로드 모두 `413`을 반환한다. |
 | 기존 연합 첨부 주소 | `GET /ap/media/{id}` | `/media/{id}`와 같은 응답이다. 예전 `recipient`와 `proof`는 읽지 않는다. |
 | 프로필 사진·배너 | `POST /api/settings/profile-media`, `GET /avatar/@사용자` | 로그인한 사용자가 자신의 업로드 ID를 `slot`(avatar 또는 banner)과 `media_id`로 지정한다. null로 제거한다. 아바타는 로컬 전체 핸들로도 조회할 수 있다. 기본 아바타 계정은 `/identicon/계정@호스트`에서 PNG를 제공한다. |
 | 새 글의 기본 공개 범위 | `GET /api/settings/preferences`, `POST /api/settings/default-visibility` | 로그인한 로컬 계정의 개인 설정이다. `default_visibility`는 `public`, `home`, `followers`, `specified` 중 하나이며 `null`로 보내면 마지막 사용 모드로 되돌린다. 읽을 때 필드가 없어도 마지막 사용으로 해석한다. `expected_account_id`를 보냈는데 현재 로그인한 계정과 다르면 `412`다. 저장 응답은 `GET /api/settings`와 같은 전체 설정이다. 이 값은 새 작성창의 기본 선택이지 다른 클라이언트가 보내는 글의 공개 범위를 덮어쓰는 서버 정책이 아니다. |
