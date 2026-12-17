@@ -2,7 +2,7 @@ FROM ubuntu:26.04 AS toolchain
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates curl git libpq-dev libssl-dev pkg-config \
+        brotli build-essential ca-certificates curl git libpq-dev libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PATH="/root/.cargo/bin:${PATH}"
@@ -36,6 +36,10 @@ RUN host="$(rustc -vV | sed -n 's/^host: //p')" \
     && dx build --release --platform web \
         @client --wasm-split --cargo-args=--locked \
         @server --server --target "$host" --no-default-features --features server --cargo-args=--locked
+
+RUN find target/dx/nyatilake/release/web/public -type f \
+    \( -name '*.wasm' -o -name '*.js' -o -name '*.css' \) \
+    -exec brotli --quality=5 --keep --force {} +
 
 FROM ubuntu:26.04 AS runtime
 

@@ -259,6 +259,34 @@ def check_invitation(call, session, origin, token, timeout):
     return missing
 
 
+def check_brotli(call, session, origin, timeout):
+    asset = call(session + "/execute/sync", {"script": r"""
+        return performance.getEntriesByType('resource')
+            .map(entry => new URL(entry.name))
+            .find(url => url.origin === location.origin &&
+                /\/nyatilake_bg(?:[-.]|$).*wasm$/.test(url.pathname))?.pathname;
+    """, "args": []})
+    if not asset:
+        return ["초기 WASM 주소"]
+    opener = build_opener(ProxyHandler({}))
+    variants = []
+    for encoding in ("br", "identity"):
+        req = Request(origin + asset, headers={"Accept-Encoding": encoding}, method="HEAD")
+        with opener.open(req, timeout=timeout) as response:
+            headers = response.headers
+            vary = {value.strip().lower() for field in headers.get_all("Vary", [])
+                    for value in field.split(",")}
+            variants.append((headers.get("Content-Encoding"), headers.get("Content-Type"),
+                             int(headers.get("Content-Length", "0")), vary))
+    compressed, original = variants
+    if (compressed[0] != "br" or original[0] not in (None, "identity")
+            or compressed[1] != "application/wasm" or original[1] != "application/wasm"
+            or not 0 < compressed[2] < original[2]
+            or any("accept-encoding" not in variant[3] for variant in variants)):
+        return ["초기 WASM의 Brotli/identity 응답 또는 Vary"]
+    print(f"초기 WASM {original[2]:,} → {compressed[2]:,} bytes", flush=True)
+    return []
+
 def run(args):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -298,9 +326,11 @@ def run(args):
                 private = route in private_routes
                 expected = args.origin + "/" if private else None
                 missing = check_route(call, session, args.origin + route, args.timeout, expected_url=expected)
+                if route == "/login" and args.require_brotli and not missing:
+                    missing = check_brotli(call, session, args.origin, args.timeout)
                 if not missing and not private:
                     missing = check_transition(call, session, route, args.timeout)
-            except (OSError, RuntimeError) as err:
+            except (OSError, RuntimeError, ValueError) as err:
                 missing = [str(err)]
             print(f"{route}  " + ("실패 — " + ", ".join(missing) if missing else "통과"), flush=True)
             failed |= bool(missing)
@@ -339,6 +369,7 @@ if __name__ == "__main__":
     parser.add_argument("--geckodriver", default="geckodriver", help="geckodriver 실행 파일 경로")
     parser.add_argument("--firefox", help="Firefox 실행 파일 경로")
     parser.add_argument("--timeout", type=int, default=15, metavar="초", help="경로별 대기 시간 (기본 15초)")
+    parser.add_argument("--require-brotli", action="store_true", help="초기 WASM Brotli 및 identity 제공 확인")
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("--timeout은 1초 이상이어야 합니다.")

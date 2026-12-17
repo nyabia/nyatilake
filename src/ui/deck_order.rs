@@ -447,6 +447,7 @@ fn WidgetColumn(
     retry_widgets: Callback<()>,
     #[props(default = true)] shown: bool,
     settings: Option<Element>,
+    #[props(default = VNode::empty())] create_action: Element,
     children: Element,
 ) -> Element {
     let DeckSession {
@@ -518,6 +519,7 @@ fn WidgetColumn(
                     onclick: move |_| open.call(false), Menu {}
                 }
                 {settings}
+                {create_action}
             }
         }
         div { class: body_class,
@@ -546,15 +548,37 @@ pub(super) fn SingleWidgets(shown: bool) -> Element {
             _ => None,
         });
     let has_groups = !names.is_empty();
+    let single_mobile = (use_context::<MobileColumns>().narrow)() == Some(true) && names.len() == 1;
     let can_add = saved
         .as_ref()
         .is_some_and(|saved| cells(&saved.layout).count() < DeckLayout::MAX_CELLS);
     let (widgets, retry_widgets) = use_widgets(viewer, shown);
+
     let new_id = sync.widget_drafts.new_id.read();
     let mut restore_create = use_signal(|| false);
     if !shown {
         return VNode::empty();
     }
+
+    let create_action = rsx! {
+        if can_add {
+            button { class: if single_mobile { "icon-button deck-widget-create" } else { "button button-small deck-widget-create" }, r#type: "button", disabled: !sync.editable(),
+                title: Message::DeckWidgetCreate.text(), aria_label: Message::DeckWidgetCreate.text(),
+                onmounted: move |event| {
+                    if *restore_create.peek() {
+                        restore_create.set(false);
+                        focus_field(event);
+                    }
+                },
+                onclick: move |_| {
+                    restore_create.set(true);
+                    sync.widget_drafts.start();
+                },
+                Plus {}
+                if !single_mobile { {Message::DeckWidgetCreate.text()} }
+            }
+        }
+    };
 
     rsx! {
         section { class: "feed-column single-widget-panel",
@@ -565,22 +589,10 @@ pub(super) fn SingleWidgets(shown: bool) -> Element {
                     TransferStatus { origin: PublicationOrigin::Page(Route::Widgets {}) }
                 }
             } else {
-                header { class: "column-heading single-widget-heading",
-                    h2 { LayoutGrid {} {Message::DeckWidget.text()} }
-                    if can_add {
-                        button { class: "button button-small deck-widget-create", r#type: "button", disabled: !sync.editable(),
-                            onmounted: move |event| {
-                                if *restore_create.peek() {
-                                    restore_create.set(false);
-                                    focus_field(event);
-                                }
-                            },
-                            onclick: move |_| {
-                                restore_create.set(true);
-                                sync.widget_drafts.start();
-                            },
-                            Plus {} {Message::DeckWidgetCreate.text()}
-                        }
+                if !single_mobile {
+                    header { class: "column-heading single-widget-heading",
+                        h2 { LayoutGrid {} {Message::DeckWidget.text()} }
+                        {create_action.clone()}
                     }
                 }
                 SyncNotice { sync, retry }
@@ -600,6 +612,7 @@ pub(super) fn SingleWidgets(shown: bool) -> Element {
                                 WidgetColumn {
                                     id: id.clone(), name: names[id].clone(), info_label: names[id].clone(),
                                     ids: ids.clone(), body_class: "single-widget-content", widgets: widgets.clone(), retry_widgets,
+                                    create_action: if single_mobile { create_action.clone() } else { VNode::empty() },
                                     children: rsx! {},
                                 }
                             }

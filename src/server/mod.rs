@@ -294,7 +294,12 @@ async fn request_limits(
     mut request: dioxus::server::axum::extract::Request,
     next: dioxus::server::axum::middleware::Next,
 ) -> dioxus::server::axum::response::Response {
-    let unversioned_asset = request.uri().path().starts_with("/wasm/");
+    let path = request.uri().path();
+    let unversioned_asset = path.starts_with("/wasm/");
+    let compressible_asset = (path.starts_with("/assets/") || unversioned_asset)
+        && [".wasm", ".js", ".css"]
+            .iter()
+            .any(|suffix| path.ends_with(suffix));
     let limit = request_limit(request.uri().path());
     dioxus::server::axum::extract::DefaultBodyLimit::max(limit).apply(&mut request);
     // FileStream's upstream extractor logs Request at INFO, including header Debug values.
@@ -302,6 +307,12 @@ async fn request_limits(
         value.set_sensitive(true);
     }
     let mut response = next.run(request).await;
+    if compressible_asset {
+        response.headers_mut().append(
+            dioxus::server::axum::http::header::VARY,
+            dioxus::server::axum::http::HeaderValue::from_static("Accept-Encoding"),
+        );
+    }
     if unversioned_asset {
         // Dioxus entry WASM/JS URLs stay the same across builds, so clients
         // must revalidate them after a rebuild.
