@@ -8,6 +8,8 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
 from http.client import HTTPConnection, HTTPSConnection
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -29,12 +31,12 @@ def loopback_origin(value):
 def webdriver(port):
     opener = build_opener(ProxyHandler({}))
 
-    def call(path, data=None, method=None):
+    def call(path, data=None, method=None, timeout=35):
         payload = None if data is None else json.dumps(data).encode()
         req = Request(f"http://127.0.0.1:{port}{path}", method=method, data=payload,
                       headers={"Content-Type": "application/json"})
         try:
-            with opener.open(req, timeout=35) as res:
+            with opener.open(req, timeout=timeout) as res:
                 return json.load(res)["value"]
         except HTTPError as exc:
             code = json.load(exc).get("value", {}).get("error", "webdriver error")
@@ -287,35 +289,78 @@ def check_brotli(call, session, origin, timeout):
     print(f"초기 WASM {original[2]:,} → {compressed[2]:,} bytes", flush=True)
     return []
 
+def stop_driver(driver):
+    if driver.poll() is None:
+        driver.terminate()
+        try:
+            driver.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            driver.kill()
+            driver.wait()
+
+
+def start_browser(args):
+    options = {"args": ["-headless"], "prefs": {
+        "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": 9,
+        "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 9,
+        "network.proxy.no_proxies_on": "localhost,127.0.0.1,::1", "network.trr.mode": 5,
+    }}
+    if args.firefox:
+        options["binary"] = args.firefox
+    driver_help = subprocess.check_output(
+        [args.geckodriver, "--help"], text=True, encoding="utf-8", errors="replace", timeout=15)
+    for attempt in (1, 2):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        call = webdriver(port)
+        profile = TemporaryDirectory(prefix="nyatilake-firefox-", dir=Path.home(),
+                                     ignore_cleanup_errors=True)
+        command = [args.geckodriver, "--host", "127.0.0.1", "--port", str(port), "--log", "info"]
+        if "--profile-root" in driver_help:
+            command.extend(["--profile-root", profile.name])
+        driver = None
+        try:
+            with TemporaryFile() as log:
+                driver = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+                try:
+                    print(f"Firefox 시작 시도 {attempt}/2: GeckoDriver 준비 대기", flush=True)
+                    deadline = time.monotonic() + 15
+                    while True:
+                        try:
+                            if call("/status", timeout=2)["ready"]:
+                                break
+                        except OSError:
+                            pass
+                        if driver.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError("GeckoDriver 시작 시간 초과")
+                        time.sleep(.1)
+                    print("Firefox 세션 생성 대기", flush=True)
+                    session = "/session/" + call("/session", {"capabilities": {"alwaysMatch": {
+                        "moz:firefoxOptions": options, "pageLoadStrategy": "eager",
+                        "timeouts": {"pageLoad": args.timeout * 1000,
+                                     "script": (args.timeout + 2) * 1000}}}}, timeout=120)["sessionId"]
+                    print("Firefox 세션 생성 완료", flush=True)
+                    return driver, call, session, profile
+                except (OSError, RuntimeError) as err:
+                    stop_driver(driver)
+                    log.seek(0, os.SEEK_END)
+                    log.seek(max(0, log.tell() - 8192))
+                    print(log.read().decode("utf-8", errors="replace"), flush=True)
+                    print(f"Firefox 시작 실패: {err}", flush=True)
+                    if attempt == 2:
+                        raise
+        except BaseException:
+            if driver:
+                stop_driver(driver)
+            profile.cleanup()
+            raise
+        profile.cleanup()
+
+
 def run(args):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    call = webdriver(port)
-    driver = subprocess.Popen([args.geckodriver, "--host", "127.0.0.1", "--port", str(port)],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    session = None
+    driver, call, session, profile = start_browser(args)
     try:
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                if call("/status")["ready"]:
-                    break
-            except OSError:
-                pass
-            if driver.poll() is not None or time.monotonic() >= deadline:
-                raise RuntimeError("geckodriver를 시작하지 못했습니다.")
-            time.sleep(.1)
-        options = {"args": ["-headless"], "prefs": {
-            "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": 9,
-            "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 9,
-            "network.proxy.no_proxies_on": "localhost,127.0.0.1,::1", "network.trr.mode": 5,
-        }}
-        if args.firefox:
-            options["binary"] = args.firefox
-        session = "/session/" + call("/session", {"capabilities": {"alwaysMatch": {
-            "moz:firefoxOptions": options, "pageLoadStrategy": "eager",
-            "timeouts": {"pageLoad": args.timeout * 1000, "script": (args.timeout + 2) * 1000}}}})["sessionId"]
         failed = False
         private_routes = ("/app", "/app/notifications", "/app/note/guest-check",
                           "/app/profile/guest-check", "/search", "/bookmarks",
@@ -356,11 +401,10 @@ def run(args):
         return int(failed)
     finally:
         try:
-            if session:
-                call(session, method="DELETE")
+            call(session, method="DELETE")
         finally:
-            driver.terminate()
-            driver.wait()
+            stop_driver(driver)
+            profile.cleanup()
 
 
 if __name__ == "__main__":

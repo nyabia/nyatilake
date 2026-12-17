@@ -94,7 +94,17 @@ jobs:
           trap cleanup EXIT
           dc up --no-build --pull missing -d --wait --wait-timeout 180
           curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8080/api/site >/dev/null
-          python3 scripts/check-release-web.py http://127.0.0.1:8080 --geckodriver "$GECKOWEBDRIVER/geckodriver" --require-brotli
+          driver="$GECKOWEBDRIVER/geckodriver"
+          firefox_args=()
+          if [[ -x /snap/bin/geckodriver && -x /snap/firefox/current/usr/lib/firefox/firefox ]]; then
+            driver=/snap/bin/geckodriver
+            firefox_args=(--firefox /snap/firefox/current/usr/lib/firefox/firefox)
+          fi
+          printf "GeckoDriver: %s\n" "$driver"
+          command -v firefox
+          timeout 30s "$driver" --version
+          timeout 30s firefox --version || true
+          python3 scripts/check-release-web.py http://127.0.0.1:8080 --geckodriver "$driver" "${firefox_args[@]}" --require-brotli
       - name: Stage the smoked image by digest only
         id: stage
         env:
