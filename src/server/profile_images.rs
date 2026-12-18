@@ -1,6 +1,6 @@
 use super::{
     accounts::{AccountRow, UserRow},
-    auth, db, media, outbox,
+    auth, db, media, outbox, remote_cache,
     schema::{accounts, media as files, misskey_profile_assets},
 };
 use crate::models::account::{Account, ProfileImage};
@@ -191,6 +191,111 @@ fn default_picture(handle: &str, site_icon: bool) -> Response {
         Ok(()) => (headers, png).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+// Local avatar derivatives are expendable cache entries. The original media row
+// and object stay under the ordinary attachment quota and cleanup contract.
+pub(crate) async fn avatar_thumbnail(Path(id): Path<String>, headers: HeaderMap) -> Response {
+    use media::note_attachment::{AVATAR_THUMBNAIL_BYTES, AVATAR_THUMBNAIL_EDGE};
+
+    let result = async {
+        if !media::valid_media_id(&id) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let mut conn = db::connection()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let row = files::table
+            .find(&id)
+            .filter(exists(
+                accounts::table.filter(accounts::avatar_media_id.eq(files::id.nullable())),
+            ))
+            .select(media::row::MediaRow::as_select())
+            .first::<media::row::MediaRow>(&mut conn)
+            .await
+            .optional()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        drop(conn);
+        if !row.mime_type.starts_with("image/") {
+            return Err(StatusCode::NOT_FOUND);
+        }
+
+        let fits = |width: Option<i32>, height: Option<i32>, size: i64| {
+            width
+                .zip(height)
+                .is_some_and(|(w, h)| w > 0 && h > 0 && w.max(h) as u32 <= AVATAR_THUMBNAIL_EDGE)
+                && size > 0
+                && size <= AVATAR_THUMBNAIL_BYTES as i64
+        };
+        let ready = if fits(row.width, row.height, row.size_bytes) {
+            Some((
+                row.storage_key.as_str(),
+                row.mime_type.as_str(),
+                row.size_bytes,
+            ))
+        } else {
+            row.preview_storage_key
+                .as_deref()
+                .zip(row.preview_size_bytes)
+                .filter(|(_, size)| fits(row.preview_width, row.preview_height, *size))
+                .map(|(key, size)| (key, "image/webp", size))
+        };
+        if let Some((key, mime, size)) = ready {
+            if let Some(response) =
+                media::direct_redirect(key).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            {
+                return Ok(response);
+            }
+            return media::revalidate::stored(key, mime, size as u64, &headers)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
+        }
+
+        let source = format!("{}/{}", row.id, row.storage_key);
+        let cached = remote_cache::get_or_fill("local-avatar-v1", &source, async {
+            let original = derive_avatar(&row.storage_key, row.size_bytes).await;
+            match (
+                original,
+                row.preview_storage_key
+                    .as_deref()
+                    .zip(row.preview_size_bytes),
+            ) {
+                (Ok(upload), _) => Ok(upload),
+                (Err(_), Some((key, size))) => derive_avatar(key, size).await,
+                (Err(status), None) => Err(status),
+            }
+        })
+        .await?;
+        cached.respond(&headers).await
+    }
+    .await;
+    result.into_response()
+}
+
+async fn derive_avatar(key: &str, size: i64) -> Result<media::Upload, StatusCode> {
+    let size = u64::try_from(size).map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    let max = super::federation::network::media::ATTACHMENT_BYTES as u64;
+    if size == 0 || size > max {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    let permit = media::remote_media_permit(std::time::Duration::from_secs(12)).await?;
+    let data = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        media::storage().read_with(key).range(0..size),
+    )
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if data.len() as u64 != size {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    media::process_with_permit(permit, move || {
+        media::note_attachment::avatar_thumbnail(&data.to_vec())
+            .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE)
+    })
+    .await
 }
 
 pub(crate) async fn avatar(Path(acct): Path<String>, headers: HeaderMap) -> Response {

@@ -142,6 +142,39 @@ fn secondary_destination<'a>(
         })
 }
 
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+mod remembered_column {
+    use super::{Column, MobileColumn};
+
+    fn key(account: &str) -> String {
+        format!("nyatilake.mobile.secondary.{account}")
+    }
+
+    pub(super) fn load(account: &str) -> Option<MobileColumn> {
+        let storage = web_sys::window()?.local_storage().ok()??;
+        let value = storage.get_item(&key(account)).ok()??;
+        if let Some(id) = value.strip_prefix("widget:") {
+            return Some(MobileColumn::Widget(id.to_owned()));
+        }
+        Column::ALL
+            .into_iter()
+            .find(|column| column.key() == value)
+            .map(MobileColumn::Feed)
+    }
+
+    pub(super) fn save(account: &str, target: &MobileColumn) {
+        if let Some(storage) =
+            web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+        {
+            let value = match target {
+                MobileColumn::Feed(column) => column.key().to_owned(),
+                MobileColumn::Widget(id) => format!("widget:{id}"),
+            };
+            let _ = storage.set_item(&key(account), &value);
+        }
+    }
+}
+
 #[component]
 pub(in crate::ui) fn DeckScope(
     viewer: Viewer,
@@ -161,6 +194,9 @@ pub(in crate::ui) fn DeckScope(
 
     let picked = use_signal(|| None);
     let single = use_signal(|| Column::Home);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let secondary = use_signal(|| remembered_column::load(&viewer.account));
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
     let secondary = use_signal(|| None);
     let widget_names = use_memo(move || {
         sync.saved
@@ -228,6 +264,8 @@ fn use_select_column(mut mobile: MobileColumns, timeline: bool) -> Callback<Mobi
         if target != MobileColumn::Feed(Column::from(*viewer.state.mobile_primary_feed.peek()))
             && target != MobileColumn::Feed(Column::Notifications)
         {
+            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+            remembered_column::save(&viewer.account, &target);
             secondary.set(Some(target.clone()));
         }
         mobile.selected.set(target);
@@ -282,21 +320,21 @@ fn MobileColumnPicker() -> Element {
     let selected = mobile.selected.read();
     let names = widget_names.read();
     let remembered = secondary.read();
-    let other = secondary_destination(&selected, remembered.as_ref(), shortcut, &names, timeline);
-    let active = timeline && other.is_some_and(|target| *target == *selected);
-    let display = other.map(|target| match target {
+    let destination =
+        secondary_destination(&selected, remembered.as_ref(), shortcut, &names, timeline)
+            .cloned()
+            .unwrap_or(MobileColumn::Feed(if shortcut == Column::Local {
+                Column::Home
+            } else {
+                Column::Local
+            }));
+    let active = timeline && destination == *selected;
+    let (column, name) = match &destination {
         MobileColumn::Feed(column) => (Some(*column), column.label()),
         MobileColumn::Widget(id) => (None, names[id].as_str()),
-    });
+    };
+    let name = name.to_owned();
     let select = use_select_column(mobile, timeline);
-
-    let destination = other
-        .cloned()
-        .unwrap_or(MobileColumn::Feed(if shortcut == Column::Local {
-            Column::Home
-        } else {
-            Column::Local
-        }));
     let current = match route {
         Route::Notifications {} => Some(Column::Notifications),
         Route::Timeline {} if *selected == MobileColumn::Feed(shortcut) => Some(shortcut),
@@ -316,10 +354,10 @@ fn MobileColumnPicker() -> Element {
     });
 
     let action = Message::MobileColumns.text();
-    let label = display.map_or_else(|| action.clone(), |(_, name)| format!("{action}: {name}"));
+    let label = format!("{action}: {name}");
     rsx! {
         button { id: "mobile-other-columns", class: if active { "nav-item active" } else { "nav-item" }, r#type: "button",
-            "data-has-selection": display.map(|_| ""), aria_current: active.then_some("page"), aria_label: label.clone(), title: label,
+            aria_current: active.then_some("page"), aria_label: label.clone(), title: label,
             aria_expanded: open(), aria_controls: PICKER_ID, "popovertarget": PICKER_ID,
             onclick: move |event| {
                 if !active {
@@ -331,13 +369,9 @@ fn MobileColumnPicker() -> Element {
                     select.call(mobile.selected.peek().clone());
                 }
             },
-            if let Some((column, name)) = display {
-                ChevronUp { class: "mobile-column-caret" }
-                if let Some(column) = column { ColumnIcon { column } } else { LayoutGrid {} }
-                span { class: "mobile-column-trigger-label", "{name}" }
-            } else {
-                ChevronUp {} span { class: "mobile-column-trigger-label", {Message::MobileOtherColumns.text()} }
-            }
+            ChevronUp { class: "mobile-column-caret" }
+            if let Some(column) = column { ColumnIcon { column } } else { LayoutGrid {} }
+            span { class: "mobile-column-trigger-label", "{name}" }
         }
         div { id: PICKER_ID, class: "mobile-more-picker", popover: "auto", role: "group", aria_label: action,
             ontoggle: move |event| open.set(popover_open(event)),

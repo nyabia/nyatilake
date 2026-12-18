@@ -404,13 +404,15 @@ impl RemoteProfileImages {
     /// so a peer URL never reaches the browser; the route answers only from
     /// this instance's managed sanitized mirror.
     fn display_urls(&self, account_id: &str) -> (Option<String>, Option<String>) {
-        let show = |slot: &str, url: Option<&Url>| {
-            url.map(|_| format!("/profile-media/{account_id}/{slot}"))
-        };
-        (
-            show("avatar", self.avatar.as_ref()),
-            show("banner", self.banner.as_ref()),
-        )
+        let avatar = self.avatar.as_ref().map(|url| {
+            let version = avatar_cache_id(account_id, url);
+            format!("/profile-media/{account_id}/avatar?v={version}")
+        });
+        let banner = self
+            .banner
+            .as_ref()
+            .map(|_| format!("/profile-media/{account_id}/banner"));
+        (avatar, banner)
     }
 }
 
@@ -566,8 +568,7 @@ pub(in crate::server) async fn cached_avatar_urls(
         .into_iter()
         .filter_map(|row| {
             let avatar = profile_images_from(row.icon.as_ref(), None).avatar?;
-            let key =
-                remote_cache::public_id(&format!("profile/{}", row.account_id), avatar.as_str());
+            let key = avatar_cache_id(&row.account_id, &avatar);
             Some((row.account_id, key))
         })
         .collect();
@@ -576,18 +577,30 @@ pub(in crate::server) async fn cached_avatar_urls(
     Ok(candidates
         .into_iter()
         .filter(|(_, key)| fresh.contains(key))
-        .map(|(id, _)| {
-            let url = format!("/profile-media/{id}/avatar/cached");
+        .map(|(id, version)| {
+            let url = format!("/profile-media/{id}/avatar/cached?v={version}");
             (id, url)
         })
         .collect())
+}
+
+// Cache identities are versioned so previously cached full-sized avatars
+// can't satisfy the new thumbnail route. A newline separates the internal
+// version from the canonical URL and cannot collide with a banner URL.
+fn avatar_cache_source(url: &Url) -> String {
+    format!("{url}\nnyatilake-avatar-v1")
+}
+
+fn avatar_cache_id(account: &str, url: &Url) -> String {
+    remote_cache::public_id(&format!("profile/{account}"), &avatar_cache_source(url))
 }
 
 async fn fetch_profile_image(
     url: &Url,
     actor_uri: &str,
     declared: &'static str,
-) -> Result<media::Upload, StatusCode> {
+    slot: ProfileImage,
+) -> Result<media::note_attachment::ProcessedNoteAttachment, StatusCode> {
     let permit = media::remote_media_permit(Duration::from_secs(12)).await?;
     let mut headers = HeaderMap::new();
     // Same-origin signing only: images off the actor origin stay unsigned GETs.
@@ -609,13 +622,32 @@ async fn fetch_profile_image(
     )
     .await?;
     media::process_with_permit(permit, move || {
-        super::attachment_format::sanitize_image(
+        use media::note_attachment::{AttachmentRendition, ProcessedNoteAttachment};
+        if slot == ProfileImage::Avatar {
+            return super::attachment_format::sanitize_avatar(
+                bytes,
+                declared,
+                &http,
+                config().media_max_dimension,
+                network::media::ICON_BYTES,
+            );
+        }
+        let viewer = super::attachment_format::sanitize_image(
             bytes,
             declared,
             &http,
             config().media_max_dimension,
             network::media::ICON_BYTES,
-        )
+        )?;
+        Ok(ProcessedNoteAttachment {
+            viewer: AttachmentRendition {
+                bytes: viewer.bytes,
+                mime: viewer.mime,
+                dimensions: viewer.dimensions,
+            },
+            preview: None,
+            blurhash: None,
+        })
     })
     .await
 }
@@ -629,14 +661,21 @@ pub(in crate::server) async fn profile_media(
         "banner" => ProfileImage::Banner,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    profile_media_response(account, slot, headers, false).await
+    profile_media_response(account, slot, headers, false, false).await
+}
+
+pub(in crate::server) async fn avatar_preview(
+    Path(account): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    profile_media_response(account, ProfileImage::Avatar, headers, false, true).await
 }
 
 pub(in crate::server) async fn cached_avatar(
     Path(account): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    profile_media_response(account, ProfileImage::Avatar, headers, true).await
+    profile_media_response(account, ProfileImage::Avatar, headers, true, true).await
 }
 
 async fn profile_media_response(
@@ -644,6 +683,7 @@ async fn profile_media_response(
     slot: ProfileImage,
     headers: HeaderMap,
     cache_only: bool,
+    preview: bool,
 ) -> Response {
     let denied = StatusCode::NOT_FOUND.into_response();
     if !config().federation_enabled
@@ -671,14 +711,18 @@ async fn profile_media_response(
     }
     drop(conn);
     let scope = format!("profile/{account}");
+    let source = match slot {
+        ProfileImage::Avatar => avatar_cache_source(&url),
+        ProfileImage::Banner => url.to_string(),
+    };
     if cache_only {
-        return remote_cache::respond_public_cached(&scope, url.as_str(), &headers).await;
+        return remote_cache::respond_public_cached_preview(&scope, &source, &headers).await;
     }
 
     // The permit is taken inside the fill future so a cache hit never
     // spends a fetch slot; the shared validator decides from the bytes.
     let fill = async {
-        let upload = fetch_profile_image(&url, &actor_uri, "image/*").await?;
+        let upload = fetch_profile_image(&url, &actor_uri, "image/*", slot).await?;
         // Publishing a fill must not resurrect a replaced slot or a source
         // the instance can no longer contact.
         let unavailable = StatusCode::SERVICE_UNAVAILABLE;
@@ -695,14 +739,15 @@ async fn profile_media_response(
         }
         Ok(upload)
     };
-    let cached = match remote_cache::get_or_fill(&scope, url.as_str(), fill).await {
+    let cached = match remote_cache::get_or_fill_attachment(&scope, &source, fill).await {
         Ok(cached) => cached,
         Err(status) => return status.into_response(),
     };
-    cached
-        .respond(&headers)
-        .await
-        .unwrap_or_else(|status| status.into_response())
+    if preview {
+        cached.respond_preview(&headers).await.into_response()
+    } else {
+        cached.respond(&headers).await.into_response()
+    }
 }
 
 pub(super) struct LocalSigningKey {
@@ -858,10 +903,24 @@ mod tests {
         assert_eq!(
             images.display_urls("acct-1"),
             (
-                Some("/profile-media/acct-1/avatar".to_owned()),
+                Some(format!(
+                    "/profile-media/acct-1/avatar?v={}",
+                    avatar_cache_id("acct-1", images.avatar.as_ref().unwrap())
+                )),
                 Some("/profile-media/acct-1/banner".to_owned()),
             )
         );
+        let avatar = images.display_urls("acct-1").0.unwrap();
+        assert!(!avatar.contains("cdn.example"));
+        assert_eq!(
+            crate::models::account::avatar_preview_url(&avatar),
+            avatar.replace("/avatar?", "/avatar/preview?"),
+        );
+        let replaced = RemoteProfileImages {
+            avatar: Some(Url::parse("https://cdn.example/replaced.png").unwrap()),
+            banner: None,
+        };
+        assert_ne!(Some(avatar), replaced.display_urls("acct-1").0);
         assert_eq!(
             RemoteProfileImages {
                 avatar: None,
@@ -933,9 +992,13 @@ mod tests {
         )
         .unwrap();
         let expected = upload.bytes.clone();
-        remote_cache::get_or_fill(&format!("profile/{account}"), source, async { Ok(upload) })
-            .await
-            .unwrap();
+        remote_cache::get_or_fill(
+            &format!("profile/{account}"),
+            &avatar_cache_source(&Url::parse(source).unwrap()),
+            async { Ok(upload) },
+        )
+        .await
+        .unwrap();
 
         let response = cached_avatar(Path(account.clone()), HeaderMap::new()).await;
         if let Some(base) = public_base {

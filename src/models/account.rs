@@ -62,6 +62,17 @@ pub enum ProfileImage {
     Banner,
 }
 
+pub(crate) fn avatar_preview_url(url: &str) -> String {
+    let (path, query) = url.find('?').map_or((url, ""), |at| url.split_at(at));
+    if path.starts_with("/media/") && path.matches('/').count() == 2 {
+        format!("{path}/avatar{query}")
+    } else if path.starts_with("/profile-media/") && path.ends_with("/avatar") {
+        format!("{path}/preview{query}")
+    } else {
+        url.to_owned()
+    }
+}
+
 impl Account {
     pub fn handle(&self) -> String {
         match &self.host {

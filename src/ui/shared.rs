@@ -717,6 +717,9 @@ fn AvatarView(subject: AvatarSubject, size: AvatarSize) -> Element {
         extension_properties,
         ..
     } = subject;
+    let avatar_url = avatar_url
+        .as_deref()
+        .map(crate::models::account::avatar_preview_url);
     let class = match size {
         AvatarSize::Normal => "avatar",
         AvatarSize::Large => "avatar avatar-large",

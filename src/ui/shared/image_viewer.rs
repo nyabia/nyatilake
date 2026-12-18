@@ -222,6 +222,7 @@ pub(in crate::ui) fn ImageViewer(
     index: usize,
     total: usize,
     #[props(default)] download_url: Option<String>,
+    #[props(default)] preview_url: Option<String>,
     on_step: EventHandler<isize>,
     on_close: EventHandler<()>,
 ) -> Element {
@@ -323,7 +324,7 @@ pub(in crate::ui) fn ImageViewer(
                 }
                 event.prevent_default();
             },
-            ViewerImage { key: "{index}:{url}", url: url.clone(), alt: alt.clone(), percent, reading, source, swipe,
+            ViewerImage { key: "{index}:{url}", url: url.clone(), preview_url: preview_url.filter(|preview| !preview.is_empty() && preview != &url), alt: alt.clone(), percent, reading, source, swipe,
                 previous: index > 0, next: index + 1 < total,
                 viewport_zoomed: viewport_zoomed(), on_close: close, on_step: step }
             if total > 1 {
@@ -357,6 +358,7 @@ pub(in crate::ui) fn ImageViewer(
 #[component]
 fn ViewerImage(
     url: String,
+    preview_url: Option<String>,
     alt: String,
     percent: u16,
     reading: bool,
@@ -369,6 +371,24 @@ fn ViewerImage(
     on_step: EventHandler<isize>,
 ) -> Element {
     let mut failed = use_signal(|| false);
+    let mut ready = use_signal(|| false);
+    let mut preview_failed = use_signal(|| false);
+    let preview_size = use_signal(|| None::<(u32, u32)>);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let mut preview_size = preview_size;
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let mut preview_image = use_signal(|| None::<web_sys::HtmlImageElement>);
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let measure_preview = use_callback(move |()| {
+        if let Some(img) = preview_image.peek().as_ref() {
+            let (w, h) = (img.natural_width(), img.natural_height());
+            if w > 0 && h > 0 {
+                preview_size.set(Some((w, h)));
+            } else if img.complete() {
+                preview_failed.set(true);
+            }
+        }
+    });
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
     let mut stage = use_signal(|| None::<web_sys::Element>);
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -379,13 +399,24 @@ fn ViewerImage(
     let measure = use_callback(move |()| {
         if let Some(img) = image.peek().as_ref() {
             let (w, h) = (img.natural_width(), img.natural_height());
-            if w > 0 && h > 0 {
-                source.set(Some((w, h)));
+            if img.complete() {
+                if w > 0 && h > 0 {
+                    source.set(Some((w, h)));
+                    let decoded = img.decode();
+                    spawn(async move {
+                        let _ = web_sys::js_sys::futures::JsFuture::from(decoded).await;
+                        ready.set(true);
+                    });
+                } else {
+                    failed.set(true);
+                }
             }
         }
     });
     let size = f64::from(percent) / 100.0;
+    let has_preview = preview_url.is_some();
     let geometry = source()
+        .or(preview_size())
         .map(|(w, h)| {
             format!(
                 "--source-width:{w}px;--source-ratio:{}",
@@ -468,8 +499,30 @@ fn ViewerImage(
             },
             div { class: "viewer-canvas", "data-dragging": dragging,
                 style: "transform:translate3d({dx}px,{dy}px,0)",
-                if failed() { p { role: "status", {Message::ImageLoadFailed.text()} } } else {
-                    img { class: "attachment-viewer-image", src: url, alt, draggable: "false", decoding: "async", referrerpolicy: "no-referrer",
+                if let Some(preview) = preview_url.filter(|_| !ready() && !preview_failed()) {
+                    img { class: "attachment-viewer-image viewer-preview", src: preview, alt: alt.clone(),
+                        draggable: "false", decoding: "async", referrerpolicy: "no-referrer", "fetchpriority": "high",
+                        onmounted: move |_event| {
+                            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                            {
+                                use web_sys::wasm_bindgen::JsCast;
+                                preview_image.set(_event.data().downcast::<web_sys::Element>()
+                                    .and_then(|el| el.dyn_ref::<web_sys::HtmlImageElement>()).cloned());
+                                measure_preview.call(());
+                            }
+                        },
+                        onload: move |_| {
+                            #[cfg(all(feature = "web", target_arch = "wasm32"))]
+                            measure_preview.call(());
+                        },
+                        onclick: move |event| event.stop_propagation(),
+                        onerror: move |_| preview_failed.set(true)
+                    }
+                }
+                if failed() {
+                    p { class: "viewer-load-status", role: "status", {Message::ImageLoadFailed.text()} }
+                } else {
+                    img { class: "attachment-viewer-image viewer-full", "data-pending": !ready(), src: url, alt, draggable: "false", decoding: "async", referrerpolicy: "no-referrer", "fetchpriority": if has_preview { "auto" } else { "high" },
                         onmounted: move |_event| {
                             #[cfg(all(feature = "web", target_arch = "wasm32"))]
                             {
@@ -480,10 +533,15 @@ fn ViewerImage(
                             }
                         },
                         onload: move |_| {
+                            #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+                            ready.set(true);
                             #[cfg(all(feature = "web", target_arch = "wasm32"))]
                             measure.call(());
                         },
                         onclick: move |event| event.stop_propagation(), onerror: move |_| failed.set(true) }
+                    if !ready() {
+                        p { class: "viewer-load-status", role: "status", {Message::ImageLoading.text()} }
+                    }
                 }
             }
         }

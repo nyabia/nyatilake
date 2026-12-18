@@ -217,7 +217,26 @@ pub(super) fn sanitize(
     .map_err(|_| invalid)
 }
 
-/// Image sanitization for profile images and emoji, without note previews.
+pub(super) fn sanitize_avatar(
+    bytes: Vec<u8>,
+    declared: &str,
+    http: &str,
+    max_dimension: u32,
+    limit: usize,
+) -> Result<ProcessedNoteAttachment, StatusCode> {
+    let head = &bytes[..bytes.len().min(128)];
+    let format = image_format(head, declared, http)?;
+    note_attachment::process_peer_avatar(
+        &bytes,
+        format,
+        declared == "image/apng",
+        max_dimension,
+        limit,
+    )
+    .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE)
+}
+
+/// Image sanitization for profile banners and emoji, without previews.
 pub(in crate::server) fn sanitize_image(
     bytes: Vec<u8>,
     declared: &str,

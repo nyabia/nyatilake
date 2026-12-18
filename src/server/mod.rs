@@ -118,6 +118,7 @@ pub fn launch() {
             .route("/media/{id}/download", get(media::serve_download))
             .route("/media/{id}/preview", get(media::serve_preview))
             .route("/avatar/{account}", get(profile_images::avatar))
+            .route("/media/{id}/avatar", get(profile_images::avatar_thumbnail))
             .route(
                 "/avatar-decoration/{account}/{version}",
                 get(extensions::avatar_decorations::image),
@@ -141,6 +142,10 @@ pub fn launch() {
             .route(
                 "/profile-media/{account}/{slot}",
                 get(federation::actor::profile_media),
+            )
+            .route(
+                "/profile-media/{account}/avatar/preview",
+                get(federation::actor::avatar_preview),
             )
             .route(
                 "/profile-media/{account}/avatar/cached",

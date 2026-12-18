@@ -985,6 +985,8 @@ image-download = 이미지 다운로드
 attachment-download-failed = 파일을 내려받지 못했어요.
 image-close = 닫기
 image-load-failed = 원본 이미지를 불러오지 못했어요.
+image-loading = 원본 이미지 불러오는 중…
+profile-avatar-open = 프로필 사진 크게 보기
 composer-image-preview = 이미지 크게 보기 · { $name }
 notification-follow-welcome = 님의 팔로우 환영 문구
 profile-follow-welcome = 팔로우 환영 문구
@@ -1018,7 +1020,6 @@ shortcut-guide-composer = 작성창
 shortcut-guide-submit = 작성 내용 제출하기
 
 mobile-columns = 칼럼 선택
-mobile-other-columns = 칼럼
 mobile-live-reconnect = 실시간 연결이 끊겼어요. 다시 연결 중이에요.
 quote-has-nested = 추가 인용이 있습니다.
 quote-open-original = 원문 보기

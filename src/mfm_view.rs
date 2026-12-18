@@ -275,7 +275,9 @@ fn mention_presentation(
             handle.as_ref().map(|_| MentionIcon::Unavailable)
         }
     });
-    let avatar = account.and_then(|account| account.avatar_url.clone());
+    let avatar = account
+        .and_then(|account| account.avatar_url.as_deref())
+        .map(crate::models::account::avatar_preview_url);
     (
         handle,
         MentionPresentation {
@@ -332,7 +334,7 @@ fn render_block(block: &HtmlBlock, context: RenderContext<'_>) -> Element {
         HtmlBlock::Code { text } => rsx! { pre { code { "{text}" } } },
         HtmlBlock::Source { .. } if context.inert => rsx! {},
         HtmlBlock::Source { url } => rsx! { p { class: "note-source-link", a {
-            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", "{url}"
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {url_label(url).into_owned()}
         } } },
     }
 }
@@ -341,6 +343,65 @@ fn render_inlines(children: &[HtmlInline], context: RenderContext<'_>) -> Elemen
     rsx! { for (index, child) in children.iter().enumerate() {
         Fragment { key: "{index}", {render_inline(child, context)} }
     } }
+}
+
+fn hangul_escape(value: &str) -> Option<char> {
+    let mut bytes = [0; 3];
+    for (byte, part) in bytes
+        .iter_mut()
+        .zip(value.get(..9)?.as_bytes().as_chunks::<3>().0)
+    {
+        if part[0] != b'%' {
+            return None;
+        }
+        *byte = u8::from_str_radix(std::str::from_utf8(&part[1..]).ok()?, 16).ok()?;
+    }
+    let ch = std::str::from_utf8(&bytes).ok()?.chars().next()?;
+    match ch {
+        '\u{115f}' | '\u{1160}' | '\u{3164}' => None,
+        '\u{1100}'..='\u{11ff}'
+        | '\u{3131}'..='\u{318e}'
+        | '\u{a960}'..='\u{a97c}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{d7b0}'..='\u{d7c6}'
+        | '\u{d7cb}'..='\u{d7fb}' => Some(ch),
+        _ => None,
+    }
+}
+
+fn url_label(url: &str) -> std::borrow::Cow<'_, str> {
+    let Some((_, host)) = url.split_once("://") else {
+        return url.into();
+    };
+    let Some(start) = host.find(['/', '?', '#']) else {
+        return url.into();
+    };
+    let mut label = String::new();
+    let mut remaining = url;
+    let mut tail = &host[start..];
+    while let Some(offset) = tail.find('%') {
+        tail = &tail[offset..];
+        if let Some(ch) = hangul_escape(tail) {
+            label.push_str(&remaining[..remaining.len() - tail.len()]);
+            label.push(ch);
+            tail = &tail[9..];
+            remaining = tail;
+        } else {
+            tail = &tail[1..];
+        }
+    }
+    if label.is_empty() {
+        return url.into();
+    }
+    label.push_str(remaining);
+    label.into()
+}
+
+fn html_link_text(url: &str, children: &[HtmlInline], context: RenderContext<'_>) -> Element {
+    if matches!(children, [HtmlInline::Text(label)] if label == url) {
+        return rsx! { {url_label(url).into_owned()} };
+    }
+    render_inlines(children, context.inside_link())
 }
 
 fn render_inline(node: &HtmlInline, context: RenderContext<'_>) -> Element {
@@ -354,14 +415,14 @@ fn render_inline(node: &HtmlInline, context: RenderContext<'_>) -> Element {
         HtmlInline::Strike(children) => rsx! { del { {render_inlines(children, context)} } },
         HtmlInline::Code(text) => rsx! { code { "{text}" } },
         HtmlInline::Emoji { name } => context.emoji(name),
-        HtmlInline::Link { children, .. } if context.inert => {
-            render_inlines(children, context.inside_link())
+        HtmlInline::Link { url, children } if context.inert => {
+            html_link_text(url, children, context)
         }
         HtmlInline::Mention { children, .. } if context.plain_mentions() => {
             render_inlines(children, context)
         }
         HtmlInline::Link { url, children } => rsx! { a {
-            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_inlines(children, context.inside_link())}
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {html_link_text(url, children, context)}
         } },
         HtmlInline::Mention {
             acct,
@@ -604,6 +665,13 @@ fn render_document(document: &Document, context: RenderContext<'_>) -> Element {
     rsx! { div { class: "mfm", {render_nodes(&document.nodes, context)} } }
 }
 
+fn mfm_link_text(url: &str, children: &[Node], context: RenderContext<'_>) -> Element {
+    if matches!(children, [Node::Text(label)] if label == url) {
+        return rsx! { {url_label(url).into_owned()} };
+    }
+    render_nodes(children, context.inside_link())
+}
+
 fn render_nodes(nodes: &[Node], context: RenderContext<'_>) -> Element {
     render_flow(nodes, context, false)
 }
@@ -656,15 +724,13 @@ fn render_node(node: &Node, context: RenderContext<'_>) -> Element {
             class: "mfm-custom-emoji", title: "커스텀 이모지: {name}", ":{name}:"
         } },
         Node::Url(url) if !context.inert && is_safe_url(url) => rsx! { a {
-            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", "{url}"
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {url_label(url).into_owned()}
         } },
-        Node::Url(url) => rsx! { "{url}" },
+        Node::Url(url) => rsx! { {url_label(url).into_owned()} },
         Node::Link { url, children, .. } if !context.inert && is_safe_url(url) => rsx! { a {
-            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {render_nodes(children, context.inside_link())}
+            href: "{url}", target: "_blank", rel: "nofollow noopener noreferrer", {mfm_link_text(url, children, context)}
         } },
-        Node::Link { children, .. } if context.inert => {
-            render_nodes(children, context.inside_link())
-        }
+        Node::Link { url, children, .. } if context.inert => mfm_link_text(url, children, context),
         Node::Link { children, .. } => render_nodes(children, context),
         Node::Function { effect, children } if effect.name() == "sparkle" => rsx! { span {
             class: effect.class(),
@@ -683,6 +749,20 @@ fn render_node(node: &Node, context: RenderContext<'_>) -> Element {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn korean_url_labels_keep_the_authority_encoded_delimiters_and_invalid_bytes() {
+        let raw =
+            "https://%ED%95%9C.test/%ea%b8%80%2F%25?x=%ED%95%9C%EA%B8%80+%20#%EF%BF%BD%00%FF%E3%85%A4%ED%95";
+        assert_eq!(
+            super::url_label(raw),
+            "https://%ED%95%9C.test/글%2F%25?x=한글+%20#%EF%BF%BD%00%FF%E3%85%A4%ED%95"
+        );
+        assert_eq!(
+            super::url_label("https://a.test/글자%2F%25"),
+            "https://a.test/글자%2F%25"
+        );
+    }
+
     use super::*;
 
     #[cfg(feature = "server")]

@@ -24,6 +24,52 @@ const SHRINK_DEN: u32 = 4;
 const STANDARD_QUALITY: f32 = 82.0;
 const PREVIEW_QUALITY: f32 = 78.0;
 const BLURHASH_EDGE: u32 = 32;
+pub(in crate::server) const AVATAR_THUMBNAIL_EDGE: u32 = 256;
+pub(in crate::server) const AVATAR_THUMBNAIL_BYTES: usize = 128 * 1024;
+
+pub(in crate::server) fn avatar_thumbnail(bytes: &[u8]) -> Result<Upload, ServerFnError> {
+    let edge = AVATAR_THUMBNAIL_EDGE;
+    let cap = AVATAR_THUMBNAIL_BYTES;
+    let format = image::guess_format(bytes).map_err(|_| invalid())?;
+    let source = ImageSource::Peer;
+    let bounds = source.decode_limits();
+    let still = match animated_webp::decode(bytes, format, bounds.clone())
+        .map_err(animation_error)?
+    {
+        animated_webp::Source::Animated(animation) => match animation.encode_capped(edge, cap) {
+            Ok(upload) => return Ok(upload),
+            Err(animated_webp::Error::Output | animated_webp::Error::Bounds) => {
+                animated_webp::first_frame(bytes, format, bounds).map_err(animation_error)?
+            }
+            Err(error) => return Err(animation_error(error)),
+        },
+        animated_webp::Source::Still(decoder) => decode_still(decoder, source, bounds.max_alloc)?,
+    };
+    let (bytes, width, height) = encode_capped(&still, edge, u64::MAX, cap, Some(PREVIEW_QUALITY))?;
+    Ok(Upload::webp(bytes, Some((width, height))))
+}
+
+pub(in crate::server) fn process_peer_avatar(
+    bytes: &[u8],
+    format: ImageFormat,
+    must_animate: bool,
+    max_edge: u32,
+    byte_cap: usize,
+) -> Result<ProcessedNoteAttachment, ServerFnError> {
+    process_image(
+        bytes,
+        format,
+        ViewerLimits {
+            edge: max_edge,
+            bytes: byte_cap,
+            lossy_quality: None,
+        },
+        AVATAR_THUMBNAIL_EDGE,
+        AVATAR_THUMBNAIL_BYTES,
+        ImageSource::Peer,
+        must_animate,
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::server) enum NoteAttachmentQuality {
@@ -537,6 +583,66 @@ mod tests {
         match error {
             ServerFnError::ServerError { code, .. } => *code,
             other => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    #[test]
+    fn avatar_preview_caps_timeline_transfer_without_reducing_detail() {
+        let original = noise(720, 480);
+        let mut png = Cursor::new(Vec::new());
+        original.write_to(&mut png, ImageFormat::Png).unwrap();
+        let remote =
+            process_peer_avatar(png.get_ref(), ImageFormat::Png, false, 1024, 4 << 20).unwrap();
+        assert_eq!(remote.viewer.dimensions, Some((720, 480)));
+        assert_eq!(
+            image::load_from_memory(&remote.viewer.bytes)
+                .unwrap()
+                .into_rgba8(),
+            original.into_rgba8(),
+        );
+        let remote_preview = remote.preview.unwrap();
+        let local = avatar_thumbnail(png.get_ref()).unwrap();
+        for (bytes, dimensions) in [
+            (remote_preview.bytes, remote_preview.dimensions),
+            (local.bytes, local.dimensions),
+        ] {
+            assert_eq!(dimensions, Some((256, 170)));
+            assert!(bytes.len() <= AVATAR_THUMBNAIL_BYTES);
+            assert_eq!(
+                image::load_from_memory(&bytes).unwrap().dimensions(),
+                (256, 170)
+            );
+        }
+    }
+
+    #[test]
+    fn local_avatar_thumbnail_preserves_animation_within_work_budget() {
+        for (count, animated) in [(2, true), (601, false)] {
+            let mut gif = Vec::new();
+            {
+                let mut encoder = GifEncoder::new(&mut gif);
+                for index in 0..count {
+                    let color = if index % 2 == 0 {
+                        [255, 0, 0, 255]
+                    } else {
+                        [0, 0, 255, 255]
+                    };
+                    encoder
+                        .encode_frame(Frame::from_parts(
+                            RgbaImage::from_pixel(8, 4, Rgba(color)),
+                            0,
+                            0,
+                            Delay::from_numer_denom_ms(100, 1),
+                        ))
+                        .unwrap();
+                }
+            }
+            let thumbnail = avatar_thumbnail(&gif).unwrap();
+            assert_eq!(thumbnail.dimensions, Some((8, 4)));
+            assert!(thumbnail.bytes.len() <= AVATAR_THUMBNAIL_BYTES);
+            let decoded =
+                image::codecs::webp::WebPDecoder::new(Cursor::new(thumbnail.bytes)).unwrap();
+            assert_eq!(decoded.has_animation(), animated);
         }
     }
 

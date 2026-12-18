@@ -1,6 +1,6 @@
 use super::{
     i18n::Message,
-    shared::{Avatar, DisplayName, ErrorNotice},
+    shared::{focus_image_opener, Avatar, DisplayName, ErrorNotice, ImageViewer},
     AppState, Route,
 };
 use crate::{
@@ -114,7 +114,9 @@ pub(super) fn ProfileHeader(
                 } else { WavesHorizontal {} }
             }
             div { class: "profile-details",
-                div { class: "profile-top", Avatar { account: account.clone(), large: true } }
+                div { class: "profile-top",
+                    ProfileAvatar { key: "{account.id}:{account.avatar_url:?}", account: account.clone() }
+                }
                 h1 { DisplayName { account: account.clone() } } p { class: "profile-username", "@{account.handle()}" }
                 if !account.bio.is_empty() {
                     div { class: "profile-bio",
@@ -183,6 +185,33 @@ pub(super) fn ProfileHeader(
                 if let Some(message) = error() { ErrorNotice { message } }
                 if let Some(stats) = stats {
                     ProfileStatsStrip { stats, remote: account.host.is_some() }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ProfileAvatar(account: Account) -> Element {
+    let mut opened = use_signal(|| false);
+    let mut opener = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let Some(url) = account.avatar_url.clone() else {
+        return rsx! { Avatar { account, large: true } };
+    };
+    let preview_url = crate::models::account::avatar_preview_url(&url);
+    rsx! {
+        button { class: "profile-avatar-open", r#type: "button",
+            aria_label: Message::ProfileAvatarOpen.text(), aria_haspopup: "dialog",
+            onmounted: move |event| opener.set(Some(event.data())),
+            onclick: move |_| opened.set(true),
+            Avatar { account, large: true }
+        }
+        if opened() {
+            ImageViewer { url, preview_url: Some(preview_url), alt: Message::ProfileAvatarOpen.text(),
+                index: 0, total: 1,
+                on_step: |_| {}, on_close: move |_| {
+                    opened.set(false);
+                    if let Some(button) = opener.peek().clone() { focus_image_opener(button); }
                 }
             }
         }

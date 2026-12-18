@@ -202,6 +202,21 @@ pub(in crate::server) async fn respond_public_cached(
     }
 }
 
+pub(in crate::server) async fn respond_public_cached_preview(
+    scope: &str,
+    source: &str,
+    headers: &HeaderMap,
+) -> Response {
+    match load(&public_id(scope, source), 0).await {
+        Ok(Some(entry)) if entry.fresh => Cached::from(entry)
+            .respond_preview(headers)
+            .await
+            .into_response(),
+        Ok(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
 pub(in crate::server) fn public_id(scope: &str, source: &str) -> String {
     data_encoding::HEXLOWER.encode(&identity(scope, source))
 }

@@ -5111,13 +5111,13 @@ h2:has(> .column-title-button) { flex:1; align-self:stretch; min-inline-size:0; 
   }
   html[data-theme-background] .mobile-workspace:has(.deck-widget-editor) { padding-inline:0; }
   #mobile-other-columns[aria-expanded="true"] { color:var(--teal); background:var(--teal-soft); }
-  #mobile-other-columns[data-has-selection] { gap:0; padding-block:0; }
+  #mobile-other-columns { gap:0; padding-block:0; }
   #mobile-other-columns .mobile-column-trigger-label {
     max-inline-size:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   }
-  #mobile-other-columns[data-has-selection] .mobile-column-caret,
-  #mobile-other-columns[data-has-selection] .mobile-column-caret svg { width:0.75rem; height:0.5rem; }
-  #mobile-other-columns[data-has-selection] :is(svg,.local-column-icon):not(.mobile-column-caret,.mobile-column-caret svg) {
+  #mobile-other-columns .mobile-column-caret,
+  #mobile-other-columns .mobile-column-caret svg { width:0.75rem; height:0.5rem; }
+  #mobile-other-columns :is(svg,.local-column-icon):not(.mobile-column-caret,.mobile-column-caret svg) {
     width:1rem; height:1rem;
   }
   .mobile-more-picker :is(.mobile-column-picker-row,.mobile-column-picker-heading) {
@@ -6162,3 +6162,41 @@ html[data-theme="dark"] .avatar[data-tone="4"] {
 .note-link-card-copy > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .note-link-card-copy > span, .note-link-card-copy > small { font-size: .8em; color: var(--muted); }
 .note-link-card:hover strong, .note-link-card:focus-visible strong { text-decoration: underline; }
+
+/* Profile image and progressive viewer */
+.profile-avatar-open {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: transparent;
+  cursor: zoom-in;
+}
+.profile-avatar-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.viewer-canvas:has(.viewer-preview) > .viewer-full[data-pending="true"] {
+  display: none;
+}
+.viewer-canvas {
+  position: relative;
+}
+.viewer-canvas:has(.viewer-full[data-pending="true"]):not(:has(.viewer-preview)),
+.viewer-canvas:not(:has(img)) {
+  min-block-size: 2.5rem;
+}
+.viewer-load-status {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  width: fit-content;
+  max-width: 100%;
+  margin: .5rem auto;
+  padding: .3rem .6rem;
+  border-radius: var(--radius-control);
+  background: #121315d9;
+  font-size: .875rem;
+  text-align: center;
+  color: #e1e2e4;
+}
