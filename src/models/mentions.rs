@@ -29,6 +29,7 @@ pub struct MentionAccount {
     pub avatar_url: Option<String>,
 }
 
+#[cfg(any(feature = "server", test))]
 pub fn mention_handles(text: &str) -> Vec<String> {
     mfm_handles(text, true)
 }

@@ -1,7 +1,7 @@
 use super::{hydration::hydrate, share};
 use crate::models::{
     feed::FeedPage,
-    note::{Note, NoteThread, MAX_NOTE_LOOKUP_IDS},
+    note::{Note, NoteThread, MAX_NOTE_LOOKUP_IDS, MAX_THREAD_REPLY_DEPTH},
     note_id::{note_db_id, note_path_id},
 };
 use crate::server::{
@@ -14,7 +14,9 @@ use crate::server::{
 use diesel::{
     pg::Pg,
     prelude::*,
-    sql_types::{BigInt, Jsonb, Nullable, Text},
+    query_builder::{AstPass, Query, QueryFragment, QueryId},
+    result::QueryResult,
+    sql_types::{BigInt, Integer, Jsonb, Nullable, Text},
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use dioxus::prelude::ServerFnError;
@@ -108,9 +110,20 @@ pub(super) async fn note_for_url(
         .ok_or_else(|| auth::error(404, "글을 찾을 수 없습니다."))
 }
 
-pub async fn thread_as(id: String, viewer: Option<&str>) -> Result<NoteThread, ServerFnError> {
+pub async fn thread_as(
+    id: String,
+    viewer: Option<&str>,
+    expanded: bool,
+) -> Result<NoteThread, ServerFnError> {
     let mut conn = db::connection().await?;
-    read_thread(&mut conn, &id, viewer).await
+    conn.build_transaction()
+        .read_only()
+        .repeatable_read()
+        .run::<_, db::TransactionError, _>(async |conn| {
+            Ok(read_thread_with_replies(conn, &id, viewer, expanded).await?)
+        })
+        .await
+        .map_err(|err| err.0)
 }
 #[derive(QueryableByName)]
 struct AncestorId {
@@ -201,10 +214,20 @@ async fn earlier_context_unavailable(
     .map_err(db::internal)
 }
 
+#[cfg(test)]
 pub(super) async fn read_thread(
     conn: &mut AsyncPgConnection,
     id: &str,
     viewer: Option<&str>,
+) -> Result<NoteThread, ServerFnError> {
+    read_thread_with_replies(conn, id, viewer, false).await
+}
+
+async fn read_thread_with_replies(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    viewer: Option<&str>,
+    expanded: bool,
 ) -> Result<NoteThread, ServerFnError> {
     let row = note_for_url(conn, viewer, id).await?;
     let note = hydrate(conn, vec![row], viewer)
@@ -225,6 +248,8 @@ pub(super) async fn read_thread(
             items: Vec::new(),
             next_cursor: None,
         }
+    } else if expanded {
+        descendant_page(conn, &content.id, None, viewer).await?
     } else {
         page(
             conn,
@@ -247,16 +272,35 @@ pub async fn replies(
     id: String,
     before: Option<String>,
     viewer: Option<&str>,
+    expanded: bool,
 ) -> Result<FeedPage, ServerFnError> {
     let mut conn = db::connection().await?;
-    read_replies(&mut conn, &id, before, viewer).await
+    conn.build_transaction()
+        .read_only()
+        .repeatable_read()
+        .run::<_, db::TransactionError, _>(async |conn| {
+            Ok(read_replies_with_context(conn, &id, before, viewer, expanded).await?)
+        })
+        .await
+        .map_err(|err| err.0)
 }
 
+#[cfg(test)]
 pub(super) async fn read_replies(
     conn: &mut AsyncPgConnection,
     id: &str,
     before: Option<String>,
     viewer: Option<&str>,
+) -> Result<FeedPage, ServerFnError> {
+    read_replies_with_context(conn, id, before, viewer, false).await
+}
+
+async fn read_replies_with_context(
+    conn: &mut AsyncPgConnection,
+    id: &str,
+    before: Option<String>,
+    viewer: Option<&str>,
+    expanded: bool,
 ) -> Result<FeedPage, ServerFnError> {
     let row = note_for_url(conn, viewer, id).await?;
     let id = if row.pure_renote {
@@ -271,13 +315,135 @@ pub(super) async fn read_replies(
     } else {
         row.id
     };
-    page(
-        conn,
-        visible_notes(viewer).filter(notes::reply_to.eq(id)),
-        before,
-        viewer,
-    )
+    if expanded {
+        descendant_page(conn, &id, before, viewer).await
+    } else {
+        page(
+            conn,
+            visible_notes(viewer).filter(notes::reply_to.eq(id)),
+            before,
+            viewer,
+        )
+        .await
+    }
+}
+
+// Each recursive step selects the next visible child or sibling. Unlike
+// collecting the whole subtree before LIMIT, work is bounded by page and depth.
+const MAX_REPLY_DEPTH: i32 = MAX_THREAD_REPLY_DEPTH as i32;
+
+#[derive(QueryId)]
+struct ReplyPageIds<Q> {
+    eligible: Q,
+    root: String,
+    cursor: String,
+    limit: i64,
+}
+
+impl<Q> Query for ReplyPageIds<Q> {
+    type SqlType = Text;
+}
+
+impl<Q: QueryFragment<Pg>> QueryFragment<Pg> for ReplyPageIds<Q> {
+    fn walk_ast<'b>(&'b self, mut out: AstPass<'_, 'b, Pg>) -> QueryResult<()> {
+        out.push_sql("WITH RECURSIVE eligible AS NOT MATERIALIZED (");
+        self.eligible.walk_ast(out.reborrow())?;
+        out.push_sql("), args(root, cursor, max_depth, page_size) AS (VALUES (");
+        out.push_bind_param::<Text, _>(&self.root)?;
+        out.push_sql("::text, ");
+        out.push_bind_param::<Text, _>(&self.cursor)?;
+        out.push_sql("::text, ");
+        out.push_bind_param::<Integer, _>(&MAX_REPLY_DEPTH)?;
+        out.push_sql(" + 1, ");
+        out.push_bind_param::<BigInt, _>(&self.limit)?;
+        out.push_sql(
+            ")), ancestors(id, parent, path) AS (
+            SELECT e.id, e.reply_to, ARRAY[e.id] FROM eligible e, args WHERE e.id = args.cursor
+            UNION ALL
+            SELECT e.id, e.reply_to, ARRAY[e.id] || a.path
+              FROM ancestors a JOIN eligible e ON e.id = a.parent CROSS JOIN args
+              WHERE a.id <> args.root AND cardinality(a.path) < args.max_depth
+                 AND NOT (e.id = ANY(a.path))
+        ), walk(path, ordinal) AS (
+            SELECT a.path, 0::bigint FROM ancestors a, args WHERE a.id = args.root
+            UNION ALL
+            SELECT branch.path, w.ordinal + 1 FROM walk w CROSS JOIN args
+            CROSS JOIN LATERAL (
+                SELECT w.path[1:pos] || child.id AS path
+                FROM generate_subscripts(w.path, 1) AS pos
+                CROSS JOIN LATERAL (
+                    SELECT e.id FROM eligible e WHERE e.reply_to = w.path[pos]
+                        AND (pos = cardinality(w.path) OR e.id < w.path[pos+1])
+                        AND NOT (e.id = ANY(w.path[1:pos]))
+                        AND pos < args.max_depth
+                    ORDER BY e.id DESC LIMIT 1
+                ) child
+                ORDER BY pos DESC LIMIT 1
+            ) branch
+            WHERE w.ordinal < args.page_size
+        )
+        SELECT path[cardinality(path)] FROM walk WHERE ordinal > 0 ORDER BY ordinal",
+        );
+        Ok(())
+    }
+}
+
+async fn descendant_page(
+    conn: &mut AsyncPgConnection,
+    root: &str,
+    before: Option<String>,
+    viewer: Option<&str>,
+) -> Result<FeedPage, ServerFnError> {
+    if before
+        .as_ref()
+        .is_some_and(|cursor| cursor.len() > MAX_NOTE_LOOKUP_ID_BYTES)
+    {
+        return Err(auth::error(400, "페이지 위치가 올바르지 않습니다."));
+    }
+    let mut eligible = visible_notes(viewer);
+    if let Some(viewer) = viewer {
+        eligible = eligible.filter(
+            notes::id.eq(root.to_owned()).or(notes::author_id.ne_all(
+                mutes::table
+                    .filter(mutes::muter_id.eq(viewer.to_owned()))
+                    .select(mutes::muted_id),
+            )),
+        );
+    }
+    let mut ids = ReplyPageIds {
+        eligible: eligible.select((notes::id, notes::reply_to)),
+        root: root.to_owned(),
+        cursor: before.unwrap_or_else(|| root.to_owned()),
+        limit: PAGE_SIZE + 1,
+    }
+    .load::<String>(conn)
     .await
+    .map_err(db::internal)?;
+
+    let has_more = ids.len() > PAGE_SIZE as usize;
+    ids.truncate(PAGE_SIZE as usize);
+    let next_cursor = has_more.then(|| ids.last().cloned()).flatten();
+    let rows = visible_notes(viewer)
+        .filter(notes::id.eq_any(&ids))
+        .select(NoteRow::as_select())
+        .load::<NoteRow>(conn)
+        .await
+        .map_err(db::internal)?;
+    let mut rows: std::collections::HashMap<_, _> =
+        rows.into_iter().map(|row| (row.id.clone(), row)).collect();
+
+    // Traversal and hydration share the API's repeatable-read snapshot.
+    if rows.len() != ids.len() {
+        return Ok(FeedPage {
+            items: Vec::new(),
+            next_cursor: None,
+        });
+    }
+    let ordered = ids.iter().filter_map(|id| rows.remove(id)).collect();
+    Ok(FeedPage {
+        items: hydrate(conn, ordered, viewer).await?,
+        next_cursor,
+    })
 }
 
 #[cfg(test)]
@@ -398,5 +564,79 @@ mod tests {
             Some(child)
         );
         assert!(read_thread(&mut conn, parent, None).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+    async fn expanded_thread_pages_keep_branches_and_stop_at_unreadable_parent() {
+        use diesel_async::SimpleAsyncConnection;
+        crate::server::CONFIG.get_or_init(|| crate::server::config::Config::parse_from(["test"]));
+        let database = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+        db::migrate(database.clone(), None).await.unwrap();
+        let mut conn = AsyncPgConnection::establish(&database).await.unwrap();
+        conn.begin_test_transaction().await.unwrap();
+
+        #[expect(clippy::disallowed_methods, reason = "static conversation fixture for privacy and cursor regression")]
+        conn.batch_execute(
+            "INSERT INTO accounts(id,username,display_name,password_hash) VALUES
+                ('thread_author','thread_author','Author','!'),
+                ('thread_hidden','thread_hidden','Hidden','!'),
+                ('thread_reader','thread_reader','Reader','!');
+             INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,reply_to) VALUES
+                ('thread_root','thread_author','thread_author','root','public','root',NULL),
+                ('thread_z','thread_author','thread_author','newer branch','public','z','thread_root'),
+                ('thread_a','thread_author','thread_author','older branch','public','a','thread_root'),
+                ('thread_private','thread_hidden','thread_hidden','private','specified','p','thread_z'),
+                ('thread_hidden_child','thread_author','thread_author','child of private','public','h','thread_private');
+             INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,reply_to)
+               SELECT 'thread_chain_' || lpad(n::text,3,'0'), 'thread_author','thread_author',
+                      'continued', 'public', 'chain_' || n,
+                      CASE WHEN n=1 THEN 'thread_z' ELSE 'thread_chain_' || lpad((n-1)::text,3,'0') END
+               FROM generate_series(1,48) AS n;",
+        )
+        .await.unwrap();
+
+        let viewer = Some("thread_reader");
+        let mut page = read_thread_with_replies(&mut conn, "thread_root", viewer, true)
+            .await
+            .unwrap()
+            .replies;
+        assert_eq!(page.items.len(), PAGE_SIZE as usize);
+        let mut collected = Vec::new();
+        loop {
+            collected.extend(page.items.iter().map(|note| note.id.clone()));
+            let Some(cursor) = page.next_cursor else {
+                break;
+            };
+            page = read_replies_with_context(&mut conn, "thread_root", Some(cursor), viewer, true)
+                .await
+                .unwrap();
+        }
+        let expected: Vec<_> = std::iter::once("thread_z".to_owned())
+            .chain((1..=48).map(|n| format!("thread_chain_{n:03}")))
+            .chain(std::iter::once("thread_a".to_owned()))
+            .collect();
+        assert_eq!(collected, expected);
+        let denied = read_replies_with_context(
+            &mut conn,
+            "thread_root",
+            Some("thread_hidden_child".into()),
+            viewer,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(denied.items.is_empty());
+        let direct = read_replies(&mut conn, "thread_root", None, viewer)
+            .await
+            .unwrap();
+        assert_eq!(
+            direct
+                .items
+                .iter()
+                .map(|note| note.id.as_str())
+                .collect::<Vec<_>>(),
+            ["thread_z", "thread_a"]
+        );
     }
 }

@@ -166,12 +166,16 @@ async fn select_scoped(
     }
 
     let ids: Vec<String> = if selected.is_empty() {
-        members
-            .iter()
-            .flatten()
-            .filter(|id| id.as_str() != author)
-            .cloned()
-            .collect()
+        if matches!(scope, RecipientScope::Direct { parent: None }) {
+            vec![author.to_owned()]
+        } else {
+            members
+                .iter()
+                .flatten()
+                .filter(|id| id.as_str() != author)
+                .cloned()
+                .collect()
+        }
     } else {
         let handles: Vec<_> = selected.into_iter().collect();
         let usernames = handles.iter().map(|handle| {

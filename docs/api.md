@@ -55,14 +55,14 @@
 | 첨부 순서 | `POST /api/notes`의 `input.attachment_ids` | 배열의 첫 번째 ID가 첫 첨부다. 조회 응답의 `attachments`와 ActivityPub Note의 `attachment`도 같은 순서다. 파일 이름·ID·업로드 완료 시각으로 재정렬하지 않는다. |
 | 원격 글 이미지 | `GET /remote-media/{id}/preview`, `GET /remote-media/{id}` | 목록은 첨부의 `preview_url`, 뷰어는 `url`을 사용한다. 둘 중 어느 쪽을 먼저 요청해도 같은 원격 사본에서 제공한다. 별도 미리보기가 없는 작은 그림과 기존 캐시는 같은 파일로 응답한다. 앱 프록시에서는 이미지별 `If-None-Match`가 일치하면 304, 공개 S3 모드에서는 해당 객체로 307 응답한다. 오디오·동영상에는 `preview_url`을 제공하지 않는다. |
 | 지우고 다시쓰기 | `GET /api/notes/{original_id}/redraft`, `POST /api/notes/redraft`, `POST /api/notes/redraft/delete-original` | 작성자만 원글에서 `input`과 첨부가 든 초안을 받는다. 새 글처럼 `visibility`를 다시 선택할 수 있다. 지정 공개가 아니면 `recipient_handles`는 비운다. 전송은 `original_id`, 초안의 `request_id`를 유지한 `input`, `original_deleted: false`로 새 글과 기존 글 삭제를 한꺼번에 처리한다. 먼저 지울 때만 `delete-original`에 `original_id`·`request_id`를 보내고 이후 전송에서 `original_deleted: true`를 쓴다. |
-| 원격 사이트 아이콘·사진 캐시 | `GET /site-icons/{host}`, `GET /site-icons/{host}/cached`, `GET /profile-media/{account}/avatar/cached` | 사이트 아이콘과 캐시 전용 아바타는 화면을 열 때 외부에 요청하지 않는다. 유효한 사본이 없으면 404다. `has_icon`은 원격 URL만으로 참이 되지 않는다. 워커가 사이트에서 안내한 CDN 아이콘도 출처·네트워크·이미지 검사를 거쳐 캐시한다. |
-| 다이렉트 | `POST /api/notes` | `input.visibility: "specified"`는 글을 지정 수신자에게만 보낸다. 비어 있지 않은 `input.recipient_handles`를 보내면 그 목록을 사용하고, 그렇지 않으면 본문의 MFM 계정 멘션을 사용한다. 코드·plain·링크 라벨은 멘션으로 세지 않는다. 수신자 1~32명에 작성자 자신을 포함할 수 있으며 자신만 지정한 글은 다른 계정에 보이지 않는다. 다이렉트 원글에 다이렉트로 답할 때는 원래 참여자 중에서만 고른다. 빈 목록으로 원래 참여자 전원에게 보내지 않는다. |
+| 원격 사이트 아이콘·사진 캐시 | `GET /site-icons/{host}`, `GET /site-icons/{host}/cached`, `GET /profile-media/{account}/avatar/cached` | 사이트 아이콘과 캐시 전용 아바타 미리보기는 화면을 열 때 외부에 요청하지 않는다. 유효한 사본이 없으면 404다. `has_icon`은 원격 URL만으로 참이 되지 않는다. 워커가 사이트에서 안내한 CDN 아이콘도 출처·네트워크·이미지 검사를 거쳐 캐시한다. |
+| 다이렉트 | `POST /api/notes` | `input.visibility: "specified"`는 글을 지정 수신자에게만 보낸다. 비어 있지 않은 `input.recipient_handles`를 보내면 그 목록을 사용하고, 그렇지 않으면 본문의 MFM 계정 멘션을 사용한다. 코드·plain·링크 라벨은 멘션으로 세지 않는다. 수신자는 최대 32명이며 작성자 자신을 포함할 수 있다. 독립 글에 수신자와 본문 멘션이 모두 없으면 작성자만 읽을 수 있는 글을 저장하며 다른 계정에 알림 또는 연합 배달을 하지 않는다. 작성자만 명시한 글도 다른 계정에 보이지 않는다. 다이렉트 원글에 다이렉트로 답할 때는 원래 참여자 중에서만 고른다. 빈 목록으로 원래 참여자 전원에게 보내지 않는다. |
 | 게시 계정 확인 | 위 글 작성·다시쓰기·먼저 삭제 및 `POST /api/media/upload` | 작성창은 전송을 시작한 계정의 `expected_account_id`를 함께 보낸다. 글 API에서는 JSON, 업로드에서는 쿼리 인자다. 다른 탭에서 로그인 계정이 바뀌면 서버는 `412`로 거절한다. 이전 클라이언트는 생략할 수 있다. |
 | 내 글의 전송 확인 | 글 응답의 `Note.own_publish_receipt` | 서버가 내 글에 기록한 `request_id`다. 작성자 본인에게만 값이 있을 때 반환하며, 비로그인·다른 계정의 응답과 연합 문서에는 넣지 않는다. 클라이언트는 작성자와 영수증을 함께 확인해 전송 중인 글을 실제 글로 교체한다. |
 | 답글 범위와 수신자 | `POST /api/notes`의 `input.reply_to`, `input.visibility`, `input.reply_recipient_handles` | `reply_to`에는 읽을 수 있는 원글의 내부 ID를 지정한다. 내 답글의 공개 범위는 원글과 별도로 정한다. 팔로워 원글에 팔로워 범위로 답할 때는 기존 팔로워 집합을 유지한다. `reply_recipient_handles`는 답글에만 허용하는 최대 32명의 목록이며 비어 있지 않은 `recipient_handles`와 함께 쓸 수 없다. 비지정 답글에서 생략하면 보통 원글 작성자에게 답글 알림을 보내지만, 비공개 원글과 범위가 달라지면 자동으로 보내지 않는다. `[]`는 자동 수신자를 끄고 본문 멘션은 그대로 둔다. 지정 공개에서 수동 목록은 비워 둘 수 없다. 구 서버와 호환할 때는 지정 공개 답글에 비어 있지 않은 `recipient_handles`만 보낸다. 원글을 볼 수 없는 조회자에게는 답글의 부모 ID·작성자·첨부도 노출하지 않는다. |
 | 답글 초안의 멘션 | `Note.body_mention_handles` | 원글 본문에서 읽은 MFM 또는 HTML 멘션 핸들이다. 비어 있으면 생략한다. 코드·일반 링크 라벨과 단순 ActivityPub 배달 주소는 포함하지 않는다. 답글 초안에 넣을 후보이며, 저장한 수동 답글 대상이나 지정 공개 열람 권한과는 별개다. |
 | 답글 원문 미리보기 | `Note.reply_parent` | 피드·답글 알림에서 읽을 수 있는 바로 위 원문의 `id`·`public_id`, 작성자 이름·핸들·아바타, 작성 시각·공개 범위와 `body`를 쓴다. `body`는 `text` 또는 `warning` 중 하나이며 경고가 있으면 본문 발췌를 싣지 않는다. 선택 필드 `name_emojis`·`excerpt_emojis`는 각각 표시 이름과 발췌에 쓰인 커스텀 이모지다. |
-| 대화 상세 | `GET /api/notes/{id}` | `ancestors`는 저장된 글에서 바로 위 원문부터 거슬러 최대 20개를 찾아 오래된 순서로 담는다. 읽을 수 없거나 삭제된 원문, 뮤트한 작성자에서 끊는다. 이 요청은 원격 조회를 일으키지 않는다. 간접 수신한 답글의 공개 원문이 백그라운드에서 연결되면 다음 조회에 반영된다. `earlier_context_unavailable`은 이전 문맥을 표시할 수 없다는 뜻으로, 누락된 글의 내용이나 원인을 밝히지는 않는다. `note`는 선택한 글이고 `replies`는 그 글의 답글 페이지다. 세 부분 모두 전체 글 카드로 표시한다. |
+| 대화 상세 | `GET /api/notes/{id}` | `ancestors`는 저장된 글에서 바로 위 원문부터 거슬러 최대 20개를 찾아 오래된 순서로 담는다. 읽을 수 없거나 삭제된 원문, 뮤트한 작성자에서 끊는다. 이 요청은 원격 조회를 일으키지 않는다. 간접 수신한 답글의 공개 원문이 백그라운드에서 연결되면 다음 조회에 반영된다. `earlier_context_unavailable`은 이전 문맥을 표시할 수 없다는 뜻으로, 누락된 글의 내용이나 원인을 밝히지는 않는다. `note`는 선택한 글이고 `replies`는 그 글의 답글 페이지다. 세 부분 모두 전체 글 카드로 표시한다. 기본값은 바로 아래 답글만 조회한다. 상세 조회와 답글 페이지 조회 모두 `expanded=true`를 붙이면 읽을 수 있는 후속 답글까지 깊이 우선 순서로 최대 20개씩 반환한다. 같은 부모의 답글은 ID 내림차순으로 표시한다. 읽기 권한이 없거나 삭제·뮤트된 글의 하위 분기는 탐색하지 않는다. `before`는 이 조회 방식으로 반환한 `next_cursor`이며, 읽을 수 있는 연결이 끊긴 커서는 빈 페이지를 반환한다. 깊이는 선택한 글 아래 최대 128개로 제한하고 웹에서는 더 깊은 답글을 해당 글에서 이어 읽을 수 있다. |
 | 인용 | `POST /api/notes` | `input.quote_id`는 읽을 수 있는 공개·홈 원문의 내부 ID다. 인용 글도 공개·홈의 독립 글이어야 한다. `input.allow_quotes`는 새 글의 인용 허용 여부이며 공개·홈 글에서 생략하면 계정의 마지막 선택을 사용한다. 팔로워·지정 공개 글은 인용을 허용하지 않는다. 카드 표시 권한을 확인할 수 없는 원문은 링크로 게시한다. 홈 글을 공개 피드로 승격하지 않는다. |
 | 인용 원문 작성자 | `Note.renote` | `author`는 표시 이름이다. 이름에 쓰인 커스텀 이모지는 선택 필드 `author_name_emojis`에 담고, 없으면 생략한다. |
 | 인용 작성 기본값·안내 | `GET /api/settings/quote-composer`, `POST /api/settings/quote-composer/dismiss-notice` | 로그인한 계정의 조회 결과는 `{allow_quotes, notice_dismissed}`다. `allow_quotes`는 처음에 `true`이며 성공적으로 게시한 마지막 공개·홈 글의 선택이다. 작성 중 변경, 실패, 중복 요청, 비공개 글과 기존 글 수정은 이를 바꾸지 않는다. 안내 닫기는 같은 origin의 인증 요청으로 `notice_dismissed`만 저장하며 기본값과 독립적이다. |
@@ -114,9 +114,9 @@
 | 민감 첨부의 색 미리보기 | `Attachment.blurhash` | 선택적 BlurHash 문자열이다. `sensitive`가 참이면 사용자가 열기 전까지 `url`·`preview_url`을 요청하지 않고 이 값으로만 그린다. 해시가 없거나 유효하지 않으면 중립색을 쓴다. |
 | 수신한 원격 첨부 | `GET /remote-media/{id}` | 원본은 그림 64 MiB, 동영상·오디오 128 MiB까지 받는다. 파일 크기를 넘으면 `413`이다. 그림은 한 변 16,384px, 정지 화면·애니메이션 한 프레임 3,200만 화소, 애니메이션 전체 6,400만 화소·600프레임 이내에서 디코더 메모리 제한을 적용한다. 그림은 재인코딩하고 동영상·오디오는 형식을 검증한다. 팔로워 한정·지정 공개 첨부도 같은 캐시를 사용한다. |
 | 기존 연합 첨부 주소 | `GET /ap/media/{id}` | `/media/{id}`와 같은 응답이다. 예전 `recipient`와 `proof`는 읽지 않는다. |
-| 프로필 사진·배너 | `POST /api/settings/profile-media`, `GET /avatar/@사용자` | 로그인한 사용자가 자신의 업로드 ID를 `slot`(avatar 또는 banner)과 `media_id`로 지정한다. null로 제거한다. 아바타는 로컬 전체 핸들로도 조회할 수 있다. 기본 아바타 계정은 `/identicon/계정@호스트`에서 PNG를 제공한다. |
+| 프로필 사진·배너 | `POST /api/settings/profile-media`, `GET /avatar/@사용자`, `GET /media/{id}/avatar` | 로그인한 사용자가 자신의 업로드 ID를 `slot`(avatar 또는 banner)과 `media_id`로 지정한다. null로 제거한다. 아바타는 로컬 전체 핸들로도 조회할 수 있다. 기본 아바타 계정은 `/identicon/계정@호스트`에서 PNG를 제공한다. `Account.avatar_url`은 뷰어용 경로이며 `/media/{id}/avatar`는 현재 로컬 프로필에 지정된 파일의 긴 변 256px, 128KiB 이내 미리보기를 제공한다. 크기 한도에 들어가는 기존 파일을 재사용하고 필요하면 WebP 파생 파일을 생성해 만료되는 저장소 캐시에 보관한다. |
 | 새 글의 기본 공개 범위 | `GET /api/settings/preferences`, `POST /api/settings/default-visibility` | 로그인한 로컬 계정의 개인 설정이다. `default_visibility`는 `public`, `home`, `followers`, `specified` 중 하나이며 `null`로 보내면 마지막 사용 모드로 되돌린다. 읽을 때 필드가 없어도 마지막 사용으로 해석한다. `expected_account_id`를 보냈는데 현재 로그인한 계정과 다르면 `412`다. 저장 응답은 `GET /api/settings`와 같은 전체 설정이다. 이 값은 새 작성창의 기본 선택이지 다른 클라이언트가 보내는 글의 공개 범위를 덮어쓰는 서버 정책이 아니다. |
-| 원격 프로필 사진·배너 | `GET /profile-media/{계정ID}/{slot}` | `slot`은 `avatar` 또는 `banner`다. 원격 프로필 이미지·커스텀 이모지·서버 아이콘은 최대 16 MiB까지 받는다. `avatar/cached`는 유효한 사본만 제공하며 원본을 요청하지 않는다. |
+| 원격 프로필 사진·배너 | `GET /profile-media/{계정ID}/{slot}`, `GET /profile-media/{계정ID}/avatar/preview` | `slot`은 `avatar` 또는 `banner`다. 원격 프로필 이미지·커스텀 이모지·서버 아이콘은 최대 16 MiB까지 받는다. 아바타 뷰어와 긴 변 256px, 128KiB 이내 미리보기는 한 번의 검증된 원격 조회에서 생성하고 같은 캐시 수명을 쓴다. `avatar/cached`는 유효한 미리보기 사본만 제공한다. 계정 응답의 아바타 경로에 있는 `v`는 원격 출처 변경 시 브라우저를 갱신하기 위한 불투명한 버전이며, 응답은 항상 현재 프로필 출처를 확인한다. 로컬·원격 미리보기는 이미지별 `If-None-Match` 검증과 공개 S3 리다이렉트를 지원한다. |
 | 표시 이름 이모지 | `Account.name_emojis`, `GET /remote-name-emoji-icons/{계정ID}/{이름}` | 등록된 로컬 이모지나 계정 문서의 Emoji 태그에 일치하는 `:이름:`만 `{name,url}`로 제공한다. 원격 이름에는 계정별 로컬 경로를 쓰며 프로필·피드·검색·알림에서 같은 컴포넌트로 표시한다. 짝이 없으면 원래 텍스트를 유지한다. |
 | 이모지 외부 주소 | `GET /emoji-icons/{name}`, `GET /emojis/{name}`, `GET /emoji/{name}.webp` | `/emoji-icons/`는 실제 형식의 원본 이미지를 제공한다. 연합을 활성화하면 공개 로컬 이모지의 ActivityPub 객체도 제공한다. 기존 웹 이미지 경로는 `{name}.webp`·`{name}@..webp`·`{name}@.webp`를 받는다. `?static`과 `?badge`는 이미지 형태를 고르며 전달 모드를 고르지 않는다. |
 | 첨부 한도 | `POST /api/admin/site`, `POST /api/settings/media-quota` | 관리자만 서버 기본값과 로컬 계정별 한도를 설정한다. 관리 화면의 단위 선택은 바이트로 환산한다. 서버 기본값 `null`은 무제한이고 사용자별 값은 상속·무제한·지정 바이트를 구분한다. |
@@ -150,10 +150,14 @@ curl -fsS -b "$COOKIE_JAR" -G "$BASE_URL/api/search" \
   --data-urlencode 'q=퇴근' --data-urlencode 'kind=notes'
 ```
 
-글 상세는 첫 요청에서 원글과 답글 첫 페이지를 받는다. 로그인한 뷰어가 답글을 게시하거나, 화면에 열린 원글의 답글 수가 SSE로 바뀌면 같은 세션으로 답글을 다시 조회한다. `NOTE_ID`는 원글의 내부 ID다.
+글 상세는 첫 요청에서 원글과 답글 첫 페이지를 받는다. 로그인한 뷰어가 답글을 게시하거나, 화면에 열린 대화의 답글 수가 SSE로 바뀌면 같은 세션으로 대화를 다시 조회한다. `NOTE_ID`는 원글의 내부 ID다.
 
 ```sh
-curl -fsS -b "$COOKIE_JAR" "$BASE_URL/api/notes/$NOTE_ID/replies"
+curl -fsS -b "$COOKIE_JAR" "$BASE_URL/api/notes/$NOTE_ID?expanded=true"
+curl -fsS -b "$COOKIE_JAR" "$BASE_URL/api/notes/$NOTE_ID/replies?expanded=true"
+# 다음 페이지는 이전 응답의 next_cursor를 그대로 넘긴다.
+curl -fsS -b "$COOKIE_JAR" -G "$BASE_URL/api/notes/$NOTE_ID/replies" \
+  --data-urlencode 'expanded=true' --data-urlencode "before=$CURSOR"
 ```
 
 팔로워 원글에 팔로워 범위로 답한 경우에는 원글의 공개 대상 계정과 그 팔로워만 알림 대상으로 지정할 수 있다. 연합을 켠 서버에서 원격 팔로워 범위를 확인할 수 없으면 그 범위로는 게시하지 않는다. 공개·홈으로 변경한 답글을 연합으로 보낼 때는 비공개 원글의 `inReplyTo` 주소를 첨부하지 않는다.

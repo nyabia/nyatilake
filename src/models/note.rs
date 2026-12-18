@@ -16,6 +16,8 @@ pub use reply_parent::{ReplyParentBody, ReplyParentSummary};
 #[cfg(any(feature = "server", all(feature = "web", target_arch = "wasm32")))]
 pub(crate) const MAX_NOTE_LOOKUP_IDS: usize = 200;
 
+pub(crate) const MAX_THREAD_REPLY_DEPTH: usize = 128;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Visibility {

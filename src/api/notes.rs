@@ -12,14 +12,19 @@ pub async fn lookup_notes(ids: Vec<String>) -> Result<Vec<Note>, ServerFnError> 
     crate::server::posts::thread::lookup_notes_as(ids, Some(&member.user().id)).await
 }
 
-#[get("/api/notes/{id}", viewer: OptionalViewer)]
-pub async fn note_thread(id: String) -> Result<NoteThread, ServerFnError> {
-    crate::server::posts::thread::thread_as(id, viewer.id()).await
+#[get("/api/notes/{id}?expanded", viewer: OptionalViewer)]
+pub async fn note_thread(id: String, expanded: Option<bool>) -> Result<NoteThread, ServerFnError> {
+    crate::server::posts::thread::thread_as(id, viewer.id(), expanded.unwrap_or_default()).await
 }
 
-#[get("/api/notes/{id}/replies?before", viewer: OptionalViewer)]
-pub async fn note_replies(id: String, before: Option<String>) -> Result<FeedPage, ServerFnError> {
-    crate::server::posts::thread::replies(id, before, viewer.id()).await
+#[get("/api/notes/{id}/replies?before&expanded", viewer: OptionalViewer)]
+pub async fn note_replies(
+    id: String,
+    before: Option<String>,
+    expanded: Option<bool>,
+) -> Result<FeedPage, ServerFnError> {
+    crate::server::posts::thread::replies(id, before, viewer.id(), expanded.unwrap_or_default())
+        .await
 }
 
 #[post("/api/notes", member: MemberMutation)]

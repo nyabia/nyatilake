@@ -6200,3 +6200,28 @@ html[data-theme="dark"] .avatar[data-tone="4"] {
   text-align: center;
   color: #e1e2e4;
 }
+
+/* Thread conversation and edit original preview */
+.composer-original-preview {
+  min-width:0;
+  max-block-size:min(14rem,25dvh);
+  overflow:auto;
+  overscroll-behavior:contain;
+  padding:.625rem .75rem;
+  border:1px solid var(--border);
+  border-radius:var(--radius-surface);
+  background:var(--surface);
+  overflow-wrap:anywhere;
+}
+.composer-original-preview > strong {
+  display:block;
+  font-size:.875em;
+  color:var(--muted);
+  margin-block-end:.375rem;
+}
+.thread-reply-item {
+  position:relative;
+  margin-inline-start:calc(var(--reply-indent) * .8rem);
+  border-inline-start:1px solid var(--border);
+}
+.thread-reply-item > .note-card { min-width:0; }

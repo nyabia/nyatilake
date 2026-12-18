@@ -26,7 +26,7 @@ pub(in crate::ui) struct EditSession {
     pub(super) revision: Option<i32>,
     pub(super) working: bool,
     pub(super) conflict: bool,
-    pub(super) latest: Option<(
+    pub(super) original: Option<(
         NoteRevision,
         std::collections::BTreeMap<String, serde_json::Value>,
     )>,
@@ -131,6 +131,8 @@ impl AppState {
                             }
                             missing_media = session.preview_files.is_none();
                             session.revision = Some(current.revision);
+                            session.original =
+                                Some((current.clone(), history.extension_properties));
                             if session.conflict {
                                 if !session.text_dirty {
                                     session.text.clone_from(&current.body);
@@ -139,7 +141,6 @@ impl AppState {
                                     session.cw_open = current.cw.is_some();
                                     session.cw = current.cw.clone().unwrap_or_default();
                                 }
-                                session.latest = Some((current, history.extension_properties));
                             } else {
                                 session.text = current.body;
                                 session.cw_open = current.cw.is_some();
@@ -227,7 +228,6 @@ impl AppState {
                     session.working = false;
                     session.conflict = server_status(&err) == Some(409);
                     if session.conflict {
-                        session.latest = None;
                         session.error = Some(Message::EditConflict.text());
                     } else {
                         session.error = Some(format!("{} {err}", Message::EditSaveFailed.text()));

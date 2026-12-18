@@ -13,7 +13,6 @@ use crate::{
             CreateNote, PollDraft, MAX_ATTACHMENTS, MAX_ATTACHMENT_ALT_CHARS, MAX_NOTE_BODY_CHARS,
             MAX_NOTE_CW_CHARS,
         },
-        mentions::mention_handles,
         note::{Attachment, Note, NoteRevision, ReplyParentSummary, Visibility},
     },
 };
@@ -749,17 +748,7 @@ pub fn Composer(
             ));
             return;
         }
-        // Only a redraft that stays direct inherits its original recipients.
-        if draft_visibility == Visibility::Specified
-            && !replying
-            && parent_visibility != Visibility::Specified
-            && mention_handles(&draft_text).is_empty()
-        {
-            error.set(Some(
-                "본문에 다이렉트 수신자의 @계정 또는 @계정@서버를 입력해 주세요.".into(),
-            ));
-            return;
-        }
+
         drop(draft_text);
         drop(draft_poll);
         if let Some(session) = redraft {
@@ -989,15 +978,18 @@ pub fn Composer(
                 {if edit_conflict { Message::EditRebase } else { Message::EditRetry }.text()}
             }
         }
-        if let Some((latest, author_properties)) = &session.latest {
-            Disclosure { class: "composer-revision-preview", label: Message::EditLatest.text(),
-                if let Some(cw) = &latest.cw {
+        if let Some((original, author_properties)) = &session.original {
+            section { class: "composer-original-preview", aria_label: Message::EditLatest.text(),
+                strong { {Message::EditLatest.text()} }
+                if let Some(cw) = &original.cw {
                     Disclosure { class: "revision-warning", label: cw.clone(),
-                        NoteBody { note_id: session.public_id.clone(), remote: false, text: latest.body.clone(),
+                        NoteBody { note_id: session.public_id.clone(), remote: false, text: original.body.clone(),
                             extension_properties: author_properties.clone(), preview: true }
                     }
+                } else if original.body.is_empty() {
+                    p { {Message::RevisionEmptyValue.text()} }
                 } else {
-                    NoteBody { note_id: session.public_id.clone(), remote: false, text: latest.body.clone(),
+                    NoteBody { note_id: session.public_id.clone(), remote: false, text: original.body.clone(),
                         extension_properties: author_properties.clone(), preview: true }
                 }
             }

@@ -1580,6 +1580,7 @@ async fn self_addressed_direct_notes_keep_delivery_and_reads_private() {
             false,
             Some(vec![AUTHOR.into()]),
         ),
+        ("dm-implicit-root", "멘션 없는 개인 메모", false, None),
     ] {
         let mut input = CreateNote {
             text: text.into(),
@@ -1613,10 +1614,15 @@ async fn self_addressed_direct_notes_keep_delivery_and_reads_private() {
         .await
         .unwrap();
         let owner = read_thread(&mut conn, &id, Some(AUTHOR)).await.unwrap();
+        assert_eq!(owner.note.text, text);
         assert_eq!(owner.note.recipient_handles, [AUTHOR]);
-        for viewer in [None, Some(FOLLOWER)] {
+        for viewer in [None, Some(FOLLOWER), Some("self_dm_remote")] {
             assert!(matches!(
                 read_thread(&mut conn, &id, viewer).await,
+                Err(ServerFnError::ServerError { code: 404, .. })
+            ));
+            assert!(matches!(
+                read_replies(&mut conn, &id, None, viewer).await,
                 Err(ServerFnError::ServerError { code: 404, .. })
             ));
         }

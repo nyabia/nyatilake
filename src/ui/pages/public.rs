@@ -111,7 +111,7 @@ pub(super) fn NoteDetail(id: String) -> Element {
     let state = use_context::<AppState>();
     let initial_revision = use_hook(|| (*state.incoming.peek(), *state.revision.peek()));
     let fetch_id = id.clone();
-    let initial = use_server_future(move || api::notes::note_thread(fetch_id.clone()))?;
+    let initial = use_server_future(move || api::notes::note_thread(fetch_id.clone(), Some(true)))?;
 
     let refreshed = use_resource(move || {
         let revision = ((state.incoming)(), (state.revision)());
@@ -120,14 +120,14 @@ pub(super) fn NoteDetail(id: String) -> Element {
             if revision == initial_revision {
                 None
             } else {
-                Some((revision.0, api::notes::note_thread(id).await))
+                Some((revision, api::notes::note_thread(id, Some(true)).await))
             }
         }
     });
 
     let projection = refreshed()
         .flatten()
-        .or_else(|| initial().map(|value| (initial_revision.0, value)));
+        .or_else(|| initial().map(|value| (initial_revision, value)));
     let note = projection
         .as_ref()
         .and_then(|(_, result)| result.as_ref().ok())
@@ -214,7 +214,7 @@ pub(super) fn NoteDetail(id: String) -> Element {
                     if let Some((note_id, reply_count, remote)) = conversation {
                         section { class: "thread-replies", aria_labelledby: "replies-heading",
                             h2 { id: "replies-heading", class: "replies-heading detail-section-heading", "답글" }
-                            ThreadReplies { key: "{note_id}", note_id, reply_count, remote, initial: thread.replies, verified_revision }
+                            ThreadReplies { key: "{note_id}-{verified_revision:?}", note_id, reply_count, remote, initial: thread.replies }
                         }
                     }
                 }
@@ -244,53 +244,224 @@ fn NoteUnavailable() -> Element {
 }
 
 #[component]
-fn ThreadReplies(
-    note_id: String,
-    reply_count: i64,
-    remote: bool,
-    initial: FeedPage,
-    verified_revision: u64,
-) -> Element {
-    let state = use_context::<AppState>();
-    let observed_id = note_id.clone();
+fn ThreadReplies(note_id: String, reply_count: i64, remote: bool, initial: FeedPage) -> Element {
+    use crate::models::note::MAX_THREAD_REPLY_DEPTH;
+    use std::collections::HashMap;
 
-    let current_count = use_memo(move || {
-        state
-            .changed_notes
-            .read()
-            .get(&observed_id)
-            .map_or(reply_count, |note| note.reply_count)
+    let state = use_context::<AppState>();
+    let mut items = use_signal(|| initial.items);
+    let mut cursor = use_signal(|| initial.next_cursor);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut loaded_pages = use_signal(|| 1_usize);
+    let mut refresh_needed = use_signal(|| false);
+    let root = note_id.clone();
+    let changed_counts = use_memo(move || {
+        let changed = state.changed_notes.read();
+        let root_count = changed
+            .get(&root)
+            .map_or(reply_count, |note| note.reply_count);
+        let mut signature = vec![(root.clone(), root_count)];
+        signature.extend(items.read().iter().filter_map(|note| {
+            changed
+                .get(&note.id)
+                .map(|current| (note.id.clone(), current.reply_count))
+        }));
+        signature
     });
-    let first = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(true)));
+    let mut last_counts = use_signal(|| {
+        std::iter::once((note_id.clone(), reply_count))
+            .chain(
+                items
+                    .peek()
+                    .iter()
+                    .map(|note| (note.id.clone(), note.reply_count)),
+            )
+            .collect::<Vec<_>>()
+    });
+    use_effect(move || {
+        let counts = changed_counts();
+        if counts == *last_counts.peek() {
+            return;
+        }
+        let old: HashMap<_, _> = last_counts.peek().iter().cloned().collect();
+        let changed = counts
+            .iter()
+            .any(|(id, count)| old.get(id).is_some_and(|old| old != count))
+            || counts.iter().any(|(id, count)| {
+                !old.contains_key(id)
+                    && items
+                        .peek()
+                        .iter()
+                        .any(|note| &note.id == id && note.reply_count != *count)
+            });
+        last_counts.set(counts);
+        if changed {
+            refresh_needed.set(true);
+        }
+    });
+
+    let refresh_id = note_id.clone();
+    use_effect(move || {
+        if !refresh_needed() || busy() {
+            return;
+        }
+        let id = refresh_id.clone();
+        let page_count = *loaded_pages.peek();
+        refresh_needed.set(false);
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            let mut fresh = Vec::new();
+            let mut next = None;
+            let mut seen = std::collections::HashSet::new();
+            let mut pages = 0;
+            for _ in 0..page_count {
+                match api::notes::note_replies(id.clone(), next, Some(true)).await {
+                    Ok(page) => {
+                        fresh.extend(
+                            page.items
+                                .into_iter()
+                                .filter(|note| seen.insert(note.id.clone())),
+                        );
+                        next = page.next_cursor;
+                        pages += 1;
+                        if next.is_none() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        error.set(Some(err.to_string()));
+                        busy.set(false);
+                        return;
+                    }
+                }
+            }
+            items.set(fresh);
+            cursor.set(next);
+            loaded_pages.set(pages);
+            busy.set(false);
+        });
+    });
 
     let fetch_id = note_id.clone();
-    let refreshed = use_resource(move || {
-        let count = current_count();
-        (state.revision)();
-        let fetch = !first.replace(false) || count != reply_count;
-        let id = fetch_id.clone();
-        async move {
-            if fetch {
-                Some((verified_revision, api::notes::note_replies(id, None).await))
-            } else {
-                None
-            }
+    let load_more = use_callback(move |()| {
+        if busy() {
+            return;
         }
+        let Some(before) = cursor.peek().clone() else {
+            return;
+        };
+        let id = fetch_id.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match api::notes::note_replies(id, Some(before), Some(true)).await {
+                Ok(page) => {
+                    let mut loaded = items.write();
+                    let seen: std::collections::HashSet<_> =
+                        loaded.iter().map(|note| note.id.clone()).collect();
+                    loaded.extend(
+                        page.items
+                            .into_iter()
+                            .filter(|note| !seen.contains(&note.id)),
+                    );
+                    cursor.set(page.next_cursor);
+                    loaded_pages += 1;
+                }
+                Err(err) => error.set(Some(err.to_string())),
+            }
+            busy.set(false);
+        });
     });
 
-    let page = match refreshed.read().as_ref().and_then(Option::as_ref) {
-        Some((revision, Ok(page))) if *revision == verified_revision => page.clone(),
-        Some((revision, Err(err))) if *revision == verified_revision => {
-            return rsx! { ErrorNotice { message: err.to_string() } };
+    let replies = items.read();
+    let mut previous = note_id.as_str();
+    let mut depths = HashMap::from([(previous, 0_usize)]);
+    let rows = replies.iter().map(|note| {
+        let parent = note.reply_to.as_deref();
+        let depth = parent
+            .and_then(|id| depths.get(id))
+            .map_or(1, |depth| depth + 1);
+        let show_context = depth > 4 && parent != Some(previous);
+        previous = note.id.as_str();
+        depths.insert(previous, depth);
+        (depth, show_context, note)
+    });
+    rsx! {
+        div { class: "public-notes thread-reply-list",
+            if replies.is_empty() {
+                p { class: "thread-empty",
+                    if remote { {Message::NoteDetailRemoteRepliesEmpty.text()} }
+                    else { "아직 답글이 없어요." }
+                }
+            }
+            for (depth, show_context, note) in rows {
+                div { key: "{note.id}", class: "thread-reply-item",
+                    style: "--reply-indent: {depth.saturating_sub(1).min(3)};",
+                    PublicNoteCard { note: note.clone(), thread_card: !show_context }
+                    if depth == MAX_THREAD_REPLY_DEPTH && note.reply_count > 0 {
+                        Link { class: "load-more", to: Route::NotePage { id: note.public_id.clone() }, "이 글의 답글 더 보기" ArrowDown {} }
+                    }
+                }
+            }
+            if let Some(message) = error() { ErrorNotice { message } }
+            if let Some(next) = cursor() {
+                ThreadMore { key: "{next}", busy: busy(), on_more: load_more }
+            }
         }
-        _ => initial,
-    };
-    if remote && page.items.is_empty() {
-        return rsx! { p { class: "search-empty", {Message::NoteDetailRemoteRepliesEmpty.text()} } };
     }
-    rsx! { PublicNotes { initial: page, source: PublicSource::Replies(note_id), verified_revision } }
 }
 
+#[component]
+fn ThreadMore(busy: bool, on_more: Callback<()>) -> Element {
+    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    let auto = {
+        use web_sys::{
+            js_sys::Array,
+            wasm_bindgen::{closure::Closure, JsCast},
+            IntersectionObserver, IntersectionObserverEntry,
+        };
+        type Observer = (
+            IntersectionObserver,
+            Closure<dyn FnMut(Array, IntersectionObserver)>,
+        );
+        let storage = use_hook(|| Rc::new(std::cell::RefCell::new(None::<Observer>)));
+        let drop_storage = storage.clone();
+        use_drop(move || {
+            if let Some((observer, _)) = drop_storage.borrow_mut().take() {
+                observer.disconnect();
+            }
+        });
+        move |event: MountedEvent| {
+            if let Some(element) = event.data().downcast::<web_sys::Element>() {
+                let callback = Closure::<dyn FnMut(Array, IntersectionObserver)>::new(
+                    move |entries: Array, observer: IntersectionObserver| {
+                        if entries
+                            .get(0)
+                            .dyn_into::<IntersectionObserverEntry>()
+                            .is_ok_and(|entry| entry.is_intersecting())
+                        {
+                            observer.disconnect();
+                            on_more.call(());
+                        }
+                    },
+                );
+                if let Ok(observer) = IntersectionObserver::new(callback.as_ref().unchecked_ref()) {
+                    observer.observe(element);
+                    storage.replace(Some((observer, callback)));
+                }
+            }
+        }
+    };
+    #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
+    let auto = |_: MountedEvent| {};
+    rsx! {
+        button { class: "load-more", disabled: busy, onclick: move |_| on_more.call(()), onmounted: auto,
+            if busy { "불러오는 중" } else { "답글 더 보기" } ArrowDown {}
+        }
+    }
+}
 #[component]
 fn PublicBackLink() -> Element {
     let state = use_context::<AppState>();
@@ -389,7 +560,6 @@ fn ProfileDetail(username: String) -> Element {
 #[derive(Clone, PartialEq)]
 enum PublicSource {
     Profile(String),
-    Replies(String),
 }
 
 #[component]
@@ -406,7 +576,6 @@ fn PublicNotes(
         _ => initial,
     };
 
-    let replies = matches!(&source, PublicSource::Replies(_));
     let next = page.next_cursor.clone();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -428,7 +597,6 @@ fn PublicNotes(
                 PublicSource::Profile(username) => api::profile::profile(username, Some(cursor))
                     .await
                     .map(|profile| profile.notes),
-                PublicSource::Replies(id) => api::notes::note_replies(id, Some(cursor)).await,
             };
             match result {
                 Ok(result) => older.set(Some((verified_revision, result))),
@@ -440,12 +608,11 @@ fn PublicNotes(
     rsx! {
         div { class: "public-notes",
             if page.items.is_empty() {
-                if replies { p { class: "thread-empty", "아직 답글이 없어요." } }
-                else { p { class: "thread-empty", "표시할 글이 없어요." } }
+                p { class: "thread-empty", "표시할 글이 없어요." }
             }
-            for note in page.items { PublicNoteCard { key: "{note.id}", note, thread_card: replies } }
+            for note in page.items { PublicNoteCard { key: "{note.id}", note } }
             if let Some(message) = error() { ErrorNotice { message } }
-            if page.next_cursor.is_some() { button { class: "load-more", disabled: busy(), onclick: more, if busy() { "불러오는 중" } else if replies { "이전 답글" } else { "이전 글" } ArrowDown {} } }
+            if page.next_cursor.is_some() { button { class: "load-more", disabled: busy(), onclick: more, if busy() { "불러오는 중" } else { "이전 글" } ArrowDown {} } }
         }
     }
 }
