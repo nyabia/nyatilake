@@ -292,17 +292,18 @@ async fn response(
     }
 }
 
-pub(in crate::server) async fn cleanup_metadata() -> anyhow::Result<()> {
+pub(in crate::server) async fn cleanup_metadata() -> anyhow::Result<bool> {
     let doomed = remote_attachments::table
         .select(remote_attachments::id)
         .filter(remote_attachments::source_url.is_null())
         .filter(remote_attachments::cache_reserved_at.is_null())
         .limit(50)
         .into_boxed();
-    diesel::delete(remote_attachments::table.filter(remote_attachments::id.eq_any(doomed)))
-        .execute(&mut db::connection().await?)
-        .await?;
-    Ok(())
+    let removed =
+        diesel::delete(remote_attachments::table.filter(remote_attachments::id.eq_any(doomed)))
+            .execute(&mut db::connection().await?)
+            .await?;
+    Ok(removed > 0)
 }
 
 // No current writer uses this prefix. Stop listing once the old cache is empty.

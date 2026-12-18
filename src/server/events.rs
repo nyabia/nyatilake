@@ -545,9 +545,30 @@ pub fn spawn_worker() {
         super::emojis::cleanup_objects,
     ));
     tokio::spawn(async {
+        let mut idle = Duration::from_secs(5);
+        loop {
+            match super::media::cleanup_attachments().await {
+                Ok(true) => {
+                    idle = Duration::from_secs(5);
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                Ok(false) => {
+                    tokio::time::sleep(idle).await;
+                    idle = (idle * 2).min(Duration::from_secs(60));
+                }
+                Err(_) => {
+                    tracing::warn!("Attachment cleanup will retry");
+                    idle = Duration::from_secs(5);
+                    tokio::time::sleep(idle).await;
+                }
+            }
+        }
+    });
+    tokio::spawn(async {
         loop {
             if super::media::cleanup().await.is_err() {
-                tracing::warn!("Attachment cleanup will retry");
+                tracing::warn!("Delivered event and expired session cleanup will retry");
             }
             if super::site_icon::cleanup().await.is_err() {
                 tracing::warn!("Server icon cleanup will retry");

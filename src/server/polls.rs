@@ -20,7 +20,7 @@ use std::collections::HashSet;
 const EXPIRY_BATCH_SIZE: i64 = 16;
 
 diesel::define_sql_function! {
-    fn clock_timestamp() -> Timestamptz;
+    fn statement_timestamp() -> Timestamptz;
 }
 
 pub(super) fn validate(poll: &PollDraft) -> Result<(), ServerFnError> {
@@ -238,7 +238,7 @@ async fn lock_due_polls(conn: &mut AsyncPgConnection) -> QueryResult<Vec<DuePoll
         poll_deadlines::table
             .inner_join(notes::table.on(notes::id.eq(poll_deadlines::note_id)))
             .inner_join(accounts::table.on(accounts::id.eq(notes::author_id)))
-            .filter(poll_deadlines::expires_at.le(clock_timestamp()))
+            .filter(poll_deadlines::expires_at.le(statement_timestamp()))
             .order(poll_deadlines::expires_at)
             .limit(EXPIRY_BATCH_SIZE)
             .select((poll_deadlines::note_id, accounts::host.is_null())),

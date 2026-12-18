@@ -116,7 +116,7 @@ pub(super) fn personal_notes(viewer: &str) -> notes::BoxedQuery<'static, Pg> {
     query.filter(
         notes::pure_renote
             .eq(false)
-            .or(diesel::dsl::not(exists(hidden_original))),
+            .or(hidden_original.single_value().is_null()),
     )
 }
 

@@ -143,3 +143,72 @@ async fn sparse_pages_find_older_visible_notes_across_the_window() {
     assert_eq!(hidden_first.as_slice().first().unwrap(), "v150");
     assert_eq!(hidden_first.last().unwrap(), "v130");
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated NYATILAKE_TEST_DATABASE_URL"]
+async fn renote_original_moderation_preserves_dense_and_sparse_cursors() {
+    let url = std::env::var("NYATILAKE_TEST_DATABASE_URL").unwrap();
+    crate::server::db::migrate(url.clone(), None).await.unwrap();
+    let mut conn = AsyncPgConnection::establish(&url).await.unwrap();
+    conn.begin_test_transaction().await.unwrap();
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "static fixture exercises original-author moderation and both cursor paths"
+    )]
+    conn.batch_execute("
+        INSERT INTO accounts (id,username,display_name,password_hash)
+        SELECT name,name,name,'!' FROM unnest(ARRAY['reader','followed','outside','muted_original',
+            'blocking_original','blocked_original','suspended_original','renote_muted']) name;
+        UPDATE accounts SET is_suspended=true WHERE id='suspended_original';
+        INSERT INTO accounts(id,username,display_name,password_hash,host)
+        VALUES('domain_original','domain_original','Domain','!','sub.blocked.example');
+        INSERT INTO federation_domain_rules(rule,host) VALUES('blocked','blocked.example');
+        INSERT INTO follows (follower_id,followee_id)
+        VALUES ('reader','followed'),('reader','renote_muted');
+        INSERT INTO mutes(muter_id,muted_id) VALUES('reader','muted_original');
+        INSERT INTO blocks(blocker_id,blocked_id)
+        VALUES('reader','blocked_original'),('blocking_original','reader');
+        INSERT INTO renote_mutes(muter_id,muted_id) VALUES('reader','renote_muted');
+
+        INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,local_author,deleted_at)
+        SELECT id,author,author,'','public',id,author <> 'domain_original',deleted_at
+        FROM (VALUES ('original0','outside',NULL::timestamptz),('original1','muted_original',NULL),
+            ('original2','blocked_original',NULL),('original3','blocking_original',NULL),
+            ('original4','domain_original',NULL),('original5','suspended_original',NULL),
+            ('original6','outside',now())) fixture(id,author,deleted_at);
+
+        INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,local_author,renote_of,pure_renote)
+        SELECT 'z'||i,'followed','followed','','public','renote'||i,true,'original'||i,true
+        FROM generate_series(0,6) i;
+        INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,local_author,renote_of,pure_renote)
+        VALUES ('z7','followed','followed','quote','public','quote',true,'original6',false),
+            ('z8','renote_muted','renote_muted','','public','muted-renote',true,'original0',true),
+            ('z9','followed','followed','','public','normal',true,NULL,false);
+        INSERT INTO notes(id,author_id,audience_id,text,visibility,request_id,local_author)
+        SELECT 'p'||lpad(i::text,3,'0'),'followed','followed','','public','plain'||i,true
+        FROM generate_series(1,30) i;
+    ").await.unwrap();
+
+    let expected: Vec<String> = ["z9", "z7", "z0"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((1..=30).rev().map(|i| format!("p{i:03}")))
+        .collect();
+
+    for sparse in [false, true] {
+        if sparse {
+            pad_global_window(&mut conn, "zz").await;
+            pad_global_window(&mut conn, "p013-").await;
+        }
+        let first = page_ids(&mut conn, None, None).await;
+        assert_eq!(first, expected[..(PAGE_SIZE + 1) as usize]);
+        let next = page_ids(
+            &mut conn,
+            Some(&first[PAGE_SIZE as usize - 1]),
+            Some(&first[0]),
+        )
+        .await;
+        assert_eq!(next, expected[PAGE_SIZE as usize..]);
+    }
+}

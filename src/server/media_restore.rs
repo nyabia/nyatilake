@@ -314,115 +314,120 @@ pub async fn restore(root: &Path, check_only: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn cleanup() -> anyhow::Result<()> {
+pub async fn cleanup() -> anyhow::Result<bool> {
     let mut conn = db::connection().await?;
     // `now() - interval '1 hour'` as a typed bound value, not a SQL fragment.
     let stale = chrono::Utc::now() - chrono::Duration::hours(1);
 
+    let mut worked = false;
     for kind in ["attachment", "emoji", "profile"] {
         let emoji = kind == "emoji";
-        conn.transaction::<_, anyhow::Error, _>(async |conn| {
-            // Each legacy table carries its own id column; pick the typed row.
-            let row: Option<(String, String)> = if kind == "profile" {
-                schema::misskey_profile_assets::table
-                    .filter(schema::misskey_profile_assets::restore_started.lt(stale))
-                    .order(schema::misskey_profile_assets::restore_started.asc())
-                    .limit(1)
-                    .for_update()
-                    .skip_locked()
-                    .select((
-                        schema::misskey_profile_assets::media_id,
-                        schema::misskey_profile_assets::media_id,
-                    ))
-                    .get_result(conn)
-                    .await
-                    .optional()?
-            } else if emoji {
-                schema::misskey_emoji_assets::table
-                    .filter(schema::misskey_emoji_assets::restore_started.lt(stale))
-                    .order(schema::misskey_emoji_assets::restore_started.asc())
-                    .limit(1)
-                    .for_update()
-                    .skip_locked()
-                    .select((
-                        schema::misskey_emoji_assets::old_id,
-                        schema::misskey_emoji_assets::name,
-                    ))
-                    .get_result(conn)
-                    .await
-                    .optional()?
-            } else {
-                schema::misskey_note_attachments::table
-                    .filter(schema::misskey_note_attachments::restore_started.lt(stale))
-                    .order(schema::misskey_note_attachments::restore_started.asc())
-                    .limit(1)
-                    .for_update()
-                    .skip_locked()
-                    .select((
-                        schema::misskey_note_attachments::media_id,
-                        schema::misskey_note_attachments::media_id,
-                    ))
-                    .get_result(conn)
-                    .await
-                    .optional()?
-            };
-            let Some((id, key)) = row else { return Ok(()) };
-            let (present, key) = if emoji {
-                emojis::lock_name(conn, &key).await?;
-                (
-                    emojis::registered(conn, &key).await?,
-                    format!("emojis/{key}.webp"),
-                )
-            } else {
-                (
-                    diesel::select(diesel::dsl::exists(schema::media::table.find(&id)))
-                        .get_result(conn)
-                        .await?,
-                    format!("attachments/{key}.webp"),
-                )
-            };
-
-            if !present {
-                tokio::time::timeout(Duration::from_secs(5), media::storage().delete(&key))
-                    .await??;
-            }
-            if kind == "profile" {
-                diesel::update(
+        let restored = conn
+            .transaction::<_, anyhow::Error, _>(async |conn| {
+                // Each legacy table carries its own id column; pick the typed row.
+                let row: Option<(String, String)> = if kind == "profile" {
                     schema::misskey_profile_assets::table
-                        .filter(schema::misskey_profile_assets::media_id.eq(&id)),
-                )
-                .set(
-                    schema::misskey_profile_assets::restore_started
-                        .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
-                )
-                .execute(conn)
-                .await?;
-            } else if emoji {
-                diesel::update(
+                        .filter(schema::misskey_profile_assets::restore_started.lt(stale))
+                        .order(schema::misskey_profile_assets::restore_started.asc())
+                        .limit(1)
+                        .for_update()
+                        .skip_locked()
+                        .select((
+                            schema::misskey_profile_assets::media_id,
+                            schema::misskey_profile_assets::media_id,
+                        ))
+                        .get_result(conn)
+                        .await
+                        .optional()?
+                } else if emoji {
                     schema::misskey_emoji_assets::table
-                        .filter(schema::misskey_emoji_assets::old_id.eq(&id)),
-                )
-                .set(
-                    schema::misskey_emoji_assets::restore_started
-                        .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
-                )
-                .execute(conn)
-                .await?;
-            } else {
-                diesel::update(
+                        .filter(schema::misskey_emoji_assets::restore_started.lt(stale))
+                        .order(schema::misskey_emoji_assets::restore_started.asc())
+                        .limit(1)
+                        .for_update()
+                        .skip_locked()
+                        .select((
+                            schema::misskey_emoji_assets::old_id,
+                            schema::misskey_emoji_assets::name,
+                        ))
+                        .get_result(conn)
+                        .await
+                        .optional()?
+                } else {
                     schema::misskey_note_attachments::table
-                        .filter(schema::misskey_note_attachments::media_id.eq(&id)),
-                )
-                .set(
-                    schema::misskey_note_attachments::restore_started
-                        .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
-                )
-                .execute(conn)
-                .await?;
-            }
-            Ok(())
-        })
-        .await?;
+                        .filter(schema::misskey_note_attachments::restore_started.lt(stale))
+                        .order(schema::misskey_note_attachments::restore_started.asc())
+                        .limit(1)
+                        .for_update()
+                        .skip_locked()
+                        .select((
+                            schema::misskey_note_attachments::media_id,
+                            schema::misskey_note_attachments::media_id,
+                        ))
+                        .get_result(conn)
+                        .await
+                        .optional()?
+                };
+                let Some((id, key)) = row else {
+                    return Ok(false);
+                };
+                let (present, key) = if emoji {
+                    emojis::lock_name(conn, &key).await?;
+                    (
+                        emojis::registered(conn, &key).await?,
+                        format!("emojis/{key}.webp"),
+                    )
+                } else {
+                    (
+                        diesel::select(diesel::dsl::exists(schema::media::table.find(&id)))
+                            .get_result(conn)
+                            .await?,
+                        format!("attachments/{key}.webp"),
+                    )
+                };
+
+                if !present {
+                    tokio::time::timeout(Duration::from_secs(5), media::storage().delete(&key))
+                        .await??;
+                }
+                if kind == "profile" {
+                    diesel::update(
+                        schema::misskey_profile_assets::table
+                            .filter(schema::misskey_profile_assets::media_id.eq(&id)),
+                    )
+                    .set(
+                        schema::misskey_profile_assets::restore_started
+                            .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
+                    )
+                    .execute(conn)
+                    .await?;
+                } else if emoji {
+                    diesel::update(
+                        schema::misskey_emoji_assets::table
+                            .filter(schema::misskey_emoji_assets::old_id.eq(&id)),
+                    )
+                    .set(
+                        schema::misskey_emoji_assets::restore_started
+                            .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
+                    )
+                    .execute(conn)
+                    .await?;
+                } else {
+                    diesel::update(
+                        schema::misskey_note_attachments::table
+                            .filter(schema::misskey_note_attachments::media_id.eq(&id)),
+                    )
+                    .set(
+                        schema::misskey_note_attachments::restore_started
+                            .eq(Option::<chrono::DateTime<chrono::Utc>>::None),
+                    )
+                    .execute(conn)
+                    .await?;
+                }
+                Ok(true)
+            })
+            .await?;
+        worked |= restored;
     }
-    Ok(())
+    Ok(worked)
 }

@@ -108,6 +108,7 @@ async fn heartbeat(
             ))
             .execute(conn)
             .await?;
+        use diesel::query_dsl::methods::FilterDsl;
         use tables::operations_node_streams as streams_table;
         diesel::insert_into(streams_table::table)
             .values((
@@ -123,6 +124,12 @@ async fn heartbeat(
                 streams_table::accounts.eq(excluded(streams_table::accounts)),
                 streams_table::peak.eq(excluded(streams_table::peak)),
             ))
+            .filter(
+                streams_table::connections
+                    .is_distinct_from(excluded(streams_table::connections))
+                    .or(streams_table::accounts.is_distinct_from(excluded(streams_table::accounts)))
+                    .or(streams_table::peak.is_distinct_from(excluded(streams_table::peak))),
+            )
             .execute(conn)
             .await?;
         diesel::select(operations_sample_fleet())

@@ -861,12 +861,12 @@ pub(super) fn collectible_note_media() -> _ {
         .select(notes::id.nullable())
 }
 
-pub async fn cleanup() -> Result<(), ServerFnError> {
-    super::media_restore::cleanup()
+pub async fn cleanup_attachments() -> Result<bool, ServerFnError> {
+    let mut worked = super::media_restore::cleanup()
         .await
         .map_err(db::internal)?;
 
-    super::federation::attachments::cleanup_metadata()
+    worked |= super::federation::attachments::cleanup_metadata()
         .await
         .map_err(db::internal)?;
 
@@ -884,6 +884,7 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
             .map_err(db::internal)?
     };
 
+    worked |= !stale.is_empty();
     for id in stale {
         schedule_removal(&id).await?;
     }
@@ -899,6 +900,7 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
         .await
         .map_err(db::internal)?;
 
+    worked |= !removed.is_empty();
     for row in removed {
         (*conn)
             .transaction::<(), db::TransactionError, _>(async |conn| {
@@ -933,6 +935,11 @@ pub async fn cleanup() -> Result<(), ServerFnError> {
             .map_err(|error| error.0)?;
     }
 
+    Ok(worked)
+}
+
+pub async fn cleanup() -> Result<(), ServerFnError> {
+    let mut conn = db::connection().await?;
     let delivered: Vec<String> = outbox::table
         .filter(outbox::delivered_at.lt(Some(Utc::now() - ChronoDuration::days(7))))
         .order(outbox::delivered_at.asc())
